@@ -46,42 +46,42 @@
 **Interfaces:**
 - Produces: `extract_hao_commands(text) -> list[str]`（从 markdown 代码块里抽出以 `python3 scripts/hao` 开头的命令行，去掉行尾注释；含 `$(…)`, `|`, `&&`, `;` 的行跳过）；`TestDocCommands.test_readme_workflow_skill_commands_parse`。
 
-- [ ] **Step 1: 写测试**：读取 `hao/README.md`、`hao/SKILL.md`、`hao/references/workflow.md`，对每条命令 `hao.build_parser().parse_args(shlex.split(cmd[len("python3 "):]))` 不得抛 `SystemExit`；占位符 `<shortid>`、`<pane>` 等按普通字符串解析。断言抽到的命令数 ≥ 15。
-- [ ] **Step 2: 运行**：`cd tests/hao && python3 -m unittest test_doc_commands -v`。预期要么 PASS，要么指出草稿里某条命令不可解析——逐条修正草稿直到 PASS。
-- [ ] **Step 3: 变异验证**：把 `workflow.md` 里任意一条 `--max-lines` 改成 `--maxlines`，测试必须 FAIL；改回。
-- [ ] **Step 4: 提交**：`test(hao): guard every documented hao command with the parser`
+- [x] **Step 1: 写测试**：读取 `hao/README.md`、`hao/SKILL.md`、`hao/references/workflow.md`，对每条命令 `hao.build_parser().parse_args(shlex.split(cmd[len("python3 "):]))` 不得抛 `SystemExit`；占位符 `<shortid>`、`<pane>` 等按普通字符串解析。断言抽到的命令数 ≥ 15。
+- [x] **Step 2: 运行**：`cd tests/hao && python3 -m unittest test_doc_commands -v`。预期要么 PASS，要么指出草稿里某条命令不可解析——逐条修正草稿直到 PASS。
+- [x] **Step 3: 变异验证**：把 `workflow.md` 里任意一条 `--max-lines` 改成 `--maxlines`，测试必须 FAIL；改回。
+- [x] **Step 4: 提交**：`test(hao): guard every documented hao command with the parser`
 
 ### Task A2: SKILL.md
 
 **Files:**
 - Modify: `hao/SKILL.md`
 
-- [ ] **Step 1:** 第 32 行对 `workflow.md` 的描述改为“编队协作流程、门禁、交接格式与协调者启动简报”。
-- [ ] **Step 2:** “角色目录”的协调一行加入 `tech-lead`。
-- [ ] **Step 3:** 把“## 三档协作流程”整节换成“## 编队协作流程”：三种规模一句话各一行；默认编队四位置一张四行小表；五道门一句话；小任务不设编队；指向 `references/workflow.md`。
-- [ ] **Step 4:** “约定”加三条：编队内一律 `--mode file`；agent 里的等待放后台，`--wake` 只在对方会调用 `hao done` 时作为补充；协调者转交不转述、架构师不做等待方。
-- [ ] **Step 5:** frontmatter `description` 在 “run a plan/decompose/implement/review workflow” 后加 “, or set up a gate-reviewed team (plan gate, delivery gate)”。
-- [ ] **Step 6: 运行** `test_doc_commands` 与 `test_phase_d9`，PASS 后提交：`docs(hao): describe the formation workflow in SKILL.md`
+- [x] **Step 1:** 第 32 行对 `workflow.md` 的描述改为“编队协作流程、门禁、交接格式与协调者启动简报”。
+- [x] **Step 2:** “角色目录”的协调一行加入 `tech-lead`。
+- [x] **Step 3:** 把“## 三档协作流程”整节换成“## 编队协作流程”：三种规模一句话各一行；默认编队四位置一张四行小表；五道门一句话；小任务不设编队；指向 `references/workflow.md`。
+- [x] **Step 4:** “约定”加三条：编队内一律 `--mode file`；agent 里的等待放后台，`--wake` 只在对方会调用 `hao done` 时作为补充；协调者转交不转述、架构师不做等待方。
+- [x] **Step 5:** frontmatter `description` 在 “run a plan/decompose/implement/review workflow” 后加 “, or set up a gate-reviewed team (plan gate, delivery gate)”。
+- [x] **Step 6: 运行** `test_doc_commands` 与 `test_phase_d9`，PASS 后提交：`docs(hao): describe the formation workflow in SKILL.md`
 
 ### Task A3: README.md
 
 **Files:**
 - Modify: `hao/README.md`
 
-- [ ] **Step 1:** 定位段（第 3 行）：27 → 28；三件事改为“角色目录（28 个带档位的角色，含默认编队）、按档位派活、任务级等待”，补一句“协作流程带门禁：需求确认、方案门禁、交付门禁、终审、验收”。
-- [ ] **Step 2:** “30 秒上手”里的“最小的三档配合”代码块（规划→拆解→实施→初审→终审五行）换成四行 `hao name … --role …`（`orchestrator` / `architect` / `tech-lead` / `developer`）加一句“把 `references/workflow.md` 里的协调者启动简报发给协调者即可开始”。
-- [ ] **Step 3:** 角色目录表：协调一行加 `tech-lead`；“27 个角色分五组” → 28。
-- [ ] **Step 4:** “派活前要知道的几件事”加两条：编队内一律 `--mode file`（结果文件写稳即算完成，不依赖 `hao done`、不受 pane 宽度影响）；agent 里的等待放后台（前台命令受工具超时约束，默认 120 秒）。保留“给 `low` 档角色设短的 `--timeout`”。
-- [ ] **Step 5:** 目录树里 `workflow.md` 与 `roles.md` 的注释按新内容更新；测试一节的数字按实际结果更新。
-- [ ] **Step 6: 运行** `test_doc_commands`、`test_phase_d9`（flag 守卫），`wc -l hao/README.md` ≤ 200；通读一遍：新读者能否照着跑起编队。提交：`docs(hao): README around the formation workflow`
+- [x] **Step 1:** 定位段（第 3 行）：27 → 28；三件事改为“角色目录（28 个带档位的角色，含默认编队）、按档位派活、任务级等待”，补一句“协作流程带门禁：需求确认、方案门禁、交付门禁、终审、验收”。
+- [x] **Step 2:** “30 秒上手”里的“最小的三档配合”代码块（规划→拆解→实施→初审→终审五行）换成四行 `hao name … --role …`（`orchestrator` / `architect` / `tech-lead` / `developer`）加一句“把 `references/workflow.md` 里的协调者启动简报发给协调者即可开始”。
+- [x] **Step 3:** 角色目录表：协调一行加 `tech-lead`；“27 个角色分五组” → 28。
+- [x] **Step 4:** “派活前要知道的几件事”加两条：编队内一律 `--mode file`（结果文件写稳即算完成，不依赖 `hao done`、不受 pane 宽度影响）；agent 里的等待放后台（前台命令受工具超时约束，默认 120 秒）。保留“给 `low` 档角色设短的 `--timeout`”。
+- [x] **Step 5:** 目录树里 `workflow.md` 与 `roles.md` 的注释按新内容更新；测试一节的数字按实际结果更新。
+- [x] **Step 6: 运行** `test_doc_commands`、`test_phase_d9`（flag 守卫），`wc -l hao/README.md` ≤ 200；通读一遍：新读者能否照着跑起编队。提交：`docs(hao): README around the formation workflow`
 
 ### Task A4: 角色目录断言
 
 **Files:**
 - Modify: `tests/hao/test_roles.py`
 
-- [ ] **Step 1:** `test_catalog_has_27_roles_in_three_tiers` 改名为 `…28…`，断言 28；`test_tier_of_known_and_unknown` 加 `self.assertEqual(names.tier_of("tech-lead"), "mid")`。
-- [ ] **Step 2: 运行全部单元测试（两种模式）**，PASS 后提交：`test(hao): tech-lead joins the role catalog`
+- [x] **Step 1:** `test_catalog_has_27_roles_in_three_tiers` 改名为 `…28…`，断言 28；`test_tier_of_known_and_unknown` 加 `self.assertEqual(names.tier_of("tech-lead"), "mid")`。
+- [x] **Step 2: 运行全部单元测试（两种模式）**，PASS 后提交：`test(hao): tech-lead joins the role catalog`
 
 **Round A 验收（quill）:** 逐条核对设计稿 §2–§8 在 `workflow.md` 里都有落点；抽查 10 处事实对着代码；README 上手示例在真机原样跑一遍。
 
@@ -100,15 +100,15 @@
 - Consumes: 现有 `_sentinel_scan_tail(pane, token, sid, machine) -> (matched_line | None, error_rc | None)`。
 - Produces: 行为变化——sentinel 模式下，对端状态为 `idle`/`done` 且 `pane wait-output` 没有命中时，同轮调用 `_sentinel_scan_tail`；`working` 状态的分支不动。
 
-- [ ] **Step 1: 写失败的测试**（桩 `run_herdr`：`agent get` 返回 `done`；`pane wait-output` 返回 timeout；`pane read` 返回两行 `  HAO_DONE` 与 `  hao-<16hex>`）：
+- [x] **Step 1: 写失败的测试**（桩 `run_herdr`：`agent get` 返回 `done`；`pane wait-output` 返回 timeout；`pane read` 返回两行 `  HAO_DONE` 与 `  hao-<16hex>`）：
   - `test_settled_wrapped_sentinel_found_within_short_timeout`：`hao.main(["wait", "w2:p9", "--token", sid, "--timeout", "5", "--json"])` 返回 0，`status=done`，且总耗时 < 5 秒。
   - `test_working_peer_gets_no_extra_pane_read`：状态 `working` 时快路径不出现 `pane read` 调用（沿用 `test_wait_scroll.py` 的计数方法）。
   - `test_settled_scan_rejects_stale_wrapped_sentinel`：屏幕上是别的任务的折行哨兵 → 继续等待直到超时，exit 4。
-- [ ] **Step 2: 运行** 确认第一条 FAIL（现在要等到 30 秒后的兜底扫描）。
-- [ ] **Step 3: 实现**：在 `ml, errc, stale = _sentinel_check(...)` 与 `if stale:` 之后加：`if not ml and last_status in ("idle", "done"): last, serr = _sentinel_scan_tail(...); if serr is not None: return serr; ml = last`。注释写明：已收尾的对端不在输出，读它不会翻屏（PR #11 修的是正在输出的 pane）；短于 30 秒的等待原先到不了兜底扫描。
-- [ ] **Step 4: 运行** 全部单元测试两种模式；`python3 tests/hao/tools/coverage.py --fail-under 93`。
-- [ ] **Step 5: 真机场景**：在 `run_live.py` 加 `settled_wrapped_sentinel_short_timeout`（不依赖模型的确定性场景：自己起的 shell pane + 种记录 + `printf` 把 `HAO_DONE` 和令牌分两行打印；`hao wait --timeout 8 --no-agent` 在 8 秒内返回 `status=done`）。在未修代码上跑一遍确认能抓到问题，再在修后跑。
-- [ ] **Step 6: 提交**：`perf(hao): scan a settled peer's tail immediately so wrapped sentinels need no 30s`
+- [x] **Step 2: 运行** 确认第一条 FAIL（现在要等到 30 秒后的兜底扫描）。
+- [x] **Step 3: 实现**：在 `ml, errc, stale = _sentinel_check(...)` 与 `if stale:` 之后加：`if not ml and last_status in ("idle", "done"): last, serr = _sentinel_scan_tail(...); if serr is not None: return serr; ml = last`。注释写明：已收尾的对端不在输出，读它不会翻屏（PR #11 修的是正在输出的 pane）；短于 30 秒的等待原先到不了兜底扫描。
+- [x] **Step 4: 运行** 全部单元测试两种模式；`python3 tests/hao/tools/coverage.py --fail-under 93`。
+- [x] **Step 5: 真机场景**：在 `run_live.py` 加 `settled_wrapped_sentinel_short_timeout`（不依赖模型的确定性场景：自己起的 shell pane + 种记录 + `printf` 把 `HAO_DONE` 和令牌分两行打印；`hao wait --timeout 8 --no-agent` 在 8 秒内返回 `status=done`）。在未修代码上跑一遍确认能抓到问题，再在修后跑。
+- [x] **Step 6: 提交**：`perf(hao): scan a settled peer's tail immediately so wrapped sentinels need no 30s`
 
 ### Task B2: `ask` 的 `next` 与唤醒命令带上可直接执行的等待
 
@@ -120,10 +120,10 @@
 **Interfaces:**
 - Produces: `ask` 输出的 `next` 变为 `f"{hao_command()} wait {pane} --token {shortid} --mode {mode} --timeout {timeout} --json"`（`machine` 非空时追加 ` --machine {machine}`）；`cmd_wait` 的 JSON 仍带 `role`、`tier`、`max_lines`。唤醒文本在 `mode != "sentinel"` 时追加 ` --mode {mode}`。
 
-- [ ] **Step 1: 写失败的测试**：ask 默认超时 → `next` 以 `wait w2:p9 --token <shortid> --mode sentinel --timeout 1800 --json` 结尾；`--timeout 0` → `--timeout 0`；`--mode file` → `--mode file`；唤醒文本（file 模式）带 `--mode file`。
-- [ ] **Step 2: 运行** 确认 FAIL。
-- [ ] **Step 3: 实现** 两处字符串；完整简报里 `hao done` 那一行末尾补一句“（这是等待方唯一能立即返回的途径）”。
-- [ ] **Step 4: 运行全部单元测试两种模式**；`grep -rn "hao wait {pane}" hao/scripts` 确认没有旧格式残留。提交：`feat(hao): ask returns a ready-to-run wait command`
+- [x] **Step 1: 写失败的测试**：ask 默认超时 → `next` 以 `wait w2:p9 --token <shortid> --mode sentinel --timeout 1800 --json` 结尾；`--timeout 0` → `--timeout 0`；`--mode file` → `--mode file`；唤醒文本（file 模式）带 `--mode file`。
+- [x] **Step 2: 运行** 确认 FAIL。
+- [x] **Step 3: 实现** 两处字符串；完整简报里 `hao done` 那一行末尾补一句“（这是等待方唯一能立即返回的途径）”。
+- [x] **Step 4: 运行全部单元测试两种模式**；`grep -rn "hao wait {pane}" hao/scripts` 确认没有旧格式残留。提交：`feat(hao): ask returns a ready-to-run wait command`
 
 ### Task B3: 文件模式的轮询节奏（先量后改）
 
@@ -134,10 +134,10 @@
 **Interfaces:**
 - Produces: `_wait_file` 在对端 `working` 时每轮用 `run_herdr(["agent", "wait", pane, "--until", "idle", "--until", "done", "--until", "blocked", "--timeout", "2000"])` 代替 `time.sleep(1)`；对端 `idle`/`done` 时保持 1 秒节奏（结果文件稳定性检查需要两次间隔 ≥1 秒的读取）。
 
-- [ ] **Step 1: 量基线**：用 `tests/hao/live/` 里的 herdr 包装器计数法（见 `docs/superpowers/plans/2026-11-27-hao-wait-scroll.md`）量一次 60 秒的文件模式等待（对端 working）：每秒 `agent get` 调用数。把数字写进本任务下方。
-- [ ] **Step 2: 写失败的测试**：桩 `run_herdr` 记录调用序列；对端 `working` 时，循环里出现 `agent wait … --timeout 2000`，且 10 秒内 `agent get` 调用 ≤ 6；对端 `done` 且文件稳定时 ≤ 3 秒返回。
-- [ ] **Step 3: 实现**（基线若已 ≤ 0.5 次/秒则不实现，只记录）。
-- [ ] **Step 4: 运行全部单元测试**；真机跑 `run_live.py --quick`。提交：`perf(hao): block on agent state while a file-mode peer is working`
+- [x] **Step 1: 量基线**：用 `tests/hao/live/` 里的 herdr 包装器计数法（见 `docs/superpowers/plans/2026-11-27-hao-wait-scroll.md`）量一次 60 秒的文件模式等待（对端 working）：每秒 `agent get` 调用数。把数字写进本任务下方。
+- [x] **Step 2: 写失败的测试**：桩 `run_herdr` 记录调用序列；对端 `working` 时，循环里出现 `agent wait … --timeout 2000`，且 10 秒内 `agent get` 调用 ≤ 6；对端 `done` 且文件稳定时 ≤ 3 秒返回。
+- [x] **Step 3: 实现**（基线若已 ≤ 0.5 次/秒则不实现，只记录）。
+- [x] **Step 4: 运行全部单元测试**；真机跑 `run_live.py --quick`。提交：`perf(hao): block on agent state while a file-mode peer is working`
 
 ### Task B4: 漏发完成信号可被发现（只提示，不判完成）
 
@@ -152,10 +152,10 @@
 - Produces: `hao status <target> --json` 对每个 `running` 任务增加字段 `suspected_missing_done`（布尔）：对端 `agent_status` 为 `idle`/`done` 时为 true；为 true 时顶层增加 `next`，值为 `herdr pane read <pane>`。文本模式多打一行“对端已收尾但任务 <sid> 仍是 running：可能漏发了完成信号，先 herdr pane read <pane>”。
 - `hao wait` 超时（exit 4）的 JSON 错误载荷在 `agent_status` 为 `idle`/`done` 且本任务曾观察到 `working` 时增加 `suspected_missing_done: true`；**不**提前返回、不自动判完成（v3 的取舍不变：暂时 idle 不等于完成）。
 
-- [ ] **Step 1: 写失败的测试**：记录 running + 状态桩 `done` → `status --json` 的该任务 `suspected_missing_done` 为 true 且顶层 `next` 以 `herdr pane read w2:p9` 结尾；状态桩 `working` → 字段为 false、无 `next`；wait 的超时载荷在“先 working 后 done、无信号”时带该字段，在“一直 working”时不带。
-- [ ] **Step 2: 运行** FAIL。
-- [ ] **Step 3: 实现** 两处。
-- [ ] **Step 4: 运行全部单元测试两种模式**；README 的 `status` 一行补 `suspected_missing_done` 的说明。提交：`feat(hao): flag a settled peer whose task is still running`
+- [x] **Step 1: 写失败的测试**：记录 running + 状态桩 `done` → `status --json` 的该任务 `suspected_missing_done` 为 true 且顶层 `next` 以 `herdr pane read w2:p9` 结尾；状态桩 `working` → 字段为 false、无 `next`；wait 的超时载荷在“先 working 后 done、无信号”时带该字段，在“一直 working”时不带。
+- [x] **Step 2: 运行** FAIL。
+- [x] **Step 3: 实现** 两处。
+- [x] **Step 4: 运行全部单元测试两种模式**；README 的 `status` 一行补 `suspected_missing_done` 的说明。提交：`feat(hao): flag a settled peer whose task is still running`
 
 ### Task B5: 窄 pane 自动改用文件模式
 
@@ -168,15 +168,15 @@
 - `cmd_wait(target, token, timeout, mode=None, machine, ...)`——`mode` 为 None 时取台账记录里的 `mode`，取不到用 `sentinel`。这样自动改成文件模式的任务，调用方照旧执行 `hao wait <pane> --token <shortid>` 也能按文件模式等待。
 - `lifecycle` 仍必须显式指定并配 `--wait`（行为不变）。
 
-- [ ] **Step 1: 写失败的测试**（桩 `run_herdr`）：
+- [x] **Step 1: 写失败的测试**（桩 `run_herdr`）：
   - `test_ask_narrow_defaults_to_file_mode`：宽度 25、不传 `--mode` → prompt 含结果文件路径，台账 `mode == "file"`，JSON `mode == "file"`，stderr 含 `using file mode`，不含旧文案 `text sentinel may be unrecognized`；
   - `test_ask_wide_defaults_to_sentinel`：宽度 80、不传 `--mode` → 行为与现在一致，JSON `mode == "sentinel"`；
   - `test_ask_explicit_sentinel_on_narrow_keeps_old_warning`；
   - `test_wait_defaults_to_record_mode`：记录 `mode=file`，`wait` 不传 `--mode` → 走 `_wait_file`（结果文件稳定即 done）；
   - `test_wait_without_record_defaults_to_sentinel`。
-- [ ] **Step 2: 运行** FAIL。
-- [ ] **Step 3: 实现**。注意 `cmd_ask --wait` 内联等待要把解析后的 `mode` 传给 `cmd_wait`。
-- [ ] **Step 4: 运行全部单元测试两种模式**、`test_doc_commands`、`test_phase_d9`；真机：25 列的 shell pane 上不传 `--mode` 派一个写结果文件的任务，`wait` 不传 `--mode` 能取回。提交：`feat(hao): narrow panes default to file mode`
+- [x] **Step 2: 运行** FAIL。
+- [x] **Step 3: 实现**。注意 `cmd_ask --wait` 内联等待要把解析后的 `mode` 传给 `cmd_wait`。
+- [x] **Step 4: 运行全部单元测试两种模式**、`test_doc_commands`、`test_phase_d9`；真机：25 列的 shell pane 上不传 `--mode` 派一个写结果文件的任务，`wait` 不传 `--mode` 能取回。提交：`feat(hao): narrow panes default to file mode`
 
 ### Task B6: 文件模式同时认文本哨兵（三种完成通道取并集）
 
@@ -189,13 +189,13 @@
 **Interfaces:**
 - Produces: `_wait_file` 每轮在 `agent get` 之后，若 `agent_status` 为 `idle`/`done`，调用 `_sentinel_scan_tail(pane, token, sid, machine)`；命中且 `_confirm_sentinel(pane, token, sid, machine, False)` 确认后，按 `_finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)` 返回——载荷优先级不变（台账 `summary` → 结果文件进 `tail` → 屏幕 `tail`），并在返回的 JSON 里加 `"via": "sentinel"`（文件通道完成时 `"via": "file"`，台账通道 `"via": "ledger"`），文本模式下不打印该字段。没有 agent 的 pane（`agent get` 返回 `agent_not_found`，`st` 为 None）不扫描，避免 shell 回显被当成哨兵。
 
-- [ ] **Step 1: 写失败的测试**（桩 `run_herdr`，记录里 `mode=file`、`result_path` 指向不存在的文件；`agent get` 返回 `done`；`pane read` 返回含本任务完整哨兵的屏幕）：
+- [x] **Step 1: 写失败的测试**（桩 `run_herdr`，记录里 `mode=file`、`result_path` 指向不存在的文件；`agent get` 返回 `done`；`pane read` 返回含本任务完整哨兵的屏幕）：
   - `test_file_mode_completes_on_text_sentinel`：`hao.main(["wait", "w2:p9", "--token", sid, "--mode", "file", "--timeout", "5", "--json"])` 返回 0，`status=done`，`via == "sentinel"`，`tail` 含屏幕上的答复；
   - `test_file_mode_still_prefers_result_file`：结果文件稳定且屏幕上也有哨兵 → `via == "file"`，`tail` 是文件内容；
   - `test_file_mode_shell_pane_does_not_scan`：`agent get` 返回 `agent_not_found`、屏幕上有回显的哨兵 → 不因它返回，仍按文件稳定判定。
-- [ ] **Step 2: 运行** 确认第一条 FAIL。
-- [ ] **Step 3: 实现**；注意 Task B1 的“已收尾对端立即扫描”在 sentinel 模式，这里是 file 模式，逻辑可共用一个辅助函数 `_settled_sentinel(pane, token, sid, machine, no_agent)`。
-- [ ] **Step 4: 运行全部单元测试两种模式**、覆盖率；`hao/README.md` 的“等待与结果”一节把文件模式一句改成“结果文件、台账 `done`、屏幕哨兵三者任一即完成”。提交：`feat(hao): file mode also accepts the text sentinel`
+- [x] **Step 2: 运行** 确认第一条 FAIL。
+- [x] **Step 3: 实现**；注意 Task B1 的“已收尾对端立即扫描”在 sentinel 模式，这里是 file 模式，逻辑可共用一个辅助函数 `_settled_sentinel(pane, token, sid, machine, no_agent)`。
+- [x] **Step 4: 运行全部单元测试两种模式**、覆盖率；`hao/README.md` 的“等待与结果”一节把文件模式一句改成“结果文件、台账 `done`、屏幕哨兵三者任一即完成”。提交：`feat(hao): file mode also accepts the text sentinel`
 
 ### Task B7: `hao done` 不再需要 token
 
@@ -214,10 +214,10 @@
 - 简报：完整简报与顶级简报里的命令改为 `{hao_command()} done --summary "<…>"`（不带 `--token`）。
 - 冲突规则写进文档：同一 pane 上同时只有一个任务在跑是约定；若有多个 running，`done` 落在最新的那个上。
 
-- [ ] **Step 1: 写失败的测试**：无 token + `HERDR_PANE_ID=w2:p9` + 一条 running → rc 0，台账该任务 `done` 且 `summary` 写入，stdout 哨兵是该任务的令牌；两条 running → 最新的那条变 done；没有 running → exit 3；无 token 且无 `HERDR_PANE_ID` → exit 2；`--token` 旧用法仍通过；`build_prompt` 两个分支的文本不再含 `done --token`。
-- [ ] **Step 2: 运行** FAIL。
-- [ ] **Step 3: 实现**；更新 golden 夹具。
-- [ ] **Step 4: 运行全部单元测试两种模式**、`test_doc_commands`、`test_phase_d9`；README 的 `done` 行改为 `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` 并说明“省略 TOKEN 时按调用者所在 pane 上最新的 running 任务”。提交：`feat(hao): hao done finds the task by the caller's pane`
+- [x] **Step 1: 写失败的测试**：无 token + `HERDR_PANE_ID=w2:p9` + 一条 running → rc 0，台账该任务 `done` 且 `summary` 写入，stdout 哨兵是该任务的令牌；两条 running → 最新的那条变 done；没有 running → exit 3；无 token 且无 `HERDR_PANE_ID` → exit 2；`--token` 旧用法仍通过；`build_prompt` 两个分支的文本不再含 `done --token`。
+- [x] **Step 2: 运行** FAIL。
+- [x] **Step 3: 实现**；更新 golden 夹具。
+- [x] **Step 4: 运行全部单元测试两种模式**、`test_doc_commands`、`test_phase_d9`；README 的 `done` 行改为 `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` 并说明“省略 TOKEN 时按调用者所在 pane 上最新的 running 任务”。提交：`feat(hao): hao done finds the task by the caller's pane`
 
 ### Task B8: 结果文件路径不再含 id
 
@@ -235,10 +235,10 @@
 - `cmd_clean`：记录整理之后，删除 `results/` 下没有对应 running 记录（`target` 等于该 pane）的结果文件；`--dry-run` 只列出。
 - 简报里那句“请先把最终结果完整写入文件 {result_path}”不变，只是路径变了：路径里不再有十六进制 id。
 
-- [ ] **Step 1: 写失败的测试**：文件模式 ask 的 prompt 含 `results/w2-p9.md` 结尾的路径、不含 `tasks/<12hex>/result.md`；派发前已存在的旧结果文件被删除，且删除发生在 `agent prompt` 之前（桩记录调用顺序）；结果文件稳定后 wait 返回并删除文件；`hao result <shortid>` 仍能读取；`clean` 删除孤儿结果文件、保留有 running 记录的；`--dry-run` 不删。
-- [ ] **Step 2: 运行** FAIL。
-- [ ] **Step 3: 实现**。
-- [ ] **Step 4: 运行全部单元测试两种模式**；README 文件模式一行与 `references/protocol.md` 写明新路径。提交：`feat(hao): per-pane result path with no task id to copy`
+- [x] **Step 1: 写失败的测试**：文件模式 ask 的 prompt 含 `results/w2-p9.md` 结尾的路径、不含 `tasks/<12hex>/result.md`；派发前已存在的旧结果文件被删除，且删除发生在 `agent prompt` 之前（桩记录调用顺序）；结果文件稳定后 wait 返回并删除文件；`hao result <shortid>` 仍能读取；`clean` 删除孤儿结果文件、保留有 running 记录的；`--dry-run` 不删。
+- [x] **Step 2: 运行** FAIL。
+- [x] **Step 3: 实现**。
+- [x] **Step 4: 运行全部单元测试两种模式**；README 文件模式一行与 `references/protocol.md` 写明新路径。提交：`feat(hao): per-pane result path with no task id to copy`
 
 ---
 
@@ -268,10 +268,10 @@
 
     行正则：`^\|\s*`([a-z][a-z-]*)`\s*\|\s*[^|`]*`([a-z][a-z-]*)`\s*\|\s*`([a-z][a-z-]*)`\s*\|\s*$`。
 
-- [ ] **Step 1: 写失败的测试**：`names.FORMATIONS["standard"] == {"coordinator": "orchestrator", "architect": "architect", "tech-lead": "tech-lead", "worker": "developer"}`（且键顺序一致）；`formation_of("standard")` 返回同一字典，`formation_of("nope")` 为 None；临时 roles.md 里编队行引用不存在的角色 → `_load_formations(path)` 抛 `ValueError`。
-- [ ] **Step 2: 运行** FAIL。
-- [ ] **Step 3: 实现** 数据表与解析；“默认编队”一节的说明文字保留（替换角色、一分为二、专项门禁、可合并与不可合并）。
-- [ ] **Step 4: 运行** PASS。提交：`feat(hao): formations as data in roles.md`
+- [x] **Step 1: 写失败的测试**：`names.FORMATIONS["standard"] == {"coordinator": "orchestrator", "architect": "architect", "tech-lead": "tech-lead", "worker": "developer"}`（且键顺序一致）；`formation_of("standard")` 返回同一字典，`formation_of("nope")` 为 None；临时 roles.md 里编队行引用不存在的角色 → `_load_formations(path)` 抛 `ValueError`。
+- [x] **Step 2: 运行** FAIL。
+- [x] **Step 3: 实现** 数据表与解析；“默认编队”一节的说明文字保留（替换角色、一分为二、专项门禁、可合并与不可合并）。
+- [x] **Step 4: 运行** PASS。提交：`feat(hao): formations as data in roles.md`
 
 ### Task C2: `hao formation` 命令
 
@@ -291,17 +291,17 @@
   - 成功：`{"ok": true, "formation": name, "assigned": [{"position", "name", "pane_id", "role", "tier", "label"} ...]}`；文本模式打印同样的表（可直接贴进状态文件）。
   - `--dry-run`：只校验与预览，不改任何 pane。
 
-- [ ] **Step 1: 写失败的测试**（桩 `run_herdr`，沿用 `test_phase_c1c2.py` 的 `run_cli`/`state_stub` 风格）：
+- [x] **Step 1: 写失败的测试**（桩 `run_herdr`，沿用 `test_phase_c1c2.py` 的 `run_cli`/`state_stub` 风格）：
   - `test_lists_formations_without_name`；
   - `test_dry_run_assigns_all_positions`：四个 pane、`--names heron,falcon,osprey,wren`、`--dry-run --json` → ok，四行 assigned，没有任何 `pane rename`/`agent rename` 调用；
   - `test_missing_position_is_exit_2_and_names_it`；
   - `test_duplicate_position_or_pane_is_exit_2`（Review Focus 1）；
   - `test_partial_failure_reports_applied`（第三个 pane 已有同名 → exit 6，applied 两项，failed 一项；Review Focus 2）；
   - `test_names_count_mismatch_is_exit_2`。
-- [ ] **Step 2: 运行** FAIL。
-- [ ] **Step 3: 实现** `cmd_formation` 与解析器条目；README 命令表加 `hao formation [NAME] [POSITION=TARGET ...] [--names a,b] [--force] [--dry-run] [--machine MACHINE] [--json]`；短别名一行加 `fm`。
-- [ ] **Step 4: 运行全部单元测试两种模式**（含 `test_phase_d9` 的 flag 守卫、`test_doc_commands`）。提交：`feat(hao): hao formation names a team in one command`
-- [ ] **Step 5: 真机**（quill 验收时跑）：对 `w2:t64` 的四个 pane 先 `--dry-run` 再实跑，`hao list` 显示四个 label，`hao restore --dry-run` 能恢复。
+- [x] **Step 2: 运行** FAIL。
+- [x] **Step 3: 实现** `cmd_formation` 与解析器条目；README 命令表加 `hao formation [NAME] [POSITION=TARGET ...] [--names a,b] [--force] [--dry-run] [--machine MACHINE] [--json]`；短别名一行加 `fm`。
+- [x] **Step 4: 运行全部单元测试两种模式**（含 `test_phase_d9` 的 flag 守卫、`test_doc_commands`）。提交：`feat(hao): hao formation names a team in one command`
+- [x] **Step 5: 真机**（quill 验收时跑）：对 `w2:t64` 的四个 pane 先 `--dry-run` 再实跑，`hao list` 显示四个 label，`hao restore --dry-run` 能恢复。
 
 ---
 
@@ -310,6 +310,10 @@
 CLI 启动的实测（quill，2026-11-30）：`hao status --json` 中位 140ms，其中 Python 解释器启动约 50ms、编译两份脚本约 30ms、`names.md` 词表解析只有 2ms——不值得做懒加载。把这段数字写进 `references/protocol.md` 末尾的“性能备注”一小节（3 行以内），并写明文件模式等待不读屏幕、折行哨兵在已收尾对端上 1–2 秒内认出（Task B1 之后）。提交：`docs(hao): record CLI latency facts`.
 
 ---
+
+## Round E — 真机套件暴露的问题（verse，2026-12-01）
+
+quill 跑 `run_live.py --quick` 得到 36 PASS / 6 FAIL / 1 SKIP 后追加的一轮，五个 commit：`54a718c`（哨兵确认后给结果文件 5 秒宽限）、`71ce4ef`（非 working/blocked 的对端都立即尾扫，覆盖无 agent 的 shell pane）、`7a51d66`（`clean` 删空的 `results/` 与 state 根目录）、`51a3c3b`（套件里写死的名字改为未被占用的）、`9c30937`（两个非哨兵场景改用 file 模式）。之后完整真机套件 45 PASS / 0 FAIL / 1 SKIP。
 
 ## 真机验证轮（quill；每轮把结果补到本文件末尾的“验证记录”）
 
