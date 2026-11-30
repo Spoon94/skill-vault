@@ -46,6 +46,7 @@ def _rejoin_split_token(line):
 
 _LEDGER_WARNED = False
 _WAIT_PANE = None
+_WAIT_MISSING_DONE = False
 
 def _timeout_detail(observed_working, last_status, timeout, seen_record=True,
                     pane=None):
@@ -65,9 +66,11 @@ def _timeout_detail(observed_working, last_status, timeout, seen_record=True,
     return f"timeout after {timeout}s; {tail}"
 
 def _wait_timeout(observed_working, last_status, timeout, seen_record):
-    global _WAIT_DIAG
+    global _WAIT_DIAG, _WAIT_MISSING_DONE
     _WAIT_DIAG = _timeout_detail(observed_working, last_status, timeout,
                                  seen_record=seen_record, pane=_WAIT_PANE)
+    _WAIT_MISSING_DONE = bool(observed_working
+                              and last_status in ("idle", "done"))
     return 4
 
 def _ledger_warn(err):
@@ -853,8 +856,9 @@ def cmd_wait(target, token, timeout, mode="sentinel", machine=None,
     except ValueError:
         _set_error("invalid token; expected 12-hex shortid or hao- token")
         return 2
-    global _WAIT_DIAG
+    global _WAIT_DIAG, _WAIT_MISSING_DONE
     _WAIT_DIAG = None
+    _WAIT_MISSING_DONE = False
     if mode == "file":
         result = _wait_file(pane, sid, token, timeout, machine)
     elif mode == "lifecycle":

@@ -56,7 +56,7 @@ hao name w2:p12 wren --role developer
 | `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
 | `hao stop <target> [--dry-run] [--machine MACHINE] [--json]` | 只停当前这一轮，不读写任务记录 |
 | `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--json]` | 列出 hao- pane（含 role、tier） |
-| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group），默认当前 pane |
+| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`），默认当前 pane |
 | `hao say TEXT... [--strict] [--json]` | 发普通 prompt，不建任务 |
 | `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | 读取结果或显式允许的文件 |
 | `hao doctor [--machine MACHINE] [--json]` | 环境/机器自检 |

@@ -1137,7 +1137,7 @@ def lifecycle_wait(target, token, machine=None):
     return _wait_lifecycle(resolve_target(target, machine), normalize_id(token),
                            token, 1800, machine, False, False)
 
-def _status_tasks(pane):
+def _status_tasks(pane, agent_status=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     tasks = {"running": [], "done": 0, "cancelled": 0}
@@ -1158,7 +1158,8 @@ def _status_tasks(pane):
         shortid = fn[:-5]
         if status == "running":
             age = int(max(0, now - (rec.get("updated") or 0)))
-            item = {"shortid": shortid, "age_s": age}
+            item = {"shortid": shortid, "age_s": age,
+                    "suspected_missing_done": agent_status in ("idle", "done")}
             if age > 86400:
                 item["orphan"] = True
             tasks["running"].append(item)
@@ -1225,8 +1226,11 @@ def cmd_status(target, text_mode=False):
         "role": role,
         "tier": tier,
         "group": group,
-        "tasks": _status_tasks(pane),
+        "tasks": _status_tasks(pane, agent_status),
     }
+    if any(t.get("suspected_missing_done")
+           for t in info["tasks"]["running"]):
+        info["next"] = f"herdr pane read {pane}"
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
@@ -1240,6 +1244,9 @@ def cmd_status(target, text_mode=False):
         for t in tasks["running"]:
             orphan = " orphan" if t.get("orphan") else ""
             print(f"  {t['shortid']} age={t['age_s']}s{orphan}")
+            if t.get("suspected_missing_done"):
+                print(f"对端已收尾但任务 {t['shortid']} 仍是 running："
+                      f"可能漏发了完成信号，先 herdr pane read {pane}")
     else:
         print(json.dumps(info, ensure_ascii=False))
     return 0
@@ -1786,8 +1793,10 @@ def main(argv=None):
         if ((always_json or (_JSON_OUTPUT and cmd in _JSON_COMMANDS))
                 and not _JSON_HANDLED):
             dest = sys.stderr if cmd == "done" else sys.stdout
-            print(json.dumps({"ok": False, "error": reason, "exit": result},
-                             ensure_ascii=False), file=dest)
+            payload = {"ok": False, "error": reason, "exit": result}
+            if cmd == "wait" and result == 4 and _WAIT_MISSING_DONE:
+                payload["suspected_missing_done"] = True
+            print(json.dumps(payload, ensure_ascii=False), file=dest)
         print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
         _JSON_OUTPUT = False
         _JSON_HANDLED = False
