@@ -523,6 +523,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
         prompt = rec.get("prompt") or prompt
         kind, payload = _wait_common_check(rec)
         if kind == "done":
+            payload["via"] = "ledger"
             return payload
         if kind == "cancelled":
             return 10
@@ -734,6 +735,16 @@ def _maybe_warn_unresponsive(pane, elapsed, status, observed_working,
     return warned
 
 
+def _settled_sentinel(pane, token, sid, machine, no_agent):
+    """Return (confirmed_line, error_rc) for a settled peer's wrapped sentinel."""
+    last, err = _sentinel_scan_tail(pane, token, sid, machine)
+    if err is not None:
+        return None, err
+    if not last:
+        return None, None
+    return _confirm_sentinel(pane, token, sid, machine, no_agent), None
+
+
 def _wait_file(pane, sid, token, timeout, machine):
     """File mode: completion = stable non-empty regular result file, or
     ledger done. Re-reads the ledger every round (result_path may arrive
@@ -751,6 +762,7 @@ def _wait_file(pane, sid, token, timeout, machine):
             return 3
         kind, payload = _wait_common_check(rec)
         if kind == "done":
+            payload["via"] = "ledger"
             return payload
         if kind == "cancelled":
             return 10
@@ -796,7 +808,7 @@ def _wait_file(pane, sid, token, timeout, machine):
                                  create=False)
                 except Exception as e:
                     _ledger_warn(e)  # r7#1: stable file is the evidence
-                out = {"status": "done", "result_path": rp}
+                out = {"status": "done", "result_path": rp, "via": "file"}
                 if content is not None:
                     out["tail"] = content
                     out["result_consumed"] = True
@@ -809,6 +821,15 @@ def _wait_file(pane, sid, token, timeout, machine):
                                         "left in place for hao result")
                 return out
             last_size = sz
+        if st in ("idle", "done") and not (rp and os.path.isfile(rp)):
+            conf, serr = _settled_sentinel(pane, token, sid, machine, False)
+            if serr is not None:
+                return serr
+            if conf:
+                result = _finish_sentinel(l, sid, conf, pane, token, machine,
+                                          prompt=(rec or {}).get("prompt"))
+                result["via"] = "sentinel"
+                return result
         if st == "working":
             rw, _, ew = run_herdr(["agent", "wait", pane,
                                    "--until", "idle", "--until", "done",

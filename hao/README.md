@@ -100,7 +100,7 @@ hao name w2:p12 wren --role developer
 |---|---|
 | `sentinel`（默认） | 文本哨兵 + 台账；~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
 | `lifecycle` | 以对方 `submit_seq` 为活动门槛；派发前若对方仍在 working，最多等 10 秒收尾；必须配 `--wait` |
-| `file` | 对方把结果写进 `result.md`；wait 读进 `tail`，删除文件、记录、锁与结果目录（取走即删），`result_consumed` 标记已消费 |
+| `file` | 对方把结果写进 `result.md`；结果文件、台账 `done`、屏幕哨兵三者任一即完成；文件读进 `tail` 后删除，`result_consumed` 标记已消费 |
 
 `--timeout` 默认 1800 秒；超时 exit 4，错误信息带 `agent_status` 与下一步提示。
 
