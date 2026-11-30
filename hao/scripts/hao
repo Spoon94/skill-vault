@@ -712,8 +712,12 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         return fail(6, f"lifecycle mode needs an idle agent; {pane} is {st}")
     result_path = None
     if mode == "file":
-        result_path = os.path.join(_led.state_dir(), shortid, "result.md")
-        os.makedirs(os.path.dirname(result_path), mode=0o700, exist_ok=True)
+        result_path = _led.pane_result_path(pane)
+        try:
+            if os.path.exists(result_path):
+                os.remove(result_path)
+        except OSError:
+            pass
     prompt = build_prompt(text, token, result_path, text_only=text_only,
                           tier=tier, max_lines=max_lines)
     assert token not in prompt, "full token must not appear in prompt (echo guard)"
@@ -1069,9 +1073,15 @@ def safe_read(shortid, path):
     import stat as _stat
     _led = _load_module("hao_ledger", "ledger.py")
     sid = normalize_id(shortid)
-    root = os.path.realpath(os.path.join(_led.state_dir(), sid))
+    state_root = os.path.realpath(_led.state_dir())
+    task_root = os.path.join(state_root, sid)
+    results_root = os.path.join(os.path.dirname(state_root), "results")
     rp = os.path.realpath(path)
-    if not rp.startswith(root + os.sep):
+    if rp.startswith(task_root + os.sep):
+        root = task_root
+    elif rp.startswith(results_root + os.sep):
+        root = results_root
+    else:
         return None
     rel = os.path.relpath(rp, root)
     parts = rel.split(os.sep)
@@ -1433,6 +1443,42 @@ def _emit_error(cmd, rc):
     print(f"hao {cmd}: {_error_reason(cmd, rc)} (exit {rc})",
           file=sys.stderr)
 
+def _clean_results(dry_run=False):
+    _led = _load_module("hao_ledger", "ledger.py")
+    state = _led.state_dir()
+    results = os.path.join(os.path.dirname(state), "results")
+    if not os.path.isdir(results):
+        return 0
+    running = set()
+    try:
+        for fn in os.listdir(state):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(state, fn)) as f:
+                    rec = json.load(f)
+            except Exception:
+                continue
+            if rec.get("status") == "running" and rec.get("target"):
+                running.add(os.path.basename(
+                    _led.pane_result_path(rec["target"])))
+    except OSError:
+        pass
+    removed = 0
+    for fn in os.listdir(results):
+        if not fn.endswith(".md") or fn in running:
+            continue
+        if dry_run:
+            removed += 1
+        else:
+            try:
+                os.remove(os.path.join(results, fn))
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def cmd_clean(ttl=86400, all_=False, dry_run=False):
     _led = _load_module("hao_ledger", "ledger.py")
     stats = _led.Ledger().cleanup(ttl_s=0 if all_ else ttl,
@@ -1440,6 +1486,7 @@ def cmd_clean(ttl=86400, all_=False, dry_run=False):
                                   is_running=_record_peer_active)
     if not dry_run:
         stats["removed"] += _tidy_cancelled(force=True)
+    stats["results_removed"] = _clean_results(dry_run)
     if _JSON_OUTPUT:
         _json_out({"ok": True, **stats})
     else:

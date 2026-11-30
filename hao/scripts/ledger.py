@@ -30,6 +30,13 @@ def state_dir():
     return os.path.join(tempfile.gettempdir(), f"hao-{uid}", "tasks")
 
 
+def pane_result_path(pane):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", pane or "")
+    base = os.path.join(os.path.dirname(state_dir()), "results")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return os.path.join(base, safe + ".md")
+
+
 def _path(shortid):
     if not SHORTID_RE.match(shortid or ""):
         raise ValueError(f"invalid shortid: {shortid!r}")

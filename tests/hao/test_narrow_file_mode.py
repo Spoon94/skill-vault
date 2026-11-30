@@ -79,7 +79,7 @@ class TestNarrowDefault(NarrowCase):
         self.assertIn("using file mode", err)
         self.assertNotIn("text sentinel may be unrecognized", err)
         self.assertEqual(self.record()["mode"], "file")
-        self.assertTrue(self.record()["result_path"].endswith("result.md"))
+        self.assertTrue(self.record()["result_path"].endswith(".md"))
 
     def test_ask_wide_defaults_to_sentinel(self):
         rc, data, err, _ = self.ask(80)
