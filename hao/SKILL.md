@@ -72,7 +72,7 @@ python3 scripts/hao restore --dry-run
 
 1. **命名**：`python3 scripts/hao name <target> <name> [--role R]`（省略 `--role` 沿用现有角色，`--role ""` 清除角色），或 `python3 scripts/hao suggest "<task>" [--custom NAME]`。
 2. **持久化/恢复**：`python3 scripts/hao restore [--workspace W|--all]`（默认当前 workspace）。
-3. **派活与等待**：`python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--text-only] [--max-lines N] [--machine M]`；`--max-lines` 覆盖档位默认值（`0` 不限，负数 exit2）。`python3 scripts/hao wait <target> --token <t>`；`python3 scripts/hao done --token <t> --summary "<结果载荷>"`；`python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`。**cancel 只取消等待，不停止对方**；`stop` 只停当前这一轮且不读写台账；目标 working 时 cancel 会提示 `abort --interrupt`。
+3. **派活与等待**：`python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--text-only] [--max-lines N] [--machine M]`；`--max-lines` 覆盖档位默认值（`0` 不限，负数 exit2）。`python3 scripts/hao wait <target> --token <t>`；`python3 scripts/hao done --summary "<结果载荷>"`（省略 token）；；`python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`。**cancel 只取消等待，不停止对方**；`stop` 只停当前这一轮且不读写台账；目标 working 时 cancel 会提示 `abort --interrupt`。
 4. **其它**：`python3 scripts/hao list` / `status [target]` / `say` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`。
 
 ## 长任务：异步 + 唤醒
@@ -96,10 +96,11 @@ python3 scripts/hao ask <target> "<task>" --wake "$HERDR_PANE_ID"
 
 ## 约定
 
-- 编队内一律 `--mode file`：结果文件写稳即算完成，不依赖对方调用 `hao done`，不读屏幕。
+- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`wait` 返回的 `via` 标明来源），不依赖对方调用 `hao done`、不因 pane 宽度失效；只有已收尾对端才做尾部扫描。
 - agent 里的等待放后台；`--wake` 只在对方会调用 `hao done` 时作为补充。
 - 协调者转交不转述；架构师不做等待方。
 - `done` 可省略 token：按 `HERDR_PANE_ID` 找该 pane 上最新的 running 任务；同一 pane 同时只有一个任务在跑是约定。
+- 窄 pane（<40 列）不传 `--mode` 时自动用 file；`status` 的 running 任务带 `suspected_missing_done`，提示对端已收尾但可能漏发完成信号。
 - 派给顶级角色的任务要小而明确，编排由调用方或中间角色做。
 - 垫底角色可能干完活却不发完成信号，此时 `ask --wait` 只在 `--timeout` 返回（exit 4，`agent_status=done`）；给它们设短超时，见 `references/workflow.md`。
 - 名字 `^[a-z]{4,6}$`（per-machine 唯一），label 形如 `hao-<name>-<role>`；角色来自目录，旧 label 的非角色段原样保留（tier 为 null）。
@@ -107,7 +108,7 @@ python3 scripts/hao ask <target> "<task>" --wake "$HERDR_PANE_ID"
 - 完成确认必须有任务级证据：哨兵 `HAO_DONE <token>` 或台账 `status=done`，可降级。prompt 要求最终消息先以哨兵结尾，再仅在可直接执行时调用 done；审批型 peer 走文本通道，结果在 `wait.tail`（可能含界面思考过程；`last_line` 为最后一条非 UI 行；屏幕被审批框遮挡时 tail 可 null + tail_note）；wake 依赖 done，属尽力而为。
 - 已知审批型/无法访问 hao 的 peer 用 `ask --text-only`：prompt 不含 hao done 命令，只发答复+哨兵；默认模式审批型结果不确定，blocked 且无哨兵会被提示改用 --text-only。
 - cancel 的 tombstone 由观察到 rc10 的 wait 删除；abort --interrupt 只标记，tidy 在无新鲜心跳且标记超过 60s 时回收。
-- `stop`（只停当前一轮，不依赖任务记录）与 `abort --interrupt`（作废任务并停对方）不同；发送后最多 3s 取 settled status，blocked 都需授权。窄 pane（<40 列）会收到警告。
+- `stop`（只停当前一轮，不依赖任务记录）与 `abort --interrupt`（作废任务并停对方）不同；发送后最多 3s 取 settled status，blocked 都需授权。窄 pane 不传 `--mode` 时自动用 file；显式 sentinel/lifecycle 才有旧的窄 pane 警告。
 - running 记录过 TTL 时，clean/doctor 先查 target agent；target pane/agent 不存在则删除，仍 working/blocked/unknown 或状态不可读则保留。
 - 输出契约：结果走 stdout（JSON 或单行文本）；失败原因走 stderr 一行；先看退出码再读 stderr。
 - 任何命令可加 `--json` 取结构化输出（ask/wait 的成功与失败都恒 JSON，flag 为 no-op；done 的 JSON 走 stderr）；`ask --strict-ledger` 与 `result --allow-any-path` 见 protocol.md。
