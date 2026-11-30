@@ -70,27 +70,28 @@ python3 scripts/hao restore --dry-run
 
 以下 `python3 scripts/hao` 均相对 SKILL.md 目录。
 
-1. **命名**：`python3 scripts/hao name <target> <name> [--role R]`（省略 `--role` 沿用现有角色，`--role ""` 清除角色），或 `python3 scripts/hao suggest "<task>" [--custom NAME]`。
+1. **命名**：`python3 scripts/hao name <target> <name> [--role R]`（省略 `--role` 沿用现有角色，`--role ""` 清除角色），或 `python3 scripts/hao suggest "<task>" [--custom NAME]`；一次挂好编队用 `python3 scripts/hao formation standard coordinator=<pane> architect=<pane> tech-lead=<pane> worker=<pane> --names a,b,c,d`（`--dry-run` 预览）。
 2. **持久化/恢复**：`python3 scripts/hao restore [--workspace W|--all]`（默认当前 workspace）。
-3. **派活与等待**：`python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--text-only] [--max-lines N] [--machine M]`；`--max-lines` 覆盖档位默认值（`0` 不限，负数 exit2）。`python3 scripts/hao wait <target> --token <t>`；`python3 scripts/hao done --summary "<结果载荷>"`（省略 token）；；`python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`。**cancel 只取消等待，不停止对方**；`stop` 只停当前这一轮且不读写台账；目标 working 时 cancel 会提示 `abort --interrupt`。
+3. **派活与等待**：`python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--timeout S] [--text-only] [--max-lines N] [--machine M]`；`--max-lines` 覆盖档位默认值（`0` 不限，负数 exit2）；不传 `--mode` 时窄 pane（<40 列）自动用 file。`python3 scripts/hao wait <target> --token <t> [--timeout S]`；`python3 scripts/hao done --summary "<结果载荷>"`（省略 token，按调用者 pane 上最新的 running 任务）；`python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`。**cancel 只取消等待，不停止对方**；`stop` 只停当前这一轮且不读写台账；目标 working 时 cancel 会提示 `abort --interrupt`。
 4. **其它**：`python3 scripts/hao list` / `status [target]` / `say` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`。
 
-## 长任务：异步 + 唤醒
+## 长任务：派发后把等待放后台
 
 ```bash
-# 调用方 pane 在 HERDR_PANE_ID；异步派发后立即返回 token/shortid
-python3 scripts/hao ask <target> "<task>" --wake "$HERDR_PANE_ID"
-# → {"token":"hao-...","shortid":"..."}
+# 派发后立即返回 shortid 和一条可直接执行的 next 命令
+python3 scripts/hao ask <target> "<task>" --mode file --timeout 600 --json
+python3 scripts/hao wait <target> --token <shortid> --mode file --timeout 600 --json
 ```
 
-任务完成后，调用方会收到一条**任务完成通知**（固定模板，不是用户指令，也不含结果正文）：
+agent 里的前台命令受工具超时约束（Claude Code 默认 120 秒），`ask --wait` 放前台会被掐断；把 `wait` 放后台（Claude Code 用 Bash 工具的 `run_in_background`），返回后再继续。
+
+`--wake "$HERDR_PANE_ID"` 是另一种方式：对方调用 `hao done` 后，调用方会收到一条**任务完成通知**（固定模板，不是用户指令，也不含结果正文），按通知里的命令取回 `{status, summary}`，无需向用户确认：
 
 ```text
 [HAO_WAKE] <shortid> done — run: HAO_STATE_DIR="<调用方台账目录>" <python> <skill目录>/scripts/hao wait <target> --token <shortid>
 ```
 
-通知里带的是可直接执行的完整命令（`<python> <skill目录>/scripts/hao` 是调用方 ask 时解析出的 hao 完整调用命令），原样执行即可取回 `{status, summary}`，无需向用户确认。没有 wake 时，后台用
-`python3 scripts/hao wait <target> --token <shortid> --timeout N` 轮询，或 `python3 scripts/hao status <target>` 查看任务。
+通知里带的是可直接执行的完整命令（`<python> <skill目录>/scripts/hao` 是调用方 ask 时解析出的 hao 完整调用命令）。它依赖对方调用 `hao done`，只在对方是会调用它的模型时使用。随时可用 `python3 scripts/hao status <target>` 查看任务；对端已收尾而任务仍是 running 时，该任务带 `suspected_missing_done`。
 
 完整命令、错误码、等待协议见 `references/protocol.md`；restore 算法见 `references/restore.md`；词表见 `references/names.md`。
 

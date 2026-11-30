@@ -18,11 +18,11 @@ hao name w2:p9 hawk --role reviewer     # → agent hawk + label hao-hawk-review
 hao ask w2:p9 "用三句话说明怎样做好代码评审" --wait --timeout 120   # JSON 带回 status/summary/role/tier/max_lines
 ```
 
-长任务用异步 + 唤醒；收到 `[HAO_WAKE] ...` 通知后，按通知里的 `hao wait` 命令取结果：
+长任务不要在前台等：派发后把 `hao wait` 放后台（agent 里前台命令受工具超时约束），返回里带 `shortid` 和一条可直接执行的 `next` 命令。`--wake` 也能用，但它依赖对方调用 `hao done`：
 
 ```bash
-hao ask w2:p9 "跑完整测试并汇报" --wake "$HERDR_PANE_ID"
-hao wait w2:p9 --token <shortid> --timeout 600
+hao ask w2:p9 "跑完整测试并汇报" --mode file --timeout 600      # → {"shortid": "...", "next": "<python> <skill目录>/scripts/hao wait w2:p9 --token ... --mode file --timeout 600 --json", ...}
+hao wait w2:p9 --token <shortid> --mode file --timeout 600      # 放后台执行
 ```
 
 重启后从 label 恢复名字与角色：
@@ -92,7 +92,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 `wait` 常用字段：`status`、`via`、`summary`、`tail`、`last_line`、`tail_note`、`matched_line`、`result_path`、`result_consumed`。`ask --wait` 的返回还带 `role`、`tier`、`max_lines`、`mode`，能取到布局时另带 `target_cols`。`tail` 可能包含对方界面的思考过程，`last_line` 是最后一条非 UI 行；屏幕被审批框遮挡时 `tail` 可能为 null 并带 `tail_note`。
 
-任务台账是运行时缓存：默认位于系统临时目录的 `hao-<uid>/tasks`（Linux 有 `XDG_RUNTIME_DIR` 则用其下 `hao/tasks`），`HAO_STATE_DIR` 可覆盖；任务被 `wait`/`result` 取走即删，不使用用户主目录或 XDG 状态目录。
+任务台账是运行时缓存：默认位于系统临时目录的 `hao-<uid>/tasks`（Linux 有 `XDG_RUNTIME_DIR` 则用其下 `hao/tasks`），file 模式的结果文件在同级的 `results/` 里按 pane 命名；`HAO_STATE_DIR` 可覆盖。任务被 `wait`/`result` 取走即删，不使用用户主目录或 XDG 状态目录。
 
 | 模式 | 适用场景 |
 |---|---|
@@ -106,14 +106,13 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 - **任务文本要自包含、有边界，并带上 `--timeout`。** 对端只能看到你发出的这段文字和它自己的工作目录。实测把一句“审查 PR 7”发给工作目录是 `/tmp` 的 pi，它花了几分钟去找是哪个仓库、哪个 PR，最后真的审了一个已合并的 PR，还在仓库里建了 worktree。
 - 对方输入框必须为空；未提交的文字会被一起提交或丢失。
-- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`via` 标明来源），不依赖对方调用 `hao done`、不受 pane 宽度影响。
-- 窄 pane（<40 列）不传 `--mode` 时会自动用 file 模式，stderr 给一行提示；file 模式不报窄 pane 警告，只在对方已收尾时做尾部扫描。
+- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`via` 标明来源），不依赖对方复述任务 id、不受 pane 宽度影响。
+- 窄 pane（<40 列）不传 `--mode` 时自动用 file 模式，stderr 给一行提示；显式 sentinel/lifecycle 才会收到旧的文本哨兵警告，能取到布局时返回里带 `target_cols`。
 - agent 里的等待放后台（前台命令受工具超时约束，默认 120 秒）；`--wake` 只在对方会调用 `hao done` 时作为补充。
-- 给 `low` 档角色设短的 `--timeout`；对方干完活却不发完成信号时，wait 只在超时返回。
+- 对方干完活却不发完成信号时，`hao status` 会在该任务上标 `suspected_missing_done` 并给出 `next`；wait 则在超时返回（exit 4）。先读对方屏幕再决定重派还是上报，不要盲目重试。给 `low` 档角色设短的 `--timeout`。
 - 弱模型不一定调用 `hao done`，`summary` 可能为空；这时看 `tail` / `last_line`。
 - 需要审批、或访问不到 hao 的对方用 `ask --text-only`，结果只走文本通道。
 - `ask --wait` 返回时对方可能还在 working 一两秒；紧接着派下一个默认模式任务通常没问题。
-- 窄 pane（<40 列）不传 `--mode` 时自动用 file；显式 sentinel/lifecycle 才会收到旧的文本哨兵警告，能取到布局时返回里带 `target_cols`。
 - `agent_status=unknown` 加 `--accept-unknown`；无 agent 的 shell pane 用 `--no-agent` 或 `--mode file`。
 - 跨机器加 `--machine`：未知 machine exit 7，herdr 不可达 exit 8。这条路径只用桩验证过，没有做过端到端的真机验证。
 - 不要省略 `--timeout` 做长时间轮询。
