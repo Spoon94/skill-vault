@@ -96,3 +96,40 @@ ROLES = _load_roles()
 def tier_of(role):
     meta = ROLES.get(role or "")
     return meta["tier"] if meta else None
+
+
+_FORMATION_ROW = re.compile(
+    r"^\|\s*`([a-z][a-z-]*)`\s*\|\s*[^|`]*`([a-z][a-z-]*)`\s*\|\s*`([a-z][a-z-]*)`\s*\|\s*$")
+
+
+def _load_formations(path=None):
+    if path is None:
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+        except NameError:
+            here = os.path.dirname(os.path.abspath(
+                _load_formations.__code__.co_filename))
+        for cand in (os.path.join(here, "..", "references", "roles.md"),
+                     os.path.join(os.getcwd(), "references", "roles.md")):
+            if os.path.exists(cand):
+                path = cand
+                break
+    formations = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = _FORMATION_ROW.match(line)
+            if not m:
+                continue
+            name, position, role = m.groups()
+            if role not in ROLES:
+                raise ValueError(
+                    f"unknown role in formation {name!r}: {role!r}")
+            formations.setdefault(name, {})[position] = role
+    return formations
+
+
+FORMATIONS = _load_formations()
+
+
+def formation_of(name):
+    return FORMATIONS.get(name)

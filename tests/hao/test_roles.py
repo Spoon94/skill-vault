@@ -41,3 +41,28 @@ class TestRoles(unittest.TestCase):
         self.assertEqual(label, "hao-moth-frontend-developer")
         self.assertEqual(hao.label_role(label), "frontend-developer")
         self.assertEqual(hao.make_label("moth"), "hao-moth")
+
+
+class TestFormations(unittest.TestCase):
+    def test_standard_formation_is_data(self):
+        self.assertEqual(
+            list(names.FORMATIONS["standard"].items()),
+            [("coordinator", "orchestrator"),
+             ("architect", "architect"),
+             ("tech-lead", "tech-lead"),
+             ("worker", "developer")])
+        self.assertIs(names.formation_of("standard"),
+                      names.FORMATIONS["standard"])
+        self.assertIsNone(names.formation_of("nope"))
+
+    def test_unknown_role_in_formation_raises(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write("| 编队 | 位置 | 角色 |\n|---|---|---|\n"
+                    "| `standard` | 协调者 `coordinator` | `nope` |\n")
+            path = f.name
+        try:
+            with self.assertRaises(ValueError):
+                names._load_formations(path)
+        finally:
+            os.unlink(path)
