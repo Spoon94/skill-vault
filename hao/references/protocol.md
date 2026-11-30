@@ -85,3 +85,9 @@ mutating 命令（ask/name/clear/restore）**不盲目重试**（连接失败不
 `ask` 与 `doctor` 在能取到 `pane layout` 时附带 pane 宽度（`target_cols` / `pane width` check）；宽度 <40 只警告，不改变退出码。
 
 所有命令均接受 `--json`；`ask`/`wait` 恒 JSON（失败时即使未加 `--json` 也输出 `{"ok":false,"error","exit"}`），该 flag 为 no-op。其他命令的错误仅在 `--json` 时向 stdout 输出统一错误 JSON；`done` 的错误 JSON 走 stderr。所有错误路径保留 A1 的 stderr 原因行；`--json` 不改变退出码。
+
+## 性能备注
+
+- 单次调用的中位延迟（各连跑 5 次取中位）：`hao status --json` 140ms、`hao list --json` 117ms、`hao doctor --json` 160ms。
+- 开销拆解：Python 解释器启动约 50ms、编译两份脚本约 30ms，而 `names.md` 词表解析仅约 2ms——大头在解释器启动与编译上，因此不做懒加载。
+- 文件模式的等待不读屏幕，对 herdr 的调用只有每轮一次状态查询，等待自身开销可以忽略。
