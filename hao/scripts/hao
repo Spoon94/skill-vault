@@ -622,7 +622,7 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
         if not text_only:
             lines.append(
                 "打印哨兵之后，只有确认命令能直接执行（不会向用户请求审批）时才调用："
-                f"{hao_command()} done --token {shortid} --summary \"<结论>\"；"
+                f"{hao_command()} done --summary \"<结论>\"；"
                 "不确定、需要审批或命令失败都只打印哨兵，不要重试。")
     else:
         lines = head + [
@@ -637,7 +637,7 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
         else:
             lines += [
                 "完成顺序：先输出最终答复的全部正文；随后在最终消息的最后一行打印备份信号：HAO_DONE + 一个空格 + hao- + 第一段第二段直接拼接。",
-                f"只有确认下面这条命令可以直接执行（不会向用户请求审批）时，才在打印哨兵之后调用：{hao_command()} done --token {shortid} "
+                f"只有确认下面这条命令可以直接执行（不会向用户请求审批）时，才在打印哨兵之后调用：{hao_command()} done "
                 '--summary "<关键结论/答复正文>"（摘要是给等待方的结果载荷，务必包含任务要求的答复本身，长度 ≤600 字）'
                 "；若无法执行该命令、执行它需要向用户申请审批，或你不确定：不要请求审批，直接只打印备份信号，不要为了调用命令而阻塞最终消息。（这是等待方唯一能立即返回的途径）"
                 "命令失败或被拒绝时不要重试、不要排查，直接输出最终答复和最后一行哨兵。",
@@ -1646,11 +1646,7 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="accepted; wait always emits JSON")
 
     def _done_run(a):
-        tok = a.token or a.token_opt
-        if not tok:
-            _set_error("token required (positional or --token)")
-            return 2
-        return cmd_done(tok, a.summary, a.final)
+        return cmd_done(a.token or a.token_opt, a.summary, a.final)
 
     sp = add("done", _done_run, ["d"],
              "Mark a task done, print its sentinel, and wake the caller.")

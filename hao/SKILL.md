@@ -99,6 +99,7 @@ python3 scripts/hao ask <target> "<task>" --wake "$HERDR_PANE_ID"
 - 编队内一律 `--mode file`：结果文件写稳即算完成，不依赖对方调用 `hao done`，不读屏幕。
 - agent 里的等待放后台；`--wake` 只在对方会调用 `hao done` 时作为补充。
 - 协调者转交不转述；架构师不做等待方。
+- `done` 可省略 token：按 `HERDR_PANE_ID` 找该 pane 上最新的 running 任务；同一 pane 同时只有一个任务在跑是约定。
 - 派给顶级角色的任务要小而明确，编排由调用方或中间角色做。
 - 垫底角色可能干完活却不发完成信号，此时 `ask --wait` 只在 `--timeout` 返回（exit 4，`agent_status=done`）；给它们设短超时，见 `references/workflow.md`。
 - 名字 `^[a-z]{4,6}$`（per-machine 唯一），label 形如 `hao-<name>-<role>`；角色来自目录，旧 label 的非角色段原样保留（tier 为 null）。

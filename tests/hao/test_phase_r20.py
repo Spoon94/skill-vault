@@ -74,7 +74,7 @@ class TestR20SentinelTail(unittest.TestCase):
     def test_prompt_prints_sentinel_before_done(self):
         prompt = hao.build_prompt("task", TOKEN)
         self.assertLess(prompt.index("最后一行打印备份信号"),
-                        prompt.index("done --token"))
+                        prompt.index("done --summary"))
         self.assertIn("不要请求审批", prompt)
         self.assertIn("直接只打印备份信号", prompt)
 

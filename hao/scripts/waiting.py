@@ -922,20 +922,35 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
 
 def cmd_done(token, summary, final=False):
     _led = _load_module("hao_ledger", "ledger.py")
-    try:
-        sid = normalize_id(token)
-    except ValueError:
-        _set_error("invalid token; expected 12-hex shortid or hao- token")
-        return 2
-    try:
-        l = _led.Ledger()
-        rec = l.get(sid)
+    if token is None:
+        pane = os.environ.get("HERDR_PANE_ID")
+        if not pane:
+            return fail(2, "token required when HERDR_PANE_ID is unset")
+        try:
+            l = _led.Ledger()
+            recs = l.running_for(pane)
+        except Exception as e:
+            return fail(8, f"ledger unavailable: {e}")
+        if not recs:
+            return fail(3, f"no running task on {pane}")
+        rec = recs[-1]
+        sid = rec["shortid"]
         ledger_readable = True
-    except Exception as e:
-        l = None
-        rec = None
-        ledger_readable = False
-        _ledger_warn(e)
+    else:
+        try:
+            sid = normalize_id(token)
+        except ValueError:
+            _set_error("invalid token; expected 12-hex shortid or hao- token")
+            return 2
+        try:
+            l = _led.Ledger()
+            rec = l.get(sid)
+            ledger_readable = True
+        except Exception as e:
+            l = None
+            rec = None
+            ledger_readable = False
+            _ledger_warn(e)
     if rec is None and ledger_readable:
         return fail(3, f"task {sid} not found")
     if rec and rec.get("status") == "cancelled":
