@@ -1036,6 +1036,40 @@ def sentinel_split_by_hyphen_is_accepted(ctx):
         ctx.close_tab(tab)
 
 
+@scenario("settled_wrapped_sentinel_short_timeout", "waiting")
+def settled_wrapped_sentinel_short_timeout(ctx):
+    tab, pane = ctx.new_instance(kind=None, label="hao-live-shell2")
+    sid = "0a1b2c3d4e5f"
+    token = "hao-" + "0a1b2c3d4e5f" + "6a7b"
+    wait = None
+    try:
+        ctx.seed_running(sid, token, pane)
+        wait = subprocess.Popen(
+            [sys.executable, HAO, "wait", pane, "--token", token,
+             "--no-agent", "--timeout", "8", "--json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=ctx.env)
+        time.sleep(2)
+        start = time.time()
+        p = ctx.herdr(["pane", "run", pane,
+                       "printf 'answer\\nHAO_DONE\\n" + token + "\\n'"],
+                      timeout=15)
+        ctx.check("pane run rc 0", p.returncode == 0,
+                  (p.stderr or p.stdout)[:200])
+        out, err = wait.communicate(timeout=20)
+        d = last_json(out) or {}
+        ctx.check("returned within 8s", time.time() - start < 8,
+                  round(time.time() - start, 1))
+        ctx.check("wait rc 0", wait.returncode == 0, err)
+        ctx.check("done", d.get("status") == "done", d)
+    finally:
+        if wait and wait.poll() is None:
+            wait.kill()
+            wait.communicate()
+        ctx.consume_record(sid)
+        ctx.close_tab(tab)
+
+
 @scenario("suite_leaves_zero_residue", "cleanup")
 def suite_leaves_zero_residue(ctx):
     ctx.check("state dir absent", not os.path.exists(ctx.state), ctx.state)
