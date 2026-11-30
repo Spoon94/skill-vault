@@ -730,7 +730,7 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
         if not text_only:
             lines.append(
                 "打印哨兵之后，只有确认命令能直接执行（不会向用户请求审批）时才调用："
-                f"{hao_command()} done --summary \"<结论>\"；"
+                f"{hao_command()} done --summary \"<结论本身，不要写“已给出…”之类的描述>\"；"
                 "不确定、需要审批或命令失败都只打印哨兵，不要重试。")
     else:
         lines = head + [
