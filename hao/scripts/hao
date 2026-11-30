@@ -649,7 +649,7 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
         lines.append(f"请先把最终结果完整写入文件 {result_path}，写完后再做完成上报。")
     return "\n".join(lines)
 
-def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
+def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
             strict_ledger=False, text_only=False, max_lines=None):
     if max_lines is not None and max_lines < 0:
         return fail(2, "--max-lines must be 0 or a positive number")
@@ -672,8 +672,25 @@ def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
             role = tier = None
     elif herdr_error_rc(lerr, 8) == 8:
         return herdr_error_rc(lerr, 8)
-    target_cols = pane_width(pane, machine)
-    warn_narrow_pane("ask", pane, target_cols)
+    explicit_mode = mode
+    target_cols = None
+    if explicit_mode is None:
+        cols = pane_width(pane, machine)
+        if cols is not None and cols < 40:
+            mode = "file"
+            print(f"hao ask: warning: target pane {pane} is {cols} columns "
+                  f"(<40); using file mode for this task so completion does "
+                  f"not depend on the text sentinel", file=sys.stderr)
+        else:
+            mode = "sentinel"
+            target_cols = cols
+            warn_narrow_pane("ask", pane, target_cols)
+    elif explicit_mode == "file":
+        mode = "file"
+    else:
+        mode = explicit_mode
+        target_cols = pane_width(pane, machine)
+        warn_narrow_pane("ask", pane, target_cols)
     submit_seq, st, snapshot_rc = _agent_snapshot(pane, machine)
     if snapshot_rc:
         return snapshot_rc
@@ -735,7 +752,8 @@ def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
         result = cmd_wait(pane, token, timeout, mode, machine)
         if isinstance(result, dict):
             result = dict(result)
-            result.update({"role": role, "tier": tier, "max_lines": cap})
+            result.update({"role": role, "tier": tier, "max_lines": cap,
+                           "mode": mode})
             if target_cols is not None:
                 result["target_cols"] = target_cols
         return result
@@ -743,7 +761,7 @@ def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
            "next": (f"{hao_command()} wait {pane} --token {shortid} "
                     f"--mode {mode} --timeout {timeout} --json"
                     + (f" --machine {machine}" if machine else "")),
-           "role": role, "tier": tier, "max_lines": cap}
+           "role": role, "tier": tier, "max_lines": cap, "mode": mode}
     if result_path:
         out["result_path"] = result_path  # r9#2: survives a lost ledger write
     if target_cols is not None:
@@ -1586,9 +1604,9 @@ def build_parser():
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("text", help="task text to send")
     sp.add_argument("--wait", action="store_true", help="wait inline for completion")
-    sp.add_argument("--mode", metavar="MODE", default="sentinel",
+    sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],
-                    help="completion mode: sentinel (default), lifecycle, or file (peer writes result.md; reply is returned inline in tail and the file is removed on read)")
+                    help="completion mode: sentinel, lifecycle, or file (default: file on panes narrower than 40 columns, else sentinel; file peer writes result.md, reply returned in tail and file removed)")
     sp.add_argument("--wake", metavar="TARGET", help="same-machine target to wake on completion")
     sp.add_argument("--timeout", type=int, default=1800, metavar="SECONDS",
                     help="wait timeout in seconds; 0 means no timeout")
@@ -1617,9 +1635,9 @@ def build_parser():
                     help="task token or 12-hex shortid (alternative to positional)")
     sp.add_argument("--timeout", type=int, default=1800, metavar="SECONDS",
                     help="timeout in seconds; 0 means no timeout")
-    sp.add_argument("--mode", metavar="MODE", default="sentinel",
+    sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],
-                    help="completion mode: sentinel (default), lifecycle, or file (peer writes result.md; reply is returned inline in tail and the file is removed on read)")
+                    help="completion mode: sentinel, lifecycle, or file (default: file on panes narrower than 40 columns, else sentinel; file peer writes result.md, reply returned in tail and file removed)")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--no-agent", dest="no_agent", action="store_true",
                     help="skip agent status gates for shell panes")

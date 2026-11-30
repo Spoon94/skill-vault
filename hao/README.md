@@ -49,8 +49,8 @@ hao name w2:p12 wren --role developer
 | `hao clear <target> [--force] [--dry-run] [--machine MACHINE] [--json]` | 清除 hao- label 与 agent name |
 | `hao suggest <task> [--json] [--live-names NAME] [--live-labels LABEL] [--custom NAME] [--machine MACHINE]` | 按任务关键词选名；`--custom` 校验自定义名 |
 | `hao restore [WORKSPACE] [--workspace WORKSPACE] [--all] [--adopt] [--no-adopt] [--dry-run] [--pick PANE] [--machine MACHINE] [--json]` | 从 label 恢复名字与角色 |
-| `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | 派任务；`--mode` 为 sentinel/lifecycle/file；`--wake` 完成后唤醒；`--text-only` 不给对方 `hao done` 命令 |
-| `hao wait <target> [TOKEN] [--token TOKEN] [--timeout SECONDS] [--mode MODE] [--machine MACHINE] [--no-agent] [--accept-unknown] [--json]` | 等任务完成；`--json` 恒输出 JSON |
+| `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | 派任务；`--mode` 为 sentinel/lifecycle/file；不传时窄 pane（<40 列）自动用 file，否则 sentinel；`--wake` 完成后唤醒；`--text-only` 不给对方 `hao done` 命令 |
+| `hao wait <target> [TOKEN] [--token TOKEN] [--timeout SECONDS] [--mode MODE] [--machine MACHINE] [--no-agent] [--accept-unknown] [--json]` | 等任务完成；不传 `--mode` 时用台账记录的 mode，缺省 sentinel；`--json` 恒输出 JSON |
 | `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | 写台账 done 并打印哨兵；JSON 走 stderr |
 | `hao cancel <shortid> [--json]` | 只取消等待，不停止对方 |
 | `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
@@ -109,6 +109,7 @@ hao name w2:p12 wren --role developer
 - **任务文本要自包含、有边界，并带上 `--timeout`。** 对端只能看到你发出的这段文字和它自己的工作目录。实测把一句“审查 PR 7”发给工作目录是 `/tmp` 的 pi，它花了几分钟去找是哪个仓库、哪个 PR，最后真的审了一个已合并的 PR，还在仓库里建了 worktree。
 - 对方输入框必须为空；未提交的文字会被一起提交或丢失。
 - 编队内一律 `--mode file`：结果文件写稳即算完成，不依赖对方调用 `hao done`、不受 pane 宽度影响。
+- 窄 pane（<40 列）不传 `--mode` 时会自动用 file 模式，stderr 给一行提示；file 模式不读屏幕、不报窄 pane 警告。
 - agent 里的等待放后台（前台命令受工具超时约束，默认 120 秒）；`--wake` 只在对方会调用 `hao done` 时作为补充。
 - 给 `low` 档角色设短的 `--timeout`；对方干完活却不发完成信号时，wait 只在超时返回。
 - 弱模型不一定调用 `hao done`，`summary` 可能为空；这时看 `tail` / `last_line`。
@@ -177,7 +178,7 @@ hao/
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（499 个）
+python3 -m unittest discover -s . -p 'test_*.py'       # 单元（520 个）
 python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
 python3 live/run_live.py --list                          # 可选真机场景（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 5 分钟，完整约 8 分钟）
 ```

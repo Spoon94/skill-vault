@@ -219,8 +219,8 @@ class TestR2PaneWidth(unittest.TestCase):
     def test_ask_narrow_warns_and_reports_width(self):
         with mock.patch.object(hao, "run_herdr",
                                side_effect=ask_stub(width=25)):
-            rc, out, err = run_cli(["ask", "w2:p9", "task", "--json"],
-                                   self.env)
+            rc, out, err = run_cli(["ask", "w2:p9", "task", "--mode",
+                                    "sentinel", "--json"], self.env)
         self.assertEqual(rc, 0, err)
         self.assertEqual(json.loads(out)["target_cols"], 25)
         self.assertIn("25", err)

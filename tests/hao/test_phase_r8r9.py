@@ -111,7 +111,8 @@ class TestR8AgentNameResolution(unittest.TestCase):
             try:
                 with mock.patch.object(hao, "run_herdr", side_effect=stub):
                     rc, out, err = run_cli(
-                        ["ask", "verse", "task", "--json"],
+                        ["ask", "verse", "task", "--mode", "sentinel",
+                         "--json"],
                         {"HAO_STATE_DIR": state})
                 self.assertEqual(rc, 0, err)
                 data = json.loads(out)

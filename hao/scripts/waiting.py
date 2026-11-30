@@ -846,7 +846,7 @@ def _reply_payload(result, sid):
     return not result.get("result_path")
 
 
-def cmd_wait(target, token, timeout, mode="sentinel", machine=None,
+def cmd_wait(target, token, timeout, mode=None, machine=None,
              no_agent=False, accept_unknown=False):
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
@@ -859,6 +859,10 @@ def cmd_wait(target, token, timeout, mode="sentinel", machine=None,
     global _WAIT_DIAG, _WAIT_MISSING_DONE
     _WAIT_DIAG = None
     _WAIT_MISSING_DONE = False
+    if mode is None:
+        _led = _load_module("hao_ledger", "ledger.py")
+        rec = _safe_get(_led.Ledger(), sid) or {}
+        mode = rec.get("mode") or "sentinel"
     if mode == "file":
         result = _wait_file(pane, sid, token, timeout, machine)
     elif mode == "lifecycle":
