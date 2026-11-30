@@ -9,8 +9,8 @@ names = types.ModuleType("hao_names"); _n.exec_module(names)
 
 
 class TestRoles(unittest.TestCase):
-    def test_catalog_has_27_roles_in_three_tiers(self):
-        self.assertEqual(len(names.ROLES), 27)
+    def test_catalog_has_28_roles_in_three_tiers(self):
+        self.assertEqual(len(names.ROLES), 28)
         self.assertEqual({r["tier"] for r in names.ROLES.values()}, {"top", "mid", "low"})
 
     def test_every_role_is_well_formed_and_not_a_lexicon_name(self):
@@ -25,6 +25,7 @@ class TestRoles(unittest.TestCase):
     def test_tier_of_known_and_unknown(self):
         self.assertEqual(names.tier_of("arbiter"), "top")
         self.assertEqual(names.tier_of("reviewer"), "mid")
+        self.assertEqual(names.tier_of("tech-lead"), "mid")
         self.assertEqual(names.tier_of("explorer"), "low")
         self.assertIsNone(names.tier_of("ops"))      # legacy scope
         self.assertIsNone(names.tier_of(None))
