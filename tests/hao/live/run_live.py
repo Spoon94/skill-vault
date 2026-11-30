@@ -653,9 +653,12 @@ def working_peer_is_not_read_at_high_frequency(ctx):
 @scenario("peer_status_transitions", "waiting")
 def peer_status_transitions(ctx):
     ctx.settle()
+    # Inactive tabs are only a dozen columns wide; a text sentinel wraps to
+    # three lines and this scenario is about status transitions, not sentinel
+    # parsing, so use the file channel.
     proc = subprocess.Popen(
         [sys.executable, HAO, "ask", ctx.pane, "只回答 transition-ok。",
-         "--wait", "--timeout", "120", "--json"],
+         "--mode", "file", "--wait", "--timeout", "120", "--json"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         env=ctx.env)
     saw_working = False
@@ -907,9 +910,11 @@ def draft_in_input_box_is_consumed(ctx):
     # ("UNSENT DRAFT") can make a weak model refuse the task as "not sent".
     draft = "顺便看一下"
     ctx.herdr(["pane", "send-text", ctx.pane, draft])
+    # This is a draft-input test, not a sentinel test: an inactive tab is
+    # narrow enough that the text sentinel wraps to three lines.
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 draft-ok。", "--wait", "--timeout", "120",
-         "--json"])
+        ["ask", ctx.pane, "只回答 draft-ok。", "--mode", "file", "--wait",
+         "--timeout", "120", "--json"])
     ctx.check("ask rc 0", rc == 0, err)
     ctx.check("done", (d or {}).get("status") == "done", d)
     ctx.settle()
