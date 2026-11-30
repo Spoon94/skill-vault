@@ -21,7 +21,7 @@
 - 文档全中文正文，命令、flag、字段名保持原文；`README.md` 不超过 200 行。
 - 文档代码块里的每条 `python3 scripts/hao …` 命令都必须能被 `build_parser().parse_args()` 接受。
 - 每次等待都带 `--timeout`；提交用 conventional commit；提交信息末尾带 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
-- 单元测试两种模式都要过：`cd tests/hao && python3 -m unittest discover -s . -p 'test_*.py'`，以及 herdr 不可达时（`HAO_OFFLINE=1`，见 `hao_test_guard.py`）。语句覆盖率不低于 93%（`python3 tests/hao/tools/coverage.py --fail-under 93`）。
+- 单元测试两种模式都要过：`cd tests/hao && python3 -m unittest discover -s . -p 'test_*.py'`，以及把 herdr 从 PATH 里拿掉再跑一遍（`PATH="$(dirname "$(command -v python3)"):/usr/bin:/bin" python3 -m unittest discover -s . -p 'test_*.py'`，离线守卫 `hao_test_guard.py` 保证不依赖真 herdr）。语句覆盖率不低于 93%（`python3 tests/hao/tools/coverage.py --fail-under 93`）。
 
 ## Review Focus
 
@@ -122,7 +122,7 @@
 
 - [ ] **Step 1: 写失败的测试**：ask 默认超时 → `next` 以 `wait w2:p9 --token <shortid> --mode sentinel --timeout 1800 --json` 结尾；`--timeout 0` → `--timeout 0`；`--mode file` → `--mode file`；唤醒文本（file 模式）带 `--mode file`。
 - [ ] **Step 2: 运行** 确认 FAIL。
-- [ ] **Step 3: 实现** 两处字符串。
+- [ ] **Step 3: 实现** 两处字符串；完整简报里 `hao done` 那一行末尾补一句“（这是等待方唯一能立即返回的途径）”。
 - [ ] **Step 4: 运行全部单元测试两种模式**；`grep -rn "hao wait {pane}" hao/scripts` 确认没有旧格式残留。提交：`feat(hao): ask returns a ready-to-run wait command`
 
 ### Task B3: 文件模式的轮询节奏（先量后改）
@@ -138,6 +138,45 @@
 - [ ] **Step 2: 写失败的测试**：桩 `run_herdr` 记录调用序列；对端 `working` 时，循环里出现 `agent wait … --timeout 2000`，且 10 秒内 `agent get` 调用 ≤ 6；对端 `done` 且文件稳定时 ≤ 3 秒返回。
 - [ ] **Step 3: 实现**（基线若已 ≤ 0.5 次/秒则不实现，只记录）。
 - [ ] **Step 4: 运行全部单元测试**；真机跑 `run_live.py --quick`。提交：`perf(hao): block on agent state while a file-mode peer is working`
+
+### Task B4: 漏发完成信号可被发现（只提示，不判完成）
+
+来源：另一个项目的协调者经 hao 报来的实测——maker 早已干完（commit 已推、报告已写），台账里 4 个任务却挂了约 24 小时都是 `running`，因为对方从没调用 `hao done`。现在的 `hao wait` 只会在 `--timeout` 到期时才以 exit 4 告诉调用方“对端其实早就 done 了”。
+
+**Files:**
+- Modify: `hao/scripts/hao`（`cmd_status`）
+- Modify: `hao/scripts/waiting.py`（`_wait_timeout` 的 JSON 载荷）
+- Test: `tests/hao/test_phase_c1c2.py` 或新文件 `tests/hao/test_missing_done.py`
+
+**Interfaces:**
+- Produces: `hao status <target> --json` 对每个 `running` 任务增加字段 `suspected_missing_done`（布尔）：对端 `agent_status` 为 `idle`/`done` 时为 true；为 true 时顶层增加 `next`，值为 `herdr pane read <pane>`。文本模式多打一行“对端已收尾但任务 <sid> 仍是 running：可能漏发了完成信号，先 herdr pane read <pane>”。
+- `hao wait` 超时（exit 4）的 JSON 错误载荷在 `agent_status` 为 `idle`/`done` 且本任务曾观察到 `working` 时增加 `suspected_missing_done: true`；**不**提前返回、不自动判完成（v3 的取舍不变：暂时 idle 不等于完成）。
+
+- [ ] **Step 1: 写失败的测试**：记录 running + 状态桩 `done` → `status --json` 的该任务 `suspected_missing_done` 为 true 且顶层 `next` 以 `herdr pane read w2:p9` 结尾；状态桩 `working` → 字段为 false、无 `next`；wait 的超时载荷在“先 working 后 done、无信号”时带该字段，在“一直 working”时不带。
+- [ ] **Step 2: 运行** FAIL。
+- [ ] **Step 3: 实现** 两处。
+- [ ] **Step 4: 运行全部单元测试两种模式**；README 的 `status` 一行补 `suspected_missing_done` 的说明。提交：`feat(hao): flag a settled peer whose task is still running`
+
+### Task B5: 窄 pane 自动改用文件模式
+
+**Files:**
+- Modify: `hao/scripts/hao`（`build_parser` 的 `ask --mode`、`wait --mode` 默认值改为 None；`cmd_ask`、`cmd_wait`）
+- Test: `tests/hao/test_narrow_file_mode.py`（新建）；`tests/hao/test_phase_r.py:219`（现有窄 pane 警告测试改为“显式 sentinel 时才有旧警告”）
+
+**Interfaces:**
+- Produces: `cmd_ask(..., mode=None, ...)`——`mode` 为 None 时：目标宽度已知且 < 40 列 → `file`，否则 `sentinel`；自动改用文件模式时 stderr 一行 `hao ask: warning: target pane <pane> is N columns (<40); using file mode for this task so completion does not depend on the text sentinel`；`ask` 的 JSON（同步与异步两种）增加字段 `mode`。显式传了 `--mode` 则照旧（含原有的窄 pane 警告文案）。
+- `cmd_wait(target, token, timeout, mode=None, machine, ...)`——`mode` 为 None 时取台账记录里的 `mode`，取不到用 `sentinel`。这样自动改成文件模式的任务，调用方照旧执行 `hao wait <pane> --token <shortid>` 也能按文件模式等待。
+- `lifecycle` 仍必须显式指定并配 `--wait`（行为不变）。
+
+- [ ] **Step 1: 写失败的测试**（桩 `run_herdr`）：
+  - `test_ask_narrow_defaults_to_file_mode`：宽度 25、不传 `--mode` → prompt 含结果文件路径，台账 `mode == "file"`，JSON `mode == "file"`，stderr 含 `using file mode`，不含旧文案 `text sentinel may be unrecognized`；
+  - `test_ask_wide_defaults_to_sentinel`：宽度 80、不传 `--mode` → 行为与现在一致，JSON `mode == "sentinel"`；
+  - `test_ask_explicit_sentinel_on_narrow_keeps_old_warning`；
+  - `test_wait_defaults_to_record_mode`：记录 `mode=file`，`wait` 不传 `--mode` → 走 `_wait_file`（结果文件稳定即 done）；
+  - `test_wait_without_record_defaults_to_sentinel`。
+- [ ] **Step 2: 运行** FAIL。
+- [ ] **Step 3: 实现**。注意 `cmd_ask --wait` 内联等待要把解析后的 `mode` 传给 `cmd_wait`。
+- [ ] **Step 4: 运行全部单元测试两种模式**、`test_doc_commands`、`test_phase_d9`；真机：25 列的 shell pane 上不传 `--mode` 派一个写结果文件的任务，`wait` 不传 `--mode` 能取回。提交：`feat(hao): narrow panes default to file mode`
 
 ---
 
@@ -243,3 +282,14 @@ V3 的目标改动（编队实施；verse 不做这两项）：
 （逐轮补充：时间、场景、各门裁决、各角色 token、发现的问题与处置。）
 
 - **CLI 启动基线（2026-11-30）**：`status --json` 140ms、`list --json` 117ms、`doctor --json` 160ms（各 5 次取中位）。
+- **V1 + V2 的各角色 token（2026-11-30，agentsview）**：探针 A1–A4 与设计稿双审合计。
+
+  | 角色 | 模型 | 调用 | 处理 | 输出 | 输出占比 | 峰值上下文 |
+  |---|---|---|---|---|---|---|
+  | 协调者 | deepseek v4.1 flash | 6 | 21.3 万 | 5.28 万 | 24.8% | 6.1 万 |
+  | 架构师 | kimi k3.1 pro | 5 | 15.3 万 | 0.96 万 | 6.3% | 3.9 万 |
+  | 技术负责人 | Qwen3.8 Max | 7 | 27.2 万 | 1.72 万 | 6.3% | 5.5 万 |
+  | 工作者 | glm-5.3-flash | 3 | 8.9 万 | 0.60 万 | 6.8% | 3.2 万 |
+
+  最便宜的协调者输出了最多的 token（是架构师的 5.5 倍），原因是 pane 开着 max effort，一步汇报推理了 2.5 万 token、耗时 7.7 分钟。短会话里推理开销占比高（6%–25%），长会话里是上下文重读占主导（上一轮 0.3%）；两种情况指向同一个结论：**角色用多少 token，主要取决于它被叫到几次、每次带多大上下文、开多高的推理档**，和模型标价关系不大。
+- **V1 补记：协调者把 `hao done` 的任务 id 抄错了。** A3b 里它最后调用 `hao done` 时报 “invalid token”，于是按简报的约定只打印了汇报和哨兵、没有重试（这一点是对的）；但当时 pane 只有 26 列，哨兵被折成两行，文本通道也认不出。台账记录一直停在 running，事后由 quill 取消。结论：对 deepseek v4.1 flash 这类协调者，文件模式不是可选项——它的汇报必须靠结果文件取回，不能靠它拼对 id。
