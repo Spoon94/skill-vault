@@ -108,3 +108,49 @@ class TestPaneResultPath(PanePathCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPaneResultCleanup(PanePathCase):
+    def _write(self, path, body="body"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(body)
+
+    def test_file_mode_removes_pane_result_after_wait(self):
+        path = led.pane_result_path("w2:p9")
+        self._write(path)
+        Ledger().write_running(SID, target="w2:p9", mode="file",
+                               result_path=path)
+
+        def fake(args, machine=None):
+            if args[:2] == ["agent", "get"]:
+                return 0, '{"result":{"agent":{"agent_status":"done"}}}', ""
+            return 0, "{}", ""
+        with mock.patch.object(hao, "run_herdr", side_effect=fake), \
+                mock.patch.object(hao.time, "sleep", return_value=None):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = hao.main(["wait", "w2:p9", TOKEN, "--mode", "file",
+                               "--timeout", "5", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(path))
+
+    def test_reply_payload_removes_pane_result_after_wait(self):
+        path = led.pane_result_path("w2:p9")
+        self._write(path, "answer")
+        Ledger().write_done(SID, target="w2:p9", result_path=path)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = hao.main(["wait", "w2:p9", TOKEN, "--timeout", "5", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(path))
+
+    def test_result_command_removes_pane_result(self):
+        path = led.pane_result_path("w2:p9")
+        self._write(path, "body")
+        Ledger().write_done(SID, result_path=path)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = hao.main(["result", SID, "--json"])
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(path))

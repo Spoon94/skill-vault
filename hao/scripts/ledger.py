@@ -216,6 +216,13 @@ class Ledger:
             return False
         p = _path(shortid)
         base = os.path.dirname(p)
+        result_path = None
+        if os.path.exists(p):
+            try:
+                with open(p) as f:
+                    result_path = (json.load(f) or {}).get("result_path")
+            except Exception:
+                result_path = None
         lock_path = p + ".lock"
         removed = False
         if os.path.exists(lock_path) and os.path.exists(p):
@@ -240,6 +247,12 @@ class Ledger:
             removed = _remove(p)
             _remove(lock_path)
         _remove_tree(os.path.join(base, shortid))
+        if result_path:
+            results = os.path.realpath(
+                os.path.join(os.path.dirname(state_dir()), "results"))
+            rp = os.path.realpath(result_path)
+            if rp.startswith(results + os.sep):
+                _remove(rp)
         self._tidy()
         return removed
 
