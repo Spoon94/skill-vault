@@ -639,7 +639,7 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
                 "完成顺序：先输出最终答复的全部正文；随后在最终消息的最后一行打印备份信号：HAO_DONE + 一个空格 + hao- + 第一段第二段直接拼接。",
                 f"只有确认下面这条命令可以直接执行（不会向用户请求审批）时，才在打印哨兵之后调用：{hao_command()} done --token {shortid} "
                 '--summary "<关键结论/答复正文>"（摘要是给等待方的结果载荷，务必包含任务要求的答复本身，长度 ≤600 字）'
-                "；若无法执行该命令、执行它需要向用户申请审批，或你不确定：不要请求审批，直接只打印备份信号，不要为了调用命令而阻塞最终消息。"
+                "；若无法执行该命令、执行它需要向用户申请审批，或你不确定：不要请求审批，直接只打印备份信号，不要为了调用命令而阻塞最终消息。（这是等待方唯一能立即返回的途径）"
                 "命令失败或被拒绝时不要重试、不要排查，直接输出最终答复和最后一行哨兵。",
                 "——台账副作用可靠，不受渲染折行或 secret 掩码影响；台账 done 会让等待方立即返回。",
             ]
@@ -740,7 +740,9 @@ def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
                 result["target_cols"] = target_cols
         return result
     out = {"token": token, "shortid": shortid,
-           "next": f"hao wait {pane} --token {token}",
+           "next": (f"{hao_command()} wait {pane} --token {shortid} "
+                    f"--mode {mode} --timeout {timeout} --json"
+                    + (f" --machine {machine}" if machine else "")),
            "role": role, "tier": tier, "max_lines": cap}
     if result_path:
         out["result_path"] = result_path  # r9#2: survives a lost ledger write

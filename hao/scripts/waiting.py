@@ -924,6 +924,9 @@ def cmd_done(token, summary, final=False):
         wake_msg = f"[HAO_WAKE] {sid} done"
         if target:
             wake_msg += f" — run: {hao_command()} wait {target} --token {sid}"
+            mode = rec.get("mode") if rec else None
+            if mode and mode != "sentinel":
+                wake_msg += f" --mode {mode}"
         rw, _, ew = run_herdr(["agent", "prompt", wake, wake_msg])
         if rw != 0:
             wake_rc = herdr_error_rc(ew, 8)
