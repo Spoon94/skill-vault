@@ -154,3 +154,16 @@ class TestPaneResultCleanup(PanePathCase):
             rc = hao.main(["result", SID, "--json"])
         self.assertEqual(rc, 0)
         self.assertFalse(os.path.exists(path))
+
+
+class TestCleanResultsTree(PanePathCase):
+    def test_clean_removes_empty_results_and_state_parent(self):
+        path = led.pane_result_path("w2:p9")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("x")
+        rc = hao.cmd_clean(all_=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(os.path.dirname(path)))
+        self.assertFalse(os.path.exists(os.path.dirname(self.state)))

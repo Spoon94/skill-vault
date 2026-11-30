@@ -1584,6 +1584,15 @@ def _clean_results(dry_run=False):
                 removed += 1
             except OSError:
                 pass
+    if not dry_run:
+        try:
+            os.rmdir(results)
+        except OSError:
+            pass
+        try:
+            os.rmdir(os.path.dirname(_led.state_dir()))
+        except OSError:
+            pass
     return removed
 
 
