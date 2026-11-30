@@ -753,6 +753,7 @@ def _wait_file(pane, sid, token, timeout, machine):
             return 10
         if _deadline_passed(deadline):
             return 4
+        st = None
         rc, out, err = run_herdr(["agent", "get", pane], machine)
         if rc != 0:
             if _herdr_err_code(err) == "agent_not_found":
@@ -805,7 +806,16 @@ def _wait_file(pane, sid, token, timeout, machine):
                                         "left in place for hao result")
                 return out
             last_size = sz
-        time.sleep(1)
+        if st == "working":
+            rw, _, ew = run_herdr(["agent", "wait", pane,
+                                   "--until", "idle", "--until", "done",
+                                   "--until", "blocked", "--timeout", "2000"],
+                                  machine)
+            if (rw != 0 and _herdr_err_code(ew) != "timeout"
+                    and "timed out" in ew.lower()):
+                return herdr_error_rc(ew, 8)
+        else:
+            time.sleep(1)
     return 4
 
 def _reply_payload(result, sid):
