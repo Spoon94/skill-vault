@@ -53,6 +53,9 @@ class TestReplyPayload(unittest.TestCase):
                              "result_path": self.rp})
         self.assertEqual(result["summary"], "ledger answer")
         self.assertNotIn("tail", result)
+        # the file body is not lost: it rides along as `file`
+        self.assertEqual(result["file"], "file answer")
+        self.assertTrue(result["result_consumed"])
         self.assertFalse(os.path.exists(self.rp))
         self.assertFalse(os.path.exists(os.path.join(self.state,
                                                      SID + ".json")))

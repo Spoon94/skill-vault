@@ -679,15 +679,27 @@ def peer_status_transitions(ctx):
 @scenario("file_mode_inline_result", "file")
 def file_mode_inline_result(ctx):
     ctx.reset("fern", "developer")
-    rc, d, _, err = ctx.hao_json(
+    # async form so the scenario knows the shortid (file-mode results now
+    # live in a per-pane file outside the per-task directory)
+    rc, a, _, err = ctx.hao_json(
         ["ask", ctx.pane, "42 加 0 等于多少？只回答数字。", "--mode", "file",
-         "--wait", "--timeout", "120", "--json"])
+         "--timeout", "120", "--json"])
     ctx.check("ask rc 0", rc == 0, err)
+    sid = (a or {}).get("shortid") or ""
+    rc, d, _, err = ctx.hao_json(
+        ["wait", ctx.pane, "--token", sid, "--mode", "file",
+         "--timeout", "120", "--json"])
+    ctx.check("wait rc 0", rc == 0, err)
     ctx.check("done", (d or {}).get("status") == "done", d)
-    ctx.check("tail non-empty", bool((d or {}).get("tail")), d)
-    ctx.check("tail has 42", "42" in str((d or {}).get("tail")), d)
-    ctx.check("result_consumed", (d or {}).get("result_consumed") is True, d)
-    ctx.last_file_result = d or {}
+    # three completion channels: the reply may arrive as the result file
+    # (tail, or file beside a ledger summary) or as the summary alone
+    body = (d or {}).get("tail") or (d or {}).get("file") or (d or {}).get("summary")
+    ctx.check("reply non-empty", bool(body), d)
+    ctx.check("reply has 42", "42" in str(body), d)
+    if (d or {}).get("via") == "file" or (d or {}).get("file"):
+        ctx.check("result_consumed", (d or {}).get("result_consumed") is True, d)
+    ctx.last_file_result = dict(d or {})
+    ctx.last_file_result["shortid"] = sid
 
 
 @scenario("file_mode_zero_residue", "file")
@@ -696,14 +708,14 @@ def file_mode_zero_residue(ctx):
     rp = d.get("result_path")
     ctx.check("result_path retained", bool(rp), d)
     if rp:
+        # results/ is shared by pane, so the directory itself may survive;
+        # what must not survive is this pane's file
         ctx.check("result file gone", not os.path.exists(rp), rp)
-        ctx.check("result dir gone",
-                  not os.path.exists(os.path.dirname(rp)), rp)
-        # scoped to this task: other scenarios may legitimately have a
-        # running record of their own in the shared state dir
-        sid = os.path.basename(os.path.dirname(rp))
-        left = [f for f in ctx.state_files() if sid in f]
-        ctx.check("no record or lock left for this task", not left, left)
+    # scoped to this task: other scenarios may legitimately have a
+    # running record of their own in the shared state dir
+    sid = d.get("shortid") or ""
+    left = [f for f in ctx.state_files() if sid and sid in f]
+    ctx.check("no record or lock left for this task", not left, left)
 
 
 @scenario("stale_record_is_cleaned", "file")

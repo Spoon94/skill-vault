@@ -90,7 +90,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 完成必须有任务级证据：台账 `status=done`、对方屏幕上的哨兵 `HAO_DONE <token>`，或 file 模式的结果文件稳定；生命周期状态只作活动门槛，不是完成信号。答复载荷按优先级取：`summary`（对方调了 `hao done --summary`）→ 结果文件（file 模式读进 `tail`，文件随即删除）→ `tail`（从屏幕提取）。
 
-`wait` 常用字段：`status`、`via`、`summary`、`tail`、`last_line`、`tail_note`、`matched_line`、`result_path`、`result_consumed`。`ask --wait` 的返回还带 `role`、`tier`、`max_lines`、`mode`，能取到布局时另带 `target_cols`。`tail` 可能包含对方界面的思考过程，`last_line` 是最后一条非 UI 行；屏幕被审批框遮挡时 `tail` 可能为 null 并带 `tail_note`。
+`wait` 常用字段：`status`、`via`、`summary`、`tail`、`file`（台账 `summary` 与结果文件同时存在时的文件正文）、`last_line`、`tail_note`、`matched_line`、`result_path`、`result_consumed`。`ask --wait` 的返回还带 `role`、`tier`、`max_lines`、`mode`，能取到布局时另带 `target_cols`。`tail` 可能包含对方界面的思考过程，`last_line` 是最后一条非 UI 行；屏幕被审批框遮挡时 `tail` 可能为 null 并带 `tail_note`。
 
 任务台账是运行时缓存：默认位于系统临时目录的 `hao-<uid>/tasks`（Linux 有 `XDG_RUNTIME_DIR` 则用其下 `hao/tasks`），file 模式的结果文件在同级的 `results/` 里按 pane 命名；`HAO_STATE_DIR` 可覆盖。任务被 `wait`/`result` 取走即删，不使用用户主目录或 XDG 状态目录。
 

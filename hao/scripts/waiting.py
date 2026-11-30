@@ -860,17 +860,23 @@ def _reply_payload(result, sid):
 
     A result file is read into `tail` and marked consumed; the caller then
     removes the record and the result tree. Returns whether the caller
-    should consume the ledger record."""
-    if result.get("summary"):
-        return True
+    should consume the ledger record. When a ledger summary and a result
+    file both exist (file mode + `hao done --summary`), the summary keeps
+    priority for `tail` and the file body is returned as `file`, so the
+    full reply is not lost when the record is consumed."""
     rp = result.get("result_path")
+    if result.get("summary") and not (rp and os.path.isfile(rp)):
+        return True
     if not rp:
         led = _load_module("hao_ledger", "ledger.py")
         rp = os.path.join(led.state_dir(), sid, "result.md")
     if rp and os.path.isfile(rp):
         content = safe_read(sid, rp)
         if content is not None:
-            result["tail"] = content
+            if result.get("summary"):
+                result["file"] = content
+            else:
+                result["tail"] = content
             result["result_path"] = rp
             result["result_consumed"] = True
             return True
