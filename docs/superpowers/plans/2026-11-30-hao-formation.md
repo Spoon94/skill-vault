@@ -21,7 +21,7 @@
 - 文档全中文正文，命令、flag、字段名保持原文；`README.md` 不超过 200 行。
 - 文档代码块里的每条 `python3 scripts/hao …` 命令都必须能被 `build_parser().parse_args()` 接受。
 - 每次等待都带 `--timeout`；提交用 conventional commit；提交信息末尾带 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
-- 单元测试两种模式都要过：`cd tests/hao && python3 -m unittest discover -s . -p 'test_*.py'`，以及把 herdr 从 PATH 里拿掉再跑一遍（`PATH="$(dirname "$(command -v python3)"):/usr/bin:/bin" python3 -m unittest discover -s . -p 'test_*.py'`，离线守卫 `hao_test_guard.py` 保证不依赖真 herdr）。语句覆盖率不低于 93%（`python3 tests/hao/tools/coverage.py --fail-under 93`）。
+- 单元测试两种模式都要过：`cd tests/hao && python3 -m unittest discover -s . -p 'test_*.py'`，以及把 herdr 从 PATH 里拿掉再跑一遍（`PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'`，离线守卫 `hao_test_guard.py` 保证不依赖真 herdr；实测 497 个测试 24 秒）。语句覆盖率不低于 93%（`python3 tests/hao/tools/coverage.py --fail-under 93`）。
 
 ## Review Focus
 
@@ -178,6 +178,68 @@
 - [ ] **Step 3: 实现**。注意 `cmd_ask --wait` 内联等待要把解析后的 `mode` 传给 `cmd_wait`。
 - [ ] **Step 4: 运行全部单元测试两种模式**、`test_doc_commands`、`test_phase_d9`；真机：25 列的 shell pane 上不传 `--mode` 派一个写结果文件的任务，`wait` 不传 `--mode` 能取回。提交：`feat(hao): narrow panes default to file mode`
 
+### Task B6: 文件模式同时认文本哨兵（三种完成通道取并集）
+
+来源：验证轮 V4。工作者 glm-5.3-flash 把活干对了（提交、行数、主检出干净全部达标），但把结果文件写进了错误的任务目录——它日志里路径的 id 段是 19 个字符的占位符原文，不是 12 位十六进制。文件模式的等待不读屏幕，于是它打印的哨兵也救不回来，两次等待都超时。在这个环境里，凡是需要对方复述 id 的动作（`hao done --token`、结果文件路径）对弱模型都不可靠；**打印哨兵是它们做得最稳的一件事**。
+
+**Files:**
+- Modify: `hao/scripts/waiting.py:725-800`（`_wait_file`）
+- Test: `tests/hao/test_wait_file_sentinel.py`（新建）
+
+**Interfaces:**
+- Produces: `_wait_file` 每轮在 `agent get` 之后，若 `agent_status` 为 `idle`/`done`，调用 `_sentinel_scan_tail(pane, token, sid, machine)`；命中且 `_confirm_sentinel(pane, token, sid, machine, False)` 确认后，按 `_finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)` 返回——载荷优先级不变（台账 `summary` → 结果文件进 `tail` → 屏幕 `tail`），并在返回的 JSON 里加 `"via": "sentinel"`（文件通道完成时 `"via": "file"`，台账通道 `"via": "ledger"`），文本模式下不打印该字段。没有 agent 的 pane（`agent get` 返回 `agent_not_found`，`st` 为 None）不扫描，避免 shell 回显被当成哨兵。
+
+- [ ] **Step 1: 写失败的测试**（桩 `run_herdr`，记录里 `mode=file`、`result_path` 指向不存在的文件；`agent get` 返回 `done`；`pane read` 返回含本任务完整哨兵的屏幕）：
+  - `test_file_mode_completes_on_text_sentinel`：`hao.main(["wait", "w2:p9", "--token", sid, "--mode", "file", "--timeout", "5", "--json"])` 返回 0，`status=done`，`via == "sentinel"`，`tail` 含屏幕上的答复；
+  - `test_file_mode_still_prefers_result_file`：结果文件稳定且屏幕上也有哨兵 → `via == "file"`，`tail` 是文件内容；
+  - `test_file_mode_shell_pane_does_not_scan`：`agent get` 返回 `agent_not_found`、屏幕上有回显的哨兵 → 不因它返回，仍按文件稳定判定。
+- [ ] **Step 2: 运行** 确认第一条 FAIL。
+- [ ] **Step 3: 实现**；注意 Task B1 的“已收尾对端立即扫描”在 sentinel 模式，这里是 file 模式，逻辑可共用一个辅助函数 `_settled_sentinel(pane, token, sid, machine, no_agent)`。
+- [ ] **Step 4: 运行全部单元测试两种模式**、覆盖率；`hao/README.md` 的“等待与结果”一节把文件模式一句改成“结果文件、台账 `done`、屏幕哨兵三者任一即完成”。提交：`feat(hao): file mode also accepts the text sentinel`
+
+### Task B7: `hao done` 不再需要 token
+
+来源：验证轮 V1（协调者 `hao done` 报 invalid token）与 V4b（工作者打印的哨兵三次都没有一次等于任务令牌）。这台机器上的 Claude Code 把十六进制 id 显示成 `{{SECRET_…}}` 占位符，弱模型复述不可靠。对端其实不需要知道 id：它自己的 `HERDR_PANE_ID` 就能定位任务。
+
+**Files:**
+- Modify: `hao/scripts/waiting.py:875-933`（`cmd_done`）
+- Modify: `hao/scripts/hao`（`_done_run` 允许不传 token；`build_prompt` 两个分支的 done 命令去掉 `--token`）
+- Modify: `hao/scripts/ledger.py`（新方法）
+- Test: `tests/hao/test_done_by_pane.py`（新建）；golden 夹具与断言 `done --token` 的现有测试
+- Docs: `hao/README.md` 的 `done` 一行、`hao/SKILL.md` 约定、`hao/references/protocol.md`
+
+**Interfaces:**
+- Produces（`ledger.py`）：`Ledger.running_for(target) -> list[dict]`——状态为 `running` 且 `target` 等于给定 pane 的记录，按 `created` 升序。
+- Produces（`waiting.py`）：`cmd_done(token, summary, final=False)` 在 `token is None` 时：取 `os.environ.get("HERDR_PANE_ID")`；没有则 `fail(2, "token required when HERDR_PANE_ID is unset")`；`running_for(pane)` 为空则 `fail(3, f"no running task on {pane}")`；否则取**最新**的一条（`created` 最大）。`--token` 显式给出时行为不变。
+- 简报：完整简报与顶级简报里的命令改为 `{hao_command()} done --summary "<…>"`（不带 `--token`）。
+- 冲突规则写进文档：同一 pane 上同时只有一个任务在跑是约定；若有多个 running，`done` 落在最新的那个上。
+
+- [ ] **Step 1: 写失败的测试**：无 token + `HERDR_PANE_ID=w2:p9` + 一条 running → rc 0，台账该任务 `done` 且 `summary` 写入，stdout 哨兵是该任务的令牌；两条 running → 最新的那条变 done；没有 running → exit 3；无 token 且无 `HERDR_PANE_ID` → exit 2；`--token` 旧用法仍通过；`build_prompt` 两个分支的文本不再含 `done --token`。
+- [ ] **Step 2: 运行** FAIL。
+- [ ] **Step 3: 实现**；更新 golden 夹具。
+- [ ] **Step 4: 运行全部单元测试两种模式**、`test_doc_commands`、`test_phase_d9`；README 的 `done` 行改为 `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` 并说明“省略 TOKEN 时按调用者所在 pane 上最新的 running 任务”。提交：`feat(hao): hao done finds the task by the caller's pane`
+
+### Task B8: 结果文件路径不再含 id
+
+来源：验证轮 V4（工作者把结果文件写进了错误的任务目录）。
+
+**Files:**
+- Modify: `hao/scripts/ledger.py`（`state_dir()` 旁加 `pane_result_path(pane)`）
+- Modify: `hao/scripts/hao`（`cmd_ask` 文件模式：用新路径，派发前删除旧文件）
+- Modify: `hao/scripts/hao`（`cmd_clean`：清理孤儿结果文件）
+- Test: `tests/hao/test_pane_result_path.py`（新建）
+
+**Interfaces:**
+- Produces（`ledger.py`）：`pane_result_path(pane) -> str`——`os.path.join(os.path.dirname(state_dir()), "results", re.sub(r"[^A-Za-z0-9._-]", "_", pane) + ".md")`；必要时创建 `results/` 目录（0700）。
+- `cmd_ask` 文件模式：`result_path = _led.pane_result_path(pane)`；派发前若该文件已存在则删除（忽略删除失败）；台账 `result_path` 记这个路径。`_wait_file` 的逻辑不变；它原有的 `state_dir/<sid>/result.md` 回退保留。
+- `cmd_clean`：记录整理之后，删除 `results/` 下没有对应 running 记录（`target` 等于该 pane）的结果文件；`--dry-run` 只列出。
+- 简报里那句“请先把最终结果完整写入文件 {result_path}”不变，只是路径变了：路径里不再有十六进制 id。
+
+- [ ] **Step 1: 写失败的测试**：文件模式 ask 的 prompt 含 `results/w2-p9.md` 结尾的路径、不含 `tasks/<12hex>/result.md`；派发前已存在的旧结果文件被删除，且删除发生在 `agent prompt` 之前（桩记录调用顺序）；结果文件稳定后 wait 返回并删除文件；`hao result <shortid>` 仍能读取；`clean` 删除孤儿结果文件、保留有 running 记录的；`--dry-run` 不删。
+- [ ] **Step 2: 运行** FAIL。
+- [ ] **Step 3: 实现**。
+- [ ] **Step 4: 运行全部单元测试两种模式**；README 文件模式一行与 `references/protocol.md` 写明新路径。提交：`feat(hao): per-pane result path with no task id to copy`
+
 ---
 
 ## Round C — 可扩展性（verse）
@@ -268,6 +330,15 @@ V3 的目标改动（编队实施；verse 不做这两项）：
 - **Task V3-a: 文件模式下不查宽度、不报窄 pane 警告。** `cmd_ask` 在 `mode == "file"` 时跳过 `pane_width()` 与 `warn_narrow_pane()`，输出里不带 `target_cols`。测试：`tests/hao/test_phase_r.py` 加 `test_ask_file_mode_skips_width_and_warning`（宽度 25 的桩 → stderr 无 warning，JSON 无 `target_cols`）。
 - **Task V3-b: 顶级简报的 `--summary` 说明。** `build_prompt` 的 top 分支把 `--summary "<结论>"` 改为 `--summary "<结论本身，不要写'已给出…'之类的描述>"`。测试：更新断言该字符串的现有测试（`grep -n '<结论>' tests/hao`）。
 
+V4–V7 的目标任务（都是小而真、能用命令验收的文档改动，通过后由 quill 合入 `feat/hao-formation`；在分支 `spike/hao-validation` 上做，避免和 verse 的 Round A 抢同一个 worktree）：
+
+| 轮 | 目标任务 | 场景要点 |
+|---|---|---|
+| V4 | `hao/references/protocol.md` 末尾加“性能备注”一节（≤8 行，数字取本计划“验证记录”里的实测） | 调用方直接派给工作者，`--mode file --timeout 300`；另派一次不带 `--mode`、`--timeout 20` 的短超时任务，验证 exit 4 之后的处理路径 |
+| V5 | `tests/hao/live/README.md` 加 `## 文件模式场景` 一节（≤25 行，只改这一个文件，其它行不得变动） | 任务卡里放两条容易被漏的标准（只改一个文件、不超过 25 行），观察交付门禁退回、第二次仍不过时升级到协调者 |
+| V6 | 两个互不依赖的小节：A `hao/references/workflow.md` 加“常见故障排查”（≤20 行）；B `hao/references/protocol.md` 加“wait 返回字段速查”表 | 两个工作者各一个 worktree（第二个由 quill 另起 pane），技术负责人合并后在合并分支上重跑单元测试，再送终审 |
+| V7 | 对 Round C 的 `hao formation` 参数解析做安全评审（纯评审，不改代码） | 技术负责人出送审单，`auditor`（quill 另起一个评审 pane）出“通过 / 必须修改项”，然后终审 |
+
 ---
 
 ## 收尾（quill）
@@ -293,3 +364,5 @@ V3 的目标改动（编队实施；verse 不做这两项）：
 
   最便宜的协调者输出了最多的 token（是架构师的 5.5 倍），原因是 pane 开着 max effort，一步汇报推理了 2.5 万 token、耗时 7.7 分钟。短会话里推理开销占比高（6%–25%），长会话里是上下文重读占主导（上一轮 0.3%）；两种情况指向同一个结论：**角色用多少 token，主要取决于它被叫到几次、每次带多大上下文、开多高的推理档**，和模型标价关系不大。
 - **V1 补记：协调者把 `hao done` 的任务 id 抄错了。** A3b 里它最后调用 `hao done` 时报 “invalid token”，于是按简报的约定只打印了汇报和哨兵、没有重试（这一点是对的）；但当时 pane 只有 26 列，哨兵被折成两行，文本通道也认不出。台账记录一直停在 running，事后由 quill 取消。结论：对 deepseek v4.1 flash 这类协调者，文件模式不是可选项——它的汇报必须靠结果文件取回，不能靠它拼对 id。
+- **环境事实（2026-11-30）：这台机器上的 Claude Code 会把十六进制 id 显示成 `{{SECRET_…}}` 占位符。** 对端模型看到的是占位符而不是真实 id，只有原样复述占位符才会被还原。kimi、qwen、verse（deepseek flash）复述得稳；协调者那次的 `hao done` 报 invalid token、V4 里工作者把结果文件写进错误的目录，都是弱模型没有原样复述的结果。凡是要求对端复述 id 的完成动作（`hao done --token`、结果文件路径）对弱模型都不可靠；打印哨兵是它们做得最稳的一件事。由此加了 Task B6：文件模式同时认文本哨兵。
+- **V4（轻量直派，2026-11-30 23:35–23:40）：工作做对了，完成信号没送达。** quill 直接用 `--mode file --timeout 300` 派给工作者 wren（glm-5.3-flash，pane 当时 25 列）：在 `protocol.md` 末尾追加“性能备注”。它 2 分 17 秒完成，提交 `599675e`（+6 行，只追加），主检出干净，交付单内容完整（从会话记录读到）——但把结果文件写进了错误的任务目录（它日志里路径的 id 段是 19 个字符的占位符原文），文件模式的两次等待都在超时结束。这正是 Task B6 要修的缺口；产物本身可用，收尾时由 quill 把 `599675e` 合入 `feat/hao-formation`。
