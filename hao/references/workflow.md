@@ -202,10 +202,7 @@ python3 scripts/hao wait w2:p9 --token <shortid> --mode file --timeout 7200 --js
 
 ```bash
 # 准备：给四个 pane 挂角色（名字任意，4–6 个小写字母）
-python3 scripts/hao name w2:p9 heron --role orchestrator
-python3 scripts/hao name w2:p10 falcon --role architect
-python3 scripts/hao name w2:p11 osprey --role tech-lead
-python3 scripts/hao name w2:p12 wren --role developer
+python3 scripts/hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
 python3 scripts/hao restore --dry-run
 
 # G0：协调者写需求说明，你确认；建好功能分支的 worktree 和状态文件

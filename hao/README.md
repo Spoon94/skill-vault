@@ -35,10 +35,7 @@ hao restore
 标准编队（细节见 `references/workflow.md`；把那里的协调者启动简报发给协调者即可开始）：
 
 ```bash
-hao name w2:p9 heron --role orchestrator
-hao name w2:p10 falcon --role architect
-hao name w2:p11 osprey --role tech-lead
-hao name w2:p12 wren --role developer
+hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
 ```
 
 ## 命令面
@@ -47,6 +44,7 @@ hao name w2:p12 wren --role developer
 |---|---|
 | `hao name <target> <name> [--role ROLE] [--force] [--dry-run] [--machine MACHINE] [--json]` | 改 agent 名并把 label 设为 `hao-<name>[-role]`；省略 `--role` 沿用现有角色，`--role ""` 清除角色 |
 | `hao clear <target> [--force] [--dry-run] [--machine MACHINE] [--json]` | 清除 hao- label 与 agent name |
+| `hao formation [NAME] [PAIRS: POSITION=TARGET ...] [--names NAMES] [--force] [--dry-run] [--machine MACHINE] [--json]` | 一次给一组 pane 挂好编队；省略 NAME 列出可用编队 |
 | `hao suggest <task> [--json] [--live-names NAME] [--live-labels LABEL] [--custom NAME] [--machine MACHINE]` | 按任务关键词选名；`--custom` 校验自定义名 |
 | `hao restore [WORKSPACE] [--workspace WORKSPACE] [--all] [--adopt] [--no-adopt] [--dry-run] [--pick PANE] [--machine MACHINE] [--json]` | 从 label 恢复名字与角色 |
 | `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | 派任务；`--mode` 为 sentinel/lifecycle/file；不传时窄 pane（<40 列）自动用 file，否则 sentinel；`--wake` 完成后唤醒；`--text-only` 不给对方 `hao done` 命令 |
@@ -62,7 +60,7 @@ hao name w2:p12 wren --role developer
 | `hao doctor [--machine MACHINE] [--json]` | 环境/机器自检 |
 | `hao clean [--all] [--ttl SECONDS] [--dry-run] [--json]` | 清理终态/孤儿台账与结果目录 |
 
-短别名：`n` name · `c` clear · `r` restore · `a` ask · `w` wait · `d` done · `l` list · `s` suggest · `st` status · `sy` say · `rs` result。所有命令支持 `--json`；`ask`/`wait` 恒 JSON，该 flag 为 no-op。
+短别名：`n` name · `c` clear · `r` restore · `a` ask · `w` wait · `d` done · `l` list · `s` suggest · `st` status · `sy` say · `rs` result · `fm` formation。所有命令支持 `--json`；`ask`/`wait` 恒 JSON，该 flag 为 no-op。
 
 ## 角色目录
 
@@ -178,7 +176,7 @@ hao/
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（520 个）
+python3 -m unittest discover -s . -p 'test_*.py'       # 单元（541 个）
 python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
 python3 live/run_live.py --list                          # 可选真机场景（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 5 分钟，完整约 8 分钟）
 ```

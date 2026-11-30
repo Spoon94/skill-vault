@@ -335,6 +335,114 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
                    "role": role, "tier": tier, "label": label, "kept": kept})
     return 0
 
+def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
+                  machine=None):
+    global _JSON_OUTPUT, _JSON_HANDLED
+    nm = _load_module("names", "names.py")
+    if not name:
+        if _JSON_OUTPUT:
+            _json_out({"formations": nm.FORMATIONS})
+        else:
+            for fname, slots in nm.FORMATIONS.items():
+                print(f"{fname}: " + ", ".join(
+                    f"{position}={role}" for position, role in slots.items()))
+        return 0
+    formation = nm.formation_of(name)
+    if formation is None:
+        return _formation_fail(2, f"unknown formation {name!r}; available: " +
+                               ", ".join(sorted(nm.FORMATIONS)))
+    parsed = []
+    seen_positions, seen_panes = set(), set()
+    for pair in pairs:
+        if "=" not in pair:
+            return _formation_fail(2, f"invalid position assignment {pair!r}; "
+                                    "expected POSITION=TARGET")
+        position, target = pair.split("=", 1)
+        if position not in formation:
+            return _formation_fail(2, f"unknown position {position!r} for "
+                                    f"formation {name!r}")
+        if position in seen_positions:
+            return _formation_fail(2, f"duplicate position {position!r}")
+        if target in seen_panes:
+            return _formation_fail(2, f"duplicate pane {target!r}")
+        seen_positions.add(position)
+        seen_panes.add(target)
+        parsed.append((position, target))
+    missing = [p for p in formation if p not in seen_positions]
+    if missing:
+        return _formation_fail(2, "missing positions: " + ", ".join(missing))
+    if names_list is None:
+        names_list = []
+    if isinstance(names_list, str):
+        names_list = [n for n in names_list.split(",") if n]
+    if len(names_list) != len(parsed):
+        return _formation_fail(2, f"--names count {len(names_list)} does not "
+                                f"match positions {len(parsed)}")
+    for n in names_list:
+        if not validate_name(n):
+            return _formation_fail(2, f"invalid name {n!r}; expected ^[a-z]{4,6}$")
+    assigned, applied = [], []
+    if dry_run:
+        assigned = [{"position": position, "name": n, "pane_id": target,
+                     "role": formation[position],
+                     "tier": nm.tier_of(formation[position]),
+                     "label": make_label(n, formation[position])}
+                    for (position, target), n in zip(parsed, names_list)]
+        if _JSON_OUTPUT:
+            _json_out({"ok": True, "formation": name, "assigned": assigned})
+        else:
+            for item in assigned:
+                print(f"{item['position']}\t{item['name']}\t"
+                      f"{item['pane_id']}\t{item['role']}\t"
+                      f"{item['tier'] or '-'}\t{item['label']}")
+        return 0
+    saved_json = _JSON_OUTPUT
+    for (position, target), n in zip(parsed, names_list):
+        role = formation[position]
+        label = make_label(n, role)
+        tier = nm.tier_of(role)
+        try:
+            _JSON_OUTPUT = False
+            rc = cmd_name(target, n, role, force, dry_run, machine)
+        finally:
+            _JSON_OUTPUT = saved_json
+        if rc != 0:
+            failed = {"position": position, "pane_id": target,
+                      "error": _ERROR_DETAIL or f"exit {rc}"}
+            if saved_json:
+                _json_out({"ok": False, "formation": name,
+                           "applied": applied, "failed": failed,
+                           "exit": rc})
+                _JSON_HANDLED = True
+            else:
+                print(f"formation {name}: applied "
+                      f"{', '.join(a['position'] for a in applied) or '-'}; "
+                      f"failed {position} on {target}: "
+                      f"{failed['error']}")
+            _set_error(f"formation step failed at {position}: "
+                       f"{failed['error']}")
+            return rc
+        item = {"position": position, "name": n, "pane_id": target,
+                "role": role, "tier": tier, "label": label}
+        assigned.append(item)
+        applied.append(item)
+    if saved_json:
+        _json_out({"ok": True, "formation": name, "assigned": assigned})
+    else:
+        for item in assigned:
+            print(f"{item['position']}\t{item['name']}\t{item['pane_id']}\t"
+                  f"{item['role']}\t{item['tier'] or '-'}\t{item['label']}")
+    return 0
+
+
+def _formation_fail(rc, msg):
+    _set_error(msg)
+    if _JSON_OUTPUT:
+        _json_out({"ok": False, "error": msg, "exit": rc})
+        _JSON_HANDLED = True
+    return rc
+
+
 def cmd_clear(target, force, dry_run=False, machine=None):
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
@@ -1394,7 +1502,7 @@ def map_herdr_error(err):
 _CMD_ALIASES = {
     "n": "name", "c": "clear", "r": "restore", "a": "ask", "w": "wait",
     "d": "done", "l": "list", "s": "suggest", "st": "status", "sy": "say",
-    "rs": "result",
+    "rs": "result", "fm": "formation",
 }
 
 _GENERIC_REASON = {
@@ -1722,6 +1830,24 @@ def build_parser():
              "Stop the target agent's current turn (esc, ctrl+c); no task record needed.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("--dry-run", action="store_true", help="show what would be sent without sending")
+    sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    sp.add_argument("--json", action="store_true", help="emit one JSON result line")
+
+    def _formation_run(a):
+        names = a.names.split(",") if a.names else []
+        return cmd_formation(a.name, a.pairs, names, a.force, a.dry_run,
+                             a.machine)
+    sp = add("formation", _formation_run, ["fm"],
+             "Assign formation positions to panes.")
+    sp.add_argument("name", nargs="?", help="formation name")
+    sp.add_argument("pairs", nargs="*", metavar="POSITION=TARGET",
+                    help="position=target assignments")
+    sp.add_argument("--names", metavar="NAMES",
+                    help="comma-separated names in position order")
+    sp.add_argument("--force", action="store_true",
+                    help="allow replacing a non-hao label")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="validate and preview without changing panes")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
