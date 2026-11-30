@@ -97,12 +97,12 @@ mutating 命令（ask/name/clear/restore）**不盲目重试**（连接失败不
 | 字段 | 中文释义 |
 |---|---|
 | `status` | 成功时恒为 `done`；失败不返回本字段，看退出码与错误载荷 `{"ok":false,...}` |
-| `via` | 本分支（1adff2d）载荷无此键；仅 feat/hao-formation 产生，值 `ledger`/`sentinel`/`file`，标明完成证据来自台账、屏幕哨兵还是结果文件 |
+| `via` | 完成证据的来源：`ledger`（对端调用了 `hao done`）、`sentinel`（屏幕上的哨兵）或 `file`（结果文件写稳） |
 | `summary` | 只来自 peer 的 `hao done --summary`（写台账后由 wait 读出），答复载荷最高优先级，仅此一处不来自屏幕 |
-| `tail` | 答复正文：sentinel/lifecycle 取屏幕 prompt 回显之后、哨兵之前的文本，剥 TUI/协议回显，最多 40 行/2000 字符；file 模式取 result.md 正文；取不到时为 null |
-| `file` | 本分支（1adff2d）载荷无此键；仅 feat/hao-formation 产生：summary 与 result.md 同时存在时正文放 `file`，`tail` 仍留给 summary |
+| `tail` | 答复正文：sentinel/lifecycle 取屏幕 prompt 回显之后、哨兵之前的文本，剥 TUI/协议回显（屏幕提取时最多 40 行、2000 字符）；file 模式取结果文件正文；取不到时为 null |
+| `file` | 台账 `summary` 与结果文件同时存在时，结果文件的正文放在这里；这时 `tail` 不出现（`summary` 优先），文件同样在读走后删除 |
 | `last_line` | `tail` 的最后一行（最后一条非空、非界面状态行）；无 tail 时为 null |
 | `tail_note` | `tail` 取不到时的原因：屏幕不可读（审批框遮挡）或结果文件不可读（保留文件，提示用 `hao result`） |
 | `matched_line` | 命中的哨兵原文行（`HAO_DONE <token>` 那一行），同时写入台账 |
-| `result_path` | 结果文件路径：file 模式返回约定或台账中的原路径，任务记录消费后仍返回 |
+| `result_path` | 结果文件路径（file 模式下是按 pane 命名的 `results/<pane>.md`）；任务记录消费后仍返回 |
 | `result_consumed` | `true` 表示 result.md 已读入 `tail` 或 `file` 等返回载荷后删除并标记已消费；读取失败时缺省并给 `tail_note` |
