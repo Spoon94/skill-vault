@@ -1,6 +1,6 @@
 # hao
 
-`hao` 是在 herdr 上做**分档多 agent 协作**的 CLI——herdr 只是通道。它提供三件事：27 个带档位（top/mid/low）的角色目录、按档位派活（简报长度与默认输出上限随档位收紧，贵模型只在最难处花钱）、任务级等待（等的是“这个任务完成”，不是“对方空闲”）。名字与角色的持久化、重启后的恢复是附带能力。角色定义见 `references/roles.md`，完整协作流程见 `references/workflow.md`。
+`hao` 是在 herdr 上做**分档多 agent 协作**的 CLI——herdr 只是通道。它提供三件事：28 个带档位（top/mid/low）的角色目录（含默认编队）、按档位派活（简报长度与默认输出上限随档位收紧，贵模型只在最难处花钱）、任务级等待（等的是“这个任务完成”，不是“对方空闲”）。协作流程带门禁：需求确认、方案门禁、交付门禁、终审、验收。名字与角色的持久化、重启后的恢复是附带能力。角色定义见 `references/roles.md`，完整协作流程见 `references/workflow.md`。
 
 ## 前置条件
 
@@ -32,19 +32,13 @@ hao restore --dry-run
 hao restore
 ```
 
-最小的三档配合（细节见 `references/workflow.md`；每个任务都自带上限和超时）：
+标准编队（细节见 `references/workflow.md`；把那里的协调者启动简报发给协调者即可开始）：
 
 ```bash
-hao name w2:p9 atlas --role architect
-hao ask w2:p9 "为登录限流写方案与验收标准" --wait --timeout 300
-hao name w2:p10 moss --role project-manager
-hao ask w2:p10 "把方案拆成任务清单：<上一步 summary>" --wait --timeout 300
-hao name w2:p11 fern --role developer
-hao ask w2:p11 "实现任务 1" --wait --timeout 300
-hao name w2:p12 lens --role reviewer
-hao ask w2:p12 "审查任务 1 的改动，只列阻塞问题" --wait --timeout 300
-hao name w2:p13 moth --role arbiter
-hao ask w2:p13 "只回答通过/不通过；材料：<初审结论>" --wait --timeout 300
+hao name w2:p9 heron --role orchestrator
+hao name w2:p10 falcon --role architect
+hao name w2:p11 osprey --role tech-lead
+hao name w2:p12 wren --role developer
 ```
 
 ## 命令面
@@ -72,12 +66,12 @@ hao ask w2:p13 "只回答通过/不通过；材料：<初审结论>" --wait --ti
 
 ## 角色目录
 
-27 个角色分五组；角色说明“做什么”，档位决定“怎么派活”。完整职责见 `references/roles.md`。
+28 个角色分五组；角色说明“做什么”，档位决定“怎么派活”。完整职责见 `references/roles.md`。
 
 | 组 | 档位 | 角色 |
 |---|---|---|
 | 决策 | top | strategist · product-manager · planner · architect · arbiter |
-| 协调 | mid | project-manager · orchestrator · synthesizer |
+| 协调 | mid | project-manager · orchestrator · tech-lead · synthesizer |
 | 设计评审 | mid | designer · ux-designer · reviewer · evaluator · analyst · auditor |
 | 实施 | low | developer · frontend-developer · backend-developer · debugger · refactorer · test-engineer |
 | 支撑 | low | explorer · researcher · doc-writer · devops-engineer · data-engineer · prompt-engineer · memory-curator |
@@ -114,6 +108,8 @@ hao ask w2:p13 "只回答通过/不通过；材料：<初审结论>" --wait --ti
 
 - **任务文本要自包含、有边界，并带上 `--timeout`。** 对端只能看到你发出的这段文字和它自己的工作目录。实测把一句“审查 PR 7”发给工作目录是 `/tmp` 的 pi，它花了几分钟去找是哪个仓库、哪个 PR，最后真的审了一个已合并的 PR，还在仓库里建了 worktree。
 - 对方输入框必须为空；未提交的文字会被一起提交或丢失。
+- 编队内一律 `--mode file`：结果文件写稳即算完成，不依赖对方调用 `hao done`、不受 pane 宽度影响。
+- agent 里的等待放后台（前台命令受工具超时约束，默认 120 秒）；`--wake` 只在对方会调用 `hao done` 时作为补充。
 - 给 `low` 档角色设短的 `--timeout`；对方干完活却不发完成信号时，wait 只在超时返回。
 - 弱模型不一定调用 `hao done`，`summary` 可能为空；这时看 `tail` / `last_line`。
 - 需要审批、或访问不到 hao 的对方用 `ask --text-only`，结果只走文本通道。
@@ -171,17 +167,17 @@ hao/
 │   └── names.py                # 词表与角色目录解析
 └── references/
     ├── names.md                # 40 组 × 40 个名字及中英关键词
-    ├── roles.md                # 27 个角色与档位
+    ├── roles.md                # 28 个角色、档位与默认编队
     ├── protocol.md             # 等待协议、错误码、JSON schema
     ├── restore.md              # label 解析、pre-flight、adopt、清理
-    └── workflow.md             # 五步协作流程与失败处理
+    └── workflow.md             # 编队流程、门禁、交接格式与启动简报
 ```
 
 ## 测试
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（497 个）
+python3 -m unittest discover -s . -p 'test_*.py'       # 单元（499 个）
 python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
 python3 live/run_live.py --list                          # 可选真机场景（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 5 分钟，完整约 8 分钟）
 ```
