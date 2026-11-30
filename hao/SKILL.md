@@ -1,6 +1,6 @@
 ---
 name: hao
-description: "Tiered multi-agent collaboration on herdr. Use when the user asks to set up an agent team, assign roles (strategist, architect, project-manager, reviewer, developer, …), name agents, delegate tasks between agents of different capability tiers, wait for another agent to finish, or run a plan/decompose/implement/review workflow. herdr is only the transport. Requires HERDR_ENV=1."
+description: "Tiered multi-agent collaboration on herdr. Use when the user asks to set up an agent team, assign roles (strategist, architect, project-manager, reviewer, developer, …), name agents, delegate tasks between agents of different capability tiers, wait for another agent to finish, run a plan/decompose/implement/review workflow, or set up a gate-reviewed team (plan gate, delivery gate). herdr is only the transport. Requires HERDR_ENV=1."
 license: MIT
 compatibility: "Requires herdr >= 0.9.5 with HERDR_ENV=1, python3 >= 3.9, POSIX (macOS/Linux)."
 ---
@@ -29,7 +29,7 @@ python3 "$SKILL_ROOT/scripts/hao" restore --dry-run
 ## 可用脚本
 
 - `scripts/hao`：唯一 CLI 入口；`python3 scripts/hao <command>`。**一律经解释器调用，不裸跑**（不依赖可执行位）。
-- `references/roles.md`：角色目录；`references/workflow.md`：五步协作流程与失败处理。
+- `references/roles.md`：角色目录；`references/workflow.md`：编队协作流程、门禁、交接格式与协调者启动简报。
 
 `hao` 始终位于 skill 内，不复制、链接或安装到其他位置。入口先跑（只读预览）：
 
@@ -42,22 +42,29 @@ python3 scripts/hao restore --dry-run
 角色写在 pane label 的 `<role>` 段：`hao-<name>-<role>`。角色说明「做什么」，档位决定「怎么派活」：`top` 精简简报、默认输出不超过 15 行；`mid` 与 `low` 用同一份完整简报，`mid` 默认输出不超过 40 行，`low` 不限。
 
 - **决策 — top**：`strategist`、`product-manager`、`planner`、`architect`、`arbiter`
-- **协调 — mid**：`project-manager`、`orchestrator`、`synthesizer`
+- **协调 — mid**：`project-manager`、`orchestrator`、`tech-lead`、`synthesizer`
 - **设计评审 — mid**：`designer`、`ux-designer`、`reviewer`、`evaluator`、`analyst`、`auditor`
 - **实施 — low**：`developer`、`frontend-developer`、`backend-developer`、`debugger`、`refactorer`、`test-engineer`
 - **支撑 — low**：`explorer`、`researcher`、`doc-writer`、`devops-engineer`、`data-engineer`、`prompt-engineer`、`memory-curator`
 
 完整职责表见 `references/roles.md`。新增角色只需在对应表加一行：角色名 7–20 个字符（小写字母和连字符），档位为 `top`/`mid`/`low`；`name --role` 与 `ask` 立即生效。
 
-## 三档协作流程
+## 编队协作流程
 
-1. **规划**：`strategist` / `product-manager` / `planner` / `architect` 产出方案与验收标准。
-2. **拆解**：`project-manager` 把方案拆成任务清单。
-3. **实施**：`developer` 等按清单实现，可并行多个；`project-manager` 派活并等待。
-4. **初审**：`reviewer` / `evaluator` / `auditor` 评审；不通过交 `debugger` 修复后回到 4。
-5. **终审**：`arbiter` 只看结论与必须修改项。
+- **轻量**：一个任务、几十分钟内能做完；调用方直接派给一个 `low` 档角色，没有门禁。
+- **标准编队**：一个要拆成多个任务的目标；协调者、架构师、技术负责人、工作者，走 G0–G4。
+- **标准编队 + 专项门禁**：改动涉及安全、交互、性能等专门领域时，在 G3 前加一道专项门。
 
-编排动作由调用方（通常是 `project-manager`）做；顶级角色只在第 1 步和第 5 步出现。每步的命令、产物交接与失败处理见 `references/workflow.md`。
+默认编队四个位置：
+
+| 位置 | 角色 | 档位 | 职责 |
+|---|---|---|---|
+| 协调者 | `orchestrator` | mid | 对人接口，派发与转交，转交不转述 |
+| 架构师 | `architect` | top | 写方案与验收标准、方案门禁、终审 |
+| 技术负责人 | `tech-lead` | mid | 拆解、给工作者派活、交付门禁 |
+| 工作者 | `developer` | low | 只接任务卡 |
+
+五道门：G0 人确认需求、G1 架构师审拆解、G2 技术负责人审交付、G3 架构师终审、G4 人验收；专项门禁插在 G2 与 G3 之间。小任务不设编队，直接派给一个角色即可。完整流程、交接格式和协调者启动简报见 `references/workflow.md`。
 
 ## 工作流
 
@@ -89,6 +96,9 @@ python3 scripts/hao ask <target> "<task>" --wake "$HERDR_PANE_ID"
 
 ## 约定
 
+- 编队内一律 `--mode file`：结果文件写稳即算完成，不依赖对方调用 `hao done`，不读屏幕。
+- agent 里的等待放后台；`--wake` 只在对方会调用 `hao done` 时作为补充。
+- 协调者转交不转述；架构师不做等待方。
 - 派给顶级角色的任务要小而明确，编排由调用方或中间角色做。
 - 垫底角色可能干完活却不发完成信号，此时 `ask --wait` 只在 `--timeout` 返回（exit 4，`agent_status=done`）；给它们设短超时，见 `references/workflow.md`。
 - 名字 `^[a-z]{4,6}$`（per-machine 唯一），label 形如 `hao-<name>-<role>`；角色来自目录，旧 label 的非角色段原样保留（tier 为 null）。
