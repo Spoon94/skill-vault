@@ -649,7 +649,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     if serr is not None:
                         return serr
                     ml = last
-                if not ml and last_status in ("idle", "done"):
+                if not ml and last_status not in ("working", "blocked"):
                     # A settled peer is not producing output, so reading its
                     # pane does not scroll it (PR #11 only protected working
                     # peers). Short waits previously reached the 30s backstop

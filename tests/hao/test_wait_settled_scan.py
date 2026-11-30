@@ -101,3 +101,23 @@ class TestSettledScan(SettledScanCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestUnknownSettledScan(SettledScanCase):
+    def test_unknown_shell_peer_scans_wrapped_sentinel(self):
+        fake, calls = self.stub("unknown", wrapped(TOKEN))
+
+        def no_agent(args, machine=None):
+            if args[:2] == ["pane", "wait-output"]:
+                return 1, "", '{"error":{"code":"timeout"}}'
+            return fake(args, machine)
+        import contextlib
+        out = io.StringIO()
+        with mock.patch.object(hao, "run_herdr", side_effect=no_agent), \
+                mock.patch.object(hao.time, "sleep", return_value=None), \
+                contextlib.redirect_stdout(out):
+            rc = hao.main(["wait", "w2:p9", TOKEN, "--no-agent",
+                           "--timeout", "5", "--json"])
+        data = json.loads(out.getvalue().splitlines()[-1])
+        self.assertEqual(rc, 0, data)
+        self.assertGreaterEqual(calls["read"], 1)
