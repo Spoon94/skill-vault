@@ -449,6 +449,7 @@ FAST_PATH_SECONDS = 30
 WORKING_SCAN_INTERVAL = 10
 
 SETTLED_SCAN_INTERVAL = 2
+FILE_GRACE_SECONDS = 5
 
 def _finish_sentinel(l, sid, ml, pane, token, machine, prompt=None):
     rec = _safe_get(l, sid) or {}
@@ -735,6 +736,26 @@ def _maybe_warn_unresponsive(pane, elapsed, status, observed_working,
     return warned
 
 
+def _finish_file(l, sid, rp):
+    content = safe_read(sid, rp)
+    try:
+        l.write_done(sid, result_path=rp, wait_consumed=True, create=False)
+    except Exception as e:
+        _ledger_warn(e)
+    out = {"status": "done", "result_path": rp, "via": "file"}
+    if content is not None:
+        out["tail"] = content
+        out["result_consumed"] = True
+        try:
+            l.consume(sid)
+        except Exception as e:
+            _ledger_warn(e)
+    else:
+        out["tail_note"] = ("result file unreadable; "
+                            "left in place for hao result")
+    return out
+
+
 def _settled_sentinel(pane, token, sid, machine, no_agent):
     """Return (confirmed_line, error_rc) for a settled peer's wrapped sentinel."""
     last, err = _sentinel_scan_tail(pane, token, sid, machine)
@@ -802,30 +823,22 @@ def _wait_file(pane, sid, token, timeout, machine):
         if rp and os.path.isfile(rp):
             sz = os.path.getsize(rp)
             if sz > 0 and sz == last_size:
-                content = safe_read(sid, rp)
-                try:
-                    l.write_done(sid, result_path=rp, wait_consumed=True,
-                                 create=False)
-                except Exception as e:
-                    _ledger_warn(e)  # r7#1: stable file is the evidence
-                out = {"status": "done", "result_path": rp, "via": "file"}
-                if content is not None:
-                    out["tail"] = content
-                    out["result_consumed"] = True
-                    try:
-                        l.consume(sid)
-                    except Exception as e:
-                        _ledger_warn(e)
-                else:
-                    out["tail_note"] = ("result file unreadable; "
-                                        "left in place for hao result")
-                return out
+                return _finish_file(l, sid, rp)
             last_size = sz
         if st in ("idle", "done") and not (rp and os.path.isfile(rp)):
             conf, serr = _settled_sentinel(pane, token, sid, machine, False)
             if serr is not None:
                 return serr
             if conf:
+                grace_end = time.time() + FILE_GRACE_SECONDS
+                grace_size = None
+                while time.time() < grace_end:
+                    if rp and os.path.isfile(rp):
+                        sz = os.path.getsize(rp)
+                        if sz > 0 and sz == grace_size:
+                            return _finish_file(l, sid, rp)
+                        grace_size = sz
+                    time.sleep(1)
                 result = _finish_sentinel(l, sid, conf, pane, token, machine,
                                           prompt=(rec or {}).get("prompt"))
                 result["via"] = "sentinel"
