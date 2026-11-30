@@ -474,10 +474,17 @@ def custom_role_from_roles_md(ctx):
             return subprocess.run([sys.executable, copy_hao] + args,
                                   capture_output=True, text=True,
                                   timeout=120, env=env)
-        p = run(["name", ctx.pane, "wren", "--role",
-                 "reliability-engineer", "--json"])
-        d = last_json(p.stdout) or {}
-        ctx.check("copy name rc 0", p.returncode == 0, p.stderr)
+        chosen = None
+        for candidate in ("wren", "fern", "moss", "dove", "lark", "hawk"):
+            p = run(["name", ctx.pane, candidate, "--role",
+                     "reliability-engineer", "--json"])
+            if p.returncode == 0:
+                chosen = candidate
+                d = last_json(p.stdout) or {}
+                break
+        ctx.check("found a free name", chosen is not None)
+        if chosen is None:
+            raise Skip("every candidate name is already taken")
         ctx.check("copy tier mid", d.get("tier") == "mid", d)
         p = run(["ask", ctx.pane, "只回答 custom-ok。", "--wait",
                  "--timeout", "120", "--json"])
