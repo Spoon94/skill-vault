@@ -1115,7 +1115,65 @@ def _stop_approved(pane):
         pass
     return False
 
-def cmd_stop(target, dry_run=False, machine=None):
+def _stop_items(procs, classes):
+    kind_of = {}
+    for kind in ("hao_wait", "shell", "other"):
+        for p in classes.get(kind) or []:
+            kind_of[p["pid"]] = kind
+    waiter_ids = {p["pid"] for p in classes.get("hao_wait") or []}
+    excluded = {p["pid"] for p in classes.get("root") or []
+                if p["pid"] not in waiter_ids}
+    if classes.get("agent"):
+        excluded.add(classes["agent"]["pid"])
+    items = []
+    for p in procs:
+        if p["pid"] in excluded:
+            continue
+        item = {"pid": p["pid"], "ppid": p["ppid"], "pgid": p["pgid"],
+                "elapsed_s": p["elapsed_s"],
+                "kind": kind_of.get(p["pid"], "other"),
+                "command": p["command"]}
+        items.append(item)
+    return items
+
+
+def _terminate_pids(pids):
+    pids = [pid for pid in pids if pid and pid != os.getpid()]
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if pids:
+        time.sleep(2)
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _descendant_pids(procs, roots):
+    children = {}
+    for p in procs:
+        children.setdefault(p["ppid"], []).append(p)
+    out, stack = [], list(roots)
+    seen = set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        out.append(pid)
+        stack.extend(p["pid"] for p in children.get(pid, []))
+    return out
+
+
+def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
         return resolve_rc
@@ -1143,23 +1201,52 @@ def cmd_stop(target, dry_run=False, machine=None):
     if blocked and not _stop_approved(pane):
         return fail(5, f"pane {pane} agent is blocked; stop requires TTY or 0600 approval")
 
-    if status in ("idle", "done", "exited", "closed"):
-        payload = {"ok": True, "pane_id": pane,
-                   "agent_status_before": status, "sent": [],
-                   "agent_status_after": status}
-        if _JSON_OUTPUT:
-            _json_out(payload)
-        else:
-            print(f"{pane}: already idle ({status})")
-        return 0
+    procs = pane_processes(pane)
+    classes = classify_processes(procs, pane, agent.get("agent"))
+    leftovers = _stop_items(procs, classes)
+    if orphans and not classes.get("agent"):
+        return fail(6, f"cannot identify the agent process on {pane}; "
+                    "refusing --orphans")
+    kill_pids = []
+    if waits:
+        kill_pids.extend(p["pid"] for p in classes.get("hao_wait") or [])
+    if orphans:
+        shell_pids = [p["pid"] for p in classes.get("shell") or []]
+        kill_pids.extend(_descendant_pids(procs, shell_pids))
+    if waits and not dry_run:
+        try:
+            _led = _load_module("hao_ledger", "ledger.py")
+            led = _led.Ledger()
+            for rec in led.running_for(pane):
+                led.cancel(rec["shortid"])
+        except Exception as e:
+            _ledger_warn(e)
     if dry_run:
         payload = {"ok": True, "pane_id": pane,
                    "agent_status_before": status, "sent": [],
-                   "agent_status_after": status, "dry_run": True}
+                   "agent_status_after": status, "dry_run": True,
+                   "leftovers": leftovers}
         if _JSON_OUTPUT:
             _json_out(payload)
         else:
             print(f"{pane}: would send esc, ctrl+c ({status})")
+            for p in leftovers:
+                print(f"  leftover {p['pid']} {p['kind']} {p['command']}")
+        return 0
+    if kill_pids:
+        _terminate_pids(kill_pids)
+
+    if status in ("idle", "done", "exited", "closed"):
+        payload = {"ok": True, "pane_id": pane,
+                   "agent_status_before": status, "sent": [],
+                   "agent_status_after": status,
+                   "leftovers": leftovers}
+        if _JSON_OUTPUT:
+            _json_out(payload)
+        else:
+            print(f"{pane}: already idle ({status})")
+            for p in leftovers:
+                print(f"  leftover {p['pid']} {p['kind']} {p['command']}")
         return 0
 
     sent = []
@@ -1176,7 +1263,8 @@ def cmd_stop(target, dry_run=False, machine=None):
         _settle_warning("stop", pane)
     payload = {"ok": True, "pane_id": pane,
                "agent_status_before": status, "sent": sent,
-               "agent_status_after": after}
+               "agent_status_after": after,
+               "leftovers": leftovers}
     if _JSON_OUTPUT:
         _json_out(payload)
     else:
@@ -1445,8 +1533,6 @@ def classify_processes(procs, pane, agent_kind):
             out.extend(descendants(child["pid"]))
         return out
     candidates = [p for p in procs if agent_kind and agent_kind in p["command"]]
-    if not candidates:
-        candidates = roots
     agent = max(candidates, key=lambda p: p["elapsed_s"]) if candidates else None
     agent_pids = {agent["pid"]} | {p["pid"] for p in descendants(agent["pid"])} if agent else set()
     waiters = []
@@ -1561,7 +1647,9 @@ def cmd_status(target, text_mode=False):
         for p in classes.get(kind) or []:
             kind_of[p["pid"]] = "hao_wait" if kind == "hao_wait" else kind
     proc_items = []
-    excluded = {p["pid"] for p in classes.get("root") or []}
+    waiter_ids = {p["pid"] for p in classes.get("hao_wait") or []}
+    excluded = {p["pid"] for p in classes.get("root") or []
+                if p["pid"] not in waiter_ids}
     if classes.get("agent"):
         excluded.add(classes["agent"]["pid"])
     for p in procs:
@@ -2060,10 +2148,15 @@ def build_parser():
                     help="send esc/ctrl+c after cancel (blocked agents need approval)")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
-    sp = add("stop", lambda a: cmd_stop(a.target, a.dry_run, a.machine), [],
+    sp = add("stop", lambda a: cmd_stop(a.target, a.dry_run, a.machine,
+                                        a.waits, a.orphans), [],
              "Stop the target agent's current turn (esc, ctrl+c); no task record needed.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("--dry-run", action="store_true", help="show what would be sent without sending")
+    sp.add_argument("--waits", action="store_true",
+                    help="cancel running tasks on this pane and end their waiters")
+    sp.add_argument("--orphans", action="store_true",
+                    help="end shell commands left by this pane's agent")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 

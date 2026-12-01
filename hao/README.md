@@ -52,9 +52,9 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 | `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | 写台账 done 并打印哨兵；省略 TOKEN 时按调用者 pane（`HERDR_PANE_ID`）上最新的 running 任务；JSON 走 stderr |
 | `hao cancel <shortid> [--json]` | 只取消等待，不停止对方 |
 | `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
-| `hao stop <target> [--dry-run] [--machine MACHINE] [--json]` | 只停当前这一轮，不读写任务记录 |
+| `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | 只停当前这一轮；输出 leftovers；`--waits` 取消该 pane 的 running 任务并结束等待进程，`--orphans` 结束 agent 留下的 shell 命令 |
 | `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--json]` | 列出 hao- pane（含 role、tier） |
-| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`），默认当前 pane |
+| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`；`processes`/`waiters` 列出残留进程与等待方），默认当前 pane |
 | `hao say TEXT... [--strict] [--json]` | 发普通 prompt，不建任务 |
 | `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | 读取结果或显式允许的文件 |
 | `hao doctor [--machine MACHINE] [--json]` | 环境/机器自检 |

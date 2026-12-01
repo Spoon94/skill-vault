@@ -688,6 +688,25 @@ def wait_does_not_read_working_peer(ctx):
         shutil.rmtree(wrap, ignore_errors=True)
 
 
+@scenario("status_lists_on_pane_processes", "waiting", isolate=True)
+def status_lists_on_pane_processes(ctx):
+    ctx.settle()
+    ctx.herdr(["pane", "run", ctx.pane,
+               f"HERDR_PANE_ID={ctx.pane} sh -c 'sleep 60'"])
+    time.sleep(2)
+    try:
+        rc, d, _, err = ctx.hao_json(["status", ctx.pane, "--json"])
+        items = ((d or {}).get("processes") or {}).get("items") or []
+        ctx.check("status rc 0", rc == 0, err)
+        ctx.check("process visible", bool(items), d)
+        rc2, d2, _, e2 = ctx.hao_json(
+            ["stop", ctx.pane, "--orphans", "--dry-run", "--json"])
+        ctx.check("dry-run lists leftover", bool((d2 or {}).get("leftovers")), e2)
+    finally:
+        ctx.hao_json(["stop", ctx.pane, "--orphans", "--json"])
+        ctx.settle()
+
+
 @scenario("peer_status_transitions", "waiting")
 def peer_status_transitions(ctx):
     ctx.settle()
