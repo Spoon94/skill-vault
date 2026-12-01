@@ -98,6 +98,18 @@ class TestStopLeftovers(StopCase):
         self.assertEqual(Ledger().get(SID)["status"], "cancelled")
         self.assertEqual(kill.call_args_list[0][0][0], 200)
 
+
+    def test_waits_cancels_the_task_the_leftover_wait_was_waiting_on(self):
+        # the leftover wait runs on w2:p9 but polls w2:pCF; its --token names
+        # the record that must be cancelled, not records targeting w2:p9
+        Ledger().write_running("aabbccddeeff", target="w2:pCF")
+        rc, data, kill = self.stop(waits=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(Ledger().get("aabbccddeeff")["status"], "cancelled")
+        killed = [c[0][0] for c in kill.call_args_list]
+        self.assertIn(200, killed)
+        self.assertIn(201, killed)
+
     def test_orphans_kills_shell_tree_only(self):
         rc, data, kill = self.stop(orphans=True)
         self.assertEqual(rc, 0)

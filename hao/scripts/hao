@@ -1218,8 +1218,18 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
         try:
             _led = _load_module("hao_ledger", "ledger.py")
             led = _led.Ledger()
+            cancelled = set()
+            # tasks that were waiting on THIS pane ...
             for rec in led.running_for(pane):
-                led.cancel(rec["shortid"])
+                if led.cancel(rec["shortid"]) == 0:
+                    cancelled.add(rec["shortid"])
+            # ... and the tasks the leftover wait processes were waiting on
+            # (a `hao wait` names its task with --token <shortid>)
+            for p in classes.get("hao_wait") or []:
+                m = re.search(r"--token\s+([0-9a-f]{12})(?:\s|$)", p["command"])
+                if m and m.group(1) not in cancelled:
+                    if led.cancel(m.group(1)) == 0:
+                        cancelled.add(m.group(1))
         except Exception as e:
             _ledger_warn(e)
     kill_set = set(kill_pids)
@@ -1513,8 +1523,9 @@ def pane_processes(pane):
                  if pane in (p.get("panes") or set())]
         table = _all_rows()
     procs = _expand(seeds, table)
-    return [p for p in procs if p["pid"] != me and p["ppid"] != me
-            and "scripts/hao" not in p["command"]]
+    # only this hao process and its own children (the ps/herdr helpers) are
+    # excluded; a leftover `hao wait` the agent started must stay listed
+    return [p for p in procs if p["pid"] != me and p["ppid"] != me]
 
 
 def pane_waiters(pane):
