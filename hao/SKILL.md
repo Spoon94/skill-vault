@@ -97,7 +97,7 @@ agent 里的前台命令受工具超时约束（Claude Code 默认 120 秒），
 
 ## 约定
 
-- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`wait` 返回的 `via` 标明来源），不依赖对方调用 `hao done`、不因 pane 宽度失效；只有已收尾对端才做尾部扫描。
+- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`wait` 返回的 `via` 标明来源），不依赖对方调用 `hao done`、不因 pane 宽度失效；只有已收尾且界面静止时才对端做尾部扫描。
 - agent 里的等待放后台；`--wake` 只在对方会调用 `hao done` 时作为补充。
 - 协调者转交不转述；架构师不做等待方。
 - `done` 可省略 token：按 `HERDR_PANE_ID` 找该 pane 上最新的 running 任务；同一 pane 同时只有一个任务在跑是约定。

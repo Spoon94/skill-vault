@@ -96,7 +96,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 | 模式 | 适用场景 |
 |---|---|
-| `sentinel`（宽 pane 默认，或显式指定） | 文本哨兵 + 台账；~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
+| `sentinel`（宽 pane 默认，或显式指定） | 文本哨兵 + 台账；只在对方收尾且界面静止时读屏，~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
 | `lifecycle` | 以对方 `submit_seq` 为活动门槛；派发前若对方仍在 working，最多等 10 秒收尾；必须配 `--wait` |
 | `file` | 对方把结果写进按 pane 命名的结果文件（`results/<pane>.md`，不含任务 id）；结果文件、台账 `done`、屏幕哨兵三者任一即完成，`via` 标明来源；文件读进 `tail` 后删除，`result_consumed` 标记已消费 |
 
