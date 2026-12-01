@@ -1132,7 +1132,7 @@ def _stop_items(procs, classes):
         item = {"pid": p["pid"], "ppid": p["ppid"], "pgid": p["pgid"],
                 "elapsed_s": p["elapsed_s"],
                 "kind": kind_of.get(p["pid"], "other"),
-                "command": p["command"]}
+                "command": p["command"][:160]}
         items.append(item)
     return items
 
@@ -1209,7 +1209,8 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                     "refusing --orphans")
     kill_pids = []
     if waits:
-        kill_pids.extend(p["pid"] for p in classes.get("hao_wait") or [])
+        wait_pids = [p["pid"] for p in classes.get("hao_wait") or []]
+        kill_pids.extend(_descendant_pids(procs, wait_pids))
     if orphans:
         shell_pids = [p["pid"] for p in classes.get("shell") or []]
         kill_pids.extend(_descendant_pids(procs, shell_pids))
@@ -1423,7 +1424,7 @@ def _ps_rows(output):
         command = raw[:m.start()].rstrip() if m else raw
         rows.append({"pid": pid, "ppid": ppid, "pgid": pgid,
                      "elapsed_s": _etime_seconds(parts[3]),
-                     "command": command[:160], "pane": next(iter(panes), None),
+                     "command": command[:4000], "pane": next(iter(panes), None),
                      "panes": panes})
     return rows
 
@@ -1459,7 +1460,7 @@ def _proc_rows(root, pane=None):
         except Exception:
             continue
         rows.append({"pid": pid, "ppid": ppid, "pgid": pgid,
-                     "elapsed_s": elapsed, "command": command[:160],
+                     "elapsed_s": elapsed, "command": command[:4000],
                      "pane": env_pane, "panes": {env_pane}})
     return rows
 
@@ -1530,7 +1531,7 @@ def pane_waiters(pane):
               and "--wait" in cmd):
             out.append(p)
     return [{"pid": p["pid"], "elapsed_s": p["elapsed_s"],
-             "command": p["command"]} for p in out]
+             "command": p["command"][:160]} for p in out]
 
 
 def classify_processes(procs, pane, agent_kind):
@@ -1548,13 +1549,17 @@ def classify_processes(procs, pane, agent_kind):
     candidates = [p for p in procs if agent_kind and agent_kind in p["command"]]
     agent = max(candidates, key=lambda p: p["elapsed_s"]) if candidates else None
     agent_pids = {agent["pid"]} | {p["pid"] for p in descendants(agent["pid"])} if agent else set()
+    # A leftover wait running on this pane polls some OTHER pane, so the
+    # target does not matter here: any hao wait / ask --wait the agent
+    # started counts (pane_waiters() covers the other direction).
     waiters = []
     for p in procs:
+        if p["pid"] not in agent_pids:
+            continue
         cmd = p["command"]
         if "scripts/hao" in cmd and (
-                re.search(r"\bwait\s+" + re.escape(pane) + r"(?:\s|$)", cmd)
-                or (re.search(r"\bask\s+" + re.escape(pane) + r"(?:\s|$)", cmd)
-                    and "--wait" in cmd)):
+                re.search(r"\bwait\s+\S+", cmd)
+                or (re.search(r"\bask\s+\S+", cmd) and "--wait" in cmd)):
             waiters.append(p)
     shell = [p for p in procs if p["pid"] in agent_pids
              and re.match(r"^(?:/\S*/)?(?:sh|bash|zsh|dash)\s+-c(?:\s|$)",
@@ -1671,7 +1676,7 @@ def cmd_status(target, text_mode=False):
         proc_items.append({"pid": p["pid"], "ppid": p["ppid"],
                            "pgid": p["pgid"], "elapsed_s": p["elapsed_s"],
                            "kind": kind_of.get(p["pid"], "other"),
-                           "command": p["command"]})
+                           "command": p["command"][:160]})
     waiters = pane_waiters(pane)
     info = {
         "pane_id": pane,

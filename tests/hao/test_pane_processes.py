@@ -142,3 +142,25 @@ class TestStatusProcesses(unittest.TestCase):
         self.assertEqual(data["processes"]["count"], 1)
         self.assertEqual(data["processes"]["items"][0]["kind"], "shell")
         self.assertEqual(data["waiters"][0]["pid"], 200)
+
+class TestLongCommandRecognition(unittest.TestCase):
+    LONG = ("/usr/local/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/"
+            "/Versions/3.15/Resources/Python.app/Contents/MacOS/Python ")
+
+    def test_waiter_beyond_160_chars_is_still_recognized(self):
+        cmd = self.LONG + "/Users/x/Code/skill-vault/hao/scripts/hao wait w2:pCF --token abcdef012345 --timeout 900 --json"
+        with mock.patch.object(hao, "_all_rows",
+                               return_value=[{"pid": 7, "ppid": 1, "pgid": 7,
+                                              "elapsed_s": 3, "command": cmd,
+                                              "panes": set()}]):
+            waiters = hao.pane_waiters("w2:pCF")
+        self.assertEqual([w["pid"] for w in waiters], [7])
+        self.assertLessEqual(len(waiters[0]["command"]), 160)
+
+    def test_hao_wait_on_a_pane_is_recognized_with_long_path(self):
+        cmd = self.LONG + "/Users/x/Code/skill-vault/hao/scripts/hao ask w2:pCF t --wait --json"
+        procs = [{"pid": 1, "ppid": 0, "pgid": 1, "elapsed_s": 99, "command": "zsh", "panes": {"w2:p9"}},
+                 {"pid": 2, "ppid": 1, "pgid": 2, "elapsed_s": 99, "command": "claude", "panes": {"w2:p9"}},
+                 {"pid": 3, "ppid": 2, "pgid": 3, "elapsed_s": 3, "command": cmd, "panes": set()}]
+        classes = hao.classify_processes(procs, "w2:p9", "claude")
+        self.assertEqual([p["pid"] for p in classes["hao_wait"]], [3])

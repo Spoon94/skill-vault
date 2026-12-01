@@ -25,8 +25,12 @@ PROCS = [
     {"pid": 102, "ppid": 101, "pgid": 101, "elapsed_s": 9, "command": "claude"},
     {"pid": 103, "ppid": 102, "pgid": 101, "elapsed_s": 8, "command": "sh -c sleep 60"},
     {"pid": 104, "ppid": 103, "pgid": 101, "elapsed_s": 7, "command": "sleep 60"},
-    {"pid": 200, "ppid": 1, "pgid": 200, "elapsed_s": 20,
-     "command": "python3 /x/scripts/hao wait w2:p9"},
+    # a leftover wait the agent started in its background; it polls ANOTHER
+    # pane, which is why the on-pane rule must not look at the target
+    {"pid": 200, "ppid": 102, "pgid": 200, "elapsed_s": 20,
+     "command": "python3 /x/scripts/hao wait w2:pCF --token aabbccddeeff"},
+    {"pid": 201, "ppid": 200, "pgid": 200, "elapsed_s": 20,
+     "command": "herdr pane wait-output w2:pCF --regex HAO_DONE"},
 ]
 
 
@@ -74,8 +78,8 @@ class TestStopLeftovers(StopCase):
         rc, data, kill = self.stop(dry_run=True, waits=True, orphans=True)
         self.assertEqual(rc, 0)
         self.assertTrue(data["dry_run"])
-        self.assertEqual({p["pid"] for p in data["leftovers"]}, {103, 104, 200})
-        self.assertEqual(sorted(data["would_end"]), [103, 104, 200])
+        self.assertEqual({p["pid"] for p in data["leftovers"]}, {103, 104, 200, 201})
+        self.assertEqual(sorted(data["would_end"]), [103, 104, 200, 201])
         self.assertTrue(all(p["will_end"] for p in data["leftovers"]))
         kill.assert_not_called()
 
@@ -84,7 +88,7 @@ class TestStopLeftovers(StopCase):
         self.assertEqual(rc, 0)
         self.assertEqual(sorted(data["would_end"]), [103, 104])
         marks = {p["pid"]: p["will_end"] for p in data["leftovers"]}
-        self.assertEqual(marks, {103: True, 104: True, 200: False})
+        self.assertEqual(marks, {103: True, 104: True, 200: False, 201: False})
         kill.assert_not_called()
 
     def test_waits_cancels_records_and_kills_waiter(self):
@@ -112,7 +116,7 @@ class TestStopLeftovers(StopCase):
     def test_plain_stop_lists_leftovers_without_killing(self):
         rc, data, kill = self.stop(status="idle")
         self.assertEqual(rc, 0)
-        self.assertEqual({p["pid"] for p in data["leftovers"]}, {103, 104, 200})
+        self.assertEqual({p["pid"] for p in data["leftovers"]}, {103, 104, 200, 201})
         kill.assert_not_called()
 
 
