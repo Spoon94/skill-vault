@@ -75,6 +75,16 @@ class TestStopLeftovers(StopCase):
         self.assertEqual(rc, 0)
         self.assertTrue(data["dry_run"])
         self.assertEqual({p["pid"] for p in data["leftovers"]}, {103, 104, 200})
+        self.assertEqual(sorted(data["would_end"]), [103, 104, 200])
+        self.assertTrue(all(p["will_end"] for p in data["leftovers"]))
+        kill.assert_not_called()
+
+    def test_orphans_dry_run_marks_only_the_shell_tree(self):
+        rc, data, kill = self.stop(dry_run=True, orphans=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(data["would_end"]), [103, 104])
+        marks = {p["pid"]: p["will_end"] for p in data["leftovers"]}
+        self.assertEqual(marks, {103: True, 104: True, 200: False})
         kill.assert_not_called()
 
     def test_waits_cancels_records_and_kills_waiter(self):

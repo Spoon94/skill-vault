@@ -1221,32 +1221,42 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                 led.cancel(rec["shortid"])
         except Exception as e:
             _ledger_warn(e)
+    kill_set = set(kill_pids)
+    for p in leftovers:
+        p["will_end"] = p["pid"] in kill_set
     if dry_run:
         payload = {"ok": True, "pane_id": pane,
                    "agent_status_before": status, "sent": [],
                    "agent_status_after": status, "dry_run": True,
-                   "leftovers": leftovers}
+                   "leftovers": leftovers, "would_end": sorted(kill_set)}
         if _JSON_OUTPUT:
             _json_out(payload)
         else:
             print(f"{pane}: would send esc, ctrl+c ({status})")
             for p in leftovers:
-                print(f"  leftover {p['pid']} {p['kind']} {p['command']}")
+                tag = "would end" if p["will_end"] else "keep"
+                print(f"  {tag} {p['pid']} {p['kind']} {p['command']}")
         return 0
     if kill_pids:
         _terminate_pids(kill_pids)
+        for p in leftovers:
+            if _JSON_OUTPUT:
+                break
+            if p["will_end"]:
+                print(f"  ended {p['pid']} {p['kind']} {p['command']}")
 
     if status in ("idle", "done", "exited", "closed"):
         payload = {"ok": True, "pane_id": pane,
                    "agent_status_before": status, "sent": [],
                    "agent_status_after": status,
-                   "leftovers": leftovers}
+                   "leftovers": leftovers, "ended": sorted(kill_set)}
         if _JSON_OUTPUT:
             _json_out(payload)
         else:
             print(f"{pane}: already idle ({status})")
             for p in leftovers:
-                print(f"  leftover {p['pid']} {p['kind']} {p['command']}")
+                if not p["will_end"]:
+                    print(f"  keep {p['pid']} {p['kind']} {p['command']}")
         return 0
 
     sent = []
@@ -1264,11 +1274,14 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     payload = {"ok": True, "pane_id": pane,
                "agent_status_before": status, "sent": sent,
                "agent_status_after": after,
-               "leftovers": leftovers}
+               "leftovers": leftovers, "ended": sorted(kill_set)}
     if _JSON_OUTPUT:
         _json_out(payload)
     else:
         print(f"{pane}: sent {', '.join(sent)} ({status} -> {after})")
+        for p in leftovers:
+            tag = "ended" if p["will_end"] else "keep"
+            print(f"  {tag} {p['pid']} {p['kind']} {p['command']}")
     return 0
 
 def lifecycle_gate(submit_seq, current_seq, final):
