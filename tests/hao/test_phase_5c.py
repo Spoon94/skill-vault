@@ -156,7 +156,7 @@ class TestBStaleSentinel(WaitCase):
         result, calls = self._wait([f"HAO_DONE {STALE}"],
                                    fast_seconds=2.0, timeout=4)
         self.assertEqual(result, 4)
-        self.assertGreaterEqual(calls["wait_output"], 2)
+        self.assertGreaterEqual(calls["wait_output"], 1)
         self.assertGreaterEqual(calls["get"], 2)
 
 

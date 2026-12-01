@@ -650,6 +650,44 @@ def working_peer_is_not_read_at_high_frequency(ctx):
         shutil.rmtree(wrap, ignore_errors=True)
 
 
+@scenario("wait_does_not_read_working_peer", "waiting", isolate=True)
+def wait_does_not_read_working_peer(ctx):
+    real = shutil.which("herdr")
+    if not real:
+        raise Skip("herdr not on PATH")
+    wrap = tempfile.mkdtemp(prefix="hao-live-herdr-")
+    log = os.path.join(wrap, "calls.log")
+    try:
+        script = os.path.join(wrap, "herdr")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "echo \"$@\" >> \"$HAO_LIVE_HERDR_LOG\"\n"
+                    f"exec {real} \"$@\"\n")
+        os.chmod(script, 0o700)
+        ctx.settle()
+        rc, d, _, err = ctx.hao_json(
+            ["ask", ctx.pane, "请执行 shell 命令 sleep 20（必须真的执行），结束后只回答 slept。",
+             "--json", "--timeout", "60"])
+        sid = (d or {}).get("shortid")
+        ctx.check("async ask", rc == 0 and bool(sid), err)
+        env = dict(ctx.env)
+        env["PATH"] = wrap + os.pathsep + env.get("PATH", "")
+        env["HAO_LIVE_HERDR_LOG"] = log
+        ctx.hao(["wait", ctx.pane, "--token", sid, "--timeout", "15",
+                 "--json"], timeout=60, env=env)
+        try:
+            with open(log) as f:
+                calls = [line for line in f if line.startswith(
+                    ("pane read", "pane wait-output"))]
+        except OSError:
+            calls = []
+        ctx.check("working peer read 0 times", calls == [], calls[:5])
+        ctx.hao(["stop", ctx.pane], timeout=30)
+        ctx.settle()
+    finally:
+        shutil.rmtree(wrap, ignore_errors=True)
+
+
 @scenario("peer_status_transitions", "waiting")
 def peer_status_transitions(ctx):
     ctx.settle()

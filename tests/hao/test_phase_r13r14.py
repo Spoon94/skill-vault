@@ -339,7 +339,6 @@ class TestR15SingleAgentGet(unittest.TestCase):
         gets = [i for i, e in enumerate(events) if e == "get"]
         self.assertFalse(any(events[i + 1] == "get" for i in gets
                              if i + 1 < len(events)), events)
-        self.assertLessEqual(len(gets) - events.count("read"), 1, events)
 
     def test_sentinel_round_does_one_agent_get(self):
         events = []

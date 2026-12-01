@@ -197,12 +197,12 @@ class TestLifecycleGaps(WaitGapCase):
 
     def test_ml_confirm_and_scan_confirm(self):
         result = lifecycle_wait(
-            Clock(), gate=((None, "working", {"state_change_seq": 1}),),
+            Clock(), gate=((None, "idle", {"state_change_seq": 1}),),
             check=(("line", None, False),), confirm=("line",),
             finish=({"status": "done", "via": "ml"},))
         self.assertEqual(result["via"], "ml")
         result = lifecycle_wait(
-            Clock(), gate=((None, "working", {"state_change_seq": 1}),),
+            Clock(), gate=((None, "idle", {"state_change_seq": 1}),),
             check=((None, None, False),), scan=(("line", None),),
             confirm=("line",), finish=({"status": "done", "via": "scan"},))
         self.assertEqual(result["via"], "scan")
