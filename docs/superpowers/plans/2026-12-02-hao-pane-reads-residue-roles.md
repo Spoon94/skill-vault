@@ -157,3 +157,42 @@
 3. 真机：在一个 Claude Code pane 里让 agent 后台跑 `sleep 300`，`hao status <pane>` 能看到它，`hao stop <pane> --orphans --dry-run` 列出它，`--orphans` 结束它，agent 仍在。
 4. 单元测试两种模式、覆盖率、集成冒烟、完整真机套件（含 `--kinds pi,claude`）全过。
 5. 更新 PR：新分支叠在 `feat/hao-formation` 上，开 PR 并注明先合并 #17。
+
+## 验收记录（quill，2026-12-02）
+
+### 读取闸门（Task F1）
+
+同一个场景（工作者 pane 前台跑长命令，另挂一个 sentinel 模式的等待方，用 herdr 计数垫片记录），修复前后：
+
+| | 对端 working 期间 | 对端收尾后 10 秒内 |
+|---|---|---|
+| 修复前 | `pane wait-output` 每 10 秒 1 次（低频回退） | `pane read --lines 200` 与 `wait-output` 每秒各 1 次（7 次读取） |
+| 修复后 | 0 次 | `pane read` 4 次、`wait-output` 4 次，每 2.5 秒最多一组 |
+
+静态 pane 读多少次都不跳：对空闲 pane 采样 60 秒、对有后台任务的工作者 pane 采样 20 秒，`scroll.offset_from_bottom` 始终为 0；在 TUI 的活动标签页上对自己的 pane 做同样采样，也没有偏移。所以“翻上去再翻回来”只能在对端界面正在变化时被肉眼看到，这次没有用指标直接量到跳变，量到并消除的是造成跳变的读取。
+
+### 角色名（Task G1）
+
+`hao name … --role tech-lead` → exit 2，错误里列出可用角色并写明“角色名不含连字符”；`hao formation standard coordinator=w2:pCC architect=w2:pCF techlead=w2:pCD worker=w2:pCE` 干跑与实跑都正常，四个示例 pane 的 label 已是 `hao-osprey-techlead`；旧 label `hao-osprey-tech-lead` 仍解析出角色段、tier 为 null；28 个角色里没有连字符。
+
+### 残留进程（Task H1/H2）
+
+都在工作者 wren 的真实 pane 上做的：
+
+- `hao status w2:pCE` 列出 `caffeinate`（Claude Code 的辅助进程，`other`）、后台的 `/bin/zsh -c …`（`shell`）和它起的 `sleep 3000`（`other`）；`hao stop --dry-run --orphans` 标明前两个 shell 类和 sleep 会被结束、`caffeinate` 保留；实跑后 zsh 与 sleep 消失，`caffeinate` 和 agent 都在。
+- 让 wren 在后台起一个 `hao wait`（等另一个 pane 上的任务）：`hao status w2:pCE` 把它列为 `hao_wait`，`hao status w2:pCF` 的 `waiters` 里有它；`hao stop w2:pCE --waits` 结束了它、它的 `herdr pane wait-output` 子进程和 zsh 外壳，并把它等待的记录标成 cancelled；agent 仍在。
+
+真机测试抓到并修掉四个问题（都是 quill 修的）：
+
+1. 命令行在解析时就被截到 160 字符，python 解释器路径把 `wait <pane>` 挤出截断点，等待进程认不出来。改成匹配用全文、只在输出时截断。
+2. pane 上的等待进程规则只认“目标是该 pane”的等待，而留在 pane 上的等待轮询的是别的 pane。改成 agent 的后代里任何 `hao wait` / `ask --wait` 都算。
+3. `pane_processes` 用“命令行含 `scripts/hao`”排除 hao 自身，把残留的等待进程也排除了。改成只排除当前进程和它的子进程。
+4. `--waits` 只取消“目标为该 pane”的记录，而残留等待等的记录目标是别的 pane。改成同时按等待进程命令行里的 `--token` 取消。
+
+另有两处输出改进：`stop` 现在明确区分“会结束”和“保留”的进程；`--waits` 连等待进程自己的子进程一起结束。
+
+### 已知限制
+
+- Linux 的 `/proc` 路径只有单元测试（样本目录），没有真机验证。
+- 结束 agent 的后台任务后，Claude Code 会为“后台任务已结束”开一轮新的处理，pane 会短暂显示 working。
+- `caffeinate` 这类 agent 辅助进程被列为 `other` 并保留；`--orphans` 只结束 agent 以 `sh -c`/`bash -c` 启动的命令及其后代。
