@@ -818,6 +818,19 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return snapshot_rc
     if mode == "lifecycle" and st in ("working", "blocked", "unknown"):
         return fail(6, f"lifecycle mode needs an idle agent; {pane} is {st}")
+    # SG1-F1: one in-flight task per pane — cancel stale running records so
+    # old waiters get rc10 and late done/file writes cannot cross tasks.
+    l = _led.Ledger()
+    superseded = []
+    try:
+        for old in l.running_for(pane):
+            try:
+                if l.cancel(old["shortid"]) == 0:
+                    superseded.append(old["shortid"])
+            except Exception as ce:
+                _ledger_warn(ce)
+    except Exception as le:
+        _ledger_warn(le)
     result_path = None
     if mode == "file":
         result_path = _led.pane_result_path(pane)
@@ -829,7 +842,6 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     prompt = build_prompt(text, token, result_path, text_only=text_only,
                           tier=tier, max_lines=max_lines)
     assert token not in prompt, "full token must not appear in prompt (echo guard)"
-    l = _led.Ledger()
     wrote = False
     try:
         l.write_running(shortid, token=token, target=pane, machine=machine,
@@ -874,6 +886,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                     f"--mode {mode} --timeout {timeout} --json"
                     + (f" --machine {machine}" if machine else "")),
            "role": role, "tier": tier, "max_lines": cap, "mode": mode}
+    if superseded:
+        out["cancelled"] = superseded
     if result_path:
         out["result_path"] = result_path  # r9#2: survives a lost ledger write
     if target_cols is not None:

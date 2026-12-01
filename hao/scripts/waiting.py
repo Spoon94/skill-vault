@@ -790,6 +790,7 @@ def _wait_file(pane, sid, token, timeout, machine):
         if _deadline_passed(deadline):
             return 4
         st = None
+        seq = None
         rc, out, err = run_herdr(["agent", "get", pane], machine)
         if rc != 0:
             if _herdr_err_code(err) == "agent_not_found":
@@ -804,9 +805,12 @@ def _wait_file(pane, sid, token, timeout, machine):
                 return herdr_error_rc(err, 8)
         else:
             try:
-                st = json.loads(out)["result"]["agent"].get("agent_status")
+                ag = json.loads(out)["result"]["agent"]
+                st = ag.get("agent_status")
+                seq = ag.get("state_change_seq")
             except Exception:
                 st = None
+                seq = None
             if st == "blocked":
                 if _deadline_passed(deadline):
                     return 4
@@ -820,7 +824,14 @@ def _wait_file(pane, sid, token, timeout, machine):
             # r9#2 fallback: ask's convention path (state_dir/<sid>/result.md)
             # survives even when the ledger write was lost
             rp = os.path.join(_led.state_dir(), sid, "result.md")
-        if rp and os.path.isfile(rp):
+        # SG1-F1: while the pane is still working on the previous generation
+        # (no state change since this dispatch), a non-empty result file can
+        # only be a late write from the superseded task — not evidence.
+        old_generation = (st == "working"
+                          and rec.get("submit_seq") is not None
+                          and seq is not None
+                          and seq <= rec["submit_seq"])
+        if rp and os.path.isfile(rp) and not old_generation:
             sz = os.path.getsize(rp)
             if sz > 0 and sz == last_size:
                 return _finish_file(l, sid, rp)
@@ -948,10 +959,20 @@ def cmd_done(token, summary, final=False):
         try:
             l = _led.Ledger()
             recs = l.running_for(pane)
+            # SG1-F1: a late token-less done may belong to a superseded task;
+            # refuse rather than pollute the newest record (defense in depth
+            # for the one-in-flight-per-pane invariant).
+            stale = [c for c in l.cancelled_for(pane)
+                     if (c.get("created") or 0)
+                     <= (recs[-1].get("created") or 0)] if recs else []
         except Exception as e:
             return fail(8, f"ledger unavailable: {e}")
         if not recs:
             return fail(3, f"no running task on {pane}")
+        if stale:
+            return fail(6, f"ambiguous done on {pane}: a superseded task "
+                           f"({', '.join(c['shortid'] for c in stale)}) may "
+                           f"own this done; pass --token to disambiguate")
         rec = recs[-1]
         sid = rec["shortid"]
         ledger_readable = True
