@@ -102,6 +102,9 @@ agent 里的前台命令受工具超时约束（Claude Code 默认 120 秒），
 - 协调者转交不转述；架构师不做等待方。
 - `done` 可省略 token：按 `HERDR_PANE_ID` 找该 pane 上最新的 running 任务；同一 pane 同时只有一个任务在跑是约定。
 - 窄 pane（<40 列）不传 `--mode` 时自动用 file；`status` 的 running 任务带 `suspected_missing_done`，提示对端已收尾但可能漏发完成信号。
+- agent 内不要在前台运行 `hao ask --wait`：等待放后台并带 `--timeout`；不再需要时用 `hao cancel`。
+- 长命令加 `timeout`；后台命令在任务结束前清理。
+- 任务卡必须写明工作目录与分支的绝对路径，不让对端落到默认的主检出。
 - 派给顶级角色的任务要小而明确，编排由调用方或中间角色做。
 - 垫底角色可能干完活却不发完成信号，此时 `ask --wait` 只在 `--timeout` 返回（exit 4，`agent_status=done`）；给它们设短超时，见 `references/workflow.md`。
 - 名字 `^[a-z]{4,6}$`（per-machine 唯一），label 形如 `hao-<name>-<role>`；角色来自目录，旧 label 的非角色段原样保留（tier 为 null）。

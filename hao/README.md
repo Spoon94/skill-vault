@@ -52,7 +52,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 | `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | 写台账 done 并打印哨兵；省略 TOKEN 时按调用者 pane（`HERDR_PANE_ID`）上最新的 running 任务；JSON 走 stderr |
 | `hao cancel <shortid> [--json]` | 只取消等待，不停止对方 |
 | `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
-| `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | 只停当前这一轮；输出 leftovers；`--waits` 取消该 pane 的 running 任务并结束等待进程，`--orphans` 结束 agent 留下的 shell 命令 |
+| `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | 只停当前这一轮；它启动的后台命令不会停，`hao status <pane>` 看残留，`hao stop <pane> --waits` / `--orphans` 结束 |
 | `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--json]` | 列出 hao- pane（含 role、tier） |
 | `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`；`processes`/`waiters` 列出残留进程与等待方），默认当前 pane |
 | `hao say TEXT... [--strict] [--json]` | 发普通 prompt，不建任务 |
@@ -104,6 +104,9 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 
 ## 派活前要知道的几件事
 
+- agent 内不要在前台运行 `hao ask --wait`：等待放后台并带 `--timeout`；不再需要时用 `hao cancel`。
+- 长命令加 `timeout`；后台命令在任务结束前清理。
+- 任务卡必须写明工作目录与分支的绝对路径，不让对端落到默认的主检出。
 - **任务文本要自包含、有边界，并带上 `--timeout`。** 对端只能看到你发出的这段文字和它自己的工作目录。实测把一句“审查 PR 7”发给工作目录是 `/tmp` 的 pi，它花了几分钟去找是哪个仓库、哪个 PR，最后真的审了一个已合并的 PR，还在仓库里建了 worktree。
 - 对方输入框必须为空；未提交的文字会被一起提交或丢失。
 - 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`via` 标明来源），不依赖对方复述任务 id、不受 pane 宽度影响。
@@ -176,7 +179,7 @@ hao/
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（561 个）
+python3 -m unittest discover -s . -p 'test_*.py'       # 单元（573 个）
 python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
 python3 live/run_live.py --list                          # 可选真机场景，46 个（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 4 分钟，完整约 10 分钟；Claude Code 场景需 --kinds pi,claude）
 ```
