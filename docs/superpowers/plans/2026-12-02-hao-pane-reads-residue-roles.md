@@ -196,3 +196,10 @@
 - Linux 的 `/proc` 路径只有单元测试（样本目录），没有真机验证。
 - 结束 agent 的后台任务后，Claude Code 会为“后台任务已结束”开一轮新的处理，pane 会短暂显示 working。
 - `caffeinate` 这类 agent 辅助进程被列为 `other` 并保留；`--orphans` 只结束 agent 以 `sh -c`/`bash -c` 启动的命令及其后代。
+
+### 最终复核（2026-12-02）
+
+- 单元测试 577 个，正常与离线两种模式全过；语句覆盖率 93.6%；集成冒烟 INTEGRATION OK；文档命令守卫与 flag 守卫通过。
+- 真机套件 `--kinds pi,claude` 完整运行 **48 PASS / 0 FAIL / 0 SKIP**，零残留；新增的 `claude_code_leftover_process_visible_and_stoppable` 在一个新起的 Claude Code 实例上走完了“后台起命令 → status 列出 → dry-run 不动 → --orphans 结束 → agent 仍在”。
+- `custom_role_from_roles_md` 一度 SKIP：场景里自定义的角色名 `reliability-engineer` 带连字符，新正则下整份目录解析失败，表现成“所有候选名字都被占用”。改成 `reliability`，并把真实错误带进断言。
+- verse 最初写的残留场景用 `pane run` 往 pi 的 TUI 里打了一条 shell 命令，进程根本没起来；改成让真实的 Claude Code 去起后台命令。
