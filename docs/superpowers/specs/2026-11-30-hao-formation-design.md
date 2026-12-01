@@ -185,6 +185,7 @@
    - **漏发完成信号可被发现**：`hao status` 对“对端已收尾、任务仍 running”标 `suspected_missing_done` 并给出 `next`；`hao wait` 超时时的 JSON 在同样情形下带该字段。只提示，不自动判完成。
    - **窄 pane 自动用文件模式**：不传 `--mode` 且宽度小于 40 列时用 file；`hao wait` 不传 `--mode` 时沿用任务记录里的模式。
    - **文件模式等待的节奏**：对端 working 时阻塞在 `agent wait`（每 2 秒一次 herdr 调用，原来每秒一次），对端收尾后保持 1 秒节奏。
+   - **一个 pane 同时只有一个在途任务**（专项门禁 V7 的必须修改项）：`ask` 派发前取消目标 pane 上仍在 running 的旧任务并标上 `superseded_by`，旧的等待方得到 exit 10 并知道被哪个任务顶替；无 token 的 `done` 只在被当前任务顶替的记录存在时才拒绝；file 模式的等待不把旧任务的迟到写入当作完成证据。
 7. **易用性**：`hao ask` 的 `next` 和唤醒通知里的等待命令带上 `--token <shortid> --mode … --timeout … --json`，复制即可执行（现在 `next` 用的是 16 位完整令牌、不带模式和超时，弱模型抄完整令牌会掉字符）。
 8. **可扩展性**：编队成为 `roles.md` 里的一张数据表（`names.FORMATIONS`），新命令 `hao formation` 一次给一组 pane 挂好编队；文档命令守卫测试保证 README、SKILL、workflow 里的每条命令都能被解析器接受。
 
@@ -261,13 +262,13 @@ v3 §6 的全部：不做按任务 id 自动拼上下文、不做流水线命令
 
 ### 确认运行
 
-逐轮记录见实施计划 `docs/superpowers/plans/2026-11-30-hao-formation.md` 末尾的“验证记录”（V1–V7）。
+七轮真机场景（V1 协议探针、V2 设计稿双审、V3 标准编队完整周期、V4 轻量直派、V5 返工与升级、V6 并行工作者与合并、V7 专项门禁）逐轮记录在实施计划 `docs/superpowers/plans/2026-11-30-hao-formation.md` 末尾的“验证记录”。V7 由一个独立的 Qwen 实例以 `auditor` 角色评审“完成通道不再依赖对端复述 id”的改动：初审只给出一条必须修改项（同一 pane 多条 running 记录会导致 `done` 与结果文件跨任务串扰），返工后复审通过，并列出四条残余风险；其中一条（已取消的墓碑会挡住之后的无 token `done`）在验收时已收紧。启动简报、专项门禁的评审包与复审流程都按真机上跑出来的样子改过。
 
 ## 12. 验收标准
 
 1. 文档守卫测试通过；`len(ROLES)` 为 28；`hao name <pane> <name> --role tech-lead` 得到 label `hao-<name>-tech-lead`，tier 为 `mid`，默认输出上限 40 行。
 2. `README.md`、`workflow.md`、`SKILL.md` 代码块里的命令逐条能被 `build_parser().parse_args()` 接受；README 的上手示例在真机上原样跑通，没有副作用。
-3. 实施后，用四个真实模型、照 `workflow.md` 里的协调者启动简报跑完至少五轮不同场景（标准编队完整周期、轻量直派、返工与升级、并行工作者与合并、专项门禁），各道门在状态文件的执行记录里留下一行裁决；用 agentsview 量出每个角色的 token。
+3. 实施后，用真实模型、照 `workflow.md` 里的协调者启动简报跑完至少五轮不同场景（标准编队完整周期、轻量直派、返工与升级、并行工作者与合并、专项门禁），各道门在状态文件的执行记录里留下一行裁决；用 agentsview 量出每个角色的 token。——已完成七轮，专项门禁由独立的评审角色完成初审和两次复审。
 4. 单元测试两种模式与集成冒烟通过；`hao formation --dry-run` 与实跑在真机上各验证一次；窄 pane 上已收尾对端的折行哨兵在 2 秒内被 `hao wait` 认出。
 
 ## 13. 考虑过的做法
