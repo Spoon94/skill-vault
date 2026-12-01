@@ -180,7 +180,30 @@ class Ledger:
         out.sort(key=lambda r: r.get("created") or 0)
         return out
 
-    def cancel(self, shortid):
+    def cancelled_for(self, target):
+        """Cancelled task records whose target pane is `target`, oldest first."""
+        base = state_dir()
+        out = []
+        if not os.path.isdir(base):
+            return out
+        for fn in os.listdir(base):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(base, fn)) as f:
+                    rec = json.load(f)
+            except Exception:
+                continue
+            if rec.get("status") == "cancelled" and rec.get("target") == target:
+                rec = dict(rec)
+                rec["shortid"] = fn[:-5]
+                out.append(rec)
+        out.sort(key=lambda r: r.get("created") or 0)
+        return out
+
+    def cancel(self, shortid, extra=None):
+        """Cancel a record. `extra` fields are merged into it (a dispatch
+        that supersedes the record tags it with `superseded_by`)."""
         if not os.path.exists(_path(shortid)):
             return 3
         rc = 0
@@ -193,6 +216,8 @@ class Ledger:
                 rec["status"] = "cancelled"
                 rec["cancelled_at"] = time.time()
                 rec["updated"] = time.time()
+                if extra:
+                    rec.update(extra)
                 rc = 0
         if self._rw(shortid, go, create=False) is None:
             return 3
