@@ -113,7 +113,7 @@ class TestSg1F1(unittest.TestCase):
                 self.env)
         self.assertEqual(rc, 0, err)
         data = json.loads(out)
-        self.assertEqual(data.get("cancelled"), [old])
+        self.assertNotIn("cancelled", data)
         self.assertEqual(
             ledger().Ledger().get(old)["status"], "cancelled")
         self.assertEqual(
@@ -190,8 +190,9 @@ class TestSg1F1(unittest.TestCase):
                 ["ask", PANE, "task-y", "--mode", "sentinel", "--json"],
                 self.env)
         self.assertEqual(rc, 0, err)
+        data4 = json.loads(out)
+        self.assertNotIn("cancelled", data4)
         self.assertEqual(ledger().Ledger().get(x)["status"], "running")
-        self.assertEqual(json.loads(out).get("cancelled", []), [])
 
 
 if __name__ == "__main__":

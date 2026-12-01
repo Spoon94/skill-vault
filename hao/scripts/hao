@@ -821,12 +821,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     # SG1-F1: one in-flight task per pane — cancel stale running records so
     # old waiters get rc10 and late done/file writes cannot cross tasks.
     l = _led.Ledger()
-    superseded = []
     try:
         for old in l.running_for(pane):
             try:
-                if l.cancel(old["shortid"]) == 0:
-                    superseded.append(old["shortid"])
+                l.cancel(old["shortid"])
             except Exception as ce:
                 _ledger_warn(ce)
     except Exception as le:
@@ -886,8 +884,6 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                     f"--mode {mode} --timeout {timeout} --json"
                     + (f" --machine {machine}" if machine else "")),
            "role": role, "tier": tier, "max_lines": cap, "mode": mode}
-    if superseded:
-        out["cancelled"] = superseded
     if result_path:
         out["result_path"] = result_path  # r9#2: survives a lost ledger write
     if target_cols is not None:
