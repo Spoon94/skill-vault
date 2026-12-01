@@ -133,8 +133,17 @@ class TestSg1F1(unittest.TestCase):
 
     def test_t2_late_tokenless_done_refuses_and_spares_new_task(self):
         old = seed("aaaaaaaaaaaa", PANE)
-        ledger().Ledger().cancel(old)
-        new = seed("bbbbbbbbbbbb", PANE, submit_seq=5)
+        # the new task supersedes the old one through a real dispatch
+        with mock.patch.object(hao, "run_herdr",
+                               side_effect=dispatch_stub(get_status="working",
+                                                         get_seq=7)):
+            rca, outa, erra = run_cli(
+                ["ask", PANE, "task2", "--mode", "sentinel", "--json"],
+                self.env)
+        self.assertEqual(rca, 0, erra)
+        new = json.loads(outa)["shortid"]
+        self.assertEqual(
+            ledger().Ledger().get(old).get("superseded_by"), new)
         rc, _out, err = run_cli(["done", "--summary", "LATE-SUMMARY"],
                                 dict(self.env, HERDR_PANE_ID=PANE))
         self.assertEqual(rc, 6, err)
@@ -181,6 +190,17 @@ class TestSg1F1(unittest.TestCase):
         rec_new = ledger().Ledger().get(new)
         self.assertNotEqual(rec_new.get("status"), "done")
         self.assertIsNone(rec_new.get("summary"))
+
+    def test_t5_unrelated_cancellation_does_not_block_tokenless_done(self):
+        # audit residual R-a: a plain `hao cancel` on this pane leaves a
+        # tombstone; it must not make every later token-less done fail
+        old = seed("aaaaaaaaaaaa", PANE)
+        ledger().Ledger().cancel(old)
+        new = seed("bbbbbbbbbbbb", PANE, submit_seq=5)
+        rc, _out, err = run_cli(["done", "--summary", "CURRENT"],
+                                dict(self.env, HERDR_PANE_ID=PANE))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(ledger().Ledger().get(new)["summary"], "CURRENT")
 
     def test_t4_dispatch_to_other_pane_leaves_records_untouched(self):
         x = seed("cccccccccccc", OTHER)

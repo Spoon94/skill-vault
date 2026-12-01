@@ -959,12 +959,13 @@ def cmd_done(token, summary, final=False):
         try:
             l = _led.Ledger()
             recs = l.running_for(pane)
-            # SG1-F1: a late token-less done may belong to a superseded task;
-            # refuse rather than pollute the newest record (defense in depth
-            # for the one-in-flight-per-pane invariant).
+            # SG1-F1: a late token-less done may belong to a task that this
+            # dispatch superseded; refuse rather than pollute the newest
+            # record (defense in depth for the one-in-flight-per-pane
+            # invariant). Only records tagged `superseded_by` this task
+            # count — an unrelated earlier cancellation must not block done.
             stale = [c for c in l.cancelled_for(pane)
-                     if (c.get("created") or 0)
-                     <= (recs[-1].get("created") or 0)] if recs else []
+                     if recs and c.get("superseded_by") == recs[-1].get("shortid")]
         except Exception as e:
             return fail(8, f"ledger unavailable: {e}")
         if not recs:

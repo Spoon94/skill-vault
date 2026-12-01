@@ -754,7 +754,12 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
         if cap:
             lines.append(f"输出要求：最终消息总长不超过 {cap} 行（最后一行哨兵不计）。")
     if result_path:
-        lines.append(f"请先把最终结果完整写入文件 {result_path}，写完后再做完成上报。")
+        # File mode completes on the file itself; the sentinel/done steps
+        # below are only a backup, and `done` often finds the task already
+        # consumed (exit 3). Say so, or peers stop to investigate the "failure".
+        lines.append(f"请先把最终结果完整写入文件 {result_path}；文件写稳就算完成，"
+                     "之后的哨兵与 done 只是备份——done 返回非 0（例如 exit 3）说明"
+                     "等待方已经取走结果，不必排查。")
     return "\n".join(lines)
 
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
@@ -819,12 +824,14 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     if mode == "lifecycle" and st in ("working", "blocked", "unknown"):
         return fail(6, f"lifecycle mode needs an idle agent; {pane} is {st}")
     # SG1-F1: one in-flight task per pane — cancel stale running records so
-    # old waiters get rc10 and late done/file writes cannot cross tasks.
+    # old waiters get rc10 and late done/file writes cannot cross tasks. Each
+    # superseded record is tagged with the new shortid so `hao done` can tell
+    # "superseded by this task" apart from an unrelated earlier cancellation.
     l = _led.Ledger()
     try:
         for old in l.running_for(pane):
             try:
-                l.cancel(old["shortid"])
+                l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
                 _ledger_warn(ce)
     except Exception as le:
