@@ -55,17 +55,134 @@
 
 ## 方案与验收标准
 
-（架构师写）
+### 设计
+
+1. **先评审，后修复**：技术负责人先核对六个提交并准备评审包，G2 只核材料齐全；初审报告出来前不改实现。auditor 独立阅读提交、相关函数与测试，按信任边界、路径/文件、输入校验、信息泄露四类给出结论。
+2. **发现闭环**：每个必须修改项分配稳定编号并各成一张任务卡，写明位置、风险、修法、允许路径和 targeted 测试命令。每处先在旧实现上得到对应 FAIL，再修复并得到 PASS；G2 重跑命令、核 diff 与证据，不顺手修其它问题。初审无必须修改项则不制造修复任务。
+3. **复审与终审**：全部修复过 G2 后，由同一位 auditor 对原发现、修复 diff 和 FAIL→PASS 证据逐项复审；通过且常规/离线测试、覆盖率、范围检查全过后才送 G3。架构师核对发现—任务—测试—复审的追溯及残余风险，不重复做风格评审。
+4. **重点攻击面**：省略 token 时多 running/残留记录的误完成与跨 pane 串任务；pane 名清洗、符号链接、目录权限和清旧文件造成的越权写删；结果消费后的孤儿与跨任务泄露；文件模式哨兵回退、5 秒宽限及立即尾扫中的旧哨兵、竞态和误读 working pane。
+
+### 门禁计划
+
+- **SG1 安全初审（auditor，lark `w2:pDX`）**：评审包 G2 后执行，输入为六个提交、三份源文件、现有测试和 A1/A2/A8；输出 `通过` 或带位置/风险/修法的必须修改项。
+- **SG1 安全复审（同一 auditor）**：所有修复 G2 后执行，逐项核对原发现、测试证据和最终 diff，并检查接口未变及无残余高风险；输出仍为两种裁决。第二次仍不过即交协调者/架构师，不派第三次。
+- **G3**：仅在 SG1 复审通过且 A4–A7 全绿后执行；G2 不代替 auditor 判断安全语义，只核命令、范围与供审材料。
+
+### 验收标准
+
+- **A1（评审对象可读，可机检）**：六个指定提交均存在且能展开审查。命令：
+  `git -C /Users/spoon/Code/.worktrees/skill-vault-v7 show --stat --oneline 4e40b90 8b30f69 acbf4b1 6806e83 54a718c 71ce4ef`
+- **A2（覆盖与威胁判断，人工）**：auditor 在 SG1 逐项覆盖六提交和四类关注点，给出证据或明确“无必须修改项”；架构师 G3 核对其未遗漏整类攻击面。
+- **A3（发现闭环，人工）**：每个必须修改项一卡一编号，具有旧实现 FAIL、新实现 PASS、G2 产物核对及同 auditor 复审结论；架构师 G3 确认无孤卡、无未修项、无测试先行证据缺失。
+- **A4（常规回归，可机检）**：命令：
+  `cd /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao && python3 -m unittest discover -s . -p 'test_*.py'`
+- **A5（离线回归，可机检）**：命令：
+  `cd /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao && PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'`
+- **A6（覆盖率，可机检）**：命令：
+  `cd /Users/spoon/Code/.worktrees/skill-vault-v7 && python3 /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao/tools/coverage.py --fail-under 93`
+- **A7（范围与主检出，可机检）**：除本计划外，只准三份指定脚本和对应测试变化，主检出干净。命令：
+  `bad="$(git -C /Users/spoon/Code/.worktrees/skill-vault-v7 diff --name-only feat/hao-formation...HEAD | grep -Ev '^(hao/scripts/(waiting.py|hao|ledger.py)|tests/hao/.*|docs/superpowers/plans/2026-12-01-hao-validation-v7\.md)$')"; test -z "$bad" && test -z "$(git -C /Users/spoon/Code/skill-vault status --porcelain)"`
+- **A8（接口与残余风险，人工）**：auditor 复审确认参数、退出码、JSON 字段未变，所有必须修改项已消除或有明确剩余风险结论；架构师 G3 只接受同一 auditor 的通过，不以测试全绿替代安全复审。
+
+### 风险
+
+- “最新 running”在多条或超时残留记录下可能把错误任务标完成；必须用对抗用例证明选择规则与跨 pane 隔离。
+- pane 派生路径若清洗、符号链接或权限处理不当，清旧/消费可越权写删或泄露内容；测试只用合成数据，不写真实结果内容。
+- 哨兵回退与宽限期可能引入旧哨兵和结果文件竞态；立即尾扫不得增加 working pane 的读取或把无任务证据当完成。
+- 测试全绿不能覆盖未设计的攻击面，也不能替代 auditor 对最终 diff 的复审。
+
+### 不做
+
+- 不在初审前修代码，不修非必须修改项，不改其它代码、文档、README或已文档化接口。
+- 不更换复审角色，不以自评或测试替代 SG1，不在第二次专项门失败后继续派发。
+- 不碰主检出 `/Users/spoon/Code/skill-vault`，不 push，不合并，不记录真实敏感结果内容。
 
 ## 任务清单
 
-（技术负责人写）
+本清单五张卡：**P**（技术负责人流程卡：核对六提交并准备评审包，不派发）、**S1**（SG1 安全初审卡，交协调者**原样转发** lark `w2:pDX`）、**F**（必须修改项返工卡**模板**，每项实例化一张派 wren `w2:pCE`）、**S2**（SG1 安全复审卡，交协调者转发**同一位** lark）、**C**（技术负责人收尾卡，不派发）。派工作者用新版 hao：`python3 /Users/spoon/Code/.worktrees/skill-vault-feat-formation/hao/scripts/hao ask w2:pCE "<卡全文>" --mode file --max-lines 20 --timeout <卡上秒数> --json` + 后台 wait；对 lark 的 S1/S2 不由技术负责人直接派发，评审包/复审包经协调者原样转发。**返工卡流程**：S1 输出的每个必须修改项由技术负责人分配稳定编号 `SG1-F1、SG1-F2…`，按 F 模板各实例化一张卡（引用该项原文的位置/风险/建议修法）；多卡默认**串行**派发（三个源文件可能重叠），仅当技术负责人确认两卡允许路径不相交时才并行；每张修完过 G2（技术负责人重跑该卡 targeted 命令与 A4、核 diff 只落允许路径、核 FAIL→PASS 证据）；全部过 G2 后，技术负责人**先自行重跑 A4 与 A5**（完整命令见 C 卡，含 cwd 与环境变量）取得最新输出，再组装复审包（含这两份输出，消除 S2 的复审前输入依赖），告知协调者可复审。**S2 豁免规则**：若 S1 裁决为 `通过`（无必须修改项），则免 S2、不制造复审——技术负责人在执行记录写明“无必须修改项，S2 豁免”，专项门以 S1 的 `通过` 裁决为依据，直接进入 C 卡（C 卡内重跑 A4–A7 不受影响）。**升级**：同一张返工卡在 G2 被退回两次→停下报告协调者；SG1 这道专项门第二次仍不过（S2 复审仍给必须修改项）→停下报告协调者交架构师裁决，不派第三次。**初审报告出来前不改任何实现。** 状态列由技术负责人维护。
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
+| P | 核对六个提交、准备评审包（送审单+改动范围+对应验收标准） | 技术负责人流程卡（不派发）；只读本 worktree、只写本计划文件与向协调者报告 | A1 + 设计第 1 条（G2 只核材料齐全） | done（评审包已交协调者） | feat/hao-formation-v7 | 0 |
+| S1 | SG1 安全初审：按四类关注点评审六提交，输出`通过`或带编号必须修改项 | 评审卡（协调者转发 lark）；只读只跑命令，不改任何文件 | A2（并为 A3 提供编号发现） | done（裁决：必须修改项仅 SG1-F1） | feat/hao-formation-v7 | 0 |
+| F | 返工卡模板：每个必须修改项一卡（SG1-Fn），测试先行修复 | 只改 `hao/scripts/waiting.py`、`hao/scripts/hao`、`hao/scripts/ledger.py` 中对应者 + `tests/hao/` 对应测试 | A3（FAIL→PASS+G2 核对）、A4 | done（SG1-F1 过 G2） | feat/hao-formation-v7 | 0 |
+| S2 | SG1 安全复审：逐项核对原发现、修复 diff 与证据，确认接口未变、无残余高风险 | 复审卡（协调者转发同一 lark）；只读只跑命令，不改任何文件 | A3（复审结论）、A8 | done（复审`通过`，剩余风险 R-a~R-d 明示） | feat/hao-formation-v7 | 0 |
+| C | 收尾核验与送审：重跑 A4–A7、任务表置 done、送审单、提交计划文件 | 技术负责人流程卡（不派发）；只写本计划文件并提交它 | A4、A5、A6、A7 | done | feat/hao-formation-v7 | 0 |
+
+### 任务卡 P —— 核对六提交并准备评审包（技术负责人流程卡，不经 ask 派发）
+
+- 目标：确认评审对象完整可读（A1），组装评审包交协调者原样转发 lark；**初审报告出来前不改任何实现**。
+- 步骤：① 运行 A1 命令并保存完整输出：`git -C /Users/spoon/Code/.worktrees/skill-vault-v7 show --stat --oneline 4e40b90 8b30f69 acbf4b1 6806e83 54a718c 71ce4ef`（六个提交必须全部存在且能展开）；② 核对现场：`git -C /Users/spoon/Code/.worktrees/skill-vault-v7 branch --show-current` 为 feat/hao-formation-v7、`git -C /Users/spoon/Code/skill-vault status --porcelain` 为空；③ 按下方固定格式组装评审包；④ 自检材料齐全（四部分一个不缺）后，把评审包全文作为一次报告交协调者，由协调者原样转发 lark（w2:pDX）；⑤ 把 A1 输出摘要与评审包发出时间写入执行记录。
+- 评审包固定格式（四部分，全部用绝对路径）：**1) 送审单**——送审对象一句话；六个提交 hash+各自主题一行一个（4e40b90 done 省略 token 按 pane 找最新 running / 8b30f69 结果文件按 pane 命名 results/<pane>.md 派发前清旧 / acbf4b1 取走任务时删结果文件 / 6806e83 file 模式同时认屏幕哨兵 / 54a718c 哨兵确认后结果文件 5 秒宽限 / 71ce4ef 非忙碌对端立即尾部扫描）；涉及文件三份：/Users/spoon/Code/.worktrees/skill-vault-v7/hao/scripts/waiting.py、hao/scripts/hao、hao/scripts/ledger.py。**2) 改动范围**——分支 feat/hao-formation-v7、worktree 绝对路径、A1 命令完整输出（--stat）、现有测试目录 /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao。**3) 对应验收标准**——A1、A2、A8 三条原文（含命令）逐字附上。**4) 评审要求**——按信任边界 / 路径与文件 / 输入校验 / 信息泄露四类关注点逐项覆盖六提交；输出 ≤15 行：`通过` 或必须修改项（每项编号 SG1-Fn + 位置（文件与函数）+ 风险 + 建议修法）；只列真正必须改的，风格与命名不列；自己读 diff 自己跑命令，不采信送审单自评，不改任何文件。
+- 验收引用：A1（六提交可读）；设计第 1 条（G2 只核材料齐全——本卡自检 + 协调者转发的即为该材料）。
+- 禁止事项：不改任何实现与测试；不直接派发 lark（经协调者转发）；不碰主检出 /Users/spoon/Code/skill-vault；不 push、不合并。
+- 超时：本卡不经 ask、无卡级超时。
+
+### 任务卡 S1 —— SG1 安全初审（评审角色 lark，协调者原样转发）
+
+- 目标：对评审包所列六个提交做安全初审，输出裁决：`通过`，或必须修改项清单。
+- 输入：协调者转发的评审包（含六提交主题、三份源文件绝对路径、A1 输出、四类关注点、输出格式要求）；材料不足时自行读取：`git -C /Users/spoon/Code/.worktrees/skill-vault-v7 show/diff/log <提交>`、三份源文件与 /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao 下现有测试。
+- 评审要求：按信任边界（谁能标完成、谁能写结果文件、HERDR_PANE_ID 可信度）、路径与文件（results/ 权限、符号链接、孤儿文件、pane id 清洗）、输入校验（同 pane 多条 running 时“取最新”的风险，含超时残留）、信息泄露（结果内容跨任务/跨 pane 泄露）四类逐项覆盖六个提交；重点攻击面见方案“设计”第 4 条；给证据或明确“无必须修改项”。
+- 输出（≤15 行，结论先行）：`通过`；或必须修改项——每项一行起：编号 `SG1-Fn`、位置（文件与函数）、风险（能造成什么）、建议修法。只列真正必须改的，风格与命名不列。
+- 禁止事项：不改任何文件；不采信送审单里的自评（自己读 diff、自己跑命令）；裁决不超过 15 行。
+- 超时：900 秒（由协调者派发时设置）。验收引用：A2。
+
+### 任务卡 F —— 必须修改项返工卡模板（每个 SG1-Fn 实例化一张，派 wren w2:pCE）
+
+实例化时把 `<槽位>` 替换为该发现的实际内容；每张卡自包含，单独可执行。
+
+- 目标：修复 SG1 初审必须修改项 `<SG1-Fn>`：`<该项原文——位置（文件与函数）、风险、建议修法，逐字引用>`。
+- 工作目录与分支：/Users/spoon/Code/.worktrees/skill-vault-v7，分支 feat/hao-formation-v7。你的 cwd 是主检出；所有读写用绝对路径。
+- 允许路径：`<hao/scripts/waiting.py、hao/scripts/hao、hao/scripts/ledger.py 中该项涉及者>` 与 /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao/ 下对应测试；此外任何文件不得改动。
+- 步骤（测试先行）：① 针对该风险写 targeted 测试（只用合成数据，不写真实结果内容），在**旧实现**上运行确认 FAIL 并保存完整输出（失败原因必须对应该项风险，语法/导入错误不算）；② 最小修复，重跑同一命令确认 PASS；③ 跑 A4 全量：`cd /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao && python3 -m unittest discover -s . -p 'test_*.py'` 必须全过；④ 单独提交（一卡一提交，提交信息含 SG1-Fn 编号），交付单记 commit hash。
+- 验收（技术负责人 G2 重跑，不采信自评）：targeted 命令 FAIL→PASS 证据齐全且 FAIL 原因对应风险；A4 全过；`git show --stat <提交>` 只落允许路径；不改已文档化接口（参数、退出码、JSON 字段均不变）。
+- 禁止事项：只修该项，不顺手改别的发现或无关代码；不改接口；不碰主检出 /Users/spoon/Code/skill-vault；不 push、不合并；不把计划文件混入提交；测试不记录真实敏感结果内容；不故意制造失败。
+- 超时：900 秒。交付单 ≤20 行：SG1-Fn 编号 / 改了什么 / FAIL→PASS 输出 / commit hash / A4 输出 / 未完成 / 拿不准。
+- 验收引用：A3（该卡证据链）、A4。
+
+### 任务卡 S2 —— SG1 安全复审（同一评审角色 lark，协调者原样转发）
+
+- 目标：对全部修复做逐项复审，输出裁决：`通过`，或必须修改项（第二次仍不过即由技术负责人停下交协调者/架构师，不派第三次）。**本卡仅在 S1 给出必须修改项且全部修复过 G2 后派发；S1 为 `通过`（无必须修改项）时按前言豁免本卡。**
+- 输入（复审包，技术负责人准备、协调者转发）：SG1 原发现清单（编号+原文）；每项的修复提交 hash、diff（`git -C /Users/spoon/Code/.worktrees/skill-vault-v7 show <提交>`）、FAIL→PASS 证据、技术负责人 G2 记录；**技术负责人在组装复审包前自行重跑的 A4、A5 最新输出**（完整命令同 C 卡①，修复后的分支状态下运行）；接口未变自查说明。
+- 复审要求：逐项核对原发现是否消除、测试证据是否真实对应风险、最终 diff 是否只落允许路径；确认参数、退出码、JSON 字段未变（A8）；给出所有必须修改项已消除或有明确剩余风险的结论；自己重读 diff、自己跑命令，不采信自评。
+- 输出（≤15 行，结论先行）：`通过`；或必须修改项（编号、位置、风险、建议修法——沿用原 SG1-Fn 编号或新增 SG1-Rn）。
+- 禁止事项：不改任何文件；不换人（必须是初审同一位 auditor）；裁决不超过 15 行。
+- 超时：900 秒（由协调者派发时设置）。验收引用：A3（复审结论）、A8。
+
+### 任务卡 C —— 收尾核验与送审（技术负责人流程卡，不经 ask 派发）
+
+- 目标：SG1 复审`通过`后（或 S1 无必须修改项、S2 按前言豁免时）完成收尾：全量核验、送审单、状态收口；任一核验不过则停下报告协调者，不送 G3。
+- 步骤：① 依次重跑下面四条完整命令并记录输出与退出码（必须全绿；这也是复审包所需 A4/A5 输出的命令来源）：
+  - A4：`cd /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao && python3 -m unittest discover -s . -p 'test_*.py'`
+  - A5：`cd /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao && PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'`
+  - A6：`cd /Users/spoon/Code/.worktrees/skill-vault-v7 && python3 /Users/spoon/Code/.worktrees/skill-vault-v7/tests/hao/tools/coverage.py --fail-under 93`
+  - A7：`bad="$(git -C /Users/spoon/Code/.worktrees/skill-vault-v7 diff --name-only feat/hao-formation...HEAD | grep -Ev '^(hao/scripts/(waiting.py|hao|ledger.py)|tests/hao/.*|docs/superpowers/plans/2026-12-01-hao-validation-v7\.md)$')"; test -z "$bad" && test -z "$(git -C /Users/spoon/Code/skill-vault status --porcelain)"`
+  ② 核对追溯链完整：每个 SG1-Fn 有卡、有 FAIL→PASS、有 G2 记录、有复审结论（A3 材料；S2 豁免时以 S1 `通过` 裁决与豁免记录为准）；③ 任务表全部状态改 done（S2 豁免时其状态记“豁免”）；④ 送审单（结论 / 证据 / 风险 / 拿不准 ≤12 行，含发现—任务—测试—复审追溯索引与 A4–A7 输出摘要）写入执行记录之后；⑤ 单独提交本计划文件（不混入任何实现改动）；⑥ 回复协调者“清单执行完毕”。
+- 验收引用：A4、A5、A6、A7；A3 追溯材料齐全供 G3 核对。
+- 禁止事项：不代替工作者做实现；不在复审通过前送 G3；不碰主检出 /Users/spoon/Code/skill-vault；不 push、不合并。
+- 超时：本卡不经 ask、无卡级超时。
 
 ## 执行记录
 
 | 时间 | 门 | 结论 | 原因 |
 |---|---|---|---|
 | 2026-12-01 03:15 | G0 需求确认 | 确认 | quill 代人确认 |
+| 2026-12-01 08:51 | 步骤1 方案编写 | 完成 | falcon 已写“方案与验收标准”（含门禁计划 SG1、A1–A8、风险、不做） |
+| 2026-12-01 08:55 | 步骤2 任务清单 | 完成 | osprey 已写五卡 P/S1/F/S2/C（含评审包格式与 SG1 闭环） |
+| 2026-12-01 08:57 | G1 方案门禁 | 退回 | A4/A5 复审前输入依赖倒置；C 卡缺 A4–A7 完整命令（第 1 次） |
+| 2026-12-01 09:01 | G1 方案门禁 | 通过 | 第二次通过（依赖倒置与 C 卡命令已修） |
+| 2026-12-01 09:10 | 步骤P 评审包 | 完成 | osprey 跑 A1：六提交（4e40b90/8b30f69/acbf4b1/6806e83/54a718c/71ce4ef）全部存在且可展开，exit 0（--stat 输出全文已入评审包第 2 部分）；现场核对：分支 feat/hao-formation-v7、主检出干净、v7 worktree 仅本计划文件未提交改动；按 P 卡四部分格式组装评审包（送审单/改动范围/A1、A2、A8 原文/评审要求）自检齐全后，全文随本次回复交协调者原样转发 lark（w2:pDX）；未改任何实现，未直接派发 lark |
+| 2026-12-01 09:20 | SG1 安全初审 | 必须修改项（仅 SG1-F1） | lark 裁决（协调者转达）：其余关注点六提交均无必须修改项，证据逐类给出——信任边界：done-by-pane 以 HERDR_PANE_ID 为身份，同 uid 同信任域、与 herdr 寻址一致，列可接受残余风险；done 仍拒 cancelled（exit 6）/无记录返 3/ledger 故障返 8。路径与文件：pane_result_path 白名单清洗（非 [A-Za-z0-9._-] 转 _、".." 变字面名、无穿越），results/ 0700 且位于用户私有 TMPDIR，safe_read 为 O_NOFOLLOW dirfd 链+fstat 常规文件检查，consume 删除限 results realpath 前缀内，派发清旧文件、_clean_results 保护 running、ask 发送失败回滚 cancel；残余 ":"→"_" 理论碰撞（pane id 含下划线才触发，herdr 未见）。输入校验/哨兵：SENTINEL_RE 整行锚定、精确全 token 或 12-hex、超长需 head8+tail8 双锚、wrap 重组行只认精确全 token；echo-guard 全 token 不入 prompt；_confirm_sentinel 2s 稳定窗；5s 宽限两次采样稳定非零；71ce4ef 仅放宽扫描状态门槛仍须精确 token。信息泄露：结果文件派发即删、consume 先读后删、clean 清孤儿、wake 固定模板无 summary 注入；除 F1 串扰路径外无跨任务/跨 pane 泄露。A8 接口：--token 仍可选、退出码语义不变、wait 仅新增 via/result_consumed、ask 增 result_path 回退字段，增量不破坏。**SG1-F1**：同 pane 多条 running 记录→done/结果文件跨任务串扰（ledger.py:running_for + waiting.py:cmd_done token=None 静默取 recs[-1]；hao:cmd_ask 派发前不处理既有 running 记录；无需违反协议即可触发且无警告）；修法：cmd_ask 强制“每 pane 单在途任务”不变式（cancel 既有记录、旧 waiter 显式 exit 10）或拒绝派发提示先 cancel；备选 done-by-pane recs>1 显式失败单独不够（file 通道仍歧义）。A1 机检 exit 0 |
+| 2026-12-01 09:26 | 步骤F SG1-F1 派发 | 完成 | osprey 按 F 模板实例化返工卡：修法固定为方案一“cmd_ask 派发时 cancel 目标 pane 既有 running 记录（旧 waiter rc10），与派发清旧文件设计对齐”；理由：方案二“拒绝派发”需新增拒绝类退出码、与“修复不改接口”约束冲突（技术负责人决定，如复审不认可再改）；done-by-pane recs>1 失败可作纵深防御但不得替代不变式；targeted 对抗测试 T1–T4（旧记录 cancel 且 rc10 / cancel 后迟到 done 不污染新任务 / file 模式清旧文件+旧记录防迟写误证 / 跨 pane 隔离）；F1→w2:pCE（wren）shortid=ea04fc2e1781，派发 09:26:37，file 模式、--max-lines 20、超时 900 秒；派发前 wren idle、无 running 记录、输入框空；后台等待已启动 |
+| 2026-12-01 09:22 | SG1 安全初审 | 必须修改项 | lark：仅 SG1-F1（同 pane 多 running 记录 → done/结果文件跨任务串扰）；其余三类关注点无必须修改项 |
+| 2026-12-01 09:50 | G2 交付门禁 SG1-F1 | 通过 | osprey 独立重跑（不采信自评）：targeted test_sg1f1 `Ran 4 tests OK`；A4 `Ran 552 tests` OK exit 0；A5 离线 `Ran 552 tests` OK exit 0；提交 d19302df71d97af7286c0503e492bdc62b7a80d1（父=3f65acc）仅 hao/scripts/hao(+16/-1)、ledger.py(+21)、waiting.py(+25/-2)、tests/hao/test_sg1f1.py(+198 新增)，既有测试文件零改动（无放宽断言）；diff 审阅与修法一致（ask 侧不变式 cancel+旧 waiter rc10、ledger 新增 cancelled_for、tokenless done 对 cancelled 前驱拒 exit 6 作纵深防御且 newest-wins 契约保留、_wait_file 按 submit_seq/state_change_seq 做旧代门控）。FAIL→PASS 经 wren 会话转录核验：旧实现 01:37 UTC `Ran 4 FAILED (failures=3)`（T1 `None != ['aaaaaaaaaaaa']` 派发未 cancel、T2 `0 != 6` LATE-SUMMARY 污染新任务、T3 `'running' != 'cancelled'`），新实现 01:42:00 `Ran 4 OK`；透明记录：01:42:43 曾有一版 done 拒绝判据与既有 test_newest_running_wins 契约冲突（A4 `6 != 0`），终版收敛为 cancelled-前驱判据且未改该测试，01:43:53 A4 恢复全绿，与我重跑结果一致。首个 900 秒等待窗超时经读屏确认仍在实施（未重派，续窗后正常返回）。工作者“拿不准”两项原样转入复审包 |
+| 2026-12-01 09:52 | 步骤F 复审包备妥 | 完成 | 按 S2 卡输入清单组装复审包六部分（SG1-F1 原文、修复提交与 diff 要点及自取命令、FAIL→PASS 证据与转录时间戳、G2 记录、A4/A5 最新输出、接口未变自查说明+工作者拿不准原样转达），全文随本次回复交协调者原样转发同一 lark（w2:pDX）；未改任何实现之外的文件，主检出干净 |
+| 2026-12-01 10:05 | SG1 安全复审 | 通过 | lark 裁决（同一 auditor）：SG1-F1 已消除、A8 接口无破坏——逐项核对四处实现（ask 侧 cancel 不变式 T1/T4、done cancelled-前驱拒绝 T2、_wait_file 旧代门控 T3、cancelled_for 同构无越界），四用例全合成数据且断言与旧实现 FAIL 消息一一对应，初审轮已亲读修复前代码故 FAIL 为结构性必然、证据链可信；复审机独立重跑 targeted 4/4 OK、A4/A5 各 Ran 552 OK 与包内一致；test_newest_running_wins 未触碰；diff 仅落允许路径、参数无增删、无新退出码、ask JSON 仅条件性增量 cancelled 字段。剩余风险明示（均 fail-closed 或显性可见，不构成必须修改项）：R-a tombstone 存续窗口（cancel 后最长约 24h TTL）内同 pane token-less done 被 exit 6 拒绝且 prompt 不含 token——哨兵/file 通道照常完成，仅损失 immediate-wake，可选收紧判据；R-b 并发双 ask 同 pane 仍可双 running（cancel+write_running 跨进程非原子），协议假定每 pane 单派发者；R-c running_for/cancelled_for 不过滤 machine，跨机同名 pane id 会误 supersede（显性 rc10，4e40b90 起既有语义，单机部署范围外）；R-d prompt 发送超时回滚后 token-less done 可能落到更早 running 记录（既有窄竞态） |
+| 2026-12-01 10:12 | 步骤C 收尾核验 | 完成 | osprey 逐字重跑：A4 `Ran 552 tests` OK exit 0；A5 离线 `Ran 552 tests` OK exit 0；A6 覆盖率 93.7%（≥93）exit 0；A7 exit 0（bad=[]，diff 仅三脚本+tests/hao+本计划文件，主检出干净）。追溯链核对（A3 材料）：SG1-F1→返工卡（09:26 派发，shortid ea04fc2e1781）→旧实现 FAIL failures=3（转录 01:37 UTC）→新实现 PASS（01:42）→G2 通过（09:50）→SG1 复审通过（10:05），无孤卡、无未修项、无证据缺失。任务表 P/S1/F/S2/C 全部 done；送审单（含剩余风险 R-a~R-d 与追溯索引、A4–A7 输出摘要）已写入执行记录之后；本计划文件单独提交（message：docs(hao): V7 closure - SG1 passed, review sheet for G3），不 push、不合入 main；回复协调者“清单执行完毕” |
+
+## 送审单（G2 → G3，2026-12-01，osprey）
+
+- 结论：清单执行完毕——V7 专项门禁闭环：SG1 初审唯一必须修改项 SG1-F1（同 pane 多 running 记录跨任务串扰）经返工提交 d19302df71d97af7286c0503e492bdc62b7a80d1（测试先行）通过 G2，同一 auditor 复审裁决`通过`（SG1-F1 已消除、A8 接口无破坏）；A4–A7 全绿，送 G3 核对追溯与残余风险。
+- 证据：A4 `Ran 552 tests` OK exit 0；A5 离线 `Ran 552 tests` OK exit 0；A6 覆盖率 93.7%（≥93）exit 0；A7 exit 0（diff 仅 hao/scripts/{hao,ledger.py,waiting.py}+tests/hao/+本计划文件，主检出干净）。追溯索引：SG1-F1 → 返工卡（09:26 派发，shortid ea04fc2e1781）→ 旧实现 FAIL `failures=3`（转录 01:37 UTC，T1/T2/T3 断言对应风险）→ 新实现 PASS（01:42）→ G2 通过（09:50，osprey 独立重跑）→ SG1 复审通过（10:05，复审机独立重跑一致）；复审包/裁决全文见执行记录。
+- 风险（复审明示的剩余风险，均 fail-closed 或显性可见、非必须修改项）：R-a tombstone 存续窗口（最长约 24h TTL）内同 pane token-less done 被 exit 6 拒绝且 prompt 不含 token——哨兵/file 通道照常完成，仅损失 immediate-wake 优化，可选收紧判据（旧代门控同源或加时限）；R-b 并发双 ask 同 pane 仍可产生双 running（cancel+write_running 跨进程非原子），协议假定每 pane 单派发者；R-c running_for/cancelled_for 不过滤 machine，跨机同名 pane id 会误 supersede（显性 rc10，单机部署范围外）；R-d prompt 发送超时回滚后 token-less done 可能落到更早 running 记录（既有窄竞态）。
+- 拿不准：① R-a 是否收紧交 G3/人判断，本轮按复审结论收尾；② d19302d 日后合回 feat/hao-formation 时的去重与各提交 Co-Authored-By 尾注取舍由人定；③ 计划文件收尾提交在 A7 重跑之后产生（A7 允许路径含本文件），G3 如需可在该提交上重跑 A7 复核。
