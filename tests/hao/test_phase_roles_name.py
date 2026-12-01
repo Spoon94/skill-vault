@@ -41,16 +41,16 @@ class TestNameRole(unittest.TestCase):
     def test_sets_label_with_role_and_reports_tier(self):
         fake, calls = fake_herdr("")
         hao.run_herdr = fake
-        rc, out = run_json(hao.cmd_name, "w2:p9", "moth", "frontend-developer", False, False)
+        rc, out = run_json(hao.cmd_name, "w2:p9", "moth", "frontenddeveloper", False, False)
         self.assertEqual(rc, 0)
-        self.assertIn(["pane", "rename", "w2:p9", "hao-moth-frontend-developer"], calls)
-        self.assertEqual((out["role"], out["tier"], out["kept"]), ("frontend-developer", "low", False))
+        self.assertIn(["pane", "rename", "w2:p9", "hao-moth-frontenddeveloper"], calls)
+        self.assertEqual((out["role"], out["tier"], out["kept"]), ("frontenddeveloper", "low", False))
         self.assertNotIn("scope", out)
 
     def test_unknown_role_exits_2_and_lists_roles(self):
         hao.run_herdr = lambda args, machine=None: (0, '{"result":{}}', "")
         self.assertEqual(hao.cmd_name("w2:p9", "moth", "foo", False, False), 2)
-        self.assertIn("frontend-developer", hao._ERROR_DETAIL)
+        self.assertIn("frontenddeveloper", hao._ERROR_DETAIL)
         hao._ERROR_DETAIL = None
 
     def test_missing_list_key_exits_8(self):

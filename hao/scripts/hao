@@ -257,8 +257,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
     if clear_role:
         role = None
     if role is not None and role not in nm.ROLES:
-        return fail(2, f"unknown role {role!r}; available roles: " +
-                    ", ".join(sorted(nm.ROLES)))
+        return fail(2, f"unknown role {role!r}（角色名不含连字符）; "
+                    f"available roles: " + ", ".join(sorted(nm.ROLES)))
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
         return resolve_rc

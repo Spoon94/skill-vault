@@ -35,7 +35,7 @@ hao restore
 标准编队（细节见 `references/workflow.md`；把那里的协调者启动简报发给协调者即可开始）：
 
 ```bash
-hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
+hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
 ```
 
 ## 命令面
@@ -68,11 +68,11 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 | 组 | 档位 | 角色 |
 |---|---|---|
-| 决策 | top | strategist · product-manager · planner · architect · arbiter |
-| 协调 | mid | project-manager · orchestrator · tech-lead · synthesizer |
-| 设计评审 | mid | designer · ux-designer · reviewer · evaluator · analyst · auditor |
-| 实施 | low | developer · frontend-developer · backend-developer · debugger · refactorer · test-engineer |
-| 支撑 | low | explorer · researcher · doc-writer · devops-engineer · data-engineer · prompt-engineer · memory-curator |
+| 决策 | top | strategist · prodmanager · planner · architect · arbiter |
+| 协调 | mid | projectmanager · orchestrator · techlead · synthesizer |
+| 设计评审 | mid | designer · uxdesigner · reviewer · evaluator · analyst · auditor |
+| 实施 | low | developer · frontenddeveloper · backenddeveloper · debugger · refactorer · testengineer |
+| 支撑 | low | explorer · researcher · docwriter · devopsengineer · dataengineer · promptengineer · memorycurator |
 
 角色名 7–20 个字符（小写字母和连字符）。命名与角色解耦：`suggest` 只选名字；新增角色只需在 `references/roles.md` 对应表加一行。
 
@@ -176,7 +176,7 @@ hao/
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（553 个）
+python3 -m unittest discover -s . -p 'test_*.py'       # 单元（561 个）
 python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
 python3 live/run_live.py --list                          # 可选真机场景，46 个（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 4 分钟，完整约 10 分钟；Claude Code 场景需 --kinds pi,claude）
 ```
@@ -184,6 +184,8 @@ python3 live/run_live.py --list                          # 可选真机场景，
 ## 从旧版本升级
 
 旧版本（PR #9 之前）的台账在 `~/.local/state/hao/tasks/`；升级时若有未取走的任务，用 `HAO_STATE_DIR=~/.local/state/hao/tasks python3 <skill目录>/scripts/hao wait <target> --token <token>` 读取。只读旧目录，不迁移、不覆盖新台账。
+
+旧 label 里的连字符角色不再被识别为已知角色（tier 为 null）；请用新角色名重新执行 `hao name … --role techlead` 或 `hao formation`。
 
 ## 设计文档与来源
 

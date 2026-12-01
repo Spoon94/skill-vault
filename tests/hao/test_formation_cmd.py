@@ -19,7 +19,7 @@ from hao_test_guard import install_offline_guard  # noqa: E402
 install_offline_guard(hao)
 
 PAIRS = ["coordinator=w2:p1", "architect=w2:p2",
-         "tech-lead=w2:p3", "worker=w2:p4"]
+         "techlead=w2:p3", "worker=w2:p4"]
 NAMES = ["heron", "falcon", "osprey", "wren"]
 
 
@@ -89,7 +89,7 @@ class TestFormationCmd(FormationCase):
         self.assertTrue(data["ok"])
         self.assertEqual(len(data["assigned"]), 4)
         self.assertEqual([a["position"] for a in data["assigned"]],
-                         ["coordinator", "architect", "tech-lead", "worker"])
+                         ["coordinator", "architect", "techlead", "worker"])
         self.assertFalse([c for c in calls if c[:2] in
                           (["pane", "rename"], ["agent", "rename"])])
 
@@ -112,7 +112,7 @@ class TestFormationCmd(FormationCase):
         rc, data, _, _ = self.call("standard", PAIRS, NAMES, agents=agents)
         self.assertEqual(rc, 6, data)
         self.assertEqual(len(data["applied"]), 2)
-        self.assertEqual(data["failed"]["position"], "tech-lead")
+        self.assertEqual(data["failed"]["position"], "techlead")
         self.assertEqual(data["failed"]["pane_id"], "w2:p3")
 
     def test_names_count_mismatch_is_exit_2(self):
