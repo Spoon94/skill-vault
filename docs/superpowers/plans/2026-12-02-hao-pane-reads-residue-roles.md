@@ -113,7 +113,10 @@
 - Test: `tests/hao/test_pane_processes.py`（新建）
 
 **Interfaces:**
-- Produces: `pane_processes(pane) -> list[dict]`，每项 `{"pid", "ppid", "pgid", "elapsed_s", "command"}`。macOS 用 `ps -axwE -o pid=,ppid=,pgid=,etime=,command=`，行内含 `HERDR_PANE_ID=<pane>` 的进程属于该 pane；Linux 遍历 `/proc/<pid>/environ`。排除当前进程与它的直接子进程（`ps` 自己）。`command` 取环境变量之前的部分，截到 160 字符。
+- Produces: `pane_processes(pane) -> list[dict]`，每项 `{"pid", "ppid", "pgid", "elapsed_s", "command"}`，分两步（quill 实测：macOS 全量 `ps -E` 会省略 Claude Code 工具进程的环境，单靠环境归属会漏掉 agent 启动的子进程）：
+  1. 种子：`ps -axwwE -o pid=,command=` 的全量输出里，环境段含完整 token `HERDR_PANE_ID=<pane>` 的进程（通常是 pane 的根 shell 与 agent 进程本身）；Linux 读 `/proc/<pid>/environ`。
+  2. 展开：用不带 `-E` 的 `ps -axww -o pid=,ppid=,pgid=,etime=,command=` 取整张进程表，把种子的全部后代按 `ppid` 展开，得到该 pane 的进程集合。
+  排除当前进程与它的直接子进程（`ps` 自己）。`command` 取环境变量之前的部分，截到 160 字符；环境段的值绝不能出现在任何输出里。
 - Produces: `classify_processes(procs, pane, agent_kind) -> dict`：`root`（ppid 不在集合里的进程）、`agent`（root 的后代里命令行含 `agent_kind` 且运行时间最长的那个）、`hao_wait`（命令行含 `scripts/hao` 且（` ask <pane>` 带 `--wait` 或 ` wait <pane>`））、`shell`（命令行以 `sh`/`bash`/`zsh`/`dash` 的 `-c` 形式开始且是 agent 的后代）、`other`。
 - `hao status <pane> --json` 增加：`"processes": {"count": N, "items": [{"pid","ppid","pgid","elapsed_s","kind","command"}...]}`（不含 root 与 agent），`"waiters": [{"pid","elapsed_s","command"}...]`（全机范围内等待该 pane 的 hao 进程：命令行含 `scripts/hao` 且含 `ask <pane>`/`wait <pane>`，且属于别的 pane 或不属于任何 pane）。文本模式只在有非 agent 进程时多打一行“该 pane 上还有 N 个进程：…”。
 - [ ] **Step 1: 写失败的测试**（用固定的 `ps` 输出样本与一个临时 `/proc` 样本目录测试解析、归属、分类；`ps` 不可用时返回空列表而不是报错）。
