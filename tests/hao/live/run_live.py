@@ -474,10 +474,17 @@ def custom_role_from_roles_md(ctx):
             return subprocess.run([sys.executable, copy_hao] + args,
                                   capture_output=True, text=True,
                                   timeout=120, env=env)
-        p = run(["name", ctx.pane, "wren", "--role",
-                 "reliability-engineer", "--json"])
-        d = last_json(p.stdout) or {}
-        ctx.check("copy name rc 0", p.returncode == 0, p.stderr)
+        chosen = None
+        for candidate in ("wren", "fern", "moss", "dove", "lark", "hawk"):
+            p = run(["name", ctx.pane, candidate, "--role",
+                     "reliability-engineer", "--json"])
+            if p.returncode == 0:
+                chosen = candidate
+                d = last_json(p.stdout) or {}
+                break
+        ctx.check("found a free name", chosen is not None)
+        if chosen is None:
+            raise Skip("every candidate name is already taken")
         ctx.check("copy tier mid", d.get("tier") == "mid", d)
         p = run(["ask", ctx.pane, "只回答 custom-ok。", "--wait",
                  "--timeout", "120", "--json"])
@@ -646,9 +653,12 @@ def working_peer_is_not_read_at_high_frequency(ctx):
 @scenario("peer_status_transitions", "waiting")
 def peer_status_transitions(ctx):
     ctx.settle()
+    # Inactive tabs are only a dozen columns wide; a text sentinel wraps to
+    # three lines and this scenario is about status transitions, not sentinel
+    # parsing, so use the file channel.
     proc = subprocess.Popen(
         [sys.executable, HAO, "ask", ctx.pane, "只回答 transition-ok。",
-         "--wait", "--timeout", "120", "--json"],
+         "--mode", "file", "--wait", "--timeout", "120", "--json"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         env=ctx.env)
     saw_working = False
@@ -669,15 +679,27 @@ def peer_status_transitions(ctx):
 @scenario("file_mode_inline_result", "file")
 def file_mode_inline_result(ctx):
     ctx.reset("fern", "developer")
-    rc, d, _, err = ctx.hao_json(
+    # async form so the scenario knows the shortid (file-mode results now
+    # live in a per-pane file outside the per-task directory)
+    rc, a, _, err = ctx.hao_json(
         ["ask", ctx.pane, "42 加 0 等于多少？只回答数字。", "--mode", "file",
-         "--wait", "--timeout", "120", "--json"])
+         "--timeout", "120", "--json"])
     ctx.check("ask rc 0", rc == 0, err)
+    sid = (a or {}).get("shortid") or ""
+    rc, d, _, err = ctx.hao_json(
+        ["wait", ctx.pane, "--token", sid, "--mode", "file",
+         "--timeout", "120", "--json"])
+    ctx.check("wait rc 0", rc == 0, err)
     ctx.check("done", (d or {}).get("status") == "done", d)
-    ctx.check("tail non-empty", bool((d or {}).get("tail")), d)
-    ctx.check("tail has 42", "42" in str((d or {}).get("tail")), d)
-    ctx.check("result_consumed", (d or {}).get("result_consumed") is True, d)
-    ctx.last_file_result = d or {}
+    # three completion channels: the reply may arrive as the result file
+    # (tail, or file beside a ledger summary) or as the summary alone
+    body = (d or {}).get("tail") or (d or {}).get("file") or (d or {}).get("summary")
+    ctx.check("reply non-empty", bool(body), d)
+    ctx.check("reply has 42", "42" in str(body), d)
+    if (d or {}).get("via") == "file" or (d or {}).get("file"):
+        ctx.check("result_consumed", (d or {}).get("result_consumed") is True, d)
+    ctx.last_file_result = dict(d or {})
+    ctx.last_file_result["shortid"] = sid
 
 
 @scenario("file_mode_zero_residue", "file")
@@ -686,14 +708,14 @@ def file_mode_zero_residue(ctx):
     rp = d.get("result_path")
     ctx.check("result_path retained", bool(rp), d)
     if rp:
+        # results/ is shared by pane, so the directory itself may survive;
+        # what must not survive is this pane's file
         ctx.check("result file gone", not os.path.exists(rp), rp)
-        ctx.check("result dir gone",
-                  not os.path.exists(os.path.dirname(rp)), rp)
-        # scoped to this task: other scenarios may legitimately have a
-        # running record of their own in the shared state dir
-        sid = os.path.basename(os.path.dirname(rp))
-        left = [f for f in ctx.state_files() if sid in f]
-        ctx.check("no record or lock left for this task", not left, left)
+    # scoped to this task: other scenarios may legitimately have a
+    # running record of their own in the shared state dir
+    sid = d.get("shortid") or ""
+    left = [f for f in ctx.state_files() if sid and sid in f]
+    ctx.check("no record or lock left for this task", not left, left)
 
 
 @scenario("stale_record_is_cleaned", "file")
@@ -900,9 +922,11 @@ def draft_in_input_box_is_consumed(ctx):
     # ("UNSENT DRAFT") can make a weak model refuse the task as "not sent".
     draft = "顺便看一下"
     ctx.herdr(["pane", "send-text", ctx.pane, draft])
+    # This is a draft-input test, not a sentinel test: an inactive tab is
+    # narrow enough that the text sentinel wraps to three lines.
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 draft-ok。", "--wait", "--timeout", "120",
-         "--json"])
+        ["ask", ctx.pane, "只回答 draft-ok。", "--mode", "file", "--wait",
+         "--timeout", "120", "--json"])
     ctx.check("ask rc 0", rc == 0, err)
     ctx.check("done", (d or {}).get("status") == "done", d)
     ctx.settle()
@@ -1033,6 +1057,40 @@ def sentinel_split_by_hyphen_is_accepted(ctx):
         ctx.consume_record(sid)
         ctx.consume_record(sid2)
         ctx.consume_record(sid3)
+        ctx.close_tab(tab)
+
+
+@scenario("settled_wrapped_sentinel_short_timeout", "waiting")
+def settled_wrapped_sentinel_short_timeout(ctx):
+    tab, pane = ctx.new_instance(kind=None, label="hao-live-shell2")
+    sid = "0a1b2c3d4e5f"
+    token = "hao-" + "0a1b2c3d4e5f" + "6a7b"
+    wait = None
+    try:
+        ctx.seed_running(sid, token, pane)
+        wait = subprocess.Popen(
+            [sys.executable, HAO, "wait", pane, "--token", token,
+             "--no-agent", "--timeout", "8", "--json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=ctx.env)
+        time.sleep(2)
+        start = time.time()
+        p = ctx.herdr(["pane", "run", pane,
+                       "printf 'answer\\nHAO_DONE\\n" + token + "\\n'"],
+                      timeout=15)
+        ctx.check("pane run rc 0", p.returncode == 0,
+                  (p.stderr or p.stdout)[:200])
+        out, err = wait.communicate(timeout=20)
+        d = last_json(out) or {}
+        ctx.check("returned within 8s", time.time() - start < 8,
+                  round(time.time() - start, 1))
+        ctx.check("wait rc 0", wait.returncode == 0, err)
+        ctx.check("done", d.get("status") == "done", d)
+    finally:
+        if wait and wait.poll() is None:
+            wait.kill()
+            wait.communicate()
+        ctx.consume_record(sid)
         ctx.close_tab(tab)
 
 

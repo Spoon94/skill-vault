@@ -472,7 +472,7 @@ class TestWriteDegradation(unittest.TestCase):
             os.environ["HAO_STATE_DIR"] = os.path.join(d, "hao", "tasks")
             r = hao.cmd_ask("w2:pX", "task", False, "file", None, 60)
         self.assertIn("result_path", r)
-        self.assertTrue(r["result_path"].endswith("result.md"))
+        self.assertTrue(r["result_path"].endswith(".md"))
 
     def test_ask_returns_token_when_ledger_write_fails(self):
         # r8#3 (P1): task dispatched -> the token must survive the write failure

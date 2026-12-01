@@ -335,6 +335,114 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
                    "role": role, "tier": tier, "label": label, "kept": kept})
     return 0
 
+def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
+                  machine=None):
+    global _JSON_OUTPUT, _JSON_HANDLED
+    nm = _load_module("names", "names.py")
+    if not name:
+        if _JSON_OUTPUT:
+            _json_out({"formations": nm.FORMATIONS})
+        else:
+            for fname, slots in nm.FORMATIONS.items():
+                print(f"{fname}: " + ", ".join(
+                    f"{position}={role}" for position, role in slots.items()))
+        return 0
+    formation = nm.formation_of(name)
+    if formation is None:
+        return _formation_fail(2, f"unknown formation {name!r}; available: " +
+                               ", ".join(sorted(nm.FORMATIONS)))
+    parsed = []
+    seen_positions, seen_panes = set(), set()
+    for pair in pairs:
+        if "=" not in pair:
+            return _formation_fail(2, f"invalid position assignment {pair!r}; "
+                                    "expected POSITION=TARGET")
+        position, target = pair.split("=", 1)
+        if position not in formation:
+            return _formation_fail(2, f"unknown position {position!r} for "
+                                    f"formation {name!r}")
+        if position in seen_positions:
+            return _formation_fail(2, f"duplicate position {position!r}")
+        if target in seen_panes:
+            return _formation_fail(2, f"duplicate pane {target!r}")
+        seen_positions.add(position)
+        seen_panes.add(target)
+        parsed.append((position, target))
+    missing = [p for p in formation if p not in seen_positions]
+    if missing:
+        return _formation_fail(2, "missing positions: " + ", ".join(missing))
+    if names_list is None:
+        names_list = []
+    if isinstance(names_list, str):
+        names_list = [n for n in names_list.split(",") if n]
+    if len(names_list) != len(parsed):
+        return _formation_fail(2, f"--names count {len(names_list)} does not "
+                                f"match positions {len(parsed)}")
+    for n in names_list:
+        if not validate_name(n):
+            return _formation_fail(2, f"invalid name {n!r}; expected ^[a-z]{4,6}$")
+    assigned, applied = [], []
+    if dry_run:
+        assigned = [{"position": position, "name": n, "pane_id": target,
+                     "role": formation[position],
+                     "tier": nm.tier_of(formation[position]),
+                     "label": make_label(n, formation[position])}
+                    for (position, target), n in zip(parsed, names_list)]
+        if _JSON_OUTPUT:
+            _json_out({"ok": True, "formation": name, "assigned": assigned})
+        else:
+            for item in assigned:
+                print(f"{item['position']}\t{item['name']}\t"
+                      f"{item['pane_id']}\t{item['role']}\t"
+                      f"{item['tier'] or '-'}\t{item['label']}")
+        return 0
+    saved_json = _JSON_OUTPUT
+    for (position, target), n in zip(parsed, names_list):
+        role = formation[position]
+        label = make_label(n, role)
+        tier = nm.tier_of(role)
+        try:
+            _JSON_OUTPUT = False
+            rc = cmd_name(target, n, role, force, dry_run, machine)
+        finally:
+            _JSON_OUTPUT = saved_json
+        if rc != 0:
+            failed = {"position": position, "pane_id": target,
+                      "error": _ERROR_DETAIL or f"exit {rc}"}
+            if saved_json:
+                _json_out({"ok": False, "formation": name,
+                           "applied": applied, "failed": failed,
+                           "exit": rc})
+                _JSON_HANDLED = True
+            else:
+                print(f"formation {name}: applied "
+                      f"{', '.join(a['position'] for a in applied) or '-'}; "
+                      f"failed {position} on {target}: "
+                      f"{failed['error']}")
+            _set_error(f"formation step failed at {position}: "
+                       f"{failed['error']}")
+            return rc
+        item = {"position": position, "name": n, "pane_id": target,
+                "role": role, "tier": tier, "label": label}
+        assigned.append(item)
+        applied.append(item)
+    if saved_json:
+        _json_out({"ok": True, "formation": name, "assigned": assigned})
+    else:
+        for item in assigned:
+            print(f"{item['position']}\t{item['name']}\t{item['pane_id']}\t"
+                  f"{item['role']}\t{item['tier'] or '-'}\t{item['label']}")
+    return 0
+
+
+def _formation_fail(rc, msg):
+    _set_error(msg)
+    if _JSON_OUTPUT:
+        _json_out({"ok": False, "error": msg, "exit": rc})
+        _JSON_HANDLED = True
+    return rc
+
+
 def cmd_clear(target, force, dry_run=False, machine=None):
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
@@ -622,7 +730,7 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
         if not text_only:
             lines.append(
                 "打印哨兵之后，只有确认命令能直接执行（不会向用户请求审批）时才调用："
-                f"{hao_command()} done --token {shortid} --summary \"<结论>\"；"
+                f"{hao_command()} done --summary \"<结论本身，不要写“已给出…”之类的描述>\"；"
                 "不确定、需要审批或命令失败都只打印哨兵，不要重试。")
     else:
         lines = head + [
@@ -637,19 +745,24 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_
         else:
             lines += [
                 "完成顺序：先输出最终答复的全部正文；随后在最终消息的最后一行打印备份信号：HAO_DONE + 一个空格 + hao- + 第一段第二段直接拼接。",
-                f"只有确认下面这条命令可以直接执行（不会向用户请求审批）时，才在打印哨兵之后调用：{hao_command()} done --token {shortid} "
+                f"只有确认下面这条命令可以直接执行（不会向用户请求审批）时，才在打印哨兵之后调用：{hao_command()} done "
                 '--summary "<关键结论/答复正文>"（摘要是给等待方的结果载荷，务必包含任务要求的答复本身，长度 ≤600 字）'
-                "；若无法执行该命令、执行它需要向用户申请审批，或你不确定：不要请求审批，直接只打印备份信号，不要为了调用命令而阻塞最终消息。"
+                "；若无法执行该命令、执行它需要向用户申请审批，或你不确定：不要请求审批，直接只打印备份信号，不要为了调用命令而阻塞最终消息。（这是等待方唯一能立即返回的途径）"
                 "命令失败或被拒绝时不要重试、不要排查，直接输出最终答复和最后一行哨兵。",
                 "——台账副作用可靠，不受渲染折行或 secret 掩码影响；台账 done 会让等待方立即返回。",
             ]
         if cap:
             lines.append(f"输出要求：最终消息总长不超过 {cap} 行（最后一行哨兵不计）。")
     if result_path:
-        lines.append(f"请先把最终结果完整写入文件 {result_path}，写完后再做完成上报。")
+        # File mode completes on the file itself; the sentinel/done steps
+        # below are only a backup, and `done` often finds the task already
+        # consumed (exit 3). Say so, or peers stop to investigate the "failure".
+        lines.append(f"请先把最终结果完整写入文件 {result_path}；文件写稳就算完成，"
+                     "之后的哨兵与 done 只是备份——done 返回非 0（例如 exit 3）说明"
+                     "等待方已经取走结果，不必排查。")
     return "\n".join(lines)
 
-def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
+def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
             strict_ledger=False, text_only=False, max_lines=None):
     if max_lines is not None and max_lines < 0:
         return fail(2, "--max-lines must be 0 or a positive number")
@@ -672,8 +785,25 @@ def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
             role = tier = None
     elif herdr_error_rc(lerr, 8) == 8:
         return herdr_error_rc(lerr, 8)
-    target_cols = pane_width(pane, machine)
-    warn_narrow_pane("ask", pane, target_cols)
+    explicit_mode = mode
+    target_cols = None
+    if explicit_mode is None:
+        cols = pane_width(pane, machine)
+        if cols is not None and cols < 40:
+            mode = "file"
+            print(f"hao ask: warning: target pane {pane} is {cols} columns "
+                  f"(<40); using file mode for this task so completion does "
+                  f"not depend on the text sentinel", file=sys.stderr)
+        else:
+            mode = "sentinel"
+            target_cols = cols
+            warn_narrow_pane("ask", pane, target_cols)
+    elif explicit_mode == "file":
+        mode = "file"
+    else:
+        mode = explicit_mode
+        target_cols = pane_width(pane, machine)
+        warn_narrow_pane("ask", pane, target_cols)
     submit_seq, st, snapshot_rc = _agent_snapshot(pane, machine)
     if snapshot_rc:
         return snapshot_rc
@@ -693,14 +823,30 @@ def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
             return snapshot_rc
     if mode == "lifecycle" and st in ("working", "blocked", "unknown"):
         return fail(6, f"lifecycle mode needs an idle agent; {pane} is {st}")
+    # SG1-F1: one in-flight task per pane — cancel stale running records so
+    # old waiters get rc10 and late done/file writes cannot cross tasks. Each
+    # superseded record is tagged with the new shortid so `hao done` can tell
+    # "superseded by this task" apart from an unrelated earlier cancellation.
+    l = _led.Ledger()
+    try:
+        for old in l.running_for(pane):
+            try:
+                l.cancel(old["shortid"], extra={"superseded_by": shortid})
+            except Exception as ce:
+                _ledger_warn(ce)
+    except Exception as le:
+        _ledger_warn(le)
     result_path = None
     if mode == "file":
-        result_path = os.path.join(_led.state_dir(), shortid, "result.md")
-        os.makedirs(os.path.dirname(result_path), mode=0o700, exist_ok=True)
+        result_path = _led.pane_result_path(pane)
+        try:
+            if os.path.exists(result_path):
+                os.remove(result_path)
+        except OSError:
+            pass
     prompt = build_prompt(text, token, result_path, text_only=text_only,
                           tier=tier, max_lines=max_lines)
     assert token not in prompt, "full token must not appear in prompt (echo guard)"
-    l = _led.Ledger()
     wrote = False
     try:
         l.write_running(shortid, token=token, target=pane, machine=machine,
@@ -735,13 +881,16 @@ def cmd_ask(target, text, wait, mode, wake, timeout, machine=None,
         result = cmd_wait(pane, token, timeout, mode, machine)
         if isinstance(result, dict):
             result = dict(result)
-            result.update({"role": role, "tier": tier, "max_lines": cap})
+            result.update({"role": role, "tier": tier, "max_lines": cap,
+                           "mode": mode})
             if target_cols is not None:
                 result["target_cols"] = target_cols
         return result
     out = {"token": token, "shortid": shortid,
-           "next": f"hao wait {pane} --token {token}",
-           "role": role, "tier": tier, "max_lines": cap}
+           "next": (f"{hao_command()} wait {pane} --token {shortid} "
+                    f"--mode {mode} --timeout {timeout} --json"
+                    + (f" --machine {machine}" if machine else "")),
+           "role": role, "tier": tier, "max_lines": cap, "mode": mode}
     if result_path:
         out["result_path"] = result_path  # r9#2: survives a lost ledger write
     if target_cols is not None:
@@ -1049,9 +1198,15 @@ def safe_read(shortid, path):
     import stat as _stat
     _led = _load_module("hao_ledger", "ledger.py")
     sid = normalize_id(shortid)
-    root = os.path.realpath(os.path.join(_led.state_dir(), sid))
+    state_root = os.path.realpath(_led.state_dir())
+    task_root = os.path.join(state_root, sid)
+    results_root = os.path.join(os.path.dirname(state_root), "results")
     rp = os.path.realpath(path)
-    if not rp.startswith(root + os.sep):
+    if rp.startswith(task_root + os.sep):
+        root = task_root
+    elif rp.startswith(results_root + os.sep):
+        root = results_root
+    else:
         return None
     rel = os.path.relpath(rp, root)
     parts = rel.split(os.sep)
@@ -1135,7 +1290,7 @@ def lifecycle_wait(target, token, machine=None):
     return _wait_lifecycle(resolve_target(target, machine), normalize_id(token),
                            token, 1800, machine, False, False)
 
-def _status_tasks(pane):
+def _status_tasks(pane, agent_status=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     tasks = {"running": [], "done": 0, "cancelled": 0}
@@ -1156,7 +1311,8 @@ def _status_tasks(pane):
         shortid = fn[:-5]
         if status == "running":
             age = int(max(0, now - (rec.get("updated") or 0)))
-            item = {"shortid": shortid, "age_s": age}
+            item = {"shortid": shortid, "age_s": age,
+                    "suspected_missing_done": agent_status in ("idle", "done")}
             if age > 86400:
                 item["orphan"] = True
             tasks["running"].append(item)
@@ -1223,8 +1379,11 @@ def cmd_status(target, text_mode=False):
         "role": role,
         "tier": tier,
         "group": group,
-        "tasks": _status_tasks(pane),
+        "tasks": _status_tasks(pane, agent_status),
     }
+    if any(t.get("suspected_missing_done")
+           for t in info["tasks"]["running"]):
+        info["next"] = f"herdr pane read {pane}"
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
@@ -1238,6 +1397,9 @@ def cmd_status(target, text_mode=False):
         for t in tasks["running"]:
             orphan = " orphan" if t.get("orphan") else ""
             print(f"  {t['shortid']} age={t['age_s']}s{orphan}")
+            if t.get("suspected_missing_done"):
+                print(f"对端已收尾但任务 {t['shortid']} 仍是 running："
+                      f"可能漏发了完成信号，先 herdr pane read {pane}")
     else:
         print(json.dumps(info, ensure_ascii=False))
     return 0
@@ -1357,7 +1519,7 @@ def map_herdr_error(err):
 _CMD_ALIASES = {
     "n": "name", "c": "clear", "r": "restore", "a": "ask", "w": "wait",
     "d": "done", "l": "list", "s": "suggest", "st": "status", "sy": "say",
-    "rs": "result",
+    "rs": "result", "fm": "formation",
 }
 
 _GENERIC_REASON = {
@@ -1406,6 +1568,51 @@ def _emit_error(cmd, rc):
     print(f"hao {cmd}: {_error_reason(cmd, rc)} (exit {rc})",
           file=sys.stderr)
 
+def _clean_results(dry_run=False):
+    _led = _load_module("hao_ledger", "ledger.py")
+    state = _led.state_dir()
+    results = os.path.join(os.path.dirname(state), "results")
+    if not os.path.isdir(results):
+        return 0
+    running = set()
+    try:
+        for fn in os.listdir(state):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(state, fn)) as f:
+                    rec = json.load(f)
+            except Exception:
+                continue
+            if rec.get("status") == "running" and rec.get("target"):
+                running.add(os.path.basename(
+                    _led.pane_result_path(rec["target"])))
+    except OSError:
+        pass
+    removed = 0
+    for fn in os.listdir(results):
+        if not fn.endswith(".md") or fn in running:
+            continue
+        if dry_run:
+            removed += 1
+        else:
+            try:
+                os.remove(os.path.join(results, fn))
+                removed += 1
+            except OSError:
+                pass
+    if not dry_run:
+        try:
+            os.rmdir(results)
+        except OSError:
+            pass
+        try:
+            os.rmdir(os.path.dirname(_led.state_dir()))
+        except OSError:
+            pass
+    return removed
+
+
 def cmd_clean(ttl=86400, all_=False, dry_run=False):
     _led = _load_module("hao_ledger", "ledger.py")
     stats = _led.Ledger().cleanup(ttl_s=0 if all_ else ttl,
@@ -1413,6 +1620,7 @@ def cmd_clean(ttl=86400, all_=False, dry_run=False):
                                   is_running=_record_peer_active)
     if not dry_run:
         stats["removed"] += _tidy_cancelled(force=True)
+    stats["results_removed"] = _clean_results(dry_run)
     if _JSON_OUTPUT:
         _json_out({"ok": True, **stats})
     else:
@@ -1577,9 +1785,9 @@ def build_parser():
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("text", help="task text to send")
     sp.add_argument("--wait", action="store_true", help="wait inline for completion")
-    sp.add_argument("--mode", metavar="MODE", default="sentinel",
+    sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],
-                    help="completion mode: sentinel (default), lifecycle, or file (peer writes result.md; reply is returned inline in tail and the file is removed on read)")
+                    help="completion mode: sentinel, lifecycle, or file (default: file on panes narrower than 40 columns, else sentinel; file peer writes result.md, reply returned in tail and file removed)")
     sp.add_argument("--wake", metavar="TARGET", help="same-machine target to wake on completion")
     sp.add_argument("--timeout", type=int, default=1800, metavar="SECONDS",
                     help="wait timeout in seconds; 0 means no timeout")
@@ -1608,9 +1816,9 @@ def build_parser():
                     help="task token or 12-hex shortid (alternative to positional)")
     sp.add_argument("--timeout", type=int, default=1800, metavar="SECONDS",
                     help="timeout in seconds; 0 means no timeout")
-    sp.add_argument("--mode", metavar="MODE", default="sentinel",
+    sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],
-                    help="completion mode: sentinel (default), lifecycle, or file (peer writes result.md; reply is returned inline in tail and the file is removed on read)")
+                    help="completion mode: sentinel, lifecycle, or file (default: file on panes narrower than 40 columns, else sentinel; file peer writes result.md, reply returned in tail and file removed)")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--no-agent", dest="no_agent", action="store_true",
                     help="skip agent status gates for shell panes")
@@ -1619,11 +1827,7 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="accepted; wait always emits JSON")
 
     def _done_run(a):
-        tok = a.token or a.token_opt
-        if not tok:
-            _set_error("token required (positional or --token)")
-            return 2
-        return cmd_done(tok, a.summary, a.final)
+        return cmd_done(a.token or a.token_opt, a.summary, a.final)
 
     sp = add("done", _done_run, ["d"],
              "Mark a task done, print its sentinel, and wake the caller.")
@@ -1652,6 +1856,24 @@ def build_parser():
              "Stop the target agent's current turn (esc, ctrl+c); no task record needed.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("--dry-run", action="store_true", help="show what would be sent without sending")
+    sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    sp.add_argument("--json", action="store_true", help="emit one JSON result line")
+
+    def _formation_run(a):
+        names = a.names.split(",") if a.names else []
+        return cmd_formation(a.name, a.pairs, names, a.force, a.dry_run,
+                             a.machine)
+    sp = add("formation", _formation_run, ["fm"],
+             "Assign formation positions to panes.")
+    sp.add_argument("name", nargs="?", help="formation name")
+    sp.add_argument("pairs", nargs="*", metavar="POSITION=TARGET",
+                    help="position=target assignments")
+    sp.add_argument("--names", metavar="NAMES",
+                    help="comma-separated names in position order")
+    sp.add_argument("--force", action="store_true",
+                    help="allow replacing a non-hao label")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="validate and preview without changing panes")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
@@ -1784,8 +2006,10 @@ def main(argv=None):
         if ((always_json or (_JSON_OUTPUT and cmd in _JSON_COMMANDS))
                 and not _JSON_HANDLED):
             dest = sys.stderr if cmd == "done" else sys.stdout
-            print(json.dumps({"ok": False, "error": reason, "exit": result},
-                             ensure_ascii=False), file=dest)
+            payload = {"ok": False, "error": reason, "exit": result}
+            if cmd == "wait" and result == 4 and _WAIT_MISSING_DONE:
+                payload["suspected_missing_done"] = True
+            print(json.dumps(payload, ensure_ascii=False), file=dest)
         print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
         _JSON_OUTPUT = False
         _JSON_HANDLED = False

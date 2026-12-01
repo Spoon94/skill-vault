@@ -1,6 +1,6 @@
 # hao
 
-`hao` 是在 herdr 上做**分档多 agent 协作**的 CLI——herdr 只是通道。它提供三件事：27 个带档位（top/mid/low）的角色目录、按档位派活（简报长度与默认输出上限随档位收紧，贵模型只在最难处花钱）、任务级等待（等的是“这个任务完成”，不是“对方空闲”）。名字与角色的持久化、重启后的恢复是附带能力。角色定义见 `references/roles.md`，完整协作流程见 `references/workflow.md`。
+`hao` 是在 herdr 上做**分档多 agent 协作**的 CLI——herdr 只是通道。它提供三件事：28 个带档位（top/mid/low）的角色目录（含默认编队）、按档位派活（简报长度与默认输出上限随档位收紧，贵模型只在最难处花钱）、任务级等待（等的是“这个任务完成”，不是“对方空闲”）。协作流程带门禁：需求确认、方案门禁、交付门禁、终审、验收。名字与角色的持久化、重启后的恢复是附带能力。角色定义见 `references/roles.md`，完整协作流程见 `references/workflow.md`。
 
 ## 前置条件
 
@@ -18,11 +18,11 @@ hao name w2:p9 hawk --role reviewer     # → agent hawk + label hao-hawk-review
 hao ask w2:p9 "用三句话说明怎样做好代码评审" --wait --timeout 120   # JSON 带回 status/summary/role/tier/max_lines
 ```
 
-长任务用异步 + 唤醒；收到 `[HAO_WAKE] ...` 通知后，按通知里的 `hao wait` 命令取结果：
+长任务不要在前台等：派发后把 `hao wait` 放后台（agent 里前台命令受工具超时约束），返回里带 `shortid` 和一条可直接执行的 `next` 命令。`--wake` 也能用，但它依赖对方调用 `hao done`：
 
 ```bash
-hao ask w2:p9 "跑完整测试并汇报" --wake "$HERDR_PANE_ID"
-hao wait w2:p9 --token <shortid> --timeout 600
+hao ask w2:p9 "跑完整测试并汇报" --mode file --timeout 600      # → {"shortid": "...", "next": "<python> <skill目录>/scripts/hao wait w2:p9 --token ... --mode file --timeout 600 --json", ...}
+hao wait w2:p9 --token <shortid> --mode file --timeout 600      # 放后台执行
 ```
 
 重启后从 label 恢复名字与角色：
@@ -32,19 +32,10 @@ hao restore --dry-run
 hao restore
 ```
 
-最小的三档配合（细节见 `references/workflow.md`；每个任务都自带上限和超时）：
+标准编队（细节见 `references/workflow.md`；把那里的协调者启动简报发给协调者即可开始）：
 
 ```bash
-hao name w2:p9 atlas --role architect
-hao ask w2:p9 "为登录限流写方案与验收标准" --wait --timeout 300
-hao name w2:p10 moss --role project-manager
-hao ask w2:p10 "把方案拆成任务清单：<上一步 summary>" --wait --timeout 300
-hao name w2:p11 fern --role developer
-hao ask w2:p11 "实现任务 1" --wait --timeout 300
-hao name w2:p12 lens --role reviewer
-hao ask w2:p12 "审查任务 1 的改动，只列阻塞问题" --wait --timeout 300
-hao name w2:p13 moth --role arbiter
-hao ask w2:p13 "只回答通过/不通过；材料：<初审结论>" --wait --timeout 300
+hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
 ```
 
 ## 命令面
@@ -53,31 +44,32 @@ hao ask w2:p13 "只回答通过/不通过；材料：<初审结论>" --wait --ti
 |---|---|
 | `hao name <target> <name> [--role ROLE] [--force] [--dry-run] [--machine MACHINE] [--json]` | 改 agent 名并把 label 设为 `hao-<name>[-role]`；省略 `--role` 沿用现有角色，`--role ""` 清除角色 |
 | `hao clear <target> [--force] [--dry-run] [--machine MACHINE] [--json]` | 清除 hao- label 与 agent name |
+| `hao formation [NAME] [PAIRS: POSITION=TARGET ...] [--names NAMES] [--force] [--dry-run] [--machine MACHINE] [--json]` | 一次给一组 pane 挂好编队；省略 NAME 列出可用编队 |
 | `hao suggest <task> [--json] [--live-names NAME] [--live-labels LABEL] [--custom NAME] [--machine MACHINE]` | 按任务关键词选名；`--custom` 校验自定义名 |
 | `hao restore [WORKSPACE] [--workspace WORKSPACE] [--all] [--adopt] [--no-adopt] [--dry-run] [--pick PANE] [--machine MACHINE] [--json]` | 从 label 恢复名字与角色 |
-| `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | 派任务；`--mode` 为 sentinel/lifecycle/file；`--wake` 完成后唤醒；`--text-only` 不给对方 `hao done` 命令 |
-| `hao wait <target> [TOKEN] [--token TOKEN] [--timeout SECONDS] [--mode MODE] [--machine MACHINE] [--no-agent] [--accept-unknown] [--json]` | 等任务完成；`--json` 恒输出 JSON |
-| `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | 写台账 done 并打印哨兵；JSON 走 stderr |
+| `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | 派任务；`--mode` 为 sentinel/lifecycle/file；不传时窄 pane（<40 列）自动用 file，否则 sentinel；`--wake` 完成后唤醒；`--text-only` 不给对方 `hao done` 命令；派发前取消目标 pane 上仍在 running 的旧任务（一个 pane 同时只有一个在途任务） |
+| `hao wait <target> [TOKEN] [--token TOKEN] [--timeout SECONDS] [--mode MODE] [--machine MACHINE] [--no-agent] [--accept-unknown] [--json]` | 等任务完成；不传 `--mode` 时用台账记录的 mode，缺省 sentinel；`--json` 恒输出 JSON |
+| `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | 写台账 done 并打印哨兵；省略 TOKEN 时按调用者 pane（`HERDR_PANE_ID`）上最新的 running 任务；JSON 走 stderr |
 | `hao cancel <shortid> [--json]` | 只取消等待，不停止对方 |
 | `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
 | `hao stop <target> [--dry-run] [--machine MACHINE] [--json]` | 只停当前这一轮，不读写任务记录 |
 | `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--json]` | 列出 hao- pane（含 role、tier） |
-| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group），默认当前 pane |
+| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`），默认当前 pane |
 | `hao say TEXT... [--strict] [--json]` | 发普通 prompt，不建任务 |
 | `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | 读取结果或显式允许的文件 |
 | `hao doctor [--machine MACHINE] [--json]` | 环境/机器自检 |
 | `hao clean [--all] [--ttl SECONDS] [--dry-run] [--json]` | 清理终态/孤儿台账与结果目录 |
 
-短别名：`n` name · `c` clear · `r` restore · `a` ask · `w` wait · `d` done · `l` list · `s` suggest · `st` status · `sy` say · `rs` result。所有命令支持 `--json`；`ask`/`wait` 恒 JSON，该 flag 为 no-op。
+短别名：`n` name · `c` clear · `r` restore · `a` ask · `w` wait · `d` done · `l` list · `s` suggest · `st` status · `sy` say · `rs` result · `fm` formation。所有命令支持 `--json`；`ask`/`wait` 恒 JSON，该 flag 为 no-op。
 
 ## 角色目录
 
-27 个角色分五组；角色说明“做什么”，档位决定“怎么派活”。完整职责见 `references/roles.md`。
+28 个角色分五组；角色说明“做什么”，档位决定“怎么派活”。完整职责见 `references/roles.md`。
 
 | 组 | 档位 | 角色 |
 |---|---|---|
 | 决策 | top | strategist · product-manager · planner · architect · arbiter |
-| 协调 | mid | project-manager · orchestrator · synthesizer |
+| 协调 | mid | project-manager · orchestrator · tech-lead · synthesizer |
 | 设计评审 | mid | designer · ux-designer · reviewer · evaluator · analyst · auditor |
 | 实施 | low | developer · frontend-developer · backend-developer · debugger · refactorer · test-engineer |
 | 支撑 | low | explorer · researcher · doc-writer · devops-engineer · data-engineer · prompt-engineer · memory-curator |
@@ -96,17 +88,17 @@ hao ask w2:p13 "只回答通过/不通过；材料：<初审结论>" --wait --ti
 
 ## 等待与结果
 
-完成必须有任务级证据：台账 `status=done`，或对方屏幕上的哨兵 `HAO_DONE <token>`；生命周期状态只作活动门槛，不是完成信号。答复载荷按优先级取：`summary`（对方调了 `hao done --summary`）→ 结果文件（file 模式读进 `tail`，文件随即删除）→ `tail`（从屏幕提取）。
+完成必须有任务级证据：台账 `status=done`、对方屏幕上的哨兵 `HAO_DONE <token>`，或 file 模式的结果文件稳定；生命周期状态只作活动门槛，不是完成信号。答复载荷按优先级取：`summary`（对方调了 `hao done --summary`）→ 结果文件（file 模式读进 `tail`，文件随即删除）→ `tail`（从屏幕提取）。
 
-`wait` 常用字段：`status`、`summary`、`tail`、`last_line`、`tail_note`、`matched_line`、`result_path`、`result_consumed`。`ask --wait` 的返回还带 `role`、`tier`、`max_lines`，能取到布局时另带 `target_cols`。`tail` 可能包含对方界面的思考过程，`last_line` 是最后一条非 UI 行；屏幕被审批框遮挡时 `tail` 可能为 null 并带 `tail_note`。
+`wait` 常用字段：`status`、`via`、`summary`、`tail`、`file`（台账 `summary` 与结果文件同时存在时的文件正文）、`last_line`、`tail_note`、`matched_line`、`result_path`、`result_consumed`。`ask --wait` 的返回还带 `role`、`tier`、`max_lines`、`mode`，能取到布局时另带 `target_cols`。`tail` 可能包含对方界面的思考过程，`last_line` 是最后一条非 UI 行；屏幕被审批框遮挡时 `tail` 可能为 null 并带 `tail_note`。
 
-任务台账是运行时缓存：默认位于系统临时目录的 `hao-<uid>/tasks`（Linux 有 `XDG_RUNTIME_DIR` 则用其下 `hao/tasks`），`HAO_STATE_DIR` 可覆盖；任务被 `wait`/`result` 取走即删，不使用用户主目录或 XDG 状态目录。
+任务台账是运行时缓存：默认位于系统临时目录的 `hao-<uid>/tasks`（Linux 有 `XDG_RUNTIME_DIR` 则用其下 `hao/tasks`），file 模式的结果文件在同级的 `results/` 里按 pane 命名；`HAO_STATE_DIR` 可覆盖。任务被 `wait`/`result` 取走即删，不使用用户主目录或 XDG 状态目录。
 
 | 模式 | 适用场景 |
 |---|---|
-| `sentinel`（默认） | 文本哨兵 + 台账；~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
+| `sentinel`（宽 pane 默认，或显式指定） | 文本哨兵 + 台账；~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
 | `lifecycle` | 以对方 `submit_seq` 为活动门槛；派发前若对方仍在 working，最多等 10 秒收尾；必须配 `--wait` |
-| `file` | 对方把结果写进 `result.md`；wait 读进 `tail`，删除文件、记录、锁与结果目录（取走即删），`result_consumed` 标记已消费 |
+| `file` | 对方把结果写进按 pane 命名的结果文件（`results/<pane>.md`，不含任务 id）；结果文件、台账 `done`、屏幕哨兵三者任一即完成，`via` 标明来源；文件读进 `tail` 后删除，`result_consumed` 标记已消费 |
 
 `--timeout` 默认 1800 秒；超时 exit 4，错误信息带 `agent_status` 与下一步提示。
 
@@ -114,11 +106,14 @@ hao ask w2:p13 "只回答通过/不通过；材料：<初审结论>" --wait --ti
 
 - **任务文本要自包含、有边界，并带上 `--timeout`。** 对端只能看到你发出的这段文字和它自己的工作目录。实测把一句“审查 PR 7”发给工作目录是 `/tmp` 的 pi，它花了几分钟去找是哪个仓库、哪个 PR，最后真的审了一个已合并的 PR，还在仓库里建了 worktree。
 - 对方输入框必须为空；未提交的文字会被一起提交或丢失。
-- 给 `low` 档角色设短的 `--timeout`；对方干完活却不发完成信号时，wait 只在超时返回。
-- 弱模型不一定调用 `hao done`，`summary` 可能为空；这时看 `tail` / `last_line`。
+- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`via` 标明来源），不依赖对方复述任务 id、不受 pane 宽度影响。
+- 一个 pane 同时只跑一个任务：向同一个 pane 再派发会取消它上面还在 running 的旧任务，旧的等待方得到 exit 10（提示里写明被哪个任务顶替）；要并行就用多个 pane。
+- 窄 pane（<40 列）不传 `--mode` 时自动用 file 模式，stderr 给一行提示；显式 sentinel/lifecycle 才会收到旧的文本哨兵警告，能取到布局时返回里带 `target_cols`。
+- agent 里的等待放后台（前台命令受工具超时约束，默认 120 秒）；`--wake` 只在对方会调用 `hao done` 时作为补充。
+- 对方干完活却不发完成信号时，`hao status` 会在该任务上标 `suspected_missing_done` 并给出 `next`；wait 则在超时返回（exit 4）。先读对方屏幕再决定重派还是上报，不要盲目重试。给 `low` 档角色设短的 `--timeout`。
+- 弱模型不一定调用 `hao done`，`summary` 可能为空；这时看 `tail` / `last_line`。file 模式下 `hao done` 只是备份：等待方取走结果文件后它返回 exit 3，对端不必排查。
 - 需要审批、或访问不到 hao 的对方用 `ask --text-only`，结果只走文本通道。
 - `ask --wait` 返回时对方可能还在 working 一两秒；紧接着派下一个默认模式任务通常没问题。
-- 对方 pane 窄于 40 列时 `ask` 会警告：文本哨兵可能因折行认不出，台账通道不受影响；能取到布局时返回里带 `target_cols`。
 - `agent_status=unknown` 加 `--accept-unknown`；无 agent 的 shell pane 用 `--no-agent` 或 `--mode file`。
 - 跨机器加 `--machine`：未知 machine exit 7，herdr 不可达 exit 8。这条路径只用桩验证过，没有做过端到端的真机验证。
 - 不要省略 `--timeout` 做长时间轮询。
@@ -171,19 +166,19 @@ hao/
 │   └── names.py                # 词表与角色目录解析
 └── references/
     ├── names.md                # 40 组 × 40 个名字及中英关键词
-    ├── roles.md                # 27 个角色与档位
+    ├── roles.md                # 28 个角色、档位与默认编队
     ├── protocol.md             # 等待协议、错误码、JSON schema
     ├── restore.md              # label 解析、pre-flight、adopt、清理
-    └── workflow.md             # 五步协作流程与失败处理
+    └── workflow.md             # 编队流程、门禁、交接格式与启动简报
 ```
 
 ## 测试
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（497 个）
+python3 -m unittest discover -s . -p 'test_*.py'       # 单元（553 个）
 python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
-python3 live/run_live.py --list                          # 可选真机场景（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 5 分钟，完整约 8 分钟）
+python3 live/run_live.py --list                          # 可选真机场景，46 个（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 4 分钟，完整约 10 分钟；Claude Code 场景需 --kinds pi,claude）
 ```
 
 ## 从旧版本升级

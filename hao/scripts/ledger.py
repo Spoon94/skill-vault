@@ -30,6 +30,13 @@ def state_dir():
     return os.path.join(tempfile.gettempdir(), f"hao-{uid}", "tasks")
 
 
+def pane_result_path(pane):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", pane or "")
+    base = os.path.join(os.path.dirname(state_dir()), "results")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return os.path.join(base, safe + ".md")
+
+
 def _path(shortid):
     if not SHORTID_RE.match(shortid or ""):
         raise ValueError(f"invalid shortid: {shortid!r}")
@@ -152,7 +159,51 @@ class Ledger:
         with open(p) as f:
             return json.load(f)
 
-    def cancel(self, shortid):
+    def running_for(self, target):
+        """Running task records whose target pane is `target`, oldest first."""
+        base = state_dir()
+        out = []
+        if not os.path.isdir(base):
+            return out
+        for fn in os.listdir(base):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(base, fn)) as f:
+                    rec = json.load(f)
+            except Exception:
+                continue
+            if rec.get("status") == "running" and rec.get("target") == target:
+                rec = dict(rec)
+                rec["shortid"] = fn[:-5]
+                out.append(rec)
+        out.sort(key=lambda r: r.get("created") or 0)
+        return out
+
+    def cancelled_for(self, target):
+        """Cancelled task records whose target pane is `target`, oldest first."""
+        base = state_dir()
+        out = []
+        if not os.path.isdir(base):
+            return out
+        for fn in os.listdir(base):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(base, fn)) as f:
+                    rec = json.load(f)
+            except Exception:
+                continue
+            if rec.get("status") == "cancelled" and rec.get("target") == target:
+                rec = dict(rec)
+                rec["shortid"] = fn[:-5]
+                out.append(rec)
+        out.sort(key=lambda r: r.get("created") or 0)
+        return out
+
+    def cancel(self, shortid, extra=None):
+        """Cancel a record. `extra` fields are merged into it (a dispatch
+        that supersedes the record tags it with `superseded_by`)."""
         if not os.path.exists(_path(shortid)):
             return 3
         rc = 0
@@ -165,6 +216,8 @@ class Ledger:
                 rec["status"] = "cancelled"
                 rec["cancelled_at"] = time.time()
                 rec["updated"] = time.time()
+                if extra:
+                    rec.update(extra)
                 rc = 0
         if self._rw(shortid, go, create=False) is None:
             return 3
@@ -188,6 +241,13 @@ class Ledger:
             return False
         p = _path(shortid)
         base = os.path.dirname(p)
+        result_path = None
+        if os.path.exists(p):
+            try:
+                with open(p) as f:
+                    result_path = (json.load(f) or {}).get("result_path")
+            except Exception:
+                result_path = None
         lock_path = p + ".lock"
         removed = False
         if os.path.exists(lock_path) and os.path.exists(p):
@@ -212,6 +272,12 @@ class Ledger:
             removed = _remove(p)
             _remove(lock_path)
         _remove_tree(os.path.join(base, shortid))
+        if result_path:
+            results = os.path.realpath(
+                os.path.join(os.path.dirname(state_dir()), "results"))
+            rp = os.path.realpath(result_path)
+            if rp.startswith(results + os.sep):
+                _remove(rp)
         self._tidy()
         return removed
 

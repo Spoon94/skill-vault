@@ -41,11 +41,12 @@ class TestTierBriefs(unittest.TestCase):
     def test_top_matches_the_golden_prompt(self):
         self.assertEqual(prompt("top"), golden("prompt_top.golden"))
 
-    def test_done_command_uses_the_shortid_not_the_full_token(self):
+    def test_done_command_needs_no_token(self):
         for tier in ("top", "mid", "low", None):
             with self.subTest(tier=tier):
                 p = prompt(tier)
-                self.assertIn("done --token aabbccddeeff", p)
+                self.assertIn("done --summary", p)
+                self.assertNotIn("done --token", p)
                 self.assertNotIn("<完整令牌>", p)
                 self.assertIn("不要重试", p)
 
@@ -57,7 +58,7 @@ class TestTierBriefs(unittest.TestCase):
 
     def test_compact_keeps_sentinel_before_done_command(self):
         p = prompt("top")
-        self.assertLess(p.index("HAO_DONE"), p.index("done --token"))
+        self.assertLess(p.index("HAO_DONE"), p.index("done --summary"))
 
     def test_compact_respects_text_only(self):
         p = prompt("top", text_only=True)

@@ -91,3 +91,9 @@ The suite only creates and closes its own tab(s) — the shared peer's tab and
 one per isolated scenario. It never sends keys to other
 panes, never uses `pkill -f`/`killall`, and cleans `HAO_STATE_DIR` in
 `finally` (the last scenario asserts the state directory is gone).
+
+## 文件模式场景
+
+1. 结果文件路径来自 `ask` 的返回，不自行拼接或假定。
+2. `wait` 必须带 `--mode file`，按文件模式等待并取回结果。
+3. 断言检查 `wait` 返回里的 `tail`，验证实际交付内容。

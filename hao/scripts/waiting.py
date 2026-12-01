@@ -46,6 +46,7 @@ def _rejoin_split_token(line):
 
 _LEDGER_WARNED = False
 _WAIT_PANE = None
+_WAIT_MISSING_DONE = False
 
 def _timeout_detail(observed_working, last_status, timeout, seen_record=True,
                     pane=None):
@@ -65,9 +66,11 @@ def _timeout_detail(observed_working, last_status, timeout, seen_record=True,
     return f"timeout after {timeout}s; {tail}"
 
 def _wait_timeout(observed_working, last_status, timeout, seen_record):
-    global _WAIT_DIAG
+    global _WAIT_DIAG, _WAIT_MISSING_DONE
     _WAIT_DIAG = _timeout_detail(observed_working, last_status, timeout,
                                  seen_record=seen_record, pane=_WAIT_PANE)
+    _WAIT_MISSING_DONE = bool(observed_working
+                              and last_status in ("idle", "done"))
     return 4
 
 def _ledger_warn(err):
@@ -446,6 +449,7 @@ FAST_PATH_SECONDS = 30
 WORKING_SCAN_INTERVAL = 10
 
 SETTLED_SCAN_INTERVAL = 2
+FILE_GRACE_SECONDS = 5
 
 def _finish_sentinel(l, sid, ml, pane, token, machine, prompt=None):
     rec = _safe_get(l, sid) or {}
@@ -520,6 +524,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
         prompt = rec.get("prompt") or prompt
         kind, payload = _wait_common_check(rec)
         if kind == "done":
+            payload["via"] = "ledger"
             return payload
         if kind == "cancelled":
             return 10
@@ -644,6 +649,15 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     if serr is not None:
                         return serr
                     ml = last
+                if not ml and last_status not in ("working", "blocked"):
+                    # A settled peer is not producing output, so reading its
+                    # pane does not scroll it (PR #11 only protected working
+                    # peers). Short waits previously reached the 30s backstop
+                    # before this wrapped-sentinel rescan could run.
+                    last, serr = _sentinel_scan_tail(pane, token, sid, machine)
+                    if serr is not None:
+                        return serr
+                    ml = last
                 if ml:
                     sentinel_seen = True
                     validated_ml = ml
@@ -722,6 +736,36 @@ def _maybe_warn_unresponsive(pane, elapsed, status, observed_working,
     return warned
 
 
+def _finish_file(l, sid, rp):
+    content = safe_read(sid, rp)
+    try:
+        l.write_done(sid, result_path=rp, wait_consumed=True, create=False)
+    except Exception as e:
+        _ledger_warn(e)
+    out = {"status": "done", "result_path": rp, "via": "file"}
+    if content is not None:
+        out["tail"] = content
+        out["result_consumed"] = True
+        try:
+            l.consume(sid)
+        except Exception as e:
+            _ledger_warn(e)
+    else:
+        out["tail_note"] = ("result file unreadable; "
+                            "left in place for hao result")
+    return out
+
+
+def _settled_sentinel(pane, token, sid, machine, no_agent):
+    """Return (confirmed_line, error_rc) for a settled peer's wrapped sentinel."""
+    last, err = _sentinel_scan_tail(pane, token, sid, machine)
+    if err is not None:
+        return None, err
+    if not last:
+        return None, None
+    return _confirm_sentinel(pane, token, sid, machine, no_agent), None
+
+
 def _wait_file(pane, sid, token, timeout, machine):
     """File mode: completion = stable non-empty regular result file, or
     ledger done. Re-reads the ledger every round (result_path may arrive
@@ -739,11 +783,14 @@ def _wait_file(pane, sid, token, timeout, machine):
             return 3
         kind, payload = _wait_common_check(rec)
         if kind == "done":
+            payload["via"] = "ledger"
             return payload
         if kind == "cancelled":
             return 10
         if _deadline_passed(deadline):
             return 4
+        st = None
+        seq = None
         rc, out, err = run_herdr(["agent", "get", pane], machine)
         if rc != 0:
             if _herdr_err_code(err) == "agent_not_found":
@@ -758,9 +805,12 @@ def _wait_file(pane, sid, token, timeout, machine):
                 return herdr_error_rc(err, 8)
         else:
             try:
-                st = json.loads(out)["result"]["agent"].get("agent_status")
+                ag = json.loads(out)["result"]["agent"]
+                st = ag.get("agent_status")
+                seq = ag.get("state_change_seq")
             except Exception:
                 st = None
+                seq = None
             if st == "blocked":
                 if _deadline_passed(deadline):
                     return 4
@@ -774,29 +824,46 @@ def _wait_file(pane, sid, token, timeout, machine):
             # r9#2 fallback: ask's convention path (state_dir/<sid>/result.md)
             # survives even when the ledger write was lost
             rp = os.path.join(_led.state_dir(), sid, "result.md")
-        if rp and os.path.isfile(rp):
+        # SG1-F1: while the pane is still working on the previous generation
+        # (no state change since this dispatch), a non-empty result file can
+        # only be a late write from the superseded task — not evidence.
+        old_generation = (st == "working"
+                          and rec.get("submit_seq") is not None
+                          and seq is not None
+                          and seq <= rec["submit_seq"])
+        if rp and os.path.isfile(rp) and not old_generation:
             sz = os.path.getsize(rp)
             if sz > 0 and sz == last_size:
-                content = safe_read(sid, rp)
-                try:
-                    l.write_done(sid, result_path=rp, wait_consumed=True,
-                                 create=False)
-                except Exception as e:
-                    _ledger_warn(e)  # r7#1: stable file is the evidence
-                out = {"status": "done", "result_path": rp}
-                if content is not None:
-                    out["tail"] = content
-                    out["result_consumed"] = True
-                    try:
-                        l.consume(sid)
-                    except Exception as e:
-                        _ledger_warn(e)
-                else:
-                    out["tail_note"] = ("result file unreadable; "
-                                        "left in place for hao result")
-                return out
+                return _finish_file(l, sid, rp)
             last_size = sz
-        time.sleep(1)
+        if st in ("idle", "done") and not (rp and os.path.isfile(rp)):
+            conf, serr = _settled_sentinel(pane, token, sid, machine, False)
+            if serr is not None:
+                return serr
+            if conf:
+                grace_end = time.time() + FILE_GRACE_SECONDS
+                grace_size = None
+                while time.time() < grace_end:
+                    if rp and os.path.isfile(rp):
+                        sz = os.path.getsize(rp)
+                        if sz > 0 and sz == grace_size:
+                            return _finish_file(l, sid, rp)
+                        grace_size = sz
+                    time.sleep(1)
+                result = _finish_sentinel(l, sid, conf, pane, token, machine,
+                                          prompt=(rec or {}).get("prompt"))
+                result["via"] = "sentinel"
+                return result
+        if st == "working":
+            rw, _, ew = run_herdr(["agent", "wait", pane,
+                                   "--until", "idle", "--until", "done",
+                                   "--until", "blocked", "--timeout", "2000"],
+                                  machine)
+            if (rw != 0 and _herdr_err_code(ew) != "timeout"
+                    and "timed out" in ew.lower()):
+                return herdr_error_rc(ew, 8)
+        else:
+            time.sleep(1)
     return 4
 
 def _reply_payload(result, sid):
@@ -804,17 +871,23 @@ def _reply_payload(result, sid):
 
     A result file is read into `tail` and marked consumed; the caller then
     removes the record and the result tree. Returns whether the caller
-    should consume the ledger record."""
-    if result.get("summary"):
-        return True
+    should consume the ledger record. When a ledger summary and a result
+    file both exist (file mode + `hao done --summary`), the summary keeps
+    priority for `tail` and the file body is returned as `file`, so the
+    full reply is not lost when the record is consumed."""
     rp = result.get("result_path")
+    if result.get("summary") and not (rp and os.path.isfile(rp)):
+        return True
     if not rp:
         led = _load_module("hao_ledger", "ledger.py")
         rp = os.path.join(led.state_dir(), sid, "result.md")
     if rp and os.path.isfile(rp):
         content = safe_read(sid, rp)
         if content is not None:
-            result["tail"] = content
+            if result.get("summary"):
+                result["file"] = content
+            else:
+                result["tail"] = content
             result["result_path"] = rp
             result["result_consumed"] = True
             return True
@@ -824,7 +897,7 @@ def _reply_payload(result, sid):
     return not result.get("result_path")
 
 
-def cmd_wait(target, token, timeout, mode="sentinel", machine=None,
+def cmd_wait(target, token, timeout, mode=None, machine=None,
              no_agent=False, accept_unknown=False):
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
@@ -834,8 +907,13 @@ def cmd_wait(target, token, timeout, mode="sentinel", machine=None,
     except ValueError:
         _set_error("invalid token; expected 12-hex shortid or hao- token")
         return 2
-    global _WAIT_DIAG
+    global _WAIT_DIAG, _WAIT_MISSING_DONE
     _WAIT_DIAG = None
+    _WAIT_MISSING_DONE = False
+    if mode is None:
+        _led = _load_module("hao_ledger", "ledger.py")
+        rec = _safe_get(_led.Ledger(), sid) or {}
+        mode = rec.get("mode") or "sentinel"
     if mode == "file":
         result = _wait_file(pane, sid, token, timeout, machine)
     elif mode == "lifecycle":
@@ -865,7 +943,14 @@ def cmd_wait(target, token, timeout, mode="sentinel", machine=None,
     elif result == 10:
         try:
             _led = _load_module("hao_ledger", "ledger.py")
-            _led.Ledger().consume(sid)
+            _l10 = _led.Ledger()
+            rec10 = _safe_get(_l10, sid) or {}
+            if rec10.get("superseded_by"):
+                # SG1-F1: say why, so the waiter knows a newer dispatch to
+                # the same pane took over rather than someone cancelling it
+                _set_error(f"task {sid} was superseded by a newer dispatch "
+                           f"to the same pane (task {rec10['superseded_by']})")
+            _l10.consume(sid)
         except Exception as e:
             _ledger_warn(e)
     if result == 4 and timeout:
@@ -874,20 +959,46 @@ def cmd_wait(target, token, timeout, mode="sentinel", machine=None,
 
 def cmd_done(token, summary, final=False):
     _led = _load_module("hao_ledger", "ledger.py")
-    try:
-        sid = normalize_id(token)
-    except ValueError:
-        _set_error("invalid token; expected 12-hex shortid or hao- token")
-        return 2
-    try:
-        l = _led.Ledger()
-        rec = l.get(sid)
+    if token is None:
+        pane = os.environ.get("HERDR_PANE_ID")
+        if not pane:
+            return fail(2, "token required when HERDR_PANE_ID is unset")
+        try:
+            l = _led.Ledger()
+            recs = l.running_for(pane)
+            # SG1-F1: a late token-less done may belong to a task that this
+            # dispatch superseded; refuse rather than pollute the newest
+            # record (defense in depth for the one-in-flight-per-pane
+            # invariant). Only records tagged `superseded_by` this task
+            # count — an unrelated earlier cancellation must not block done.
+            stale = [c for c in l.cancelled_for(pane)
+                     if recs and c.get("superseded_by") == recs[-1].get("shortid")]
+        except Exception as e:
+            return fail(8, f"ledger unavailable: {e}")
+        if not recs:
+            return fail(3, f"no running task on {pane}")
+        if stale:
+            return fail(6, f"ambiguous done on {pane}: a superseded task "
+                           f"({', '.join(c['shortid'] for c in stale)}) may "
+                           f"own this done; pass --token to disambiguate")
+        rec = recs[-1]
+        sid = rec["shortid"]
         ledger_readable = True
-    except Exception as e:
-        l = None
-        rec = None
-        ledger_readable = False
-        _ledger_warn(e)
+    else:
+        try:
+            sid = normalize_id(token)
+        except ValueError:
+            _set_error("invalid token; expected 12-hex shortid or hao- token")
+            return 2
+        try:
+            l = _led.Ledger()
+            rec = l.get(sid)
+            ledger_readable = True
+        except Exception as e:
+            l = None
+            rec = None
+            ledger_readable = False
+            _ledger_warn(e)
     if rec is None and ledger_readable:
         return fail(3, f"task {sid} not found")
     if rec and rec.get("status") == "cancelled":
@@ -915,6 +1026,9 @@ def cmd_done(token, summary, final=False):
         wake_msg = f"[HAO_WAKE] {sid} done"
         if target:
             wake_msg += f" — run: {hao_command()} wait {target} --token {sid}"
+            mode = rec.get("mode") if rec else None
+            if mode and mode != "sentinel":
+                wake_msg += f" --mode {mode}"
         rw, _, ew = run_herdr(["agent", "prompt", wake, wake_msg])
         if rw != 0:
             wake_rc = herdr_error_rc(ew, 8)

@@ -236,12 +236,15 @@ class TestPhaseAStatus(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(set(data), {"pane_id", "label", "agent",
                                              "agent_status", "name", "role",
-                                             "tier", "group", "tasks"})
+                                             "tier", "group", "tasks", "next"})
                 self.assertEqual(data["role"], "ops")
                 self.assertIsNone(data["tier"])
                 self.assertIsNone(data["group"])
                 self.assertEqual(data["tasks"]["running"][0]["shortid"],
                                  "abcd12345678")
+                self.assertTrue(data["tasks"]["running"][0]
+                                ["suspected_missing_done"])
+                self.assertEqual(data["next"], "herdr pane read w2:p9")
                 self.assertEqual(data["tasks"]["done"], 1)
                 self.assertEqual(data["tasks"]["cancelled"], 1)
                 self.assertEqual(err, "")

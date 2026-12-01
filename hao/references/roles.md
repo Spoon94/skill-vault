@@ -20,6 +20,7 @@ pane label 的格式是 `hao-<name>-<role>`。角色说明「做什么」，档�
 |---|---|---|---|
 | `project-manager` | mid | 协调 | 拆解任务、排期、派活 |
 | `orchestrator` | mid | 协调 | 多 agent 之间的路由与编排 |
+| `tech-lead` | mid | 协调 | 拆解方案、指导实施、交付门禁 |
 | `synthesizer` | mid | 协调 | 汇总多方结果，向上浓缩 |
 
 ## 设计评审 — mid（细化、初审）
@@ -55,3 +56,19 @@ pane label 的格式是 `hao-<name>-<role>`。角色说明「做什么」，档�
 | `data-engineer` | low | 支撑 | 数据管道、存储 |
 | `prompt-engineer` | low | 支撑 | 提示词设计与优化 |
 | `memory-curator` | low | 支撑 | 知识与记忆的整理 |
+
+## 默认编队
+
+角色是目录里的条目；**编队**是为一个目标挑出的几个位置，每个位置填一个角色。默认编队有四个位置，其余角色作为同档位的替换。完整的流程、门禁和交接格式见 `workflow.md`。
+
+| 编队 | 位置 | 角色 |
+|---|---|---|
+| `standard` | 协调者 `coordinator` | `orchestrator` |
+| `standard` | 架构师 `architect` | `architect` |
+| `standard` | 技术负责人 `tech-lead` | `tech-lead` |
+| `standard` | 工作者 `worker` | `developer` |
+
+- 工作者可以换成 `frontend-developer`、`backend-developer`、`test-engineer`、`debugger`（返工）、`doc-writer`（纯文档）。
+- 目标大时，技术负责人一分为二：`project-manager` 负责拆解与派活，`reviewer` 负责交付门禁。
+- 需要专项门禁时加一个评审角色：`auditor`（安全）、`ux-designer`（交互）、`analyst`（性能）、`evaluator`（质量评分）。
+- 位置可以合并，门禁不能合并：定验收标准的人不能同时按它把关，写代码的人不能同时审这段代码。
