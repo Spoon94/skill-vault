@@ -1290,6 +1290,189 @@ def lifecycle_wait(target, token, machine=None):
     return _wait_lifecycle(resolve_target(target, machine), normalize_id(token),
                            token, 1800, machine, False, False)
 
+PROC_ROOT = "/proc"
+_ETIME_RE = None
+
+
+def _etime_seconds(text):
+    text = (text or "").strip()
+    days = 0
+    if "-" in text:
+        d, text = text.split("-", 1)
+        days = int(d)
+    parts = [int(x) for x in text.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return days * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def _ps_rows(output):
+    rows = []
+    for line in (output or "").splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5:
+            continue
+        try:
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        raw = parts[4]
+        panes = set(re.findall(r"(?:^|\s)HERDR_PANE_ID=(\S+)", raw))
+        m = re.search(r"(?:^|\s)HERDR_PANE_ID=", raw)
+        command = raw[:m.start()].rstrip() if m else raw
+        rows.append({"pid": pid, "ppid": ppid, "pgid": pgid,
+                     "elapsed_s": _etime_seconds(parts[3]),
+                     "command": command[:160], "pane": next(iter(panes), None),
+                     "panes": panes})
+    return rows
+
+
+def _proc_rows(root, pane=None):
+    rows = []
+    try:
+        names = os.listdir(root)
+        uptime = float(open(os.path.join(root, "uptime")).read().split()[0])
+    except Exception:
+        return rows
+    hz = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        base = os.path.join(root, name)
+        try:
+            env = open(os.path.join(base, "environ"), "rb").read().split(b"\0")
+            env_pane = None
+            for item in env:
+                if item.startswith(b"HERDR_PANE_ID="):
+                    env_pane = item.split(b"=", 1)[1].decode("utf-8", "replace")
+                    break
+            if pane is not None and env_pane != pane:
+                continue
+            cmd = open(os.path.join(base, "cmdline"), "rb").read()
+            command = cmd.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            stat = open(os.path.join(base, "stat")).read().split()
+            ppid, pgid = int(stat[3]), int(stat[4])
+            started = int(stat[21]) / float(hz)
+            elapsed = int(max(0, uptime - started))
+        except Exception:
+            continue
+        rows.append({"pid": pid, "ppid": ppid, "pgid": pgid,
+                     "elapsed_s": elapsed, "command": command[:160],
+                     "pane": env_pane, "panes": {env_pane}})
+    return rows
+
+
+def _ps_run(args):
+    try:
+        out = subprocess.run(["ps"] + args, capture_output=True, text=True,
+                             timeout=5)
+        if out.returncode != 0:
+            return []
+        return _ps_rows(out.stdout)
+    except Exception:
+        return []
+
+
+def _all_rows(pane=None):
+    if sys.platform.startswith("linux"):
+        return _proc_rows(PROC_ROOT, pane)
+    return _ps_run(["-axww", "-o", "pid=,ppid=,pgid=,etime=,command="])
+
+
+def _expand(seeds, table):
+    by_pid = {p["pid"]: p for p in table}
+    children = {}
+    for p in table:
+        children.setdefault(p["ppid"], []).append(p)
+    out = []
+    seen = set()
+    start = [by_pid.get(s["pid"], s) for s in seeds]
+    for s in start:
+        stack = [s]
+        while stack:
+            p = stack.pop()
+            if p["pid"] in seen:
+                continue
+            seen.add(p["pid"])
+            out.append(p)
+            stack.extend(children.get(p["pid"], []))
+    return out
+
+
+def pane_processes(pane):
+    me = os.getpid()
+    if sys.platform.startswith("linux"):
+        seeds = _proc_rows(PROC_ROOT, pane)
+        table = _proc_rows(PROC_ROOT, None)
+    else:
+        seeds = [p for p in _ps_run(
+            ["-axwwE", "-o", "pid=,ppid=,pgid=,etime=,command="])
+                 if pane in (p.get("panes") or set())]
+        table = _all_rows()
+    procs = _expand(seeds, table)
+    return [p for p in procs if p["pid"] != me and p["ppid"] != me
+            and "scripts/hao" not in p["command"]]
+
+
+def pane_waiters(pane):
+    out = []
+    for p in _all_rows(None):
+        cmd = p.get("command", "")
+        if "scripts/hao" not in cmd:
+            continue
+        if pane in (p.get("panes") or set()):
+            continue
+        if re.search(r"\bwait\s+" + re.escape(pane) + r"(?:\s|$)", cmd):
+            out.append(p)
+        elif (re.search(r"\bask\s+" + re.escape(pane) + r"(?:\s|$)", cmd)
+              and "--wait" in cmd):
+            out.append(p)
+    return [{"pid": p["pid"], "elapsed_s": p["elapsed_s"],
+             "command": p["command"]} for p in out]
+
+
+def classify_processes(procs, pane, agent_kind):
+    pids = {p["pid"] for p in procs}
+    roots = [p for p in procs if p["ppid"] not in pids]
+    children = {}
+    for p in procs:
+        children.setdefault(p["ppid"], []).append(p)
+    def descendants(pid):
+        out = []
+        for child in children.get(pid, []):
+            out.append(child)
+            out.extend(descendants(child["pid"]))
+        return out
+    candidates = [p for p in procs if agent_kind and agent_kind in p["command"]]
+    if not candidates:
+        candidates = roots
+    agent = max(candidates, key=lambda p: p["elapsed_s"]) if candidates else None
+    agent_pids = {agent["pid"]} | {p["pid"] for p in descendants(agent["pid"])} if agent else set()
+    waiters = []
+    for p in procs:
+        cmd = p["command"]
+        if "scripts/hao" in cmd and (
+                re.search(r"\bwait\s+" + re.escape(pane) + r"(?:\s|$)", cmd)
+                or (re.search(r"\bask\s+" + re.escape(pane) + r"(?:\s|$)", cmd)
+                    and "--wait" in cmd)):
+            waiters.append(p)
+    shell = [p for p in procs if p["pid"] in agent_pids
+             and re.match(r"^(?:/\S*/)?(?:sh|bash|zsh|dash)\s+-c(?:\s|$)",
+                          p["command"])]
+    shell_tree = set()
+    for sh in shell:
+        shell_tree.add(sh["pid"])
+        shell_tree.update(p["pid"] for p in descendants(sh["pid"]))
+    used = ({p["pid"] for p in roots} | {p["pid"] for p in waiters}
+            | shell_tree)
+    if agent:
+        used.add(agent["pid"])
+    other = [p for p in procs if p["pid"] not in used]
+    return {"root": roots, "agent": agent, "hao_wait": waiters,
+            "shell": shell, "other": other}
+
+
 def _status_tasks(pane, agent_status=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
@@ -1370,6 +1553,25 @@ def cmd_status(target, text_mode=False):
     role = label_role(label)
     tier = nm.tier_of(role)
     group = nm.ROLES[role]["group"] if role in nm.ROLES else None
+    procs = pane_processes(pane)
+    classes = classify_processes(procs, pane, (ag or {}).get("agent")
+                                 or (pane_obj or {}).get("agent"))
+    kind_of = {}
+    for kind in ("hao_wait", "shell", "other"):
+        for p in classes.get(kind) or []:
+            kind_of[p["pid"]] = "hao_wait" if kind == "hao_wait" else kind
+    proc_items = []
+    excluded = {p["pid"] for p in classes.get("root") or []}
+    if classes.get("agent"):
+        excluded.add(classes["agent"]["pid"])
+    for p in procs:
+        if p["pid"] in excluded:
+            continue
+        proc_items.append({"pid": p["pid"], "ppid": p["ppid"],
+                           "pgid": p["pgid"], "elapsed_s": p["elapsed_s"],
+                           "kind": kind_of.get(p["pid"], "other"),
+                           "command": p["command"]})
+    waiters = pane_waiters(pane)
     info = {
         "pane_id": pane,
         "label": label,
@@ -1380,6 +1582,8 @@ def cmd_status(target, text_mode=False):
         "tier": tier,
         "group": group,
         "tasks": _status_tasks(pane, agent_status),
+        "processes": {"count": len(proc_items), "items": proc_items},
+        "waiters": waiters,
     }
     if any(t.get("suspected_missing_done")
            for t in info["tasks"]["running"]):
@@ -1400,6 +1604,10 @@ def cmd_status(target, text_mode=False):
             if t.get("suspected_missing_done"):
                 print(f"对端已收尾但任务 {t['shortid']} 仍是 running："
                       f"可能漏发了完成信号，先 herdr pane read {pane}")
+        if proc_items:
+            print(f"该 pane 上还有 {len(proc_items)} 个进程：" +
+                  ", ".join(f"{p['pid']} {p['command'][:40]}"
+                            for p in proc_items))
     else:
         print(json.dumps(info, ensure_ascii=False))
     return 0
