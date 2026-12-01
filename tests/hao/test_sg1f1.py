@@ -130,6 +130,7 @@ class TestSg1F1(unittest.TestCase):
                 ["wait", PANE, "--token", old, "--timeout", "2", "--json"],
                 self.env)
         self.assertEqual(rcw, 10, werr)
+        self.assertIn("superseded by a newer dispatch", werr)
 
     def test_t2_late_tokenless_done_refuses_and_spares_new_task(self):
         old = seed("aaaaaaaaaaaa", PANE)

@@ -151,6 +151,7 @@ hao 的协作单位是**编队**：几个带角色的 agent，加上门禁。先
 
 - **编队内一律 `--mode file`。** 结果文件、台账 `done`、屏幕上的哨兵三者任一即完成（返回里的 `via` 标明来源）；答复全文随 `tail` 返回，文件随即删除。不依赖对方调用 `hao done`，也不受 pane 宽度影响；只有已收尾对端才读屏做尾部扫描。实测：垫底档工作者可能只打印文本哨兵；pane 窄于 40 列时哨兵会被折成两行；顶级模型写进 `summary` 的可能是一句描述。文件模式把这三个问题一起绕开。
 - **agent 里的等待必须是异步的。** 在 Claude Code 里，前台命令受工具超时约束（默认 120 秒，最长 10 分钟），`hao ask --wait --timeout 1800` 放在前台会被掐断。做法：派活后把 `hao wait` 放后台（Claude Code 里是 Bash 工具的 `run_in_background`），它返回后再继续。`--wake` 由对方的 `hao done` 触发，只在对方是会调用它的模型时作为补充。
+- **一个 pane 同时只跑一个任务。** 向同一个 pane 再派发会取消它上面还在 running 的旧任务，旧的等待方得到 exit 10；并行的工作者一人一个 pane。
 - **超时（exit 4）之后**：`agent_status=done` 时先用 `herdr pane read <pane>` 读对方屏幕，再决定重派还是上报，不要盲目重试。只停止等待用 `hao cancel <shortid>`；要停对方用 `hao stop <pane>` 或 `hao abort <shortid> --interrupt`。
 - **协调者不替技术负责人做技术判断。** 它常驻，容易顺手去审每个 diff；那是技术负责人的事，也是最贵的做法。
 

@@ -943,7 +943,14 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     elif result == 10:
         try:
             _led = _load_module("hao_ledger", "ledger.py")
-            _led.Ledger().consume(sid)
+            _l10 = _led.Ledger()
+            rec10 = _safe_get(_l10, sid) or {}
+            if rec10.get("superseded_by"):
+                # SG1-F1: say why, so the waiter knows a newer dispatch to
+                # the same pane took over rather than someone cancelling it
+                _set_error(f"task {sid} was superseded by a newer dispatch "
+                           f"to the same pane (task {rec10['superseded_by']})")
+            _l10.consume(sid)
         except Exception as e:
             _ledger_warn(e)
     if result == 4 and timeout:
