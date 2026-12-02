@@ -60,7 +60,7 @@ def _load(path=None):
 NAMES = _load()
 
 
-ROLE_RE = re.compile(r"^[a-z][a-z-]{6,19}$")
+ROLE_RE = re.compile(r"^[a-z]{7,20}$")
 TIERS = ("top", "mid", "low")
 _ROLE_ROW = re.compile(
     r"^\|\s*`([a-z][a-z-]*)`\s*\|\s*(top|mid|low)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")

@@ -1,6 +1,6 @@
 ---
 name: hao
-description: "Tiered multi-agent collaboration on herdr. Use when the user asks to set up an agent team, assign roles (strategist, architect, project-manager, reviewer, developer, …), name agents, delegate tasks between agents of different capability tiers, wait for another agent to finish, run a plan/decompose/implement/review workflow, or set up a gate-reviewed team (plan gate, delivery gate). herdr is only the transport. Requires HERDR_ENV=1."
+description: "Tiered multi-agent collaboration on herdr. Use when the user asks to set up an agent team, assign roles (strategist, architect, projectmanager, reviewer, developer, …), name agents, delegate tasks between agents of different capability tiers, wait for another agent to finish, run a plan/decompose/implement/review workflow, or set up a gate-reviewed team (plan gate, delivery gate). herdr is only the transport. Requires HERDR_ENV=1."
 license: MIT
 compatibility: "Requires herdr >= 0.9.5 with HERDR_ENV=1, python3 >= 3.9, POSIX (macOS/Linux)."
 ---
@@ -41,11 +41,11 @@ python3 scripts/hao restore --dry-run
 
 角色写在 pane label 的 `<role>` 段：`hao-<name>-<role>`。角色说明「做什么」，档位决定「怎么派活」：`top` 精简简报、默认输出不超过 15 行；`mid` 与 `low` 用同一份完整简报，`mid` 默认输出不超过 40 行，`low` 不限。
 
-- **决策 — top**：`strategist`、`product-manager`、`planner`、`architect`、`arbiter`
-- **协调 — mid**：`project-manager`、`orchestrator`、`tech-lead`、`synthesizer`
-- **设计评审 — mid**：`designer`、`ux-designer`、`reviewer`、`evaluator`、`analyst`、`auditor`
-- **实施 — low**：`developer`、`frontend-developer`、`backend-developer`、`debugger`、`refactorer`、`test-engineer`
-- **支撑 — low**：`explorer`、`researcher`、`doc-writer`、`devops-engineer`、`data-engineer`、`prompt-engineer`、`memory-curator`
+- **决策 — top**：`strategist`、`prodmanager`、`planner`、`architect`、`arbiter`
+- **协调 — mid**：`projectmanager`、`orchestrator`、`techlead`、`synthesizer`
+- **设计评审 — mid**：`designer`、`uxdesigner`、`reviewer`、`evaluator`、`analyst`、`auditor`
+- **实施 — low**：`developer`、`frontenddeveloper`、`backenddeveloper`、`debugger`、`refactorer`、`testengineer`
+- **支撑 — low**：`explorer`、`researcher`、`docwriter`、`devopsengineer`、`dataengineer`、`promptengineer`、`memorycurator`
 
 完整职责表见 `references/roles.md`。新增角色只需在对应表加一行：角色名 7–20 个字符（小写字母和连字符），档位为 `top`/`mid`/`low`；`name --role` 与 `ask` 立即生效。
 
@@ -61,7 +61,7 @@ python3 scripts/hao restore --dry-run
 |---|---|---|---|
 | 协调者 | `orchestrator` | mid | 对人接口，派发与转交，转交不转述 |
 | 架构师 | `architect` | top | 写方案与验收标准、方案门禁、终审 |
-| 技术负责人 | `tech-lead` | mid | 拆解、给工作者派活、交付门禁 |
+| 技术负责人 | `techlead` | mid | 拆解、给工作者派活、交付门禁 |
 | 工作者 | `developer` | low | 只接任务卡 |
 
 五道门：G0 人确认需求、G1 架构师审拆解、G2 技术负责人审交付、G3 架构师终审、G4 人验收；专项门禁插在 G2 与 G3 之间。小任务不设编队，直接派给一个角色即可。完整流程、交接格式和协调者启动简报见 `references/workflow.md`。
@@ -70,7 +70,7 @@ python3 scripts/hao restore --dry-run
 
 以下 `python3 scripts/hao` 均相对 SKILL.md 目录。
 
-1. **命名**：`python3 scripts/hao name <target> <name> [--role R]`（省略 `--role` 沿用现有角色，`--role ""` 清除角色），或 `python3 scripts/hao suggest "<task>" [--custom NAME]`；一次挂好编队用 `python3 scripts/hao formation standard coordinator=<pane> architect=<pane> tech-lead=<pane> worker=<pane> --names a,b,c,d`（`--dry-run` 预览）。
+1. **命名**：`python3 scripts/hao name <target> <name> [--role R]`（省略 `--role` 沿用现有角色，`--role ""` 清除角色），或 `python3 scripts/hao suggest "<task>" [--custom NAME]`；一次挂好编队用 `python3 scripts/hao formation standard coordinator=<pane> architect=<pane> techlead=<pane> worker=<pane> --names a,b,c,d`（`--dry-run` 预览）。
 2. **持久化/恢复**：`python3 scripts/hao restore [--workspace W|--all]`（默认当前 workspace）。
 3. **派活与等待**：`python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--timeout S] [--text-only] [--max-lines N] [--machine M]`；`--max-lines` 覆盖档位默认值（`0` 不限，负数 exit2）；不传 `--mode` 时窄 pane（<40 列）自动用 file。`python3 scripts/hao wait <target> --token <t> [--timeout S]`；`python3 scripts/hao done --summary "<结果载荷>"`（省略 token，按调用者 pane 上最新的 running 任务）；`python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`。**cancel 只取消等待，不停止对方**；`stop` 只停当前这一轮且不读写台账；目标 working 时 cancel 会提示 `abort --interrupt`。
 4. **其它**：`python3 scripts/hao list` / `status [target]` / `say` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`。
@@ -97,11 +97,14 @@ agent 里的前台命令受工具超时约束（Claude Code 默认 120 秒），
 
 ## 约定
 
-- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`wait` 返回的 `via` 标明来源），不依赖对方调用 `hao done`、不因 pane 宽度失效；只有已收尾对端才做尾部扫描。
+- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`wait` 返回的 `via` 标明来源），不依赖对方调用 `hao done`、不因 pane 宽度失效；只有已收尾且界面静止时才对端做尾部扫描。
 - agent 里的等待放后台；`--wake` 只在对方会调用 `hao done` 时作为补充。
 - 协调者转交不转述；架构师不做等待方。
 - `done` 可省略 token：按 `HERDR_PANE_ID` 找该 pane 上最新的 running 任务；同一 pane 同时只有一个任务在跑是约定。
 - 窄 pane（<40 列）不传 `--mode` 时自动用 file；`status` 的 running 任务带 `suspected_missing_done`，提示对端已收尾但可能漏发完成信号。
+- agent 内不要在前台运行 `hao ask --wait`：等待放后台并带 `--timeout`；不再需要时用 `hao cancel`。
+- 长命令加 `timeout`；后台命令在任务结束前清理。
+- 任务卡必须写明工作目录与分支的绝对路径，不让对端落到默认的主检出。
 - 派给顶级角色的任务要小而明确，编排由调用方或中间角色做。
 - 垫底角色可能干完活却不发完成信号，此时 `ask --wait` 只在 `--timeout` 返回（exit 4，`agent_status=done`）；给它们设短超时，见 `references/workflow.md`。
 - 名字 `^[a-z]{4,6}$`（per-machine 唯一），label 形如 `hao-<name>-<role>`；角色来自目录，旧 label 的非角色段原样保留（tier 为 null）。

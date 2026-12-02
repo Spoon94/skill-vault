@@ -35,7 +35,7 @@ hao restore
 标准编队（细节见 `references/workflow.md`；把那里的协调者启动简报发给协调者即可开始）：
 
 ```bash
-hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
+hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
 ```
 
 ## 命令面
@@ -52,9 +52,9 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 | `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | 写台账 done 并打印哨兵；省略 TOKEN 时按调用者 pane（`HERDR_PANE_ID`）上最新的 running 任务；JSON 走 stderr |
 | `hao cancel <shortid> [--json]` | 只取消等待，不停止对方 |
 | `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
-| `hao stop <target> [--dry-run] [--machine MACHINE] [--json]` | 只停当前这一轮，不读写任务记录 |
+| `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | 只停当前这一轮；它启动的后台命令不会停，`hao status <pane>` 看残留，`hao stop <pane> --waits` / `--orphans` 结束 |
 | `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--json]` | 列出 hao- pane（含 role、tier） |
-| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`），默认当前 pane |
+| `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`；`processes`/`waiters` 列出残留进程与等待方），默认当前 pane |
 | `hao say TEXT... [--strict] [--json]` | 发普通 prompt，不建任务 |
 | `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | 读取结果或显式允许的文件 |
 | `hao doctor [--machine MACHINE] [--json]` | 环境/机器自检 |
@@ -68,11 +68,11 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 | 组 | 档位 | 角色 |
 |---|---|---|
-| 决策 | top | strategist · product-manager · planner · architect · arbiter |
-| 协调 | mid | project-manager · orchestrator · tech-lead · synthesizer |
-| 设计评审 | mid | designer · ux-designer · reviewer · evaluator · analyst · auditor |
-| 实施 | low | developer · frontend-developer · backend-developer · debugger · refactorer · test-engineer |
-| 支撑 | low | explorer · researcher · doc-writer · devops-engineer · data-engineer · prompt-engineer · memory-curator |
+| 决策 | top | strategist · prodmanager · planner · architect · arbiter |
+| 协调 | mid | projectmanager · orchestrator · techlead · synthesizer |
+| 设计评审 | mid | designer · uxdesigner · reviewer · evaluator · analyst · auditor |
+| 实施 | low | developer · frontenddeveloper · backenddeveloper · debugger · refactorer · testengineer |
+| 支撑 | low | explorer · researcher · docwriter · devopsengineer · dataengineer · promptengineer · memorycurator |
 
 角色名 7–20 个字符（小写字母和连字符）。命名与角色解耦：`suggest` 只选名字；新增角色只需在 `references/roles.md` 对应表加一行。
 
@@ -96,7 +96,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 | 模式 | 适用场景 |
 |---|---|
-| `sentinel`（宽 pane 默认，或显式指定） | 文本哨兵 + 台账；~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
+| `sentinel`（宽 pane 默认，或显式指定） | 文本哨兵 + 台账；只在对方收尾且界面静止时读屏，~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
 | `lifecycle` | 以对方 `submit_seq` 为活动门槛；派发前若对方仍在 working，最多等 10 秒收尾；必须配 `--wait` |
 | `file` | 对方把结果写进按 pane 命名的结果文件（`results/<pane>.md`，不含任务 id）；结果文件、台账 `done`、屏幕哨兵三者任一即完成，`via` 标明来源；文件读进 `tail` 后删除，`result_consumed` 标记已消费 |
 
@@ -104,6 +104,9 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worke
 
 ## 派活前要知道的几件事
 
+- agent 内不要在前台运行 `hao ask --wait`：等待放后台并带 `--timeout`；不再需要时用 `hao cancel`。
+- 长命令加 `timeout`；后台命令在任务结束前清理。
+- 任务卡必须写明工作目录与分支的绝对路径，不让对端落到默认的主检出。
 - **任务文本要自包含、有边界，并带上 `--timeout`。** 对端只能看到你发出的这段文字和它自己的工作目录。实测把一句“审查 PR 7”发给工作目录是 `/tmp` 的 pi，它花了几分钟去找是哪个仓库、哪个 PR，最后真的审了一个已合并的 PR，还在仓库里建了 worktree。
 - 对方输入框必须为空；未提交的文字会被一起提交或丢失。
 - 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`via` 标明来源），不依赖对方复述任务 id、不受 pane 宽度影响。
@@ -176,14 +179,16 @@ hao/
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（553 个）
+python3 -m unittest discover -s . -p 'test_*.py'       # 单元（577 个）
 python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
-python3 live/run_live.py --list                          # 可选真机场景，46 个（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 4 分钟，完整约 10 分钟；Claude Code 场景需 --kinds pi,claude）
+python3 live/run_live.py --list                          # 可选真机场景，48 个（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 4 分钟，完整约 10 分钟；Claude Code 场景需 --kinds pi,claude）
 ```
 
 ## 从旧版本升级
 
 旧版本（PR #9 之前）的台账在 `~/.local/state/hao/tasks/`；升级时若有未取走的任务，用 `HAO_STATE_DIR=~/.local/state/hao/tasks python3 <skill目录>/scripts/hao wait <target> --token <token>` 读取。只读旧目录，不迁移、不覆盖新台账。
+
+旧 label 里的连字符角色不再被识别为已知角色（tier 为 null）；请用新角色名重新执行 `hao name … --role techlead` 或 `hao formation`。
 
 ## 设计文档与来源
 

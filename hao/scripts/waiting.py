@@ -451,6 +451,47 @@ WORKING_SCAN_INTERVAL = 10
 SETTLED_SCAN_INTERVAL = 2
 FILE_GRACE_SECONDS = 5
 
+
+def _pane_revision(pane, machine=None):
+    rc, out, _ = run_herdr(["pane", "get", pane], machine)
+    if rc != 0:
+        return None
+    try:
+        return json.loads(out)["result"]["pane"].get("revision")
+    except Exception:
+        return None
+
+
+def _pane_quiet(pane, machine=None):
+    first = _pane_revision(pane, machine)
+    time.sleep(0.4)
+    second = _pane_revision(pane, machine)
+    return first is None or second is None or first == second
+
+
+class _ReadGate:
+    """Only read a settled pane when it is not changing."""
+
+    def __init__(self, pane=None):
+        self.pane = pane
+        self.reset()
+
+    def reset(self):
+        self._last_seq = None
+        self._last_read = 0.0
+
+    def allow(self, status, seq, machine=None):
+        if status in ("working", "blocked"):
+            return False
+        if self._last_seq is None or seq != self._last_seq:
+            return _pane_quiet(self.pane, machine)
+        return (time.time() - self._last_read >= SETTLED_SCAN_INTERVAL
+                and _pane_quiet(self.pane, machine))
+
+    def note_read(self, status, seq):
+        self._last_seq = seq
+        self._last_read = time.time()
+
 def _finish_sentinel(l, sid, ml, pane, token, machine, prompt=None):
     rec = _safe_get(l, sid) or {}
     if rec.get("summary"):
@@ -512,7 +553,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
     sentinel_seen = False
     validated_ml = None
     response_warned = False
-    last_pane_scan = start
+    read_gate = _ReadGate(pane)
     saw_activity = False
     while deadline is None or time.time() < deadline:
         rec = _wait_round_rec(l, sid)
@@ -568,36 +609,41 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                 return _wait_timeout(observed_working, last_status, timeout,
                                      seen_record)
             # task-level evidence is checked BEFORE the no-activity exit9
-            # (r5#3): a late sentinel wins over the activity gate
-            ml, errc, _stale = _sentinel_check(pane, token, sid, machine)
-            if errc is not None:
-                return errc
-            if ml:
-                sentinel_seen = True
-                validated_ml = ml
+            # (r5#3): a late sentinel wins over the activity gate. Pane reads
+            # go through the gate; working peers are only agent-waited.
+            if read_gate.allow(last_status, seq, machine):
+                read_gate.note_read(last_status, seq)
+                ml, errc, _stale = _sentinel_check(pane, token, sid, machine)
+                if errc is not None:
+                    return errc
+                if ml:
+                    sentinel_seen = True
+                    validated_ml = ml
+                    if _deadline_passed(deadline):
+                        return _wait_timeout(observed_working, last_status,
+                                             timeout, seen_record)
+                    conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
+                    if conf:
+                        return _finish_sentinel(
+                            l, sid, conf, pane, token, machine, prompt=prompt)
                 if _deadline_passed(deadline):
                     return _wait_timeout(observed_working, last_status,
                                          timeout, seen_record)
-                conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
-                if conf:
-                    return _finish_sentinel(
-                        l, sid, conf, pane, token, machine, prompt=prompt)
-            if _deadline_passed(deadline):
-                return _wait_timeout(observed_working, last_status, timeout,
-                                     seen_record)
-            last, errc2 = _sentinel_scan_tail(pane, token, sid, machine)
-            if errc2 is not None:
-                return errc2
-            if last:
-                sentinel_seen = True
-                validated_ml = last
-                if _deadline_passed(deadline):
-                    return _wait_timeout(observed_working, last_status,
-                                         timeout, seen_record)
-                conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
-                if conf:
-                    return _finish_sentinel(
-                        l, sid, conf, pane, token, machine, prompt=prompt)
+                last, errc2 = _sentinel_scan_tail(pane, token, sid, machine)
+                if errc2 is not None:
+                    return errc2
+                if last:
+                    sentinel_seen = True
+                    validated_ml = last
+                    if _deadline_passed(deadline):
+                        return _wait_timeout(observed_working, last_status,
+                                             timeout, seen_record)
+                    conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
+                    if conf:
+                        return _finish_sentinel(
+                            l, sid, conf, pane, token, machine, prompt=prompt)
+                elif last_status in ("idle", "done"):
+                    time.sleep(SETTLED_SCAN_INTERVAL)
             elif last_status in ("idle", "done"):
                 time.sleep(SETTLED_SCAN_INTERVAL)
             response_warned = _maybe_warn_unresponsive(
@@ -617,25 +663,10 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                 return herdr_error_rc(ew, 8)
             continue
 
+        seq = (agent or {}).get("state_change_seq") or 0
         if time.time() - start < FAST_PATH_SECONDS:
-            if (last_status == "working"
-                    and time.time() - last_pane_scan
-                    < WORKING_SCAN_INTERVAL):
-                # Active TUI output: reading the pane here makes herdr
-                # scroll it. Wait on agent state instead; the pane scan
-                # below still runs as a low-frequency fallback.
-                rw, _, ew = run_herdr(["agent", "wait", pane,
-                                       "--until", "idle", "--until", "done",
-                                       "--until", "blocked",
-                                       "--timeout", "2000"], machine)
-                if (rw != 0 and _herdr_err_code(ew) != "timeout"
-                        and "timed out" in ew.lower()):
-                    return herdr_error_rc(ew, 8)
-                if _deadline_passed(deadline):
-                    return _wait_timeout(observed_working, last_status,
-                                         timeout, seen_record)
-            else:
-                last_pane_scan = time.time()
+            if read_gate.allow(last_status, seq, machine):
+                read_gate.note_read(last_status, seq)
                 ml, errc, stale = _sentinel_check(pane, token, sid, machine)
                 if errc is not None:
                     return errc
@@ -650,10 +681,6 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                         return serr
                     ml = last
                 if not ml and last_status not in ("working", "blocked"):
-                    # A settled peer is not producing output, so reading its
-                    # pane does not scroll it (PR #11 only protected working
-                    # peers). Short waits previously reached the 30s backstop
-                    # before this wrapped-sentinel rescan could run.
                     last, serr = _sentinel_scan_tail(pane, token, sid, machine)
                     if serr is not None:
                         return serr
@@ -669,7 +696,21 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine,
                             prompt=prompt)
-                time.sleep(0.5)
+                time.sleep(1)
+            else:
+                if last_status in ("working", "blocked"):
+                    rw, _, ew = run_herdr(["agent", "wait", pane,
+                                           "--until", "idle", "--until", "done",
+                                           "--until", "blocked",
+                                           "--timeout", "2000"], machine)
+                    if (rw != 0 and _herdr_err_code(ew) != "timeout"
+                            and "timed out" in ew.lower()):
+                        return herdr_error_rc(ew, 8)
+                    if _deadline_passed(deadline):
+                        return _wait_timeout(observed_working, last_status,
+                                             timeout, seen_record)
+                else:
+                    time.sleep(1)
         else:
             if _deadline_passed(deadline):
                 return _wait_timeout(observed_working, last_status, timeout,
@@ -685,20 +726,25 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
             if _deadline_passed(deadline):
                 return _wait_timeout(observed_working, last_status, timeout,
                                      seen_record)
-            last, errc = _sentinel_scan_tail(pane, token, sid, machine)
-            if errc is not None:
-                return errc
-            if last:
-                sentinel_seen = True
-                validated_ml = last
-                if _deadline_passed(deadline):
-                    return _wait_timeout(observed_working, last_status,
-                                         timeout, seen_record)
-                conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
-                if conf:
-                    return _finish_sentinel(
-                        l, sid, conf, pane, token, machine,
-                        prompt=prompt)
+            if read_gate.allow(last_status, seq, machine):
+                read_gate.note_read(last_status, seq)
+                last, errc = _sentinel_scan_tail(pane, token, sid, machine)
+                if errc is not None:
+                    return errc
+                if last:
+                    sentinel_seen = True
+                    validated_ml = last
+                    if _deadline_passed(deadline):
+                        return _wait_timeout(observed_working, last_status,
+                                             timeout, seen_record)
+                    conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
+                    if conf:
+                        return _finish_sentinel(
+                            l, sid, conf, pane, token, machine,
+                            prompt=prompt)
+                else:
+                    time.sleep(SETTLED_SCAN_INTERVAL
+                               if last_status in ("idle", "done") else 0.5)
             else:
                 time.sleep(SETTLED_SCAN_INTERVAL
                            if last_status in ("idle", "done") else 0.5)
@@ -772,6 +818,7 @@ def _wait_file(pane, sid, token, timeout, machine):
     late). Tolerates panes without an agent."""
     _led = _load_module("hao_ledger", "ledger.py")
     l = _led.Ledger()
+    read_gate = _ReadGate(pane)
     deadline = None if timeout == 0 else time.time() + (timeout or 1800)
     last_size = None
     seen_record = False
@@ -836,7 +883,9 @@ def _wait_file(pane, sid, token, timeout, machine):
             if sz > 0 and sz == last_size:
                 return _finish_file(l, sid, rp)
             last_size = sz
-        if st in ("idle", "done") and not (rp and os.path.isfile(rp)):
+        if (st in ("idle", "done") and not (rp and os.path.isfile(rp))
+                and read_gate.allow(st, seq, machine)):
+            read_gate.note_read(st, seq)
             conf, serr = _settled_sentinel(pane, token, sid, machine, False)
             if serr is not None:
                 return serr

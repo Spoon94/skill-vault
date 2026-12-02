@@ -467,7 +467,8 @@ def custom_role_from_roles_md(ctx):
         dst = os.path.join(tmp, "hao")
         shutil.copytree(SKILL_ROOT, dst)
         with open(os.path.join(dst, "references", "roles.md"), "a") as f:
-            f.write("\n| `reliability-engineer` | mid | 实施 | 可靠性 |\n")
+            # role names carry no hyphen: `-` is the label separator
+            f.write("\n| `reliability` | mid | 实施 | 可靠性 |\n")
         copy_hao = os.path.join(dst, "scripts", "hao")
         env = dict(ctx.env)
         def run(args):
@@ -475,14 +476,16 @@ def custom_role_from_roles_md(ctx):
                                   capture_output=True, text=True,
                                   timeout=120, env=env)
         chosen = None
+        last_err = ""
         for candidate in ("wren", "fern", "moss", "dove", "lark", "hawk"):
             p = run(["name", ctx.pane, candidate, "--role",
-                     "reliability-engineer", "--json"])
+                     "reliability", "--json"])
+            last_err = (p.stderr or p.stdout).strip()[:200]
             if p.returncode == 0:
                 chosen = candidate
                 d = last_json(p.stdout) or {}
                 break
-        ctx.check("found a free name", chosen is not None)
+        ctx.check("found a free name", chosen is not None, last_err)
         if chosen is None:
             raise Skip("every candidate name is already taken")
         ctx.check("copy tier mid", d.get("tier") == "mid", d)
@@ -649,6 +652,110 @@ def working_peer_is_not_read_at_high_frequency(ctx):
     finally:
         shutil.rmtree(wrap, ignore_errors=True)
 
+
+@scenario("wait_does_not_read_working_peer", "waiting", isolate=True)
+def wait_does_not_read_working_peer(ctx):
+    real = shutil.which("herdr")
+    if not real:
+        raise Skip("herdr not on PATH")
+    wrap = tempfile.mkdtemp(prefix="hao-live-herdr-")
+    log = os.path.join(wrap, "calls.log")
+    try:
+        script = os.path.join(wrap, "herdr")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "echo \"$@\" >> \"$HAO_LIVE_HERDR_LOG\"\n"
+                    f"exec {real} \"$@\"\n")
+        os.chmod(script, 0o700)
+        ctx.settle()
+        rc, d, _, err = ctx.hao_json(
+            ["ask", ctx.pane, "请执行 shell 命令 sleep 20（必须真的执行），结束后只回答 slept。",
+             "--json", "--timeout", "60"])
+        sid = (d or {}).get("shortid")
+        ctx.check("async ask", rc == 0 and bool(sid), err)
+        env = dict(ctx.env)
+        env["PATH"] = wrap + os.pathsep + env.get("PATH", "")
+        env["HAO_LIVE_HERDR_LOG"] = log
+        ctx.hao(["wait", ctx.pane, "--token", sid, "--timeout", "15",
+                 "--json"], timeout=60, env=env)
+        try:
+            with open(log) as f:
+                calls = [line for line in f if line.startswith(
+                    ("pane read", "pane wait-output"))]
+        except OSError:
+            calls = []
+        ctx.check("working peer read 0 times", calls == [], calls[:5])
+        ctx.hao(["stop", ctx.pane], timeout=30)
+        ctx.settle()
+    finally:
+        shutil.rmtree(wrap, ignore_errors=True)
+
+
+@scenario("claude_code_leftover_process_visible_and_stoppable",
+          "cross-agent", isolate=True)
+def claude_code_leftover_process_visible_and_stoppable(ctx):
+    """Only an agent's own child processes count as leftovers, so the fake
+    process must really be started by an agent. `pane run` would type into a
+    TUI, so ask a fresh Claude Code peer to start a background command."""
+    if "claude" not in ctx.kinds:
+        raise Skip("claude not selected by --kinds")
+    if not shutil.which("claude"):
+        raise Skip("claude not on PATH")
+
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def sleep_items(d):
+        return [it for it in (((d or {}).get("processes") or {}).get("items") or [])
+                if re.search(r"(^|\s)sleep\s+120(\s|$)", it.get("command") or "")]
+
+    tab, pane = ctx.new_instance("claude", "hao-live-leftover", wait=45)
+    try:
+        ctx.hao_json(["name", pane, "moth", "--role", "developer", "--json"])
+        ctx.hao_json(["say", pane, "只回答 ready。", "--json"])
+        for _ in range(60):
+            if ctx.agent_status(pane) == "working":
+                break
+            time.sleep(0.5)
+        deadline = time.time() + 240
+        while time.time() < deadline:
+            if ctx.agent_status(pane) in ("idle", "done"):
+                break
+            time.sleep(1)
+        rc, a, _, err = ctx.hao_json(
+            ["ask", pane, "用 Bash 工具在后台启动（run_in_background: true）"
+             "sleep 120；启动后立刻回复“已启动”并结束本轮，不要等待它。",
+             "--mode", "file", "--wait", "--timeout", "300", "--json"])
+        ctx.check("ask rc 0", rc == 0, err)
+        ctx.check("done", (a or {}).get("status") == "done", a)
+        items = []
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            _, s, _, _ = ctx.hao_json(["status", pane, "--json"])
+            items = sleep_items(s)
+            if items:
+                break
+            time.sleep(1)
+        ctx.check("status lists the background command", bool(items), items)
+        pids = [it["pid"] for it in items]
+        rc2, d2, _, e2 = ctx.hao_json(
+            ["stop", pane, "--orphans", "--dry-run", "--json"])
+        ctx.check("dry-run rc 0", rc2 == 0, e2)
+        ctx.check("dry-run would end the sleep",
+                  any(p_ in ((d2 or {}).get("would_end") or []) for p_ in pids),
+                  d2)
+        ctx.check("dry-run ended nothing", all(alive(p_) for p_ in pids))
+        rc3, d3, _, e3 = ctx.hao_json(["stop", pane, "--orphans", "--json"])
+        ctx.check("orphans rc 0", rc3 == 0, e3)
+        time.sleep(3)
+        ctx.check("orphans ended the sleep", not any(alive(p_) for p_ in pids))
+        ctx.check("agent still there", ctx.agent_status(pane) is not None)
+    finally:
+        ctx.close_tab(tab)
 
 @scenario("peer_status_transitions", "waiting")
 def peer_status_transitions(ctx):

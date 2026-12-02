@@ -37,14 +37,14 @@ hao 的协作单位是**编队**：几个带角色的 agent，加上门禁。先
 |---|---|---|---|---|---|
 | 协调者 | `orchestrator` | mid | 常驻 | 一直在线 | 照清单稳定执行命令，不添油加醋地转交 |
 | 架构师 | `architect` | top | 一个目标一份 | 出方案、方案门禁、终审、回答具体问题 | 判断力最强；慢和贵都可以接受 |
-| 技术负责人 | `tech-lead` | mid | 一份任务清单一份 | 拆解、给工作者派活、交付门禁 | 会读方案、写任务卡、跑验证命令并如实报告 |
+| 技术负责人 | `techlead` | mid | 一份任务清单一份 | 拆解、给工作者派活、交付门禁 | 会读方案、写任务卡、跑验证命令并如实报告 |
 | 工作者 | `developer` | low | 一个任务一份 | 只接任务卡 | 能完成有边界的任务；不指望它主动上报 |
 
 - **协调者是唯一对人接口，也是唯一能派活给架构师的人。** 凡是经过架构师的交接都由协调者派发和转交；协调者**转交不转述**——交出去的是文件路径和固定格式的短消息，不是用自己的话复述。
 - **架构师不做等待的那一方。** 它只有三种任务，都是短任务：写方案、裁决、限时攻坚（“最困难的任务”，少见且带超时）。
 - **位置可以合并，门禁不能合并。** 人手不足时协调者和技术负责人可以由同一个 agent 担任；但定验收标准的人不能同时是按它把关的人，写代码的人不能同时是审这段代码的人。合并协调者和技术负责人的代价：这个 agent 既常驻又做技术评审，上下文最重。
-- **目标大时把技术负责人一分为二。** 任务超过 12 张卡，或工作者并行超过 3 个时，拆成两个 mid：`project-manager` 负责拆解与派活，`reviewer` 负责交付门禁。
-- **工作者按任务换专长**：`frontend-developer`、`backend-developer`、`test-engineer`，返工用 `debugger`，纯文档用 `doc-writer`。连续接了几个任务后会变慢，任务多时换新实例。
+- **目标大时把技术负责人一分为二。** 任务超过 12 张卡，或工作者并行超过 3 个时，拆成两个 mid：`projectmanager` 负责拆解与派活，`reviewer` 负责交付门禁。
+- **工作者按任务换专长**：`frontenddeveloper`、`backenddeveloper`、`testengineer`，返工用 `debugger`，纯文档用 `docwriter`。连续接了几个任务后会变慢，任务多时换新实例。
 - 模型是例子，不写死、不记录：协调者 deepseek v4.1 flash，架构师 kimi k3.1 pro，技术负责人 qwen-3.8-max，工作者 deepseek v4.1 flash 或 glm-5.3-flash。
 
 ## 五道门
@@ -68,7 +68,7 @@ hao 的协作单位是**编队**：几个带角色的 agent，加上门禁。先
 | 改动涉及 | 评审角色 | 看什么 |
 |---|---|---|
 | 认证、权限、信任边界、输入处理、文件路径、依赖 | `auditor` | 安全与合规 |
-| 用户可见的界面与流程 | `ux-designer` | 交互与体验 |
+| 用户可见的界面与流程 | `uxdesigner` | 交互与体验 |
 | 性能敏感路径 | `analyst` | 性能与瓶颈 |
 | 交付质量需要打分 | `evaluator` | 质量评分与依据 |
 
@@ -216,7 +216,7 @@ python3 scripts/hao wait w2:p9 --token <shortid> --mode file --timeout 7200 --js
 
 ```bash
 # 准备：给四个 pane 挂角色（名字任意，4–6 个小写字母）
-python3 scripts/hao formation standard coordinator=w2:p9 architect=w2:p10 tech-lead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
+python3 scripts/hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
 python3 scripts/hao restore --dry-run
 
 # G0：协调者写需求说明，你确认；建好功能分支的 worktree 和状态文件

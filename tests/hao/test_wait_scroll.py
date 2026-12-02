@@ -108,12 +108,11 @@ class TestWorkingFastPath(WaitScrollCase):
         self.assertEqual(calls["read"], 0)
         self.assertGreaterEqual(calls["agent_wait"], 3)
 
-    def test_working_scans_once_per_interval(self):
-        result, calls = self._run_wait("working", timeout=12)
+    def test_working_peer_is_never_read(self):
+        result, calls = self._run_wait("working", timeout=20)
         self.assertEqual(result, 4)
-        self.assertEqual(calls["wait_output"], 1)
-        self.assertGreaterEqual(
-            calls["wait_output_times"][0] - calls["start"], 10)
+        self.assertEqual(calls["wait_output"], 0)
+        self.assertEqual(calls["read"], 0)
 
 
 class TestNonWorkingFastPath(WaitScrollCase):

@@ -17,7 +17,7 @@ class TestRoles(unittest.TestCase):
         lex = {n for g in names.NAMES.values() for n in g["names"]}
         groups = {"决策", "协调", "设计评审", "实施", "支撑"}
         for role, meta in names.ROLES.items():
-            self.assertRegex(role, r"^[a-z][a-z-]{6,19}$")
+            self.assertRegex(role, r"^[a-z]{7,20}$")
             self.assertNotIn(role, lex)
             self.assertIn(meta["group"], groups)
             self.assertTrue(meta["duty"])
@@ -25,21 +25,21 @@ class TestRoles(unittest.TestCase):
     def test_tier_of_known_and_unknown(self):
         self.assertEqual(names.tier_of("arbiter"), "top")
         self.assertEqual(names.tier_of("reviewer"), "mid")
-        self.assertEqual(names.tier_of("tech-lead"), "mid")
+        self.assertEqual(names.tier_of("techlead"), "mid")
         self.assertEqual(names.tier_of("explorer"), "low")
         self.assertIsNone(names.tier_of("ops"))      # legacy scope
         self.assertIsNone(names.tier_of(None))
 
     def test_label_role(self):
-        self.assertEqual(hao.label_role("hao-moth-frontend-developer"), "frontend-developer")
+        self.assertEqual(hao.label_role("hao-moth-frontenddeveloper"), "frontenddeveloper")
         self.assertEqual(hao.label_role("hao-verse-ops"), "ops")        # legacy still parses
         self.assertIsNone(hao.label_role("hao-verse"))
         self.assertIsNone(hao.label_role(""))
 
     def test_make_label_round_trip(self):
-        label = hao.make_label("moth", "frontend-developer")
-        self.assertEqual(label, "hao-moth-frontend-developer")
-        self.assertEqual(hao.label_role(label), "frontend-developer")
+        label = hao.make_label("moth", "frontenddeveloper")
+        self.assertEqual(label, "hao-moth-frontenddeveloper")
+        self.assertEqual(hao.label_role(label), "frontenddeveloper")
         self.assertEqual(hao.make_label("moth"), "hao-moth")
 
 
@@ -49,7 +49,7 @@ class TestFormations(unittest.TestCase):
             list(names.FORMATIONS["standard"].items()),
             [("coordinator", "orchestrator"),
              ("architect", "architect"),
-             ("tech-lead", "tech-lead"),
+             ("techlead", "techlead"),
              ("worker", "developer")])
         self.assertIs(names.formation_of("standard"),
                       names.FORMATIONS["standard"])
@@ -66,3 +66,22 @@ class TestFormations(unittest.TestCase):
                 names._load_formations(path)
         finally:
             os.unlink(path)
+
+
+    def test_role_names_have_no_hyphen(self):
+        for role in names.ROLES:
+            with self.subTest(role=role):
+                self.assertRegex(role, r"^[a-z]{7,20}$")
+
+    def test_hyphenated_role_is_rejected(self):
+        legacy = "tech" + "-lead"
+        hao._ERROR_DETAIL = None
+        rc = hao.cmd_name("w2:p9", "moth", legacy, False, False)
+        self.assertEqual(rc, 2)
+        self.assertIn("连字符", hao._ERROR_DETAIL)
+        hao._ERROR_DETAIL = None
+
+    def test_legacy_hyphenated_label_parses_with_null_tier(self):
+        legacy = "tech" + "-lead"
+        self.assertEqual(hao.label_role("hao-osprey-" + legacy), legacy)
+        self.assertIsNone(names.tier_of(legacy))
