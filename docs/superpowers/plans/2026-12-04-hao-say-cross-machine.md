@@ -37,14 +37,86 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 
 ## 方案与验收标准
 
-（架构师写）
+### 方案比较
+
+现有 17 个子命令中：10 个面向 pane 命令已有 `--machine`，5 个本地台账命令（`done/cancel/abort/result/clean`）不适用，仅 `say` 与 `status` 缺失。非 `doctor` 命令均经 `main()` 统一的 `_machine_preflight`（`herdr machine status <m>`，占 1 次跨机往返；未知/不可达映 exit 7，herdr 不可用映 exit 8）。
+
+| 方案 | 简单 | 兼容性 | 单次跨机 `herdr` 往返（pane id / label 或 agent 名 / 带 `--strict`） |
+|---|---|---|---|
+| **A. 只给 `say` 加 `--machine`** | 极简（~10 行），零新抽象 | 不带 `--machine` 逐字节不变；沿用 `protocol.md` preflight 与 exit 7/8；`status` 暂留缺口 | pane id：**2 次**（`machine status`+`agent prompt`）；label/agent 名：**3 次**（+`pane list`）/**4 次**（+`agent list`）；`--strict`：**+1 次** `agent get`（共 **3 / 4 / 5 次**，若 `working` 拒发则省 `agent prompt`，为 **2 / 3 / 4 次**） |
+| **B. 补齐所有面向 pane 命令（`say` + `status`）** | 中等（~35 行）；`cmd_status` 耦合本地 `ps`（`pane_processes`/`pane_waiters`）、未按 `machine` 过滤的 `_status_tasks` 与本地 `next` 提示，需做跨机隔离 | 12 个面向 pane 命令 CLI 完全对齐；但 `status --machine` 需在 `protocol.md` 新增本地进程/台账降级契约 | `say` 同方案 A（**2 / 3–4 / 3–5 次**）；`status`：**3 次**（pane id：`machine status`+`agent get`+`pane get`）/**4 次**（label）/**5 次**（agent 名） |
+| **C. 全局 `--machine` + 无副作用命令免 preflight** | 较复杂（`argparse` 父子同名参数易覆盖，需改 `main()` 分发与多命令测试） | 违背 `protocol.md` “先做 `machine status`”约定；非 `unknown_machine` 不可达会从 exit 7 退化为 `herdr_error_rc` 默认 exit 8 | 省 1 次 preflight：`say` 为 **1 次**（pane id）/ **2–3 次**（label/agent 名）/ **2–4 次**（`--strict`，拒发 **1–3 次**） |
+
+### 推荐方案与设计
+
+**推荐方案 A（只给 `say` 加 `--machine`）**。理由：
+1. **简单且聚焦**：`say` 是纯远端转发，直接复用 `main()` 的 `_machine_preflight`、`run_herdr`、`_resolve_target_ex` 与 `current_state`，改动集中在 `cmd_say` 与 `say` 解析器（~10 行）。
+2. **兼容性最强**：不带 `--machine` 逐字节不变；保留统一 preflight，避免方案 C 破坏 exit 7/8 契约与既有测试。
+3. **性能达契约下界**：不增加 `pane get`/`pane layout` 探测，pane id 仅 2 次往返；调用方用 pane id 即可免去列表查询。
+4. **关于 `status` 缺口**：`status` 确实缺 `--machine`，但 `cmd_status` 混用本地 `ps` 与未按 `machine` 过滤的 `_status_tasks`（`ask` 虽在台账写入 `machine` 字段，`_status_tasks` 未过滤），直接透传会把远端 `w1:p1` 与本地 `w1:p1` 混在一起，应另立任务做跨机隔离，不与 `say` 捆绑。
+
+**具体改动**：
+- 解析器（`build_parser` 约 2243 行）：给 `say` 增加 `--machine`（同其它命令 `metavar="MACHINE"`），`_say` 传 `a.machine` 给 `cmd_say`。
+- `cmd_say`（约 1732 行）：签名改为 `cmd_say(target, text, strict=False, machine=None)`；当 `machine` 非空且 `target` 为空（单参数调用）时，直接 `fail(2, "target required when --machine is set")`，禁止回退本地 `HERDR_PANE_ID` 误发远端同名 pane；将 `machine` 透传给 `_resolve_target_ex(target, machine)`、`current_state(pane, machine)` 与 `run_herdr(["agent", "prompt", pane, text], machine)`。
+- 文档：`hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` 补充 `say --machine` 用法，并如实注明本机无远程 profile、跨机路径仅用桩验证。
+
+### 验收标准
+
+1. **CLI 解析、透传与往返次数（机检）**：`hao say w2:p9 "hi" --machine m1` 与 `hao sy --machine m1 w2:p9 "hi"` 均成功解析并向 `run_herdr` 透传 `machine="m1"`，往返顺序与次数符合表 A（pane id 2 次、label 3 次、agent 名 4 次、`--strict` 3/4/5 次，正 `working` 拒发 exit 6 且少 1 次）。
+   命令：`python3 -m unittest discover -s /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao -p "test_say_machine.py"`（新增桩测试覆盖上述路径与 `--json`）。
+2. **错误码与防误发（机检）**：未知 machine 返回 exit 7、herdr 不可达返回 exit 8（由 `_machine_preflight` 拦截，不发 `agent prompt`）；带 `--machine` 省略 target（单参数且设置 `HERDR_PANE_ID`）返回 exit 2 且不调用 `agent prompt`；均纳入 `test_say_machine.py`。
+3. **无回归与文档自洽（机检）**：不带 `--machine` 行为逐字节不变，且文档中所有命令可被 `build_parser()` 解析。
+   命令：`python3 -m unittest discover -s /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao`（全量单测含 `test_misc.py`、`test_phase_m.py`、`test_doc_commands.py` 全绿）。
+4. **文档核对（人工）**：`README.md`、`SKILL.md`、`references/protocol.md` 已补充 `say [--machine MACHINE]`，并写明本机无远程 profile、仅经桩验证。
+
+### 风险
+
+1. **仅桩验证无真机回归**：本机 `herdr machine list --json` 为空，真实远程 `herdr --machine <m> agent prompt` 的错误格式与网络延迟无法实测，需后续在配置了远程 profile 的环境补跑冒烟测试。
+2. **`--strict` 弱一致性**：`current_state(pane, machine)` 吞掉 `agent get` 异常并返回 `"unknown"`，跨机偶发抖动时 `--strict` 会放行到 `agent prompt`（或由其报错）；且 `agent get` 与 `agent prompt` 间存在 TOCTOU 窗口。
+3. **`nargs="+"` 参数混排限制**：`hao say w2:p9 --machine m1 "hi"` 会被 `argparse` 报 `unrecognized arguments`（与现有 `--strict`/`--json` 一致），文档示例须把 `--machine` 放在位置参数前或后。
+
+### 不做
+
+- **不做 `hao status --machine`**：需独立设计与测试本地 `ps` 跳过、`_status_tasks` 按 `machine` 过滤及 `next` 提示带 `--machine`，避免扩大本次范围。
+- **不跳过 `_machine_preflight`、不做顶层全局 `--machine`**：保持 `protocol.md` 契约与错误码 7/8 一致性，不触动其余 10 个命令。
+- **不做 `ask`/`wait` 跨机完成通道**及真机联调（本机无远程 profile）。
 
 ## 任务清单
 
-（技术负责人写）
+两张卡顺序执行（T2 依赖 T1 定下的 flag 语义）。执行顺序 T1 → T2，不并行。
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
+| T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | A1、A2、A3 | 待做 | feat/hao-say-cross-machine | 0 |
+| T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | A3、A4 | 待做 | feat/hao-say-cross-machine | 0 |
+
+### 任务卡 T1 —— `say` 支持 `--machine`
+
+- **目标**：`hao say <target> "<text>" [--machine MACHINE]` 可用。`cmd_say` 签名改为 `cmd_say(target, text, strict=False, machine=None)`；`machine` 透传给 `_resolve_target_ex(target, machine)`、`current_state(pane, machine)` 和 `run_herdr(["agent", "prompt", pane, text], machine)`；`machine` 非空而 `target` 为空时 `fail(2, "target required when --machine is set")`，不回退到本地的 `HERDR_PANE_ID`。解析器：`say` 增加 `--machine`（`metavar="MACHINE"`，与其它命令一致），`_say` 把 `a.machine` 传给 `cmd_say`。
+- **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-say`，分支 `feat/hao-say-cross-machine`。你的 cwd 是主检出；所有读写用绝对路径，只改下面的文件，测试也在这个目录里跑。
+- **改动范围**：`hao/scripts/hao`（只动 `cmd_say` 和 `say` 的解析器条目）；新增 `tests/hao/test_say_machine.py`。不改 `cmd_status`、`_machine_preflight`、`_resolve_target_ex`、文档。
+- **步骤（测试先行）**：① 先写 `tests/hao/test_say_machine.py`，用桩替换 `run_herdr`（记录每次调用的参数，含第二个参数 `machine`），通过 `hao.main([...])` 调用以便经过 `main()` 里的预检；跑一遍确认 FAIL。② 改代码。③ 重跑确认 PASS。
+- **测试要覆盖的路径**（对应 A1、A2）：
+  1. `say w2:p9 "hi" --machine m1 --json` 与 `sy --machine m1 w2:p9 "hi" --json` 都 rc 0；调用序列是 `["machine","status","m1"]` → `["agent","prompt","w2:p9","hi"]`（完整 pane id 共 2 次往返）。
+  2. label 作目标：`machine status` → `pane list` → `agent prompt`（3 次）；agent 名作目标：`machine status` → `pane list` → `agent list` → `agent prompt`（4 次）。
+  3. `--strict` 且对方 idle：多一次 `agent get`（3 / 4 / 5 次）；`--strict` 且对方 working：rc 6，没有 `agent prompt`（2 / 3 / 4 次）。
+  4. 预检：未知 machine → rc 7，没有 `agent prompt`；预检时 herdr 不可用 → rc 8。
+  5. 带 `--machine` 而省略 target（环境里设了 `HERDR_PANE_ID=w2:p1`）→ rc 2，没有 `agent prompt`。
+  6. 不带 `--machine`：调用序列里没有 `machine status`，其余与原来一致。
+- **验收（技术负责人在 G2 会原样重跑）**：A1、A2 — `cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_say_machine -v`；A3 — 同一目录下 `python3 -m unittest discover -s . -p 'test_*.py'` 和 `PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'` 全过；在 `/Users/spoon/Code/.worktrees/skill-vault-say` 下 `python3 tests/hao/tools/coverage.py --fail-under 93` 通过。
+- **禁止事项**：不碰主检出 `/Users/spoon/Code/skill-vault`；不 push、不合并；不放宽现有断言；不改范围外的文件。
+- **提交**：一个 commit，第一行 `feat(hao): say accepts --machine`，末尾一行 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
+- **超时**：900 秒。**交付单**（不超过 20 行）：改了什么；每条验收命令与输出摘要（测试数）；commit 哈希；未完成；拿不准。
+
+### 任务卡 T2 —— 文档补 `say --machine`
+
+- **目标**：三份文档与 T1 的实现对齐。`hao/README.md`：命令表里 `say` 一行改为 `hao say TEXT... [--strict] [--machine MACHINE] [--json]` 并说明“跨机器加 `--machine`；带 `--machine` 时必须给 target”；“派活前要知道的几件事”里跨机器那一条补上 `say`；用例子写明 flag 要放在位置参数之前或之后，不能夹在中间。`hao/SKILL.md`：工作流“其它”一条里 `say` 加 `[--machine M]`。`hao/references/protocol.md`：`say` 的语义补 `--machine`（预检、exit 7 / 8、带 `--machine` 必须给 target 否则 exit 2、往返次数），并如实写明本机没有远程 profile、这条路径只用桩验证过。
+- **工作目录与分支**：同 T1。
+- **改动范围**：只改 `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md`。不改代码和测试。
+- **验收（A3、A4）**：`cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 通过；`wc -l /Users/spoon/Code/.worktrees/skill-vault-say/hao/README.md` 不超过 200；文档里写的往返次数和 flag 规则与 T1 的实现、与状态文件“方案与验收标准”一节的表一致。
+- **禁止事项**：同 T1。
+- **提交**：一个 commit，第一行 `docs(hao): document say --machine`，末尾同 T1。
+- **超时**：600 秒。**交付单**（不超过 20 行）：每份文档改了哪几句；验收命令与输出；commit 哈希；未完成；拿不准。
 
 ## 执行记录
 
@@ -52,3 +124,5 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 |---|---|---|---|
 | 2026-12-04 | G0 需求确认 | 确认 | 用户直接下达：say 不支持跨机；要架构师出方案，要求简单、兼容性强、性能好。协调者按原话整理，同时把核对到的现状写进需求说明（say 与 status 没有 --machine；本机没有保存远程机器，只能用桩验证） |
 | 2026-12-04 | 步骤1 方案（第 1 次派发） | 失败，已重派 | orion（Antigravity + Gemini 4 Neon）收到任务后立刻报 `FAILED_PRECONDITION (code 400): User location is not supported for the API use`，没有产出；文件模式的等待认不出这种失败，等满 900 秒。用一句“只回答：就绪”重试 15 秒成功，判断为间歇性错误。重派时超时压到 480 秒，并在头 60 秒盯屏幕上的报错 |
+| 2026-12-04 | 步骤1 方案（第 2 次派发） | 完成 | orion 读代码、跑测试后把方案写进“方案与验收标准”（推荐方案 A：只给 say 加 --machine；status 的缺口另立任务）；随后 API 报错丢了摘要。补摘要的任务重试 3 次失败，改为每 90 秒重试后第一次成功（23:08），摘要与文件一致，方案一节 45 行未截断 |
+| 2026-12-04 | 步骤2 拆解 | 完成 | quill 拆成两张卡 T1（代码 + 测试，测试先行）、T2（文档），逐条引用验收标准 A1–A4；已送方案门禁 |
