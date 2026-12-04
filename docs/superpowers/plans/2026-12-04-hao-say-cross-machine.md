@@ -87,8 +87,8 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
-| T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | A1、A2、A3 | 待做 | feat/hao-say-cross-machine | 0 |
-| T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | A3、A4 | 待做 | feat/hao-say-cross-machine | 0 |
+| T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | 待做 | feat/hao-say-cross-machine | 0 |
+| T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | 待做 | feat/hao-say-cross-machine | 0 |
 
 ### 任务卡 T1 —— `say` 支持 `--machine`
 
@@ -96,14 +96,14 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 - **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-say`，分支 `feat/hao-say-cross-machine`。你的 cwd 是主检出；所有读写用绝对路径，只改下面的文件，测试也在这个目录里跑。
 - **改动范围**：`hao/scripts/hao`（只动 `cmd_say` 和 `say` 的解析器条目）；新增 `tests/hao/test_say_machine.py`。不改 `cmd_status`、`_machine_preflight`、`_resolve_target_ex`、文档。
 - **步骤（测试先行）**：① 先写 `tests/hao/test_say_machine.py`，用桩替换 `run_herdr`（记录每次调用的参数，含第二个参数 `machine`），通过 `hao.main([...])` 调用以便经过 `main()` 里的预检；跑一遍确认 FAIL。② 改代码。③ 重跑确认 PASS。
-- **测试要覆盖的路径**（对应 A1、A2）：
+- **测试要覆盖的路径**（对应验收标准 1、2）：
   1. `say w2:p9 "hi" --machine m1 --json` 与 `sy --machine m1 w2:p9 "hi" --json` 都 rc 0；调用序列是 `["machine","status","m1"]` → `["agent","prompt","w2:p9","hi"]`（完整 pane id 共 2 次往返）。
   2. label 作目标：`machine status` → `pane list` → `agent prompt`（3 次）；agent 名作目标：`machine status` → `pane list` → `agent list` → `agent prompt`（4 次）。
   3. `--strict` 且对方 idle：多一次 `agent get`（3 / 4 / 5 次）；`--strict` 且对方 working：rc 6，没有 `agent prompt`（2 / 3 / 4 次）。
   4. 预检：未知 machine → rc 7，没有 `agent prompt`；预检时 herdr 不可用 → rc 8。
   5. 带 `--machine` 而省略 target（环境里设了 `HERDR_PANE_ID=w2:p1`）→ rc 2，没有 `agent prompt`。
   6. 不带 `--machine`：调用序列里没有 `machine status`，其余与原来一致。
-- **验收（技术负责人在 G2 会原样重跑）**：A1、A2 — `cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_say_machine -v`；A3 — 同一目录下 `python3 -m unittest discover -s . -p 'test_*.py'` 和 `PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'` 全过；在 `/Users/spoon/Code/.worktrees/skill-vault-say` 下 `python3 tests/hao/tools/coverage.py --fail-under 93` 通过。
+- **验收（技术负责人在 G2 会原样重跑）**：验收标准 1、2 — `cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_say_machine -v`；验收标准 3 — 同一目录下 `python3 -m unittest discover -s . -p 'test_*.py'` 和 `PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'` 全过；在 `/Users/spoon/Code/.worktrees/skill-vault-say` 下 `python3 tests/hao/tools/coverage.py --fail-under 93` 通过。
 - **禁止事项**：不碰主检出 `/Users/spoon/Code/skill-vault`；不 push、不合并；不放宽现有断言；不改范围外的文件。
 - **提交**：一个 commit，第一行 `feat(hao): say accepts --machine`，末尾一行 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
 - **超时**：900 秒。**交付单**（不超过 20 行）：改了什么；每条验收命令与输出摘要（测试数）；commit 哈希；未完成；拿不准。
@@ -113,7 +113,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 - **目标**：三份文档与 T1 的实现对齐。`hao/README.md`：命令表里 `say` 一行改为 `hao say TEXT... [--strict] [--machine MACHINE] [--json]` 并说明“跨机器加 `--machine`；带 `--machine` 时必须给 target”；“派活前要知道的几件事”里跨机器那一条补上 `say`；用例子写明 flag 要放在位置参数之前或之后，不能夹在中间。`hao/SKILL.md`：工作流“其它”一条里 `say` 加 `[--machine M]`。`hao/references/protocol.md`：`say` 的语义补 `--machine`（预检、exit 7 / 8、带 `--machine` 必须给 target 否则 exit 2、往返次数），并如实写明本机没有远程 profile、这条路径只用桩验证过。
 - **工作目录与分支**：同 T1。
 - **改动范围**：只改 `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md`。不改代码和测试。
-- **验收（A3、A4）**：`cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 通过；`wc -l /Users/spoon/Code/.worktrees/skill-vault-say/hao/README.md` 不超过 200；文档里写的往返次数和 flag 规则与 T1 的实现、与状态文件“方案与验收标准”一节的表一致。
+- **验收（标准 3、4）**：`cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 通过；`wc -l /Users/spoon/Code/.worktrees/skill-vault-say/hao/README.md` 不超过 200；文档里写的往返次数和 flag 规则与 T1 的实现、与状态文件“方案与验收标准”一节的表一致。
 - **禁止事项**：同 T1。
 - **提交**：一个 commit，第一行 `docs(hao): document say --machine`，末尾同 T1。
 - **超时**：600 秒。**交付单**（不超过 20 行）：每份文档改了哪几句；验收命令与输出；commit 哈希；未完成；拿不准。
