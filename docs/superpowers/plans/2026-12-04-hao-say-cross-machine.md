@@ -87,7 +87,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
-| T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | 待做 | feat/hao-say-cross-machine | 0 |
+| T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | 进行中 | feat/hao-say-cross-machine | 0 |
 | T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | 待做 | feat/hao-say-cross-machine | 0 |
 
 ### 任务卡 T1 —— `say` 支持 `--machine`
@@ -126,3 +126,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 2026-12-04 | 步骤1 方案（第 1 次派发） | 失败，已重派 | orion（Antigravity + Gemini 4 Neon）收到任务后立刻报 `FAILED_PRECONDITION (code 400): User location is not supported for the API use`，没有产出；文件模式的等待认不出这种失败，等满 900 秒。用一句“只回答：就绪”重试 15 秒成功，判断为间歇性错误。重派时超时压到 480 秒，并在头 60 秒盯屏幕上的报错 |
 | 2026-12-04 | 步骤1 方案（第 2 次派发） | 完成 | orion 读代码、跑测试后把方案写进“方案与验收标准”（推荐方案 A：只给 say 加 --machine；status 的缺口另立任务）；随后 API 报错丢了摘要。补摘要的任务重试 3 次失败，改为每 90 秒重试后第一次成功（23:08），摘要与文件一致，方案一节 45 行未截断 |
 | 2026-12-04 | 步骤2 拆解 | 完成 | quill 拆成两张卡 T1（代码 + 测试，测试先行）、T2（文档），逐条引用验收标准 A1–A4；已送方案门禁 |
+| 2026-12-04 | G1 方案门禁 | 通过 | orion：验收标准 1–4 被 T1、T2 完整覆盖；双向可追溯；完成条件可机检；T1 → T2 顺序满足依赖；严守方案 A，未触碰 cmd_status、_machine_preflight 或范围外文件 |
