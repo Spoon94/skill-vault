@@ -88,7 +88,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
 | T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | done | feat/hao-say-cross-machine | 0 |
-| T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | 进行中 | feat/hao-say-cross-machine | 0 |
+| T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | done | feat/hao-say-cross-machine | 0 |
 
 ### 任务卡 T1 —— `say` 支持 `--machine`
 
@@ -128,3 +128,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 2026-12-04 | 步骤2 拆解 | 完成 | quill 拆成两张卡 T1（代码 + 测试，测试先行）、T2（文档），逐条引用验收标准 A1–A4；已送方案门禁 |
 | 2026-12-04 | G1 方案门禁 | 通过 | orion：验收标准 1–4 被 T1、T2 完整覆盖；双向可追溯；完成条件可机检；T1 → T2 顺序满足依赖；严守方案 A，未触碰 cmd_status、_machine_preflight 或范围外文件 |
 | 2026-12-04 | G2 交付门禁 T1 | 通过 | quill 原样重跑（不采信交付单）：`test_say_machine` 10 个通过；全量 587 个两种模式 OK；覆盖率 93.6%（两遍）；文档守卫通过。提交 25d99b0 只改 cmd_say、say 解析器并新增测试，调用序列含 machine 参数均有断言。verse 报告的“覆盖率首跑内层偶发失败”两遍未复现，终审前再跑一遍确认 |
+| 2026-12-04 | G2 交付门禁 T2 | 通过 | quill 核对：README 命令表与示例、SKILL、protocol 的 say 一节与 T1 实现一致——用 build_parser() 实测 flag 在前、在后均可解析，夹在中间被拒；往返次数 2 / 3 / 4、--strict +1、working 拒发少 1 与测试一致；文档守卫通过；README 200 行（贴上限）。提交 b19f7e1 只改三份文档 |
