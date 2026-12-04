@@ -73,7 +73,7 @@ python3 scripts/hao restore --dry-run
 1. **命名**：`python3 scripts/hao name <target> <name> [--role R]`（省略 `--role` 沿用现有角色，`--role ""` 清除角色），或 `python3 scripts/hao suggest "<task>" [--custom NAME]`；一次挂好编队用 `python3 scripts/hao formation standard coordinator=<pane> architect=<pane> techlead=<pane> worker=<pane> --names a,b,c,d`（`--dry-run` 预览）。
 2. **持久化/恢复**：`python3 scripts/hao restore [--workspace W|--all]`（默认当前 workspace）。
 3. **派活与等待**：`python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--timeout S] [--text-only] [--max-lines N] [--machine M]`；`--max-lines` 覆盖档位默认值（`0` 不限，负数 exit2）；不传 `--mode` 时窄 pane（<40 列）自动用 file。`python3 scripts/hao wait <target> --token <t> [--timeout S]`；`python3 scripts/hao done --summary "<结果载荷>"`（省略 token，按调用者 pane 上最新的 running 任务）；`python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`。**cancel 只取消等待，不停止对方**；`stop` 只停当前这一轮且不读写台账；目标 working 时 cancel 会提示 `abort --interrupt`。
-4. **其它**：`python3 scripts/hao list` / `status [target]` / `say` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`。
+4. **其它**：`python3 scripts/hao list` / `status [target]` / `say [--machine M]` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`。
 
 ## 长任务：派发后把等待放后台
 

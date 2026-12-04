@@ -55,12 +55,14 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 | `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | 只停当前这一轮；它启动的后台命令不会停，`hao status <pane>` 看残留，`hao stop <pane> --waits` / `--orphans` 结束 |
 | `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--json]` | 列出 hao- pane（含 role、tier） |
 | `hao status [TARGET] [--text] [--json]` | pane/agent/任务概览（role、tier、group；running 任务带 `suspected_missing_done`；`processes`/`waiters` 列出残留进程与等待方），默认当前 pane |
-| `hao say TEXT... [--strict] [--json]` | 发普通 prompt，不建任务 |
+| `hao say TEXT... [--strict] [--machine MACHINE] [--json]` | 发普通 prompt，不建任务；跨机器加 `--machine`；带 `--machine` 时必须给 target（否则 exit 2） |
 | `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | 读取结果或显式允许的文件 |
 | `hao doctor [--machine MACHINE] [--json]` | 环境/机器自检 |
 | `hao clean [--all] [--ttl SECONDS] [--dry-run] [--json]` | 清理终态/孤儿台账与结果目录 |
 
 短别名：`n` name · `c` clear · `r` restore · `a` ask · `w` wait · `d` done · `l` list · `s` suggest · `st` status · `sy` say · `rs` result · `fm` formation。所有命令支持 `--json`；`ask`/`wait` 恒 JSON，该 flag 为 no-op。
+
+`--machine` 放在位置参数前或后：`hao say --machine m1 w2:p9 "hi"`、`hao say w2:p9 "hi" --machine m1`；不能夹在中间（`hao say w2:p9 --machine m1 "hi"` 会被 argparse 拒绝）。
 
 ## 角色目录
 
@@ -118,7 +120,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 - 需要审批、或访问不到 hao 的对方用 `ask --text-only`，结果只走文本通道。
 - `ask --wait` 返回时对方可能还在 working 一两秒；紧接着派下一个默认模式任务通常没问题。
 - `agent_status=unknown` 加 `--accept-unknown`；无 agent 的 shell pane 用 `--no-agent` 或 `--mode file`。
-- 跨机器加 `--machine`：未知 machine exit 7，herdr 不可达 exit 8。这条路径只用桩验证过，没有做过端到端的真机验证。
+- 跨机器加 `--machine`（含 `say`，带 `--machine` 时必须给 target）：未知 machine exit 7，herdr 不可达 exit 8。这条路径只用桩验证过，没有做过端到端的真机验证。
 - 不要省略 `--timeout` 做长时间轮询。
 
 ## 命名与恢复
