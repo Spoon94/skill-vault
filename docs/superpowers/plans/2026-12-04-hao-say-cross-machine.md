@@ -51,3 +51,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 时间 | 门 | 结论 | 原因 |
 |---|---|---|---|
 | 2026-12-04 | G0 需求确认 | 确认 | 用户直接下达：say 不支持跨机；要架构师出方案，要求简单、兼容性强、性能好。协调者按原话整理，同时把核对到的现状写进需求说明（say 与 status 没有 --machine；本机没有保存远程机器，只能用桩验证） |
+| 2026-12-04 | 步骤1 方案（第 1 次派发） | 失败，已重派 | orion（Antigravity + Gemini 4 Neon）收到任务后立刻报 `FAILED_PRECONDITION (code 400): User location is not supported for the API use`，没有产出；文件模式的等待认不出这种失败，等满 900 秒。用一句“只回答：就绪”重试 15 秒成功，判断为间歇性错误。重派时超时压到 480 秒，并在头 60 秒盯屏幕上的报错 |
