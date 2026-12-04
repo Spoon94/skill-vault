@@ -137,8 +137,36 @@ exit 0
         if os.path.exists(self.pidlog):
             os.remove(self.pidlog)
         env = dict(self.env, SHIM_SLEEP=sleep_mode)
+        # Count herdr invocations in-process. The shim's pid log is only
+        # written once the child has started; a child killed before its first
+        # write (reproduced intermittently under the coverage hook) leaves no
+        # file, so "how many calls" must not be read from that file.
+        self.last_calls = []
+        real = hao.run_herdr
+
+        def counted(args, machine=None):
+            self.last_calls.append((list(args), machine))
+            return real(args, machine)
+
+        # Only the command kind this test means to hang gets the 0.5s
+        # deadline. On a loaded machine a shim start plus a reply can exceed
+        # 0.5s, which used to turn an unrelated call (e.g. `pane get`) into
+        # the timeout under test (reproduced intermittently).
+        hang = {"prompt": ["agent", "prompt"],
+                "wait-output": ["pane", "wait-output"],
+                "agent-wait": ["agent", "wait"],
+                "pane-read": ["pane", "read"]}
+
+        def timeout_for(args):
+            if sleep_mode == "all":
+                return 0.5
+            if list(args[:2]) == hang.get(sleep_mode):
+                return 0.5
+            return 10.0
+
         with _alarm(8), mock.patch.object(hao, "_herdr_timeout",
-                                          return_value=0.5):
+                                          side_effect=timeout_for), \
+                mock.patch.object(hao, "run_herdr", side_effect=counted):
             rc, out, err = run_cli(argv, env)
         self._assert_no_live_shim()
         return rc, out, err
@@ -196,8 +224,8 @@ exit 0
                 lines = [line for line in out.splitlines() if line.strip()]
                 self.assertEqual(len(lines), 1, out)
                 self.assertEqual(json.loads(lines[0])["exit"], 8)
-                with open(self.pidlog) as f:
-                    self.assertEqual(len(f.read().split()), 1)
+                self.assertEqual(len(self.last_calls), 1, self.last_calls)
+                self.assertEqual(self.last_calls[0][0][:2], ["agent", "get"])
                 self.assertFalse(os.path.exists(self.state))
 
     def test_timeout_error_is_short_and_omits_prompt(self):
