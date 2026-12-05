@@ -102,10 +102,32 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 
 ## 任务清单
 
-（技术负责人写）
+按依赖 T1（技能文档）→ T2（机检测试与索引）→ 终审。
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
+| T1 | 新建 hao-team 技能文档 | `hao-team/SKILL.md`、`hao-team/references/cli-launch.md` | P3-1、P3-2、P3-5 | 待做 | feat/team-forge-skill | 0 |
+| T2 | 机检测试与根索引 | `tests/hao_team/test_skill.py`、根 `README.md`、`README.zh.md` | P3-1～P3-4 | 待做 | feat/team-forge-skill | 0 |
+
+### 任务卡 T1 —— 新建 hao-team 技能文档
+
+- **目标**：新建 `hao-team/SKILL.md`（≤150 行）与 `hao-team/references/cli-launch.md`（≤60 行），按 orion 的方案写：
+  - SKILL.md：frontmatter（`name: hao-team`、`description` ≤1024 字符加引号、声明 `HERDR_ENV=1`）；触发条件；**4 问向导**（项目名与是否含远端 → 问题与规模 → 编队形态（复用 hao 编队数据）→ 各槽 CLI 与模型）；**Plan-then-Apply 确认闸门**（先出建队方案表请用户确认再落地）；本地/远端落地序列与失败止损；与 hao/herdr 的边界（hao 是基础能力、hao-team 是编排层，四条防耦合约束）。
+  - cli-launch.md：CLI/模型参数的运行时探测（`herdr agent start --help`、`<kind> --help`、`command -v <kind>`）与原生 `-- <args>` 透传模式（3 类通用形态：CLI flag、环境变量、UI/配置切换），**不硬编码 24 种 CLI 模型参数表**；遇首次启动登录/信任框阻塞时停手请人处理。
+- **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-p3`，分支 `feat/team-forge-skill`。所有读写用绝对路径。
+- **改动范围**：只新建 `hao-team/SKILL.md`、`hao-team/references/cli-launch.md`。不改 `hao/`、不改根 README（归 T2）。
+- **验收（P3-1、P3-2、P3-5）**：frontmatter 合法、`name == "hao-team"`；文档里的 hao 命令能被 `hao.build_parser().parse_args()` 接受；明确写“用户确认后再创建资源”“人做 SSH 认证”“不自动装/启远端 server”；不含 12 个旧带连字符角色名；4 问向导清晰、复用 hao 编队数据无重复定义、远端路径注明仅桩验证与 `--text-only` 限制。
+- **提交**：一个 commit，第一行 `feat(hao-team): add the thin team-orchestration skill docs`，末尾 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
+- **超时**：600 秒。**交付单**（≤20 行）：两份文档各写了什么、frontmatter 是否合法、4 问与确认闸门、边界与防耦合、验收输出、commit 哈希、拿不准。
+
+### 任务卡 T2 —— 机检测试与根索引
+
+- **目标**：①新建 `tests/hao_team/test_skill.py`，机检 P3-1～P3-3：frontmatter 合法（`name == "hao-team"`、description ≤1024 加引号、声明 HERDR_ENV=1）；`hao-team/` 中所有 hao 命令通过 `hao.build_parser().parse_args()`；文档含“用户确认后再创建资源”“人做 SSH 认证”“不自动装/启远端 server”；`git diff --name-only origin/main..HEAD -- hao/` 为空；`hao-team/` 不含硬编码 24-CLI 模型参数表、写明 `--help` 运行时探测 + `-- <args>` 透传；不含 12 个旧带连字符角色名。②根 `README.md` 与 `README.zh.md` 的「操作与集成 / Operations and integrations」同步新增 `hao-team` 行且计数一致（7 → 8）。
+- **工作目录与分支**：同 T1。
+- **改动范围**：`tests/hao_team/test_skill.py`、根 `README.md`、`README.zh.md`。不改 `hao/`。
+- **验收（P3-1～P3-4）**：`cd /Users/spoon/Code/.worktrees/skill-vault-p3 && python3 -m unittest tests/hao_team/test_skill.py -v` 通过；根索引计数一致。
+- **提交**：一个 commit，第一行 `test(hao-team): skill invariants and root index`，末尾同 T1。
+- **超时**：600 秒。**交付单**（≤20 行）：测试覆盖哪些不变式、根索引改动、验收输出、commit 哈希、拿不准。
 
 ## 执行记录
 
