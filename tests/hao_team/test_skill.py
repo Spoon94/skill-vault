@@ -113,6 +113,19 @@ class TestHaoCommands(unittest.TestCase):
 
 class TestRepoInvariants(unittest.TestCase):
     def test_hao_directory_is_untouched(self):
+        # Only meaningful when this PR touches hao-team/; must not block
+        # future hao/ PRs or fail on shallow clones without origin/main.
+        main = subprocess.run(["git", "-C", str(ROOT), "rev-parse",
+                               "--verify", "origin/main"],
+                              capture_output=True, text=True)
+        if main.returncode != 0:
+            self.skipTest("origin/main not available")
+        touched = subprocess.run(
+            ["git", "-C", str(ROOT), "diff", "--name-only",
+             "origin/main..HEAD", "--", "hao-team/"],
+            capture_output=True, text=True).stdout.strip()
+        if not touched:
+            self.skipTest("this change does not touch hao-team/")
         result = subprocess.run(
             ["git", "-C", str(ROOT), "diff", "--name-only",
              "origin/main..HEAD", "--", "hao/"],
@@ -127,16 +140,26 @@ class TestRootIndex(unittest.TestCase):
         ("README.zh.md", r"(?m)^### 操作与集成（(\d+) 个）$"),
     )
 
-    def test_both_indexes_count_eight_and_list_hao_team(self):
+    def test_index_counts_match_table_rows_and_list_hao_team(self):
+        counts = {}
         for name, pattern in self.CASES:
             with self.subTest(file=name):
                 text = read(ROOT / name)
                 m = re.search(pattern, text)
                 self.assertIsNotNone(m, f"heading missing in {name}")
-                self.assertEqual(m.group(1), "8")
+                declared = int(m.group(1))
+                # only count the rows of THIS section (up to the next heading)
+                rest = text[m.end():]
+                next_heading = re.search(r"(?m)^#{1,3} ", rest)
+                section = rest[:next_heading.start()] if next_heading else rest
+                rows = re.findall(r"(?m)^\| \[[^\]]+\]\([^)]*\) \|", section)
+                self.assertEqual(declared, len(rows),
+                                 f"{name}: declared {declared} != actual {len(rows)}")
+                counts[name] = declared
                 row = re.findall(
                     r"(?m)^\| \[hao-team\]\(\./hao-team\) \|", text)
                 self.assertEqual(len(row), 1)
+        self.assertEqual(counts["README.md"], counts["README.zh.md"])
 
 
 if __name__ == "__main__":
