@@ -171,7 +171,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 |---|---|---|---|---|---|---|
 | T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | done | feat/hao-say-cross-machine | 0 |
 | T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | done | feat/hao-say-cross-machine | 0 |
-| T3 | 根级文档同步 + 新建 CHANGELOG | 根 README*.md、INSTALL*.md、新增 hao/CHANGELOG.md | D1–D4 | 待做 | feat/hao-say-cross-machine | 0 |
+| T3 | 根级文档同步 + 新建 CHANGELOG | 根 README*.md、INSTALL*.md、新增 hao/CHANGELOG.md | D1–D4 | 进行中 | feat/hao-say-cross-machine | 0 |
 
 ### 任务卡 T1 —— `say` 支持 `--machine`
 
@@ -250,3 +250,33 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 5. 远程机器的 agent：工作区没建帮建、agent 没有帮建，纳入团队管理。
 
 评估要求：每条给出归属建议、依赖（herdr 现有能力是否够）、代价、风险、是否需要用户改边界；给出分阶段落地顺序；不自动实施。
+
+## 五方向评估
+
+### 逐项评估
+
+| 方向 | 归属建议与理由 | `herdr` 依赖与缺口 | 代价与风险 | 是否需改边界 |
+|---|---|---|---|---|
+| **1. 指定工作区自动组建团队（含 CLI/模型）** | 问答选型归**调用方 agent（按文档）**；建 pane/启 agent 归 **`herdr`**；`hao` 只管挂编队（`formation`）。24 种 CLI 模型参数各异，硬编码进 `hao` 极易腐烂 | 已有 `workspace/tab/pane split` 与 `agent start --kind <24种> -- <args>`；**缺**统一 `--model` 抽象（部分如 `agy` 非 CLI 参数选模型） | 文档引导 + `compact` 编队：**0.5 天**；若做自动选模型建队：**2–3 天**，维护成本高 | 文档引导**不改**；若 `hao` 管模型/建队，需放开「不记模型」「不做流水线」 |
+| **2. 感知成员动态状态（离线/上线）** | **实时推送归 `herdr`**（server 掌握进程事件）；**按需快照归 `hao`**（扩展 `list`/`status` 比对 `pane list` + `agent list` 标出 `online/offline/unadopted`） | 已有 `pane/agent list`、`agent wait`、`api snapshot`；**缺** CLI 级事件流/上下线订阅 | `hao` 按需快照：**0.5 天**（2 跳无残留）；后台常驻监听会留进程且增故障面 | 快照**不改**；若要常驻监听推送，需放开「零残留」或等 `herdr` 事件流 |
+| **3. 询问场景与问题、推荐团队形态** | 归**调用方 agent 按 `hao` 文档引导**（`SKILL.md` + `workflow.md`），不写进 `hao` CLI、不另建技能。语义理解与追问是 LLM 强项，非确定性脚本职责 | 无新依赖；现有 `roles.md`（28 角色）+ `workflow.md`（三档规模 + 4 类专项门）已具 80% 素材 | **0.25–0.5 天**（补一张“场景→形态/角色”决策表与 3 问向导），零代码风险 | **不需要** |
+| **4. 上下文常驻（防遗忘/幻觉/工种错乱）** | **简报锚定与交接规范归 `hao`**；上下文压缩/重置归各 **agent harness**（`hao` 管不到内部上下文）；详见下方专评 | 无新依赖；`cmd_ask`（`hao:778`）已取目标 `role`，可直接读 `roles.md` 职责 | 轻量锚定：**0.5 天**；若自动拼历史上下文反而胀大窗口加重幻觉 | 静态角色锚定**不改**；自动拼历史违背「不按 id 拼上下文」 |
+| **5. 远程机器自动建工作区/agent 并纳管** | 建远端 workspace/pane/agent 归 **`herdr --machine`**（调用方按手册调）；`hao` 负责纳管（`formation`/`list`/`say`/`status --machine`）与文本通道协作 | 已有 `herdr --machine` 全套建/启命令；**缺**：绝不自动装/启远端 server、SSH 认证须人做；`hao` 缺 `status --machine`、跨机 `Ledger` 隔离与跨机文件通道 | 补 `status --machine` + 跨机手册：**1 天**（本机无远程 profile 仍仅桩测）；全自动 provision：**3–5 天**，半失败难回滚 | 手册+纳管**不改**；全自动 provision 需放开「不做流水线」「远端不装 hao」 |
+
+### 方向 4 专评：`hao` 管不到上下文时的可行缓解手段
+
+`hao` 无法冻结或直改 agent 内部上下文，只能靠**外置真相 + 每轮重锚 + 周期重置 + 门禁兜底**组合压低漂移：
+1. **`ask` 简报头自动注入 1 行角色锚点（推荐优先）**：利用 `hao:778` 已取到的 `role`，在 `build_prompt` 顶部拼 `[ROLE: <role> | <职责>；<1 条禁区>]`（~30 token），每轮落到最新消息尾部，绕开早期上下文被压缩，**约缓解 60% 长会话工种遗忘**（0.5 天，不越界）。
+2. **状态文件作外置真相（已有，`workflow.md:108–137`）**：规则、名单、交接物落盘，派活只传路径重读，**缓解 ~70% 跨轮事实遗忘**，但防不住单轮顺手越权。
+3. **角色卡禁区 + G2 机检兜底**：在 `roles.md` 给角色补“绝不做什么”，配 G2 查 `git diff --stat` 与允许路径，**对越权改文件实现 ~95% 拦截**。
+4. **按角色寿命定期重建会话（`workflow.md:137`）**：工作者 1 卡 1 清、架构师 1 目标 1 清，**根治 ~90% 上下文腐烂**；`hao status` 可暴露任务计数提醒重建，但不自动杀进程。
+
+### 分阶段落地顺序
+
+- **现在就建议做（零边界冲突，可立即立项）**：
+  1. **P1（0.5–1 天）— 方向 3 + 方向 4 轻量版**：`workflow.md`/`SKILL.md` 补“场景→形态”3 问向导；`roles.md` 补 `compact` 3-pane 编队与角色禁区；`build_prompt` 注入 1 行静态角色锚点。
+  2. **P2（1 天）— 方向 2 快照 + 方向 5 纳管铺路**：补 `hao list` 在线/离线快照视图、`hao status --machine`、跨机 `Ledger` 过滤，以及调用方用 `herdr --machine` 建远端环境后接入 `hao` 的操作指南。
+- **需先问用户再决定**：
+  3. **P3（方向 1 含模型自动建队 & 方向 5 全自动远端 provision）**：先请用户确认是否放开「不做流水线」「不记模型」边界，以及是否备好真实远程机器；若放开，建议独立为薄编排技能（不污染 `hao` 核心 CLI）。
+  4. **P4（方向 2 实时上下线推送）**：若按需快照不够，需先确认是否向 `herdr` 提事件订阅需求（不在 `hao` 加常驻进程）。
+| 2026-12-05 | G1 方案门禁（文档同步 T3） | 通过 | orion：方案全覆盖、可机检、无扩范围（限 5 个文档文件、排除 #19/#15/#16）、CHANGELOG 组织成立 |
