@@ -837,7 +837,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     # "superseded by this task" apart from an unrelated earlier cancellation.
     l = _led.Ledger()
     try:
-        for old in l.running_for(pane):
+        for old in l.running_for(pane, machine):
             try:
                 l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
@@ -1209,7 +1209,7 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if blocked and not _stop_approved(pane):
         return fail(5, f"pane {pane} agent is blocked; stop requires TTY or 0600 approval")
 
-    procs = pane_processes(pane)
+    procs = [] if machine else pane_processes(pane)
     classes = classify_processes(procs, pane, agent.get("agent"))
     leftovers = _stop_items(procs, classes)
     if orphans and not classes.get("agent"):
@@ -1228,7 +1228,7 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
             led = _led.Ledger()
             cancelled = set()
             # tasks that were waiting on THIS pane ...
-            for rec in led.running_for(pane):
+            for rec in led.running_for(pane, machine):
                 if led.cancel(rec["shortid"]) == 0:
                     cancelled.add(rec["shortid"])
             # ... and the tasks the leftover wait processes were waiting on
@@ -1596,7 +1596,7 @@ def classify_processes(procs, pane, agent_kind):
             "shell": shell, "other": other}
 
 
-def _status_tasks(pane, agent_status=None):
+def _status_tasks(pane, agent_status=None, machine=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     tasks = {"running": [], "done": 0, "cancelled": 0}
@@ -1612,6 +1612,8 @@ def _status_tasks(pane, agent_status=None):
         except Exception:
             continue
         if rec.get("target") != pane:
+            continue
+        if (rec.get("machine") or None) != (machine or None):
             continue
         status = rec.get("status")
         shortid = fn[:-5]
@@ -1629,9 +1631,11 @@ def _status_tasks(pane, agent_status=None):
     tasks["running"].sort(key=lambda x: x["shortid"])
     return tasks
 
-def cmd_status(target, text_mode=False):
+def cmd_status(target, text_mode=False, machine=None):
+    if not target and machine:
+        return fail(2, "target required when --machine is set")
     if target:
-        pane, resolve_rc = _resolve_target_ex(target)
+        pane, resolve_rc = _resolve_target_ex(target, machine)
         if resolve_rc:
             return resolve_rc
     else:
@@ -1642,7 +1646,7 @@ def cmd_status(target, text_mode=False):
     ag = None
     pane_obj = None
     agent_err = pane_err = None
-    rc, out, err = run_herdr(["agent", "get", pane])
+    rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc == 0:
         try:
             ag = json.loads(out)["result"]["agent"]
@@ -1650,7 +1654,7 @@ def cmd_status(target, text_mode=False):
             agent_err = "invalid JSON for agent get"
     else:
         agent_err = err or f"agent get exit {rc}"
-    rcp, outp, errp = run_herdr(["pane", "get", pane])
+    rcp, outp, errp = run_herdr(["pane", "get", pane], machine)
     if rcp == 0:
         try:
             pane_obj = json.loads(outp)["result"]["pane"]
@@ -1676,7 +1680,7 @@ def cmd_status(target, text_mode=False):
     role = label_role(label)
     tier = nm.tier_of(role)
     group = nm.ROLES[role]["group"] if role in nm.ROLES else None
-    procs = pane_processes(pane)
+    procs = [] if machine else pane_processes(pane)
     classes = classify_processes(procs, pane, (ag or {}).get("agent")
                                  or (pane_obj or {}).get("agent"))
     kind_of = {}
@@ -1696,29 +1700,33 @@ def cmd_status(target, text_mode=False):
                            "pgid": p["pgid"], "elapsed_s": p["elapsed_s"],
                            "kind": kind_of.get(p["pid"], "other"),
                            "command": p["command"][:160]})
-    waiters = pane_waiters(pane)
+    waiters = [] if machine else pane_waiters(pane)
     info = {
         "pane_id": pane,
         "label": label,
         "agent": agent,
         "agent_status": agent_status,
         "name": name,
+        "machine": machine or "local",
+        "presence": _member_presence(label, ag),
         "role": role,
         "tier": tier,
         "group": group,
-        "tasks": _status_tasks(pane, agent_status),
+        "tasks": _status_tasks(pane, agent_status, machine),
         "processes": {"count": len(proc_items), "items": proc_items},
         "waiters": waiters,
     }
+    read_cmd = (f"herdr --machine {machine} pane read {pane}"
+                if machine else f"herdr pane read {pane}")
     if any(t.get("suspected_missing_done")
            for t in info["tasks"]["running"]):
-        info["next"] = f"herdr pane read {pane}"
+        info["next"] = read_cmd
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
         print(f"pane: {pane}")
         print(f"label: {label or '-'}")
-        print(f"agent: {agent or '-'} status: {agent_status or '-'} name: {name or '-'}")
+        print(f"agent: {agent or '-'} status: {agent_status or '-'} name: {name or '-'} presence: {info['presence']}")
         print(f"role: {role or '-'} tier: {tier or '-'} group: {group or '-'}")
         tasks = info["tasks"]
         print(f"tasks: running={len(tasks['running'])} done={tasks['done']} "
@@ -1728,7 +1736,7 @@ def cmd_status(target, text_mode=False):
             print(f"  {t['shortid']} age={t['age_s']}s{orphan}")
             if t.get("suspected_missing_done"):
                 print(f"对端已收尾但任务 {t['shortid']} 仍是 running："
-                      f"可能漏发了完成信号，先 herdr pane read {pane}")
+                      f"可能漏发了完成信号，先 {read_cmd}")
         if proc_items:
             print(f"该 pane 上还有 {len(proc_items)} 个进程：" +
                   ", ".join(f"{p['pid']} {p['command'][:40]}"
@@ -1810,7 +1818,182 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
         print(content)
     return 0
 
-def cmd_list(workspace=None, machine=None, json_out=False):
+def _member_presence(label, ag):
+    """online / offline / unadopted for one label and its same-machine agent."""
+    m = HAO_LABEL_RE.match(label or "")
+    expected = m.group(1) if m else None
+    if ag is None or ag.get("agent_status") in ("exited", "closed"):
+        return "offline"
+    if not expected or ag.get("name") == expected:
+        return "online"
+    return "unadopted"
+
+
+def _workspace_rows(out):
+    try:
+        data = json.loads(out)
+    except Exception:
+        return None
+    if isinstance(data, dict):
+        data = (data.get("result") or {}).get("workspaces",
+                                              data.get("workspaces"))
+    return data if isinstance(data, list) else None
+
+
+def _workspace_id(ws):
+    return ws.get("workspace_id") or ws.get("id")
+
+
+def _workspace_name(ws):
+    return ws.get("label") or ws.get("name") or _workspace_id(ws)
+
+
+def _snapshot_error(machine, rc, err, out):
+    detail = (err or out or "").strip()
+    detail = detail.splitlines()[-1] if detail else f"herdr exit {rc}"
+    code = _herdr_err_code(err)
+    return {"machine": machine, "error": detail,
+            "exit": ERR.get(code, 8) if code else 8}
+
+
+def _machine_profiles():
+    rc, out, _err = run_herdr(["machine", "list", "--json"])
+    if rc != 0:
+        return []
+    try:
+        data = json.loads(out)
+    except Exception:
+        return []
+    if isinstance(data, dict):
+        data = ((data.get("result") or {}).get("machines")
+                or data.get("machines") or [])
+    profiles = []
+    for p in data if isinstance(data, list) else []:
+        if p.get("enabled") is False:
+            continue
+        name = p.get("label") or p.get("name") or p.get("id")
+        if name:
+            profiles.append(name)
+    return profiles
+
+
+def _current_project():
+    ws_id = default_workspace()
+    rc, out, err = run_herdr(["workspace", "list"])
+    if rc != 0:
+        return None, fail(8, f"cannot list workspaces: {(err or '').strip()}")
+    rows = _workspace_rows(out)
+    if rows is None:
+        return None, fail(8, "herdr returned invalid JSON for workspace list")
+    for ws in rows:
+        if _workspace_id(ws) == ws_id:
+            name = _workspace_name(ws)
+            if name:
+                return name, None
+    return None, fail(8, f"workspace {ws_id} not found; pass --project")
+
+
+def _machine_snapshot(selector, display, project, with_status, nm):
+    """One machine, pruned to at most workspace -> pane -> agent calls."""
+    rc, out, err = run_herdr(["workspace", "list"], selector)
+    if rc != 0:
+        return [], _snapshot_error(display, rc, err, out)
+    workspaces = _workspace_rows(out)
+    if workspaces is None:
+        return [], {"machine": display,
+                    "error": "invalid JSON for workspace list", "exit": 8}
+    ws = next((w for w in workspaces
+               if _workspace_name(w) == project), None)
+    if ws is None:
+        return [], None
+    ws_id = _workspace_id(ws)
+    if not ws_id:
+        return [], {"machine": display,
+                    "error": "workspace has no id", "exit": 8}
+    rc, out, err = run_herdr(["pane", "list", "--workspace", ws_id], selector)
+    if rc != 0:
+        return [], _snapshot_error(display, rc, err, out)
+    try:
+        panes = json.loads(out)["result"]["panes"]
+    except Exception:
+        return [], {"machine": display,
+                    "error": "invalid JSON for pane list", "exit": 8}
+    hao_panes = [p for p in panes
+                 if HAO_LABEL_RE.match(p.get("label") or "")]
+    if not hao_panes:
+        return [], None
+    agents = {}
+    if with_status:
+        rc, out, err = run_herdr(["agent", "list"], selector)
+        if rc != 0:
+            return [], _snapshot_error(display, rc, err, out)
+        try:
+            for a in json.loads(out)["result"]["agents"]:
+                if a.get("pane_id"):
+                    agents[a["pane_id"]] = a
+        except Exception:
+            return [], {"machine": display,
+                        "error": "invalid JSON for agent list", "exit": 8}
+    rows = []
+    for p in hao_panes:
+        role = HAO_LABEL_RE.match(p.get("label") or "").group(2)
+        row = {"project": project, "machine": display,
+               "workspace_id": ws_id, "pane_id": p["pane_id"],
+               "label": p.get("label"), "role": role,
+               "tier": nm.tier_of(role), "agent": p.get("agent"),
+               "cwd": p.get("cwd")}
+        if with_status:
+            ag = agents.get(p["pane_id"])
+            row["presence"] = _member_presence(p.get("label") or "", ag)
+            row["agent_status"] = ag.get("agent_status") if ag else None
+            row["agent_name"] = ag.get("name") if ag else None
+        rows.append(row)
+    return rows, None
+
+
+def _list_all_machines(project, with_status, json_out):
+    if not project:
+        project, project_rc = _current_project()
+        if project_rc:
+            return project_rc
+    machines = [(None, "local")] + [(m, m) for m in _machine_profiles()]
+    nm = _load_module("names", "names.py")
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(machines))) as pool:
+        results = list(pool.map(
+            lambda pair: _machine_snapshot(pair[0], pair[1], project,
+                                           with_status, nm),
+            machines))
+    panes, unreachable, reachable = [], [], 0
+    for (_selector, display), (rows, error) in zip(machines, results):
+        if error:
+            unreachable.append(error)
+            print(f"hao list: warning: machine {display} unreachable: "
+                  f"{error['error']}", file=sys.stderr)
+        else:
+            reachable += 1
+            panes.extend(rows)
+    if reachable == 0:
+        return fail(8, "no machine could be queried")
+    if json_out:
+        print(json.dumps({"project": project, "panes": panes,
+                          "unreachable": unreachable}, ensure_ascii=False))
+    else:
+        for r in panes:
+            cols = [r["project"], r["machine"], r["pane_id"], r["label"],
+                    r["role"] or "-", r["tier"] or "-"]
+            if with_status:
+                cols += [r["presence"], r["agent_status"] or "-"]
+            print(*cols)
+    return 0
+
+
+def cmd_list(workspace=None, machine=None, json_out=False, status=False,
+             all_machines=False, project=None):
+    if machine and all_machines:
+        return fail(2, "--machine and --all-machines are mutually exclusive")
+    if all_machines:
+        return _list_all_machines(project, status, json_out)
     ws = workspace or default_workspace()
     rc, out, err = run_herdr(["pane", "list", "--workspace", ws], machine)
     if rc != 0:
@@ -1821,20 +2004,40 @@ def cmd_list(workspace=None, machine=None, json_out=False):
         pane_rows = json.loads(out)["result"]["panes"]
     except Exception:
         return fail(8, "herdr returned invalid JSON for pane list")
+    agents = {}
+    if status:
+        rc2, out2, err2 = run_herdr(["agent", "list"], machine)
+        if rc2 != 0:
+            return herdr_error_rc(err2, 8)
+        try:
+            for a in json.loads(out2)["result"]["agents"]:
+                if a.get("pane_id"):
+                    agents[a["pane_id"]] = a
+        except Exception:
+            return fail(8, "herdr returned invalid JSON for agent list")
     nm = _load_module("names", "names.py")
     for p in pane_rows:
         m = HAO_LABEL_RE.match(p.get("label") or "")
         if m:
             role = m.group(2)
-            rows.append({"pane_id": p["pane_id"], "label": p.get("label"),
-                         "role": role, "tier": nm.tier_of(role),
-                         "agent": p.get("agent"), "cwd": p.get("cwd")})
+            row = {"pane_id": p["pane_id"], "label": p.get("label"),
+                   "role": role, "tier": nm.tier_of(role),
+                   "agent": p.get("agent"), "cwd": p.get("cwd")}
+            if status:
+                ag = agents.get(p["pane_id"])
+                row["presence"] = _member_presence(p.get("label") or "", ag)
+                row["agent_status"] = ag.get("agent_status") if ag else None
+                row["agent_name"] = ag.get("name") if ag else None
+            rows.append(row)
     if json_out:
         print(json.dumps({"panes": rows}, ensure_ascii=False))
     else:
         for r in rows:
-            print(r["pane_id"], r["label"], r["role"] or "-",
-                  r["tier"] or "-", r["agent"], r["cwd"])
+            cols = [r["pane_id"], r["label"], r["role"] or "-",
+                    r["tier"] or "-", r["agent"], r["cwd"]]
+            if status:
+                cols += [r["presence"], r["agent_status"] or "-"]
+            print(*cols)
     return 0
 
 ERR = {
@@ -2230,19 +2433,29 @@ def build_parser():
     sp.add_argument("--custom", metavar="NAME", help="validate and return a custom name")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
 
-    sp = add("list", lambda a: cmd_list(a.workspace or a.workspace_opt, a.machine, a.json), ["l"],
+    sp = add("list", lambda a: cmd_list(a.workspace or a.workspace_opt,
+                                        a.machine, a.json, a.status,
+                                        a.all_machines, a.project), ["l"],
              "List hao- labeled panes.")
     sp.add_argument("workspace", nargs="?", default=None,
                     help="workspace id (positional alternative to --workspace)")
     sp.add_argument("--workspace", dest="workspace_opt", metavar="WORKSPACE",
                     help="workspace id; default HERDR_WORKSPACE_ID or w1")
-    sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    mx = sp.add_mutually_exclusive_group()
+    mx.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    mx.add_argument("--all-machines", dest="all_machines", action="store_true",
+                    help="aggregate by workspace name across saved machines")
+    sp.add_argument("--status", action="store_true",
+                    help="join live agents for presence and agent status")
+    sp.add_argument("--project", metavar="NAME",
+                    help="workspace name to aggregate; default the current one")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
 
-    sp = add("status", lambda a: cmd_status(a.target, a.text), ["st"],
+    sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine), ["st"],
              "Show compact pane, agent, and outstanding task status.")
     sp.add_argument("target", nargs="?", help="pane id; default HERDR_PANE_ID")
     sp.add_argument("--text", action="store_true", help="human multi-line output")
+    sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit JSON with ok=true")
 
     def _say(a):

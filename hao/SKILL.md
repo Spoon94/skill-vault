@@ -76,7 +76,7 @@ python3 scripts/hao restore --dry-run
 1. **命名**：`python3 scripts/hao name <target> <name> [--role R]`（省略 `--role` 沿用现有角色，`--role ""` 清除角色），或 `python3 scripts/hao suggest "<task>" [--custom NAME]`；一次挂好编队用 `python3 scripts/hao formation standard coordinator=<pane> architect=<pane> techlead=<pane> worker=<pane> --names a,b,c,d`（`--dry-run` 预览）。
 2. **持久化/恢复**：`python3 scripts/hao restore [--workspace W|--all]`（默认当前 workspace）。
 3. **派活与等待**：`python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--timeout S] [--text-only] [--max-lines N] [--machine M]`；`--max-lines` 覆盖档位默认值（`0` 不限，负数 exit2）；不传 `--mode` 时窄 pane（<40 列）自动用 file。`python3 scripts/hao wait <target> --token <t> [--timeout S]`；`python3 scripts/hao done --summary "<结果载荷>"`（省略 token，按调用者 pane 上最新的 running 任务）；`python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`。**cancel 只取消等待，不停止对方**；`stop` 只停当前这一轮且不读写台账；目标 working 时 cancel 会提示 `abort --interrupt`。
-4. **其它**：`python3 scripts/hao list` / `status [target]` / `say [--machine M]` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`。
+4. **其它**：`python3 scripts/hao list [--status|--all-machines [--project NAME]]` / `status [target] [--machine M]` / `say [--machine M]` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`；跨机纳管见 `references/remote.md`。
 
 ## 长任务：派发后把等待放后台
 
@@ -96,7 +96,7 @@ agent 里的前台命令受工具超时约束（Claude Code 默认 120 秒），
 
 通知里带的是可直接执行的完整命令（`<python> <skill目录>/scripts/hao` 是调用方 ask 时解析出的 hao 完整调用命令）。它依赖对方调用 `hao done`，只在对方是会调用它的模型时使用。随时可用 `python3 scripts/hao status <target>` 查看任务；对端已收尾而任务仍是 running 时，该任务带 `suspected_missing_done`。
 
-完整命令、错误码、等待协议见 `references/protocol.md`；restore 算法见 `references/restore.md`；词表见 `references/names.md`。
+完整命令、错误码、等待协议见 `references/protocol.md`；跨机纳管见 `references/remote.md`；restore 算法见 `references/restore.md`；词表见 `references/names.md`。
 
 ## 约定
 
@@ -121,4 +121,4 @@ agent 里的前台命令受工具超时约束（Claude Code 默认 120 秒），
 - 任何命令可加 `--json` 取结构化输出（ask/wait 的成功与失败都恒 JSON，flag 为 no-op；done 的 JSON 走 stderr）；`ask --strict-ledger` 与 `result --allow-any-path` 见 protocol.md。
 - prompt/wake 内嵌的 hao 调用带 `HAO_STATE_DIR="<调用方台账目录>"`，对端环境不同也写到同一台账。
 - `agent_status=unknown` 时加 `--accept-unknown`；无 agent 的 shell pane 用 `--no-agent` 或 `--mode file`。
-- 不碰 `herdr server stop`、不主动关 pane；mutating 命令不盲目重试；跨机器命令会先校验 machine profile（未知 machine exit7）。wait 在 15s 无响应时只警告一次。
+- 不碰 `herdr server stop`、不主动关 pane；mutating 命令不盲目重试；跨机器命令会先校验 machine profile（未知 machine exit7）。wait 在 15s 无响应时只警告一次。跨机纳管用 `list --all-machines --status` / `status --machine` / `say --machine`；跨机 `ask`/`wait` 只走 `--text-only`，远端进程不跨机上报。
