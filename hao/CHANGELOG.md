@@ -4,7 +4,7 @@
 
 ## 2026-12-05 · #20 跨机 `say` 与文档同步
 
-- `say` 新增 `--machine`：经统一预检 `herdr machine status`，未知 machine exit 7，herdr 不可达 exit 8；带 `--machine` 省略 target 返回 exit 2，防止误发到本地同名 pane。
+- `say` 新增 `--machine`：经统一预检 `herdr machine status`，未知 machine exit 7，herdr 不可达 exit 8；带 `--machine` 省略 target 返回 exit 2，防止回退本地 `HERDR_PANE_ID` 误发到远端同名 pane。
 - 同步 hao 与根级文档，修复 `test_phase_r13r14` 的偶发超时（测试自身把 herdr 调用超时压得过短）。
 - 本机没有远程 machine profile，跨机路径只用桩验证，未做端到端真机验证。
 
@@ -18,10 +18,11 @@
 
 - 新增 `hao formation`：默认编队、G0–G4 门禁与交接格式。
 - 一个 pane 同时只有一个在途任务；新派发取代旧任务，被顶替的等待方得到显式提示。
+- 引入文档命令守卫（`test_doc_commands.py`）：检查 `hao/README.md`、`SKILL.md`、`references/workflow.md` 里的 hao 命令均可被 `build_parser()` 解析。
 
-## 2026-11-27 · #14 根 README 命令面与文档守卫
+## 2026-11-27 · #14 hao/README.md 重写与命令面补齐
 
-- `hao/README.md` 补齐命令面；文档守卫检查文档里的命令可被解析、公开 flag 与可选位置参数均有说明。
+- `hao/README.md` 重写并补齐命令面与使用说明。
 
 ## 2026-11-27 · #13 哨兵连字符容忍
 
