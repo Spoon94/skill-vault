@@ -172,7 +172,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | done | feat/hao-say-cross-machine | 0 |
 | T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | done | feat/hao-say-cross-machine | 0 |
 | T3 | 根级文档同步 + 新建 CHANGELOG | 根 README*.md、INSTALL*.md、新增 hao/CHANGELOG.md | D1–D4 | done | feat/hao-say-cross-machine | 0 |
-| T4 | 修角色名文档漂移 | hao/SKILL.md、hao/README.md、roles.md 三处描述 | 守卫+grep+行数 | 进行中 | feat/hao-say-cross-machine | 0 |
+| T4 | 修角色名文档漂移 | hao/SKILL.md、hao/README.md、roles.md 三处描述 | 守卫+grep+行数 | done | feat/hao-say-cross-machine | 0 |
 
 ### 任务卡 T1 —— `say` 支持 `--machine`
 
@@ -299,3 +299,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 - **P2（在线/离线快照）**：用户问“快照存储在哪里？”。澄清：**不存储**，调用 `hao list`/`status` 时实时比对 herdr 的 `pane list`+`agent list` 现算，零残留；只有要历史轨迹才需存，但那引入状态与常驻，不做。
 - **P3（自动选模型建队 + 全自动远端 provision）**：用户同意按 orion 建议**做成独立薄 skill**，不污染 hao 核心，排在 #20 之后单独立项。
 - **P4（实时事件订阅）**：用户决定**不做**。
+| 2026-12-05 | G2 交付门禁 T4 | 通过 | quill 重跑：三份文档“小写字母和连字符”已清零、新描述到位、文档守卫过、README ≤200 行。提交 5746705。roles.md 未加“编队名/位置名”说明句是正确的——那句属于未合并的 #19，不在本分支 |
