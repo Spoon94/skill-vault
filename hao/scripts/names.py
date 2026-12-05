@@ -121,12 +121,23 @@ def _load_formations(path=None):
             if not m:
                 continue
             name, position, role = m.groups()
+            for kind, key in (("formation", name), ("position", position)):
+                if not NAME_KEY_RE.fullmatch(key):
+                    # matched by the loose row regex on purpose: a row with a
+                    # hyphenated key must fail loudly, not vanish silently
+                    raise ValueError(
+                        f"invalid {kind} name {key!r} in roles.md; expected "
+                        "^[a-z]{4,20}$ (no hyphen: `-` separates label fields)")
             if role not in ROLES:
                 raise ValueError(
                     f"unknown role in formation {name!r}: {role!r}")
             formations.setdefault(name, {})[position] = role
     return formations
 
+
+# A formation name and a position key are names too: `-` is the label
+# separator (`hao-<name>-<role>`), so neither may contain one.
+NAME_KEY_RE = re.compile(r"^[a-z]{4,20}$")
 
 FORMATIONS = _load_formations()
 

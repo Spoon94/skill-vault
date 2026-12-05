@@ -1,3 +1,4 @@
+import tempfile
 import unittest, types, os
 from importlib.machinery import SourceFileLoader
 from hao_test_guard import install_offline_guard
@@ -67,6 +68,22 @@ class TestFormations(unittest.TestCase):
         finally:
             os.unlink(path)
 
+
+    def test_formation_and_position_names_have_no_hyphen(self):
+        for fname, slots in names.FORMATIONS.items():
+            self.assertRegex(fname, r"^[a-z]{4,20}$")
+            for position in slots:
+                self.assertRegex(position, r"^[a-z]{4,20}$")
+
+    def test_hyphenated_formation_or_position_key_raises(self):
+        for bad_row in ("| `my-team` | 协调者 `coordinator` | `orchestrator` |",
+                        "| `team` | 协调者 `co-ordinator` | `orchestrator` |"):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "roles.md")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("| 编队 | 位置 | 角色 |\n|---|---|---|\n" + bad_row + "\n")
+                with self.assertRaisesRegex(ValueError, "no hyphen"):
+                    names._load_formations(path)
 
     def test_role_names_have_no_hyphen(self):
         for role in names.ROLES:

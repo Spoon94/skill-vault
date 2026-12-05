@@ -71,4 +71,5 @@ pane label 的格式是 `hao-<name>-<role>`。角色说明「做什么」，档�
 - 工作者可以换成 `frontenddeveloper`、`backenddeveloper`、`testengineer`、`debugger`（返工）、`docwriter`（纯文档）。
 - 目标大时，技术负责人一分为二：`projectmanager` 负责拆解与派活，`reviewer` 负责交付门禁。
 - 需要专项门禁时加一个评审角色：`auditor`（安全）、`uxdesigner`（交互）、`analyst`（性能）、`evaluator`（质量评分）。
+- 编队名和位置名只用小写字母（4–20 个），不含连字符：`-` 是 label 协议 `hao-<name>-<role>` 的分隔符，角色名、agent 名、编队名、位置名里都不能出现；在数据表里写了带连字符的键，hao 启动时会直接报错。
 - 位置可以合并，门禁不能合并：定验收标准的人不能同时按它把关，写代码的人不能同时审这段代码。
