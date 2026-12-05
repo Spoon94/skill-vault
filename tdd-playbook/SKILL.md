@@ -45,7 +45,7 @@ license: MIT
 ## 日常纪律（摘要）
 
 - 绿灯只写最小实现，不为下一个测试预写抽象。
-- 每次红绿转换都要如实展示：先给验红结果，再给验绿结果。
+- 每次红绿转换都要如实展示：给出测试命令、通过数、失败数、错误数和失败测试的名字，足以让人核实即可，不必贴全部输出。
 - 反借口清单与踩线信号见 `references/discipline.md`；想跳过、卡住、修 bug 或收尾时先读它。
 - 测试难写是设计信号，不是写测试的技巧问题。
 - 不稳定测试立即修复；不要重跑碰运气、跳过或放宽断言。
@@ -61,6 +61,8 @@ license: MIT
 | 绿灯后清理、跨切片结构重构 | `references/refactoring.md` |
 | 遇阻、想跳过、修 bug、卡住、完成前核对 | `references/discipline.md` |
 | 查看开源参考与出处 | `references/sources.md` |
+
+**最小阅读路径**：小任务（单个纯函数或小模块）读 `references/tasking.md` 与 `references/test-design.md`，写测试时读 `references/test-honesty.md`；有协作者、时间、随机或外部依赖时加 `references/schools.md`；改造遗留代码读 `references/test-design.md` 的特征测试；以重构为主读 `references/refactoring.md`。
 
 ## 完成前核对
 
