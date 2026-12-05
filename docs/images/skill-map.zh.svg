@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1235" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif">
-<rect width="1000" height="1210" fill="#f8f6f3"/>
+<rect width="1000" height="1235" fill="#f8f6f3"/>
 <defs><marker id="arw" markerWidth="11" markerHeight="8" refX="9" refY="4" orient="auto"><polygon points="0 0, 11 4, 0 8" fill="#5a5a5a"/></marker></defs>
 <text x="500" y="42" text-anchor="middle" font-size="22" font-weight="700" fill="#1a1a1a">技能全景 · 64 个</text>
 <text x="500" y="66" text-anchor="middle" font-size="12.5" fill="#6a6a6a">上方：内容三条线 + 多 agent 协作编排线 · 下方：全部工具技能按场景归位</text>
@@ -78,13 +78,13 @@
 <text x="135" y="990.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1a1a1a">笔记记忆</text>
 <text x="228" y="977" font-size="11.5" fill="#3a3a3a">engram-mem 持久记忆 · agentsview-cli 会话历史</text>
 <text x="228" y="998" font-size="11.5" fill="#3a3a3a">obsidian-markdown · obsidian-bases · json-canvas · obsidian-cli · knap</text>
-<rect x="60" y="1023" width="150" height="37" rx="9" fill="#dbeafe"/>
-<text x="135" y="1049.5" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1a1a1a">操作驱动</text>
+<rect x="60" y="1023" width="150" height="58" rx="9" fill="#dbeafe"/>
+<text x="135" y="1060.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1a1a1a">操作驱动</text>
 <text x="228" y="1047" font-size="11.5" fill="#3a3a3a">tmux 终端多路 · opencli 驱动网站/App · mcp2cli MCP/API 转 CLI</text>
 <text x="228" y="1068" font-size="11.5" fill="#3a3a3a">herdr agent 终端 · hao 多 agent 协作 · hao-team 建队编排</text>
-<rect x="60" y="1072" width="150" height="100" rx="9" fill="#e8e6e3"/>
+<rect x="60" y="1093" width="150" height="100" rx="9" fill="#e8e6e3"/>
 <text x="135" y="1151.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1a1a1a">官方示例</text>
-<text x="228" y="1096" font-size="11.5" fill="#3a3a3a">anthropics 17 个：algorithmic-art · brand-guidelines · canvas-design · claude-api</text>
+<text x="228" y="1180" font-size="11.5" fill="#3a3a3a">anthropics 17 个：algorithmic-art · brand-guidelines · canvas-design · claude-api</text>
 <text x="228" y="1117" font-size="11.5" fill="#3a3a3a">doc-coauthoring · docx · pdf · pptx · xlsx · frontend-design · internal-comms</text>
 <text x="228" y="1138" font-size="11.5" fill="#3a3a3a">mcp-builder · skill-creator · slack-gif-creator · theme-factory</text>
 <text x="228" y="1159" font-size="11.5" fill="#3a3a3a">web-artifacts-builder · webapp-testing</text>
