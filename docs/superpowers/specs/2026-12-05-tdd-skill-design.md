@@ -34,17 +34,17 @@
 
 ### 4. 脱敏保证与语言无关机制
 
-- **课程脱敏硬禁项**（`tdd-playbook/` 全目录含 `sources.md` 正则扫描必须 0 命中；开源 GitHub 仓库名不再禁用）：
-  - 课程与讲师标识：`徐昊`、`70讲`、`极客时间`、`极客邦`、`geektime`、`geekbang`、`TDD项目实战`（不区分大小写）；
-  - 课程项目与专有类名：`DI_Container`、`di-container`、`RESTful_API`、`restful-api`、`ContextConfig`、`InjectionProvider`、`ResourceRouter`（不区分大小写），以及**区分大小写**的独立 `\bArgs\b`；
-  - 课程自创词：`功能上下文`、`驱动极限`（已全部替换为“公共边界 / `seam`”“先拆解再驱动”）。
+- **课程脱敏硬禁项**（`tdd-playbook/` 全目录含 `sources.md` 正则扫描必须 0 命中；开源 GitHub 仓库名不再禁用）。**仓库内不留课程明文**：禁项原文以转义编码保存在 `tests/tdd_playbook/test_skill.py` 的常量里，方案文档与测试代码都不出现明文。三类共 17 个词：
+  - 课程与讲师标识（7 个，不区分大小写）：讲师名、课程名、课程平台的中英文名及其常见变体；
+  - 课程项目与专有类名（8 个）：课程里三个项目的项目名与类名共 7 个（不区分大小写，含连字符、下划线写法），另有**区分大小写**、按 ASCII 字母判断边界的独立参数解析类名 1 个；
+  - 课程自创词（2 个）：已全部替换为“公共边界 / `seam`”“先拆解再驱动”。
 - **纯抽象示例规范**：仅用自然语言契约、表格或无语言伪代码，场景限于极简中性例子（计算订单总价与折扣、解析并校验输入文本、按上限重试失败操作、状态流转校验），不附带任何编程语言示例集。
 - **语言无关落实**：第 0 步先探测并遵循目标项目既有测试框架、断言风格、运行命令与术语表/ADR（空仓库未定技术栈时先问用户）；禁用带语言标识的代码围栏（`python`/`java`/`typescript`/`javascript`/`go`/`rust`/`csharp`/`cpp`/`ruby` 等）；工作流文档不绑定具体框架、命令或工具词（`JUnit`/`Mockito`/`pytest`/`Jest`/`Vitest`/`Mocha`/`RSpec`/`npm test`/`mvn test`/`gradle test`/`cargo test`/`PICT`/`pypict`/`LCOV`/`aqe`），统一以 `<项目测试命令>` 占位。
 
 ### 5. 验收标准
 
 1. **TDD-1 结构、命名与语言（机检）**：`tdd-playbook/SKILL.md` + 7 份工作流参考 + `references/sources.md` 共 9 份文件齐全，逐份满足第 2 节行数上限；frontmatter 合法、`name == "tdd-playbook"`、`description` 为英文且引号包裹、≤ 1024 字符（I1/I2）、声明 `compatibility`；正文为中文（不含其它技能改动由 G2 一次性核对 `git diff --name-only origin/main..HEAD` 并记入执行记录，不写入常驻单测）。
-2. **TDD-2 课程脱敏零命中（机检）**：`tdd-playbook/` 全目录扫描第 4 节全部课程禁项（含课程标识、项目/类名、自创词；`\bArgs\b` 区分大小写，其余不区分）命中数为 0（`\bArgs\b` 的边界按 ASCII 字符判断，避免紧贴汉字时漏匹配）；`references/sources.md` 非空且列出所参考开源项目与借用说明。
+2. **TDD-2 课程脱敏零命中（机检）**：`tdd-playbook/` 全目录扫描第 4 节全部课程禁项（含课程标识、项目/类名、自创词；参数解析类名区分大小写，其余不区分；边界按 ASCII 字符判断，避免紧贴汉字时漏匹配）命中数为 0；同一扫描还覆盖 `tests/tdd_playbook/` 与 `docs/superpowers/` 下文件名含 `tdd-skill` 或 `tdd-playbook` 的文件，保证仓库内不留明文；禁项清单在测试里以转义编码保存；`references/sources.md` 非空且列出所参考开源项目与借用说明。
 3. **TDD-3 语言无关硬约束（机检）**：`tdd-playbook/` 全目录无带语言标识代码围栏；`SKILL.md` 及 7 份工作流参考不含第 4 节全部框架/命令/工具绑定词（`sources.md` 因须列仓库名豁免工具词扫描），且包含“探测并遵循项目既有测试约定”与 `<项目测试命令>` 占位。
 4. **TDD-4 完整方法论与固定术语（机检）**：`tdd-playbook/` 覆盖全部必含能力，并锁定以下唯一中文术语写法供机检精确匹配（泛用词按短语匹配，如 `复现…失败测试`、`全量…回归`）：
    - 入口与纪律：`TDD 铁律`、`验红`、`验绿`、`垂直切片`、`最小实现`、`反借口`、`复现`、`全量`；
