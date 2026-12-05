@@ -99,7 +99,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
-| T1 | 角色禁区 + compact 编队（数据 + 解析） | `roles.md`、`names.py`、`tests/hao/test_roles.py`、`test_formation_cmd.py` | P1-1 | 待做 | feat/hao-p1-team-guidance | 0 |
+| T1 | 角色禁区 + compact 编队（数据 + 解析） | `roles.md`、`names.py`、`tests/hao/test_roles.py`、`test_formation_cmd.py` | P1-1 | 进行中 | feat/hao-p1-team-guidance | 0 |
 | T2 | 角色锚点注入 | `hao/scripts/hao` 的 `build_prompt`、`cmd_ask`、`tests/hao/test_phase_roles_ask.py` | P1-2 | 待做 | feat/hao-p1-team-guidance | 0 |
 | T3 | 场景决策表与文档 | `workflow.md`、`SKILL.md`、`roles.md` 禁区写法说明、`hao/README.md`（≤200 行） | P1-3、P1-4 | 待做 | feat/hao-p1-team-guidance | 0 |
 
@@ -137,3 +137,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 时间 | 门 | 结论 | 原因 |
 |---|---|---|---|
 | 2026-12-05 | G0 需求确认 | 确认 | 用户拍板 P1 推进；#20 已合并 |
+| 2026-12-05 | G1 方案门禁（P1） | 通过 | orion：方案全覆盖、可机检、依赖顺序合理、无扩范围。另提示 T2 验收补两条断言：cmd_ask 实际发出的 prompt 含锚点、tail 提取不漏锚点 |
