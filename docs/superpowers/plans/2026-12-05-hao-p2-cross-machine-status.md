@@ -97,3 +97,13 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 时间 | 门 | 结论 | 原因 |
 |---|---|---|---|
 | 2026-12-05 | G0 需求确认 | 确认 | 用户拍板 P2 推进（P1 已完成，#21 待合并） |
+
+## 补充硬约定（2026-12-05 用户确认）：项目 = workspace name（跨机）
+
+用户明确：本机和远程机器 **workspace name 相同即同一个项目组**，该 workspace 下的所有 agent 都是这个项目的成员。
+
+- **项目边界 = workspace name（跨机器），不是机器。** 本机 `skill-vault` 与远端 `skill-vault` 是同一个项目组。
+- **成员 = 所有机器上该 workspace name 下的 pane/agent**，本机 `w2:p9` 与远端 `w1:p3` 可同属一个项目组。
+- **快照与成员列表必须按项目名（workspace name）跨机聚合**：`hao list --status`/`hao status` 要能把“这个项目在所有机器上的成员”一起列出，每条标出机器与在不在线。
+- **跨机隔离用 `(machine, pane_id)` 区分同名 pane，但聚合用 `workspace name`**：同项目里不同机器 pane id 相同是常态，不能只按 pane id join。
+- 快照仍**不存储**，调用时现算；需要评估跨机遍历各机器的成本。
