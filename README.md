@@ -24,7 +24,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # Claude Code + git-commit as
 
 ![Skill overview](docs/images/skill-map.svg)
 
-Three core lines: **explaining and orchestration** (eli5 · show-me, to make people understand) → **rendering output** (7 diagram-\* skills for drawing) → **polishing delivery** (falsify for falsification · clarify for precision · deslop-bi for naturalness). The remaining tool skills fall into four categories — retrieval, workflow, memory, and operations — see the index below.
+Three core lines: **explaining and orchestration** (eli5 · show-me, to make people understand) → **rendering output** (7 diagram-\* skills for drawing) → **polishing delivery** (falsify for falsification · clarify for precision · deslop-bi for naturalness). Orthogonal to these, the **multi-agent collaboration and orchestration line** runs `herdr` (pane/process primitives) → `hao` (role catalog, formations, G0–G4 gates, cross-machine status and project aggregation) → `hao-team` (a thin Plan-then-Apply orchestration layer). Content lines are about making one deliverable well; the collaboration line is about how several agents split work and verify it across panes and machines. Any formation member can call the skills above. The remaining tool skills fall into four categories — retrieval, workflow, memory, and operations — see the index below.
 
 ## Combining skills
 
@@ -32,11 +32,14 @@ Three core lines: **explaining and orchestration** (eli5 · show-me, to make peo
 
 Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → **rendering** (diagram-\* adds diagrams as needed) → **quality** (falsify for falsification) → **language** (clarify / deslop-bi set the style). Standalone tool skills (gh, tavily, tmux, etc.) are woven into any stage as needed.
 
+**Multi-agent path**: team setup (the `hao-team` four-question wizard and confirmation → `herdr` creates panes and starts agents → `hao formation` assigns the formation) → delivery through G0–G4 gates (G0 scope → G1 plan gate → G2 build and verify → G3 review → G4 human merge; cross-machine members aggregate with `hao list --all-machines`).
+
 **Key points**:
 
 - `show-me` comes with inline Mermaid and focused HTML. When its built-in diagrams are enough, do not stack `diagram-*` on top. Only upgrade to the matching `diagram-*` when you need UML / cloud architecture / DOT edge routing / finished files.
 - Do not run the output of `eli5` through `clarify`. eli5 wants to be vivid, clarify wants to be plain; the two pull in opposite directions. `clarify` and `deslop-bi` are mutually exclusive: the former flattens the human touch, the latter restores it.
 - `falsify` targets claims / explanations / plans, not pure rendering output. `diagram-*` only draws from a description and makes no falsifiable claims.
+- Single-skill combination polishes one deliverable inside one agent, serially. A multi-agent formation splits a complex task across panes by role and gate. Small jobs stay lightweight with no formation; once formed, any role can still use show-me / diagram-\* / falsify / clarify to polish its own output.
 
 ## Skill index (64 · by scenario)
 
@@ -166,6 +169,7 @@ PRs and issues are welcome:
 - Adding a skill: put it under the matching category directory, and append a row to the table in this README.
 - Fixing / improving an existing skill: discuss it in an Issue first, then open a PR.
 - Commit conventions: follow [Conventional Commits](./git-commit).
+- Development rules: see [AGENTS.md](./AGENTS.md) (Chinese: [AGENTS.zh.md](./AGENTS.zh.md)); CLAUDE.md is the entry pointer.
 
 ## License
 

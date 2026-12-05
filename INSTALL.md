@@ -80,6 +80,12 @@ In Claude Code, start a new session: skills trigger automatically by their `desc
 - `herdr >= 0.9.5`, run inside a pane with `HERDR_ENV=1`; `python3 >= 3.9` (standard library only).
 - Keep the `hao` directory intact; after installing, run `python3 ~/.claude/skills/hao/scripts/hao doctor` as a self-check (replace the skills directory with the one for your target platform).
 
+### Skill-specific prerequisites: hao-team
+
+- Install the `hao` skill first; hao-team reads its live formation and name data.
+- `herdr >= 0.9.5`, run inside a pane with `HERDR_ENV=1`.
+- Repository-level development rules: see [AGENTS.md](./AGENTS.md).
+
 ## Notes
 
 - `anthropics/template` is a scaffold template, not a usable skill; do not install it.
