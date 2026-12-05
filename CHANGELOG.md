@@ -7,6 +7,7 @@
 - 新增 `tdd-playbook` 技能：入口 + 7 份工作流参考 + 来源页，覆盖任务拆解、用例设计、测试结构与诚实性、双学派与测试替身、两层重构。
 - 语言无关：不绑定具体语言、框架或命令；课程内容已脱敏，开源参考实名列于 `references/sources.md`。
 - 根 `README.md` / `README.zh.md` 的技能索引与开发流程分类已同步（64→65、19→20）。
+- 技能经过 14 个项目、13 种语言的实战验证（19 次运行 18 次通过，112 处定向变异杀死 106 处），三轮反馈共 30 条落进文档；见 `docs/superpowers/specs/2026-12-06-tdd-playbook-validation-report.md`。
 
 ## 2026-12-05 · #25 AGENTS.md 与 CLAUDE.md
 
