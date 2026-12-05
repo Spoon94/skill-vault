@@ -104,13 +104,14 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [anthropics/skills/doc-coauthoring](./anthropics/skills/doc-coauthoring) | 结构化协同写作 |
 | [anthropics/skills/internal-comms](./anthropics/skills/internal-comms) | 写各类内部沟通（周报/公告/FAQ） |
 
-### 操作与集成（7 个）
+### 操作与集成（8 个）
 
 | 技能 | 用途 |
 |------|------|
 | [tmux](./tmux) | 脚本化驱动 tmux：后台会话/send-keys/capture-pane |
 | [herdr](./herdr) | Herdr CLI 控制终端多路复用器，协调 agent |
 | [hao](./hao) | 分档多 agent 编队协作——门禁流程与 `formation` 编队、文件/哨兵/台账三通道任务等待、跨机 `say`、命名与恢复 |
+| [hao-team](./hao-team) | 在 herdr 上编排 agent 团队：4 问向导、读取 hao 实时编队数据、现场探测 CLI/模型、用户确认后才创建资源 |
 | [opencli](./opencli) | 把网站/Electron 应用/外部 CLI 变成统一操作面 |
 | [mcp2cli](./mcp2cli) | 把 MCP/OpenAPI/GraphQL 变成 CLI |
 | [anthropics/skills/mcp-builder](./anthropics/skills/mcp-builder) | 构建高质量 MCP 服务器 |
