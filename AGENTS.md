@@ -26,6 +26,7 @@ This repository is a **collection of Agent Skills** (`skill-vault`). Each skill 
 ## Modifying a skill
 
 - **Docs must match the implementation**: behavior changes require updating `SKILL.md`, `README.md`, and `references/`; CLI surface changes require updating the command table and examples.
+- **Sync the root docs too**: when you change a skill, also update the root `README.md` (skill index), `INSTALL.md` (when its prerequisites change), and `CHANGELOG.md` (record the change). A skill change is not done until the root index, install notes, and changelog reflect it.
 - **Role names, formation names, agent names, and position names use lowercase letters only, no hyphen** (`-` is the separator in hao's label protocol `hao-<name>-<role>`).
 - Where guard tests exist (e.g. `tests/hao/test_doc_commands.py`, `test_phase_d9.py`), they must pass; never relax an assertion just to get green.
 

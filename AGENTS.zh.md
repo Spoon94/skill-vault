@@ -26,6 +26,7 @@
 ## 修改一个技能
 
 - **文档要与实现一致**：改行为必须同步改 `SKILL.md`、`README.md`、`references/`；命令面变化要更新命令表与示例。
+- **根级文档也要同步**：修改一个技能时，同时更新根 `README.md`（技能索引）、`INSTALL.md`（前置条件变化时）、`CHANGELOG.md`（记录变更）。一个技能的改动，只有根索引、安装说明和变更日志都反映了才算完成。
 - **角色名、编队名、agent 名、位置名只用小写字母，不含连字符**（`-` 是 hao label 协议 `hao-<name>-<role>` 的分隔符）。
 - 有守卫测试的技能（如 `tests/hao/test_doc_commands.py`、`test_phase_d9.py`）必须通过，不得靠放宽断言取得通过。
 
