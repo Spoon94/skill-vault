@@ -171,7 +171,8 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 |---|---|---|---|---|---|---|
 | T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | done | feat/hao-say-cross-machine | 0 |
 | T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | done | feat/hao-say-cross-machine | 0 |
-| T3 | 根级文档同步 + 新建 CHANGELOG | 根 README*.md、INSTALL*.md、新增 hao/CHANGELOG.md | D1–D4 | 进行中 | feat/hao-say-cross-machine | 0 |
+| T3 | 根级文档同步 + 新建 CHANGELOG | 根 README*.md、INSTALL*.md、新增 hao/CHANGELOG.md | D1–D4 | done | feat/hao-say-cross-machine | 0 |
+| T4 | 修角色名文档漂移 | hao/SKILL.md、hao/README.md、roles.md 三处描述 | 守卫+grep+行数 | 进行中 | feat/hao-say-cross-machine | 0 |
 
 ### 任务卡 T1 —— `say` 支持 `--machine`
 
@@ -213,6 +214,16 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
   - D4（人工）：中英两份语义对齐，INSTALL 通用指南结构未被打乱。
 - **提交**：一个 commit，第一行 `docs(hao): sync root README/INSTALL and add a changelog`，末尾 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
 - **超时**：600 秒。**交付单**（≤20 行）：每个文件改了什么；D1–D4 的命令与输出；commit 哈希；未完成；拿不准。
+
+
+### 任务卡 T4 —— 修角色名文档漂移（已授权决策的收尾）
+
+- **目标**：把三处仍写“角色名含连字符”的旧描述改成与 `names.py` 的 `^[a-z]{7,20}$` 一致：`hao/SKILL.md`（“角色目录”一节末尾）、`hao/README.md`（“角色目录”一节末尾）、`hao/references/roles.md`（开头说明）。改为“角色名 7–20 个小写字母，不含连字符（`-` 是 label 分隔符）”。编队名、位置名同样不含连字符的说明保留。
+- **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-say`，分支 `feat/hao-say-cross-machine`。
+- **改动范围**：只改 `hao/SKILL.md`、`hao/README.md`、`hao/references/roles.md` 中这三处描述，不改其它内容；`hao/README.md` 保持 ≤200 行。
+- **验收**：`cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 通过；`grep -n "小写字母和连字符" hao/SKILL.md hao/README.md hao/references/roles.md` 无输出；`wc -l hao/README.md` ≤ 200。
+- **提交**：一个 commit，第一行 `docs(hao): role names carry no hyphen in the docs too`，末尾 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
+- **超时**：300 秒。**交付单**（≤12 行）：改了三处的哪几句；验收命令与输出；commit 哈希；拿不准。
 
 ## 执行记录
 
@@ -280,3 +291,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
   3. **P3（方向 1 含模型自动建队 & 方向 5 全自动远端 provision）**：先请用户确认是否放开「不做流水线」「不记模型」边界，以及是否备好真实远程机器；若放开，建议独立为薄编排技能（不污染 `hao` 核心 CLI）。
   4. **P4（方向 2 实时上下线推送）**：若按需快照不够，需先确认是否向 `herdr` 提事件订阅需求（不在 `hao` 加常驻进程）。
 | 2026-12-05 | G1 方案门禁（文档同步 T3） | 通过 | orion：方案全覆盖、可机检、无扩范围（限 5 个文档文件、排除 #19/#15/#16）、CHANGELOG 组织成立 |
+| 2026-12-05 | G2 交付门禁 T3 | 通过 | quill 重跑 D1–D4：提交仅 5 个文档文件、README ≤200 行、文档守卫过、CHANGELOG 收录/禁项断言全过（8 个 PR 全含、无 #15/#16/#19、无旧角色名、含“桩”）、INSTALL 结构未打乱、中英第 113 行对齐。提交 7cd43dd |
