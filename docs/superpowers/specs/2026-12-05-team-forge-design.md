@@ -1,0 +1,57 @@
+# team-forge 设计：自动组建团队与远程纳管（独立薄技能）
+
+> 状态：**方案评审中，未实施**（2026-12-05）。本文件只含 orion 的方案与验收标准，供用户审核；批准后再拆卡实施。
+> 这是独立于 hao 的薄技能，不改动 hao/，纯文档、零代码、零残留。
+
+## 方案与验收标准
+
+### 1. 技能形态与命名
+
+- **技能名与目录**：新建顶层薄技能 `team-forge/`，仅含 2 份文档（零常驻进程、零代码耦合、零残留）：
+  - `team-forge/SKILL.md`（≤ 150 行）：触发条件、4 问向导、Plan-then-Apply 确认闸门、本地/远端落地序列与失败止损。
+  - `team-forge/references/cli-launch.md`（≤ 60 行）：CLI/模型参数的运行时探测与原生 `-- <args>` 透传模式（3 类常见形态，不写死 24 种 CLI）。
+- **形态选择（纯文档引导，不做 CLI 包装器、不做 `hao` 子命令）**：
+  1. 组队核心是自然语言追问、场景权衡、CLI 参数现场探测与人类审批，属于调用方 agent 的编排强项，不适合做成确定性单次 CLI；
+  2. 避免违背 `hao` 边界（不记模型、不做流水线命令、不替 `herdr` 建 pane/启进程）；
+  3. 现场调用 `hao formation --json`、`hao suggest`、`herdr agent start --help` 直接读取真值，零重复数据、零与 `hao` 漂移。
+
+### 2. 自动组建团队（4 问 → 确认表 → 落地）
+
+1. **4 问引导**：① 项目名（即跨机 `workspace name`，默认当前 workspace 名）及仅本机/含远端；② 问题与规模（单任务 / 需拆卡走门禁 / 涉安全、交互、性能等专项领域）；③ 选编队形态——先运行 `hao formation --json` 读现行编队，按 `hao/references/workflow.md` 决策表推荐（轻量 / `compact` 3-pane / `standard` 4-pane / 扩展拆 `projectmanager`+`reviewer` / +专项门），用 `hao suggest "<任务>" --json` 挑名字；④ 各槽的 CLI 类型与模型。
+2. **防腐烂的模型/CLI 抽象（不硬编码 24 种 CLI）**：采用**「档位能力画像 × 运行时探测 × 原生透传」**三层分离：
+   - 现场跑 `herdr agent start --help` 看支持的 `--kind`，用 `command -v <kind>` 核验目标机已装；
+   - 按 `top`/`mid`/`low` 只描述能力要求，由用户选定 CLI 与模型；
+   - 现场跑 `<kind> --help` 确认该 CLI 的模型参数写法（`cli-launch.md` 仅列 3 类通用模式：CLI flag 如 `--model`、环境变量 `pane split --env`、UI/配置切换如 `agy` 启后由人切换），经 `herdr agent start <name> --kind <kind> --pane <pane> -- <native-args>` 原样透传。
+3. **Plan-then-Apply 落地**：先输出完整建队方案表（项目、机器、workspace、pane 复用/新建、角色/名/CLI/参数），**用户确认后**再依次执行 `herdr pane split --no-focus` → `herdr agent start` → `hao formation`（必要时 `hao name --role` 微调）→ `hao list --status --json` 验活；任一步失败即停并汇报已建资源。
+
+### 3. 远程纳管（强确认闸门）
+
+- **硬红线**：不自动安装/启动/重启远端 `herdr server`，不代跑 `herdr machine add` / `reconnect`（SSH 认证必须由人完成）。
+- **步骤**：① 只读预检 `herdr machine list --json`（确认 `enabled: true`）与 `hao doctor --machine <m>`；② 只读查 `herdr --machine <m> workspace list` 与 `pane list`，检查同名项目 workspace 是否已存在及有无可复用空 shell pane；③ 向用户列出将在远端 `<m>` 创建的资源清单，**获明确确认后**执行：`herdr --machine <m> workspace create --label <project> --no-focus`（若缺）→ `pane split` → `agent start` → `hao formation`/`name --machine <m>`；④ 跑 `hao list --all-machines --project <project> --status --json` 验收跨机项目聚合，并提醒用户跨机 `ask`/`wait` 仅支持 `--text-only`（见 `hao/references/remote.md`）。
+
+### 4. 与 `hao` / `herdr` 边界
+
+| 职责 | 归属 | 说明 |
+|---|---|---|
+| 拓扑与进程原语（建 workspace/pane、启 agent、profile 状态） | `herdr` | 唯一底层执行通道 |
+| 角色目录/禁区、挂编队、成员快照、门禁协作（`ask`/`wait`/`say`/`status`） | `hao` | 零改动 `hao/` |
+| 交互选型、现场探测 CLI/模型参数、出表审批、串调 `herdr`+`hao` 建队与纳管 | `team-forge` | 独立薄引导技能 |
+
+### 验收标准
+
+1. **P3-1 结构与仓库不变式（机检）**：`team-forge/SKILL.md` 与 `references/cli-launch.md` 存在；frontmatter 合法、`name == "team-forge"`、`description` ≤ 1024 字符且加引号（I1/I2）、声明 `HERDR_ENV=1`；不含 12 个旧带连字符角色名。
+   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p3 && python3 -m unittest tests/team_forge/test_skill.py -v`（覆盖 P3-1～P3-3）。
+2. **P3-2 命令自洽与红线护栏（机检）**：`team-forge/` 中所有 `hao` 命令通过 `hao.build_parser().parse_args(...)`；文档明确要求“用户确认后再创建资源”“人做 SSH 认证”“不自动装/启远端 server”，不把 `machine add`/`reconnect`/`server` 写成自动执行命令；纳入 `test_skill.py`。
+3. **P3-3 不碰 `hao/` 与无静态模型表（机检）**：`git diff --name-only origin/main..HEAD -- hao/` 为空；`team-forge/` 不含硬编码 24-CLI 模型参数表，写明 `--help` 运行时探测 + `-- <args>` 透传；纳入 `test_skill.py`。
+4. **P3-4 根索引同步（机检/人工）**：根 `README.md` 与 `README.zh.md` 的「操作与集成 / Operations and integrations」同步新增 `team-forge` 行且计数一致（7 → 8）。
+5. **P3-5 端到端引导可读性（人工）**：通读 `SKILL.md` 与 `cli-launch.md`，确认 4 问向导清晰、复用 `hao` 编队数据无重复定义、远端路径如实注明仅桩验证与 `--text-only` 限制。
+
+### 风险
+
+1. **远端路径未真机验证**：本机无远程 profile，远端 `workspace create`/`pane split`/`agent start` 组合序列与错误提示只能靠 `herdr --help` 与文档校验，需后续在配置了远程机器的环境做实机冒烟。
+2. **各 CLI 模型参数与非 CLI 切换差异**：部分 agent（如 `agy`）不在命令行选模型、部分 CLI 首次启动会弹登录/信任框阻塞 `agent start`（返回 `agent_not_ready`），必须在 `cli-launch.md` 写明遇阻塞停手请人处理。
+
+### 不做
+
+- 不改动 `hao/` 任何代码或文档；不在 `team-forge` 写 Python 流水线脚本或保存团队配置/模型偏好文件；
+- 不硬编码 24 种 CLI 模型 flag 映射表；不代用户做 SSH 认证或装/启远端 `herdr server`；不做 P4 事件订阅。
