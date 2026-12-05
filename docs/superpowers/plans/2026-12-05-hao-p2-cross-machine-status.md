@@ -92,7 +92,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 |---|---|---|---|---|---|---|
 | T1 | 在线/离线快照与跨机项目聚合 | `hao/scripts/hao`（`_member_presence`、`cmd_list`、`build_parser`）、`tests/hao/test_presence_and_status_machine.py` | P2-1 | done | feat/hao-p2-cross-machine-status | 0 |
 | T2 | `status --machine` 与跨机隔离 | `hao/scripts/hao`（`cmd_status`、`cmd_stop`、`cmd_ask`）、`hao/scripts/ledger.py`、测试 | P2-2、P2-3 | done | feat/hao-p2-cross-machine-status | 0 |
-| T3 | 跨机纳管指南文档 | `hao/references/remote.md`、`hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | P2-4、P2-5 | 进行中 | feat/hao-p2-cross-machine-status | 0 |
+| T3 | 跨机纳管指南文档 | `hao/references/remote.md`、`hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | P2-4、P2-5 | done | feat/hao-p2-cross-machine-status | 0 |
 
 ### 任务卡 T1 —— 在线/离线快照与跨机项目聚合
 
@@ -142,3 +142,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 2026-12-05 | G1 方案门禁（P2） | 通过 | orion：方案全覆盖、可机检、顺序合理、无扩范围。提示：T1 目标④改 cmd_status 增 presence/machine 需放行 cmd_status（已放行），并在 T1 单测补“零快照文件落盘”断言 |
 | 2026-12-05 | G2 交付门禁 T1 | 通过 | quill 重跑：test_presence_and_status_machine 16 个全过（三态、跨机同名 w1:p1 聚合、两级短路、不可达降级、互斥零调用、零快照落盘、status 0 额外往返）；test_phase_d9 因新 flag 未入 README 而失败，属预期依赖（T3 补）。提交 ca50a52 |
 | 2026-12-05 | G2 交付门禁 T2 | 通过 | quill 重跑：test_presence_and_status_machine 29 个全过（status --machine 透传 3/4/5 跳、exit 7/8/2、跨机跳过 ps、台账 running/cancelled/_status_tasks 按 machine 隔离）；running_for/cancelled_for 签名均加 machine。提交 ddc55c7。verse 指出 wait 未传 machine 给 running_for，与方案“跨机 ask/wait 仅 text-only”一致，不算缺陷 |
+| 2026-12-05 | G2 交付门禁 T3 | 通过 | quill 重跑：remote.md 约定与限制正确；README 恰 200 行、flag 补齐、test_phase_d9 转绿；全量 629 个两种模式全过；覆盖率 93.4%（_machine_snapshot 从误报 1/43 修到 37/43）；集成 OK。verse 顺带修复覆盖率工具的线程覆盖（sys.settrace 不覆盖线程池，补 threading.settrace），属必要工具修正，已核实 |
