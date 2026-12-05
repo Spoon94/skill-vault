@@ -47,7 +47,7 @@ python3 scripts/hao restore --dry-run
 - **实施 — low**：`developer`、`frontenddeveloper`、`backenddeveloper`、`debugger`、`refactorer`、`testengineer`
 - **支撑 — low**：`explorer`、`researcher`、`docwriter`、`devopsengineer`、`dataengineer`、`promptengineer`、`memorycurator`
 
-完整职责表见 `references/roles.md`。新增角色只需在对应表加一行：角色名 7–20 个字符（小写字母和连字符），档位为 `top`/`mid`/`low`；`name --role` 与 `ask` 立即生效。
+完整职责表见 `references/roles.md`。新增角色只需在对应表加一行：角色名 7–20 个小写字母，不含连字符（`-` 是 label 分隔符），档位为 `top`/`mid`/`low`；`name --role` 与 `ask` 立即生效。
 
 ## 编队协作流程
 
