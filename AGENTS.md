@@ -5,7 +5,7 @@ This repository is a **collection of Agent Skills** (`skill-vault`). Each skill 
 ## Repository structure
 
 - **Top-level directory = one skill**: `<skill>/SKILL.md` (required, with frontmatter) plus the scripts, templates, and reference docs the skill uses (`references/`).
-- **Directories grouped by source/topic**: each subdirectory of `anthropics/`, `diagram/`, `obsidian/`, and `superpowers/` is also a skill and contains its own `SKILL.md`.
+- **Directories grouped by source/topic**: `anthropics/skills/<skill>/`, and each subdirectory of `diagram/`, `obsidian/`, and `superpowers/` is also a skill with its own `SKILL.md` (`anthropics/template/` is a scaffold, not a skill).
 - **Documentation**: `README.md` (English, default) and `README.zh.md` are the repository index; `INSTALL.md` / `INSTALL.zh.md` are the install guide. `docs/superpowers/{specs,plans}/` holds designs and implementation plans.
 - **Tests**: `tests/<skill>/` (e.g. `tests/hao/`, `tests/hao_team/`).
 - **`hao/` and `herdr/`**: skills tied to the herdr terminal multiplexer, with extra hard constraints (below).
@@ -14,7 +14,7 @@ This repository is a **collection of Agent Skills** (`skill-vault`). Each skill 
 
 - Every skill directory must contain `SKILL.md`, whose frontmatter includes at least `name` (matching the directory name, kebab-case), `description` (quoted), and `compatibility` (the prerequisites, e.g. `HERDR_ENV=1` when required).
 - Skills are self-contained: everything they need at runtime lives inside the directory, never outside the repository.
-- Skill docs are written in the skill's own language (Chinese for `hao/` and `herdr/`). Commands, flags, and field names stay verbatim. Command examples must actually work.
+- Skill docs are written in each skill's own language (Chinese for `hao/` and `hao-team/`, English for `herdr/`). Commands, flags, and field names stay verbatim. Command examples must actually work.
 
 ## Adding a skill
 
@@ -26,7 +26,7 @@ This repository is a **collection of Agent Skills** (`skill-vault`). Each skill 
 ## Modifying a skill
 
 - **Docs must match the implementation**: behavior changes require updating `SKILL.md`, `README.md`, and `references/`; CLI surface changes require updating the command table and examples.
-- **Sync the root docs too**: when you change a skill, also update the root `README.md` (skill index), `INSTALL.md` (when its prerequisites change), and `CHANGELOG.md` (record the change). A skill change is not done until the root index, install notes, and changelog reflect it.
+- **Sync the root docs too**: when you change a skill, also update the root `README.md` / `README.zh.md` (skill index), `INSTALL.md` / `INSTALL.zh.md` (when its prerequisites change), and `CHANGELOG.md` (record the change). A skill change is not done until the root index, install notes, and changelog reflect it.
 - **Role names, formation names, agent names, and position names use lowercase letters only, no hyphen** (`-` is the separator in hao's label protocol `hao-<name>-<role>`).
 - Where guard tests exist (e.g. `tests/hao/test_doc_commands.py`, `test_phase_d9.py`), they must pass; never relax an assertion just to get green.
 
@@ -34,7 +34,7 @@ This repository is a **collection of Agent Skills** (`skill-vault`). Each skill 
 
 - Prefer the Python standard library only; do not add third-party dependencies.
 - Run one skill's tests: `cd tests/<skill> && python3 -m unittest discover -s . -p 'test_*.py'`.
-- For `hao`, also run **offline mode** (herdr absent from PATH): `PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'`.
+- For `hao`, also run **offline mode** (herdr absent from PATH): `PATH=/usr/bin:/bin "$(which python3)" -m unittest discover -s . -p 'test_*.py'`.
 - Features that can only be verified with stubs (herdr-related, cross-machine) must be documented as "stub-verified only".
 
 ## Hard constraints (do not violate)

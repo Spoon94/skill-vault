@@ -5,7 +5,7 @@
 ## 仓库结构
 
 - **顶层目录 = 一个技能**：`<skill>/SKILL.md`（必需，含 frontmatter）+ 该技能用的脚本、模板、参考文档（`references/`）。
-- **按来源/主题再分组的目录**：`anthropics/`、`diagram/`、`obsidian/`、`superpowers/` 下每个子目录也是一个技能，同样含 `SKILL.md`。
+- **按来源/主题再分组的目录**：`anthropics/skills/<skill>/`，以及 `diagram/`、`obsidian/`、`superpowers/` 下每个子目录也是一个技能，同样含 `SKILL.md`（`anthropics/template/` 是脚手架，不是技能）。
 - **文档**：`README.md`（英文默认）与 `README.zh.md` 是仓库索引；`INSTALL.md` / `INSTALL.zh.md` 是安装指南。`docs/superpowers/{specs,plans}/` 放设计与实施计划。
 - **测试**：`tests/<skill>/`（如 `tests/hao/`、`tests/hao_team/`）。
 - **`hao/`、`herdr/`**：与 herdr 终端复用器相关的技能，有额外硬约束（见下）。
@@ -14,7 +14,7 @@
 
 - 每个技能目录必须含 `SKILL.md`，其 frontmatter 至少有 `name`（与目录名一致，kebab-case）、`description`（加引号）、`compatibility`（声明运行前提，如需要 `HERDR_ENV=1`）。
 - 技能要自包含：运行所需的一切都在目录内，不依赖仓库外的文件。
-- 技能文档默认中文；命令、flag、字段名保持原文。命令行示例必须真实可用。
+- 技能文档按技能自身语言书写（`hao/`、`hao-team/` 为中文，`herdr/` 为英文）；命令、flag、字段名保持原文。命令行示例必须真实可用。
 
 ## 添加一个技能
 
@@ -26,7 +26,7 @@
 ## 修改一个技能
 
 - **文档要与实现一致**：改行为必须同步改 `SKILL.md`、`README.md`、`references/`；命令面变化要更新命令表与示例。
-- **根级文档也要同步**：修改一个技能时，同时更新根 `README.md`（技能索引）、`INSTALL.md`（前置条件变化时）、`CHANGELOG.md`（记录变更）。一个技能的改动，只有根索引、安装说明和变更日志都反映了才算完成。
+- **根级文档也要同步**：修改一个技能时，同时更新根 `README.md` / `README.zh.md`（技能索引）、`INSTALL.md` / `INSTALL.zh.md`（前置条件变化时）、`CHANGELOG.md`（记录变更）。一个技能的改动，只有根索引、安装说明和变更日志都反映了才算完成。
 - **角色名、编队名、agent 名、位置名只用小写字母，不含连字符**（`-` 是 hao label 协议 `hao-<name>-<role>` 的分隔符）。
 - 有守卫测试的技能（如 `tests/hao/test_doc_commands.py`、`test_phase_d9.py`）必须通过，不得靠放宽断言取得通过。
 
@@ -34,7 +34,7 @@
 
 - 优先只用 Python 标准库，不引入第三方依赖。
 - 跑单个技能的测试：`cd tests/<skill> && python3 -m unittest discover -s . -p 'test_*.py'`。
-- hao 还要跑**离线模式**（PATH 里没有 herdr）：`PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'`。
+- hao 还要跑**离线模式**（PATH 里没有 herdr）：`PATH=/usr/bin:/bin "$(which python3)" -m unittest discover -s . -p 'test_*.py'`。
 - 需要真机的功能（herdr 相关、跨机）只能在桩里验证时，文档里必须如实写明“仅桩验证”。
 
 ## 硬约束（不要违反）

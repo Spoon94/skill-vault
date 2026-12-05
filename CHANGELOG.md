@@ -16,6 +16,10 @@
 - `hao list` 增加 `--status` 与 `--all-machines`：在线/离线/未纳管快照、按 workspace 名（如 `myproject`）跨机聚合、零快照落盘。
 - `hao status --machine` 与台账 `(machine, target)` 隔离；新增跨机纳管指南 `hao/references/remote.md`。
 
+## 2026-12-05 · #23 实战教训沉淀进 workflow
+
+- 把一周多 agent 协作的实战教训写成规则落进 `hao/references/workflow.md`：完成判据可靠性分级与原子写、零信任自然语言与机器预检回执、G2 硬性步骤、派发与监视分离、重试只对瞬时故障、流水线锁、角色分工归属 hao。
+
 ## 2026-12-05 · #21 场景决策、角色锚点与 compact 编队
 
 - 新增组队前 3 问与场景→形态决策表；角色表增加“禁区”列，`ask` 简报注入一行 `[ROLE ...]` 锚点。
@@ -46,7 +50,7 @@
 
 ## 2026-11-28 · #15 双语 README
 
-- 根 README 增加中文版本，中英内容语义对齐。
+- 新增英文版 `README.en.md` 与 `INSTALL.en.md`，与中文版对齐。
 
 ## 2026-11-27 · #14 hao/README 命令面
 
