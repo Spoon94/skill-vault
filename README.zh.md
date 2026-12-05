@@ -24,7 +24,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 
 ![技能全景](docs/images/skill-map.zh.svg)
 
-核心三条线：**讲解编排**（eli5 · show-me 让人懂）→ **渲染产出**（7 个 diagram-\* 画图）→ **打磨交付**（falsify 验伪 · clarify 精确 · deslop-bi 自然）。其余工具技能归入检索、流程、记忆、操作四类，见下方索引。
+核心三条线：**讲解编排**（eli5 · show-me 让人懂）→ **渲染产出**（7 个 diagram-\* 画图）→ **打磨交付**（falsify 验伪 · clarify 精确 · deslop-bi 自然）。与它们正交的是**多 agent 协作与编排线**：`herdr`（pane/进程原语）→ `hao`（角色目录、编队、G0–G4 门禁、跨机状态与项目聚合）→ `hao-team`（Plan-then-Apply 薄编排层）。内容线管“单份产物怎么做好”，协作线管“多 agent 如何跨 pane/跨机分工与验收”；编队内任意成员均可调用上方技能。其余工具技能归入检索、流程、记忆、操作四类，见下方索引。
 
 ## 组合使用
 
@@ -32,11 +32,14 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 
 流水线：**编排**（show-me / eli5 选讲解形式）→ **渲染**（diagram-\* 按需补图）→ **质量**（falsify 验伪）→ **语言**（clarify / deslop-bi 定风格）。独立工具技能（gh、tavily、tmux 等）按需穿插到任意环节。
 
+**多 agent 路径**：建队编排（`hao-team` 4 问向导与确认 → `herdr` 建 pane/启 agent → `hao formation` 挂编队）→ G0–G4 门禁交付（G0 定范围 → G1 方案门禁 → G2 拆卡验收 → G3 终审 → G4 人工合并；跨机成员用 `hao list --all-machines` 聚合）。
+
 **关键点**：
 
 - `show-me` 自带内联 Mermaid 与聚焦 HTML。自带图够用时，你不要再叠 `diagram-*`。只有要 UML/云架构/DOT 边路由/成品文件时，你才升级到对应 `diagram-*`。
 - `eli5` 的产物不要再过 `clarify`。eli5 要生动，clarify 要平实，两者方向冲突。`clarify` 与 `deslop-bi` 互斥：前者压平人味，后者恢复人味。
 - `falsify` 的对象是论断/讲解/计划，不是纯渲染产物。`diagram-*` 只是按描述画图，没有可证伪的论断。
+- 单技能组合是在一个 agent 内串行打磨一份产物；多 agent 编队是把复杂任务按角色与门禁拆给多个 pane 协作。小活走轻量、不建队；建队后任一角色仍可用 show-me / diagram-\* / falsify / clarify 打磨自身产物。
 
 ## 技能索引（64 个 · 按场景）
 
