@@ -57,6 +57,8 @@ def _dump():
     except Exception:
         pass
 if _OUT and _TARGETS:
+    import threading
+    threading.settrace(_global)
     sys.settrace(_global)
     atexit.register(_dump)
 '''
