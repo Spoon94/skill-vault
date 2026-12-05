@@ -106,7 +106,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
-| T1 | 新建 hao-team 技能文档 | `hao-team/SKILL.md`、`hao-team/references/cli-launch.md` | P3-1、P3-2、P3-5 | 待做 | feat/team-forge-skill | 0 |
+| T1 | 新建 hao-team 技能文档 | `hao-team/SKILL.md`、`hao-team/references/cli-launch.md` | P3-1、P3-2、P3-5 | 进行中 | feat/team-forge-skill | 0 |
 | T2 | 机检测试与根索引 | `tests/hao_team/test_skill.py`、根 `README.md`、`README.zh.md` | P3-1～P3-4 | 待做 | feat/team-forge-skill | 0 |
 
 ### 任务卡 T1 —— 新建 hao-team 技能文档
@@ -134,3 +134,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 时间 | 门 | 结论 | 原因 |
 |---|---|---|---|
 | 2026-12-05 | G0 需求确认 | 确认 | 用户拍板 P3 推进（P1、P2 已完成待合并；P3 按 orion 建议做成独立薄技能） |
+| 2026-12-05 | G1 方案门禁（hao-team） | 通过 | orion：方案全覆盖、可机检、顺序合理、无扩范围。提示：示例沿用通用占位名 myproject 不出现 skill-vault；T2 机检顺带断言代码块中不出现自动执行的 machine add/reconnect/server 命令 |
