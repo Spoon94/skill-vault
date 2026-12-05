@@ -107,7 +107,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
 | T1 | 新建 hao-team 技能文档 | `hao-team/SKILL.md`、`hao-team/references/cli-launch.md` | P3-1、P3-2、P3-5 | done | feat/team-forge-skill | 0 |
-| T2 | 机检测试与根索引 | `tests/hao_team/test_skill.py`、根 `README.md`、`README.zh.md` | P3-1～P3-4 | 进行中 | feat/team-forge-skill | 0 |
+| T2 | 机检测试与根索引 | `tests/hao_team/test_skill.py`、根 `README.md`、`README.zh.md` | P3-1～P3-4 | done | feat/team-forge-skill | 0 |
 
 ### 任务卡 T1 —— 新建 hao-team 技能文档
 
@@ -136,3 +136,4 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 2026-12-05 | G0 需求确认 | 确认 | 用户拍板 P3 推进（P1、P2 已完成待合并；P3 按 orion 建议做成独立薄技能） |
 | 2026-12-05 | G1 方案门禁（hao-team） | 通过 | orion：方案全覆盖、可机检、顺序合理、无扩范围。提示：示例沿用通用占位名 myproject 不出现 skill-vault；T2 机检顺带断言代码块中不出现自动执行的 machine add/reconnect/server 命令 |
 | 2026-12-05 | G2 交付门禁 T1 | 通过 | quill 重跑：frontmatter 合法（name=hao-team、description 引号、声明 HERDR_ENV=1）；必写短语齐全（用户确认后再创建资源/人做 SSH 认证/不自动装启远端 server）；无旧连字符角色名、无 skill-vault；代码块内 hao 命令均可被 build_parser() 接受；行数 100/32 ≤ 150/60。提交 8566a56 |
+| 2026-12-05 | G2 交付门禁 T2 | 通过 | quill 重跑：test_skill.py 10 个全过（frontmatter、命令可解析、必写短语、代码块无红线命令、不碰 hao/、无静态模型表、无旧角色名、根索引计数 7→8 同步）。提交 f231791 |
