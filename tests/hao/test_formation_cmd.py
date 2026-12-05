@@ -21,6 +21,8 @@ install_offline_guard(hao)
 PAIRS = ["coordinator=w2:p1", "architect=w2:p2",
          "techlead=w2:p3", "worker=w2:p4"]
 NAMES = ["heron", "falcon", "osprey", "wren"]
+COMPACT_PAIRS = ["coordinator=w2:p1", "architect=w2:p2", "worker=w2:p3"]
+COMPACT_NAMES = ["heron", "falcon", "osprey"]
 
 
 class FormationCase(unittest.TestCase):
@@ -119,6 +121,39 @@ class TestFormationCmd(FormationCase):
         rc, data, _, _ = self.call("standard", PAIRS, NAMES[:3])
         self.assertEqual(rc, 2)
         self.assertIn("names", str(data))
+
+
+class TestCompactFormation(FormationCase):
+    def test_compact_three_pane_dry_run(self):
+        rc, data, _, calls = self.call("compact", COMPACT_PAIRS,
+                                       COMPACT_NAMES, dry_run=True)
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["formation"], "compact")
+        self.assertEqual([a["position"] for a in data["assigned"]],
+                         ["coordinator", "architect", "worker"])
+        self.assertEqual([a["role"] for a in data["assigned"]],
+                         ["techlead", "architect", "developer"])
+        self.assertEqual([a["pane_id"] for a in data["assigned"]],
+                         ["w2:p1", "w2:p2", "w2:p3"])
+        self.assertFalse([c for c in calls if c[:2] in
+                          (["pane", "rename"], ["agent", "rename"])])
+
+    def test_compact_lists_as_a_formation(self):
+        rc, data, _, _ = self.call(None, [], [])
+        self.assertEqual(rc, 0)
+        self.assertEqual(data["formations"]["compact"],
+                         {"coordinator": "techlead",
+                          "architect": "architect",
+                          "worker": "developer"})
+
+    def test_standard_same_pane_for_two_slots_still_exit_2(self):
+        rc, data, _, _ = self.call(
+            "standard",
+            ["coordinator=w2:p1", "architect=w2:p1",
+             "techlead=w2:p3", "worker=w2:p4"],
+            NAMES)
+        self.assertEqual(rc, 2)
+        self.assertIn("duplicate pane", str(data))
 
 
 if __name__ == "__main__":
