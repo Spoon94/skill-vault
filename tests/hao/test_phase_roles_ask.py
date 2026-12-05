@@ -15,8 +15,9 @@ def golden(name):
         return f.read()
 
 
-def prompt(tier, text_only=False, max_lines=None):
-    p = hao.build_prompt("评审这个方案", TOK, text_only=text_only, tier=tier, max_lines=max_lines)
+def prompt(tier, text_only=False, max_lines=None, role=None):
+    p = hao.build_prompt("评审这个方案", TOK, text_only=text_only, tier=tier,
+                         max_lines=max_lines, role=role)
     return p.replace(hao.hao_command(), "<HAO>")
 
 
@@ -94,6 +95,14 @@ class TestTierBriefs(unittest.TestCase):
         self.assertEqual((out7["tier"], out7["max_lines"]), ("top", 7))
         self.assertNotIn(FULL, sent["prompt"])
         self.assertEqual(bad, 2)
+        role_line = "[ROLE arbiter | 职责：最终审核与裁决；禁区：不参与实施、不推翻已定验收标准]"
+        self.assertIn(role_line, sent["prompt"].splitlines())
+        lines = sent["prompt"].splitlines()
+        self.assertEqual(sum(1 for l in lines if l.startswith("[ROLE ")), 1)
+        task_i = next(i for i, l in enumerate(lines) if l.startswith("[TASK "))
+        begin_i = lines.index("--- 任务开始 ---")
+        self.assertEqual(lines.index(role_line), task_i + 1)
+        self.assertLess(task_i, begin_i)
 
     def test_ask_to_unroled_target_reports_nulls(self):
         def fake(args, machine=None):
@@ -111,6 +120,60 @@ class TestTierBriefs(unittest.TestCase):
             out = hao.cmd_ask("w2:p9", "做这件事", False, "sentinel", None, 30)
         os.environ.pop("HAO_STATE_DIR", None)
         self.assertEqual((out["role"], out["tier"], out["max_lines"]), (None, None, None))
+
+
+class TestRoleAnchor(unittest.TestCase):
+    ARBITER = ("[ROLE arbiter | 职责：最终审核与裁决；"
+               "禁区：不参与实施、不推翻已定验收标准]")
+
+    def test_anchor_injected_for_every_tier(self):
+        for tier in ("top", "mid", "low"):
+            with self.subTest(tier=tier):
+                lines = prompt(tier, role="arbiter").splitlines()
+                self.assertEqual(sum(1 for l in lines if l.startswith("[ROLE ")), 1)
+                self.assertIn(self.ARBITER, lines)
+                task_i = next(i for i, l in enumerate(lines)
+                              if l.startswith("[TASK "))
+                begin_i = lines.index("--- 任务开始 ---")
+                self.assertEqual(lines.index(self.ARBITER), task_i + 1)
+                self.assertLess(task_i, begin_i)
+
+    def test_empty_forbid_omits_the_forbid_segment(self):
+        nm = hao._load_module("names", "names.py")
+        meta = nm.ROLES["arbiter"]
+        saved = meta["forbid"]
+        meta["forbid"] = ""
+        try:
+            lines = prompt("mid", role="arbiter").splitlines()
+        finally:
+            meta["forbid"] = saved
+        role_lines = [l for l in lines if l.startswith("[ROLE ")]
+        self.assertEqual(role_lines, ["[ROLE arbiter | 职责：最终审核与裁决]"])
+        self.assertNotIn("禁区", role_lines[0])
+
+    def test_none_unknown_and_legacy_roles_keep_golden_prompts(self):
+        self.assertEqual(prompt("low", role=None), golden("prompt_low.golden"))
+        self.assertEqual(prompt("low", role="ops"), golden("prompt_low.golden"))
+        self.assertEqual(prompt("low", role="tech-lead"),
+                         golden("prompt_low.golden"))
+        self.assertEqual(prompt("top", role="nope"), golden("prompt_top.golden"))
+
+    def test_echo_guard_holds_with_a_role(self):
+        for tier in ("top", "mid", "low", None):
+            with self.subTest(tier=tier):
+                self.assertNotIn(TOK, prompt(tier, role="arbiter"))
+
+    def test_tail_excludes_the_role_anchor(self):
+        p = hao.build_prompt("定夺方案", TOK, role="arbiter")
+        lines = []
+        for line in p.splitlines():
+            for i in range(0, len(line), 40):
+                lines.append("│ " + line[i:i + 40] + " │")
+        lines += ["│ answer from peer │", "│ HAO_DONE " + TOK + " │"]
+        tail = hao._tail_from_pane_text("\n".join(lines), TOK, TOK[4:16],
+                                        prompt=p)
+        self.assertEqual(tail, "answer from peer")
+        self.assertNotIn("[ROLE", tail)
 
 
 if __name__ == "__main__":

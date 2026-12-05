@@ -714,12 +714,20 @@ def _effective_cap(tier, max_lines):
         return TIER_MAX_LINES.get(tier)
     return None if max_lines == 0 else max_lines
 
-def build_prompt(task, token, result_path=None, text_only=False, tier=None, max_lines=None):
+def build_prompt(task, token, result_path=None, text_only=False, tier=None,
+                 max_lines=None, role=None):
     h = token[4:]
     half = len(h) // 2
     shortid = h[:12]
     cap = _effective_cap(tier, max_lines)
-    head = [f"[TASK {shortid}]", "--- 任务开始 ---", task, "--- 任务结束 ---", ""]
+    head = [f"[TASK {shortid}]"]
+    meta = _load_module("names", "names.py").ROLES.get(role) if role else None
+    if meta:
+        anchor = f"[ROLE {role} | 职责：{meta['duty']}"
+        if meta.get("forbid"):
+            anchor += f"；禁区：{meta['forbid']}"
+        head.append(anchor + "]")
+    head += ["--- 任务开始 ---", task, "--- 任务结束 ---", ""]
     if tier == "top":
         # compact brief: the peer is the most expensive model
         limit = f"正文不超过 {cap} 行；" if cap else ""
@@ -845,7 +853,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         except OSError:
             pass
     prompt = build_prompt(text, token, result_path, text_only=text_only,
-                          tier=tier, max_lines=max_lines)
+                          tier=tier, max_lines=max_lines, role=role)
     assert token not in prompt, "full token must not appear in prompt (echo guard)"
     wrote = False
     try:
