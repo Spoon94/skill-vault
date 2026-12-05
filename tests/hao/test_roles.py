@@ -23,6 +23,28 @@ class TestRoles(unittest.TestCase):
             self.assertIn(meta["group"], groups)
             self.assertTrue(meta["duty"])
 
+    def test_every_role_states_a_forbid_rule(self):
+        self.assertEqual(len(names.ROLES), 28)
+        for role, meta in names.ROLES.items():
+            with self.subTest(role=role):
+                self.assertTrue(meta["forbid"])
+                self.assertLessEqual(len(meta["forbid"]), 16)
+
+    def test_four_column_role_tables_still_load(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False,
+                                         encoding="utf-8") as f:
+            f.write("| 角色 | 档位 | 职能组 | 职责 |\n"
+                    "|---|---|---|---|\n"
+                    "| `developer` | low | 实施 | 实现功能 |\n")
+            path = f.name
+        try:
+            roles = names._load_roles(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(roles["developer"],
+                         {"tier": "low", "group": "实施",
+                          "duty": "实现功能", "forbid": ""})
+
     def test_tier_of_known_and_unknown(self):
         self.assertEqual(names.tier_of("arbiter"), "top")
         self.assertEqual(names.tier_of("reviewer"), "mid")
@@ -55,6 +77,15 @@ class TestFormations(unittest.TestCase):
         self.assertIs(names.formation_of("standard"),
                       names.FORMATIONS["standard"])
         self.assertIsNone(names.formation_of("nope"))
+
+    def test_compact_formation_is_data(self):
+        self.assertEqual(
+            list(names.FORMATIONS["compact"].items()),
+            [("coordinator", "techlead"),
+             ("architect", "architect"),
+             ("worker", "developer")])
+        self.assertIs(names.formation_of("compact"),
+                      names.FORMATIONS["compact"])
 
     def test_unknown_role_in_formation_raises(self):
         import tempfile

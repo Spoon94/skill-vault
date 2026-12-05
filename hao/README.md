@@ -44,7 +44,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 |---|---|
 | `hao name <target> <name> [--role ROLE] [--force] [--dry-run] [--machine MACHINE] [--json]` | 改 agent 名并把 label 设为 `hao-<name>[-role]`；省略 `--role` 沿用现有角色，`--role ""` 清除角色 |
 | `hao clear <target> [--force] [--dry-run] [--machine MACHINE] [--json]` | 清除 hao- label 与 agent name |
-| `hao formation [NAME] [PAIRS: POSITION=TARGET ...] [--names NAMES] [--force] [--dry-run] [--machine MACHINE] [--json]` | 一次给一组 pane 挂好编队；省略 NAME 列出可用编队 |
+| `hao formation [NAME] [PAIRS: POSITION=TARGET ...] [--names NAMES] [--force] [--dry-run] [--machine MACHINE] [--json]` | 一次给一组 pane 挂好编队；省略 NAME 列出可用编队；3 块 pane 用 `compact`（`hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names a,b,c`） |
 | `hao suggest <task> [--json] [--live-names NAME] [--live-labels LABEL] [--custom NAME] [--machine MACHINE]` | 按任务关键词选名；`--custom` 校验自定义名 |
 | `hao restore [WORKSPACE] [--workspace WORKSPACE] [--all] [--adopt] [--no-adopt] [--dry-run] [--pick PANE] [--machine MACHINE] [--json]` | 从 label 恢复名字与角色 |
 | `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | 派任务；`--mode` 为 sentinel/lifecycle/file；不传时窄 pane（<40 列）自动用 file，否则 sentinel；`--wake` 完成后唤醒；`--text-only` 不给对方 `hao done` 命令；派发前取消目标 pane 上仍在 running 的旧任务（一个 pane 同时只有一个在途任务） |
@@ -76,7 +76,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 | 实施 | low | developer · frontenddeveloper · backenddeveloper · debugger · refactorer · testengineer |
 | 支撑 | low | explorer · researcher · docwriter · devopsengineer · dataengineer · promptengineer · memorycurator |
 
-角色名 7–20 个小写字母，不含连字符（`-` 是 label 分隔符）。命名与角色解耦：`suggest` 只选名字；新增角色只需在 `references/roles.md` 对应表加一行。
+角色名 7–20 个小写字母，不含连字符（`-` 是 label 分隔符）。命名与角色解耦：`suggest` 只选名字；新增角色只需在 `references/roles.md` 对应表加一行。每张表还有一列「禁区」（一条硬红线）；`ask` 把 `职责：…；禁区：…` 作为一行 `[ROLE …]` 锚点注入简报。
 
 ## 按档位派活
 

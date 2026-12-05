@@ -63,7 +63,8 @@ NAMES = _load()
 ROLE_RE = re.compile(r"^[a-z]{7,20}$")
 TIERS = ("top", "mid", "low")
 _ROLE_ROW = re.compile(
-    r"^\|\s*`([a-z][a-z-]*)`\s*\|\s*(top|mid|low)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")
+    r"^\|\s*`([a-z][a-z-]*)`\s*\|\s*(top|mid|low)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|"
+    r"(?:\s*([^|]+?)\s*\|)?\s*$")
 
 
 def _load_roles(path=None):
@@ -83,7 +84,9 @@ def _load_roles(path=None):
         for line in f:
             m = _ROLE_ROW.match(line)
             if m:
-                roles[m.group(1)] = {"tier": m.group(2), "group": m.group(3), "duty": m.group(4)}
+                roles[m.group(1)] = {"tier": m.group(2), "group": m.group(3),
+                                     "duty": m.group(4),
+                                     "forbid": (m.group(5) or "").strip()}
     for role in roles:
         if not ROLE_RE.match(role):
             raise ValueError(f"invalid role name: {role!r}")
