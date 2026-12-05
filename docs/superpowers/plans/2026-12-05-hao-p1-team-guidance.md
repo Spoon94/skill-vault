@@ -141,3 +141,5 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 2026-12-05 | G2 交付门禁 T1 | 通过 | quill 重跑：28 个角色 forbid 全非空且 ≤16 字；4 列旧表兼容（forbid 为 `""`）；compact 三个二元组正确；compact dry-run 正常、standard 同 pane 两槽仍 exit 2；全量 595 个两种模式全过。提交 deac20a。verse 纠正了卡里 FORMATIONS 应为 dict 而非 list 的笔误，正确 |
 | 2026-12-05 | G2 交付门禁 T2 | 通过 | quill 重跑：锚点在 [TASK] 后、--- 任务开始 --- 前恰好 1 行；三档一致；role=None/未知/旧 tech-lead 逐字节不变、golden 未动；全量 600 个两种模式全过；覆盖率 93.6%。提交 c5e69bb。orion 要求的两条断言（实际发出的 prompt 含锚点、tail 不含锚点）verse 已加并通过 |
 | 2026-12-05 | G2 交付门禁 T3 | 通过 | quill 重跑：workflow.md 含组队前 3 问与 5 档决策表、G2 禁区核对项；SKILL.md 入口 2 行；README 恰 200 行；文档守卫过；全量 600 个两种模式全过；无旧连字符角色名。提交 a65d9e6 |
+| 2026-12-05 | G3 终审（P1） | 通过 | orion：禁区 28 条齐且合理、_ROLE_ROW 第 5 列兼容成立、锚点位置与无角色逐字节不变成立、compact 未放宽重复 pane、文档一致且 README 恰 200 行、无扩范围。整个 PR（11 个文件）可交付 |
+| 2026-12-05 | G4 验收 | 待人 | quill 推送并把 #21 转为正式 PR，等用户合并；之后启动 P2 方案 |
