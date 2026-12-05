@@ -13,14 +13,14 @@
 | jabrena/plinth · skills/054-design-tdd | 测试清单、选下一行为、报告跳过与风险 | tasking.md、discipline.md |
 | techygarg/lattice · skills/refactor-safely | 行为保持边界、先批准目标与迁移、特征测试先行 | refactoring.md |
 | pproenca/dot-skills · skills/.curated/tdd | 查询优先 stub、替身边界、不稳定测试立即修 | schools.md、discipline.md |
-| gotalab/cc-sdd · kiro-impl | 一子任务一轮、先发现验证命令、实现后评审 | tasking.md |
+| gotalab/cc-sdd · kiro-impl | 先发现仓库的验证命令 | SKILL.md |
 | NativeScript/NativeScript · .agent/skills/unit-testing | 时间敏感断言用假时钟、真机行为归端到端 | schools.md |
 | PostHog/posthog · ingestion-pipeline-doctor-nodejs | 异步用假时钟、结果断言要具体 | schools.md |
 | NeoLabHQ/context-engineering-kit · design-testing-strategy | 等价类、边界值、判定表、状态迁移、性质测试决策 | test-design.md |
 | microsoft/testfx · code-testing | 每条状态、边界、错误路径独立断言；禁止参数化正常路径顶替 | test-design.md |
-| mfranzon/tdd | 铁律、红绿重构节奏、测试清单 | SKILL.md、tasking.md |
-| lgbarn/shipyard · skills/shipyard-tdd | 任务标记触发、测试前代码删除、例外问人 | discipline.md |
-| codeaholicguy/ai-devkit · skills/dev-testing | 收集要避开的 flaky、覆盖缺口、测试暴露设计问题 | discipline.md、test-honesty.md |
+| mfranzon/tdd | 拆成可测试的增量并请用户确认 | tasking.md |
+| lgbarn/shipyard · skills/shipyard-tdd | 测试之前写的实现删掉重来、例外需先问人 | discipline.md |
+| codeaholicguy/ai-devkit · skills/dev-testing | 不稳定测试的处理；测试暴露设计问题就回到设计 | discipline.md |
 
 ## 公开书与方法
 

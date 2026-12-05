@@ -1,6 +1,6 @@
 ---
 name: tdd-playbook
-description: "Standalone, language-agnostic test-driven development playbook. Use when implementing a feature or fixing a bug test-first, or when the user mentions red-green-refactor or TDD. It is self-contained and an alternative to superpowers/test-driven-development, not an add-on; no specific language, test framework, or tooling is required."
+description: "Standalone, language-agnostic test-driven development playbook. Use when implementing a feature or fixing a bug test-first; designing test cases; deciding whether or where to use test doubles; refactoring while the suite is green; or bringing legacy code without tests under test. It is self-contained and an alternative to superpowers/test-driven-development, not an add-on; no specific language, test framework, or tooling is required."
 compatibility: "No dependency on a specific programming language, test framework, or tooling; any project that can run its own tests can use it."
 license: MIT
 ---
