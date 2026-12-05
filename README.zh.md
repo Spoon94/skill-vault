@@ -41,7 +41,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 - `falsify` 的对象是论断/讲解/计划，不是纯渲染产物。`diagram-*` 只是按描述画图，没有可证伪的论断。
 - 单技能组合是在一个 agent 内串行打磨一份产物；多 agent 编队是把复杂任务按角色与门禁拆给多个 pane 协作。小活走轻量、不建队；建队后任一角色仍可用 show-me / diagram-\* / falsify / clarify 打磨自身产物。
 
-## 技能索引（64 个 · 按场景）
+## 技能索引（65 个 · 按场景）
 
 ### 讲解与绘图（核心 14 个）
 
@@ -62,7 +62,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [obsidian/defuddle](./obsidian/defuddle) | 从网页提取干净 Markdown，省 token |
 | [obsidian/knap](./obsidian/knap) | 用模板 + 结构化数据批渲染 Markdown 笔记 |
 
-### 开发流程（19 个）
+### 开发流程（20 个）
 
 | 技能 | 用途 |
 |------|------|
@@ -72,6 +72,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [superpowers/subagent-driven-development](./superpowers/subagent-driven-development) | 用子代理并行执行独立任务 |
 | [superpowers/dispatching-parallel-agents](./superpowers/dispatching-parallel-agents) | 分发 2+ 个独立任务给并行代理 |
 | [superpowers/test-driven-development](./superpowers/test-driven-development) | 写实现前：先写测试 |
+| [tdd-playbook](./tdd-playbook) | 独立、语言无关的 TDD 技能：公共边界、用例设计、测试诚实性、双学派与两层重构 |
 | [superpowers/systematic-debugging](./superpowers/systematic-debugging) | 遇 bug/测试失败：系统化调试 |
 | [superpowers/verification-before-completion](./superpowers/verification-before-completion) | 声称完工前：先验证 |
 | [superpowers/requesting-code-review](./superpowers/requesting-code-review) | 合并前：请求代码审查 |

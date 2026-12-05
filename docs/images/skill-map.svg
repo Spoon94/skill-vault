@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1235" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif">
 <rect width="1000" height="1235" fill="#f8f6f3"/>
 <defs><marker id="arw" markerWidth="11" markerHeight="8" refX="9" refY="4" orient="auto"><polygon points="0 0, 11 4, 0 8" fill="#5a5a5a"/></marker></defs>
-<text x="500" y="42" text-anchor="middle" font-size="22" font-weight="700" fill="#1a1a1a">Skill map · 64 skills</text>
+<text x="500" y="42" text-anchor="middle" font-size="22" font-weight="700" fill="#1a1a1a">Skill map · 65 skills</text>
 <text x="500" y="66" text-anchor="middle" font-size="12.5" fill="#6a6a6a">Top: the three core lines + the multi-agent collaboration line · Bottom: all tool skills, by scenario</text>
 <rect x="40" y="90" width="280" height="410" rx="12" fill="#dbeafe"/>
 <text x="180.0" y="114" text-anchor="middle" font-size="13" font-weight="700" fill="#1a1a1a">Explain · make it clear</text>
