@@ -131,6 +131,38 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
    命令：`python3 -c 'import pathlib,re; cl=pathlib.Path("/Users/spoon/Code/.worktrees/skill-vault-say/hao/CHANGELOG.md").read_text(); assert all(f"#{n}" in cl for n in (10,11,12,13,14,17,18,20)); assert not any(f"#{n}" in cl for n in (15,16,19)); assert "桩" in cl and not re.search(r"\bv\d+\.\d+|\b(product-manager|project-manager|tech-lead|ux-designer|frontend-developer|backend-developer|test-engineer|doc-writer|devops-engineer|data-engineer|prompt-engineer|memory-curator)\b", cl)'`。
 4. **D4 中英对齐与结构（人工）**：根 `README*.md` 第 113 行及 `INSTALL*.md` 中英语义一致，通用安装指南章节顺序与其它内容未被打乱。
 
+## 整体优化空间评审
+
+按**收益/代价**排序；守住既定边界（不做流水线命令、不按 id 自动拼上下文、不记模型、不做摘要分档、仅标准库、不离 skill 目录、零残留）。对端复述 id 的依赖在主通道（`results/<pane>.md` 与无 token `done`，`hao:841`、`waiting.py:1011`）已彻底去掉，仅保留备份哨兵校验，无需再改协议。
+
+### 值得做（收益明显、代价可控）
+
+1. **修复 3 处角色名旧规则漂移 + 扩展文档守卫**（`SKILL.md:50`、`hao/README.md:79`、`roles.md:5`；`tests/hao/test_doc_commands.py:17–19`）
+   - 问题：三份文档仍写“角色名含小写字母和连字符”，与 `names.py:63`（`^[a-z]{7,20}$`）矛盾；`test_doc_commands` 未覆盖 `protocol.md`/根 `INSTALL*`，且 `hao/README.md` 已贴 200/200 行上限。
+   - 做法：改正 3 处描述，将 `protocol.md` 与三处角色集合一致性纳入守卫，并把 `hao/README.md` 冗长参数释义挪至 `protocol.md` 留出 ~25 行余量。**工作量：0.25 天**；立消误导并防后续漂移。
+2. **文件模式等待补齐诊断与异常早感知**（`waiting.py:815–916` `_wait_file` vs `waiting.py:550–558,751` `_wait_unified`）
+   - 问题：`_wait_file` 不追踪 `observed_working`、无 15s 未响应警告，超时直接 `return 4` 而非 `_wait_timeout(...)`，导致缺少 `suspected_missing_done` 与 `herdr pane read` 提示；对端 API 报错立刻回到 idle 时会干等满 900s（见本文件执行记录）。
+   - 做法：在 `_wait_file` 接入 `observed_working`、15s 警告与 `_wait_timeout`（保持 fail-closed 不误判完成），在“已工作过又回到 idle 持续 30s 无证据”时发一次性 stderr 提示。**工作量：0.5 天**；直击真实生产卡死痛点。
+3. **`formation` 支持 3-pane 紧凑编队（协调者兼技术负责人）**（`hao/scripts/hao:366–373`、`roles.md:64–69`、`workflow.md:45`）
+   - 问题：`workflow.md` 鼓励人手紧时合并协调者与技术负责人，但 `cmd_formation` 拒绝重复 pane 与缺位，3-pane 实战无法一条命令挂编队。
+   - 做法：在 `roles.md` 编队表新增 `compact`（3 槽：`coordinator=techlead`、`architect=architect`、`worker=developer`），`names.py:105` 自动加载、几乎零代码改动。**工作量：0.25 天**；打通最常用的 3-pane 编队。
+4. **补齐 `status --machine` 并修复跨机台账/进程串台**（`hao:1606,1624–1730,2232`、`hao:832,1204`、`ledger.py:162`）
+   - 问题：`status` 是唯一缺 `--machine` 的面向 pane 命令；`_status_tasks`、`Ledger.running_for/cancelled_for` 未按 `machine` 过滤（尽管 `ask:852` 已写 `machine`），`cmd_stop:1204` 与 `cmd_status:1671` 跨机也会误扫本地 `ps`。
+   - 做法：给 `status` 加 `--machine`（省略 target exit 2），`running_for`/`cancelled_for`/`_status_tasks` 按 `machine` 过滤，`status`/`stop` 跨机时跳过本地 `pane_processes`。**工作量：0.5–1 天**；收口全部 12 个 pane 命令并消除 `protocol.md:52` 已知跨机碰撞风险。
+
+### 可以做（看触发条件）
+
+1. **减少 `cmd_name` / `cmd_formation` 冗余 `herdr` 往返**（`hao:265–330` 每次 6 跳，`formation` 4 pane 达 24 跳；`cmd_ask:778–863` 3–4 跳）：`cmd_name` 复用 `pane list`/`agent list` 省去 `pane get`/`agent get`。**触发条件**：高频跨机（RTT > 200ms）执行 `formation`/`name` 出现明显卡顿。
+2. **所有诊断提示统一补 `--machine` 与可执行命令**（`waiting.py:65,780`、`hao:872,1707,1723` 均未拼 `--machine`）：**触发条件**：投入真实跨机使用后，避免复制出的 `herdr pane read` 查错机器。
+3. **为 `tests/hao/` 补按子系统索引文档**（55+ 文件含大量 `test_phase_*` 历史编号）：不重命名文件以保 git blame。**触发条件**：测试继续扩张、定位单测变慢时。
+
+### 不建议做（避免过度工程）
+
+1. **不做 `names.py` 懒加载或常驻 daemon 压 ~140ms 启动延迟**（`names.py:60,93,131`、`protocol.md:100–101`）：大头在 Python 启动（~50ms）、脚本编译（~30ms）与 `herdr` 通信，`names.md` 解析仅 ~2ms；懒加载无体感收益，常驻进程违背零残留与纯 CLI 边界。
+2. **不把 `waiting.py` 拆成真 Python 子包**（`waiting.py:4–11`）：现有 `exec`-include 兼顾可读性与单测 `mock.patch(hao.*)` / 离线守卫，改真包导入会波及数十个测试桩。
+3. **不删减 `ask` 参数或加隐式推断**（`hao:2106–2126`）：各 flag 正交且有安全默认值，日常仅用 `--mode file --timeout --json`，删改只伤兼容性。
+4. **不跳过 `_machine_preflight` 或引入全局 `--machine`**（`hao:2277–2292,2323`）：仅省 1 跳却破坏统一 exit 7/8 契约与既有测试。
+
 ## 任务清单
 
 两张卡顺序执行（T2 依赖 T1 定下的 flag 语义）。执行顺序 T1 → T2，不并行。
@@ -206,3 +238,15 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 - 提示它看的方向（不限于这些）：易用性（formation 表达不了“协调者兼技术负责人”、status 缺 --machine、ask 参数复杂度、错误提示是否可执行）；可靠性（文件模式等待认不出对端一轮报错、重试/超时策略、对端复述 id 的依赖是否已彻底去掉）；性能（CLI 启动 ~140ms 的构成、herdr 调用次数、读屏闸门）；可扩展性（角色目录与编队数据的演进、文档守卫、测试守卫）；文档（README 贴 200 行上限、根级文档漂移）。
 - 明确边界（沿用既定“不做的事”）：不做流水线命令、不按任务 id 自动拼上下文、不记录 agent 使用的模型、不做摘要长度分档、不引入第三方依赖、不离开 skill 目录、保持运行时零残留。
 - 产出用途：给用户挑下一轮做什么，不自动立项、不自动实施。
+
+## 追加目标：五个团队编排方向的归属与可行性评估（2026-12-05 用户补充，G0 已确认）
+
+用户提出五个方向，让架构师评估各自该归 hao / herdr / 新技能，代价与落地顺序，以及与既定边界的冲突：
+
+1. 指定工作区，询问用户需要哪些团队模式，帮用户自动组建团队（含 agent CLI 类型、模型类型）。
+2. 感知 agent 成员的动态状态（离线、上线）。
+3. 组建团队时询问用户当前要解决什么问题、使用场景，推荐团队形态。
+4. 上下文常驻：agent 使用中可能遗忘或幻觉，导致工种错乱。
+5. 远程机器的 agent：工作区没建帮建、agent 没有帮建，纳入团队管理。
+
+评估要求：每条给出归属建议、依赖（herdr 现有能力是否够）、代价、风险、是否需要用户改边界；给出分阶段落地顺序；不自动实施。
