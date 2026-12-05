@@ -15,7 +15,7 @@
 
 ### 2. 技能结构（渐进披露：1 入口 + 4 份高内聚参考文档）
 
-- **`tdd/SKILL.md`（≤ 160 行）**：主工作流入口。含合规 frontmatter（`name: tdd`、引号包裹 `description` ≤ 1024 字符、`compatibility` 声明语言无关）、触发条件、与 `superpowers/test-driven-development` 的边界、项目测试约定探测步骤、核心端到端流程（先确认 seams 与任务清单 → 选学派 → 红/绿/重构循环，严格不混合新增行为与重构 → 全量回归与文档化复查）、铁律与“写不出测试 = 未理解需求”止损规则，以及按需加载 4 份 `references/` 的路由表。
+- **`tdd/SKILL.md`（≤ 160 行）**：主工作流入口。含合规 frontmatter（`name: tdd`、引号包裹 `description` ≤ 1024 字符且明确触发分工：任务分解/测试策略/学派选型/重构演进用本技能，逐步红绿纪律配合 `superpowers/test-driven-development`；`compatibility` 声明语言无关）、触发条件、与 `superpowers/test-driven-development` 的边界、项目测试约定探测步骤、核心端到端流程（先确认 seams 与任务清单 → 选学派 → 红/绿/重构循环，严格不混合新增行为与重构 → 全量回归与文档化复查）、铁律与“写不出测试 = 未理解需求”止损规则，以及按需加载 4 份 `references/` 的路由表。
 - **`tdd/references/tasking.md`（≤ 90 行）**：**任务分解法 + 功能上下文与驱动极限**。需求 → 可验证功能点（里程碑）→ 先确认公共边界（seams/功能上下文），再拆为可测试任务增量并在编码前请用户确认；覆盖正常/边界/异常三类用例；明确驱动极限（测试只驱动当前单元外在契约，遇内部复杂逻辑先继续拆解再驱动）。
 - **`tdd/references/test-strategy.md`（≤ 100 行）**：**测试策略与四阶段 + 测试粒度与文档化**。Arrange-Act-Assert（准备 → 执行 → 断言）与测试四阶段（初始化 → 执行 → 验证结果 → 复原）的对应关系（验证结果是核心）；状态验证优先（对“做什么”敏感而非“怎么做”，只在公共边界测试）；好测试即活规格文档（命名直述契约、一次只测一件事）；大粒度测试在结构清晰后重构为等效小粒度测试的时机与做法。
 - **`tdd/references/schools.md`（≤ 90 行）**：**经典学派 vs 伦敦学派**。按“架构清晰度 × 协作者稳定性”给出对照决策表：经典学派用真实协作者、状态验证与三角测量（架构不明时先实现再重构提取架构）；伦敦学派采用自外向内端到端双循环 + 交互验证与测试替身（架构与职责清晰时按角色推进）；明确 Dummy/Stub/Fake/Spy/Mock 边界与防过度 mock 护栏。
@@ -33,9 +33,9 @@
 
 ### 3. 脱敏保证（机检禁项 + 抽象示例规范）
 
-- **硬禁项清单**（`tdd/` 全目录不区分大小写正则扫描必须 0 命中）：
+- **硬禁项清单**（`tdd/` 全目录正则扫描必须 0 命中；除 `\bArgs\b` 单独区分大小写外，其余均不区分大小写）：
   - 课程与讲师标识：`徐昊`、`70讲`、`极客时间`、`geektime`、`TDD项目实战`；
-  - 课程具体项目与专有类名：`DI_Container`、`di-container`、`RESTful_API`、`restful-api`、`ContextConfig`、`InjectionProvider`、`ResourceRouter`、以及作为课程参数解析项目名的独立 `Args`；
+  - 课程具体项目与专有类名：`DI_Container`、`di-container`、`RESTful_API`、`restful-api`、`ContextConfig`、`InjectionProvider`、`ResourceRouter`、以及区分大小写的独立 `\bArgs\b`（只拦大写开头项目/类名，避免误伤通用词 `args`）；
   - 外部参考作者/仓库名：`mfranzon`、`mattpocock`（仅吸收方法，不照搬原文或出处名）。
 - **通用抽象示例规范**：全篇只用自然语言契约或无语言伪代码，示例限定在极简中性场景（如“计算订单总价与折扣”“解析并校验输入文本”“按上限重试失败操作”“状态流转校验”），严禁夹带课程原题、学员作业、具体框架 API 或特定行业业务。
 
@@ -46,10 +46,10 @@
 
 ### 5. 验收标准
 
-1. **TDD-1 结构与仓库不变式（机检）**：`tdd/SKILL.md`（≤ 160 行）与 4 份 `tdd/references/*.md`（各 ≤ 100 行）齐全；frontmatter 合法、`name == "tdd"`、`description` 加引号且 ≤ 1024 字符（I1/I2）、声明 `compatibility`；本分支不修改其它技能目录（`origin/main..HEAD` 改了 `tdd/` 时，其它技能目录 diff 为空）。
-2. **TDD-2 脱敏禁项零命中（机检）**：`tdd/` 全目录扫描第 3 节全部禁项命中数为 0。
+1. **TDD-1 结构与仓库不变式（机检）**：`tdd/SKILL.md`（≤ 160 行）与 4 份 `tdd/references/*.md`（各 ≤ 100 行）齐全；frontmatter 合法、`name == "tdd"`、`description` 加引号且 ≤ 1024 字符（I1/I2）、声明 `compatibility`（注：本 PR 不改其它技能目录由 G2 验收一次性核对 `git diff --name-only origin/main..HEAD` 并记入执行记录，不写入常驻单测）。
+2. **TDD-2 脱敏禁项零命中（机检）**：`tdd/` 全目录扫描第 3 节全部禁项命中数为 0（`\bArgs\b` 区分大小写，其余不区分大小写）。
 3. **TDD-3 语言无关约束（机检）**：`tdd/` 无带语言标识的代码围栏、无具体测试框架/运行命令绑定词，且包含“探测并遵循项目既有测试约定”与 `<项目测试命令>` 占位。
-4. **TDD-4 核心方法论与定位区分（机检）**：`tdd/` 覆盖全部 10 项方法论要点（铁律、红绿重构、任务分解/功能点、测试四阶段、状态验证、功能上下文/驱动极限、经典/伦敦学派、四类微重构与重构到模式、大粒度转小粒度、写不出测试即未理解需求）以及与 `superpowers/test-driven-development` 的区分说明。
+4. **TDD-4 核心方法论与触发分工（机检）**：`tdd/` 覆盖全部 10 项方法论要点（铁律、红绿重构、任务分解/功能点、测试四阶段、状态验证、功能上下文/驱动极限、经典/伦敦学派、四类微重构与重构到模式、大粒度转小粒度、写不出测试即未理解需求）以及与 `superpowers/test-driven-development` 的区分说明；且 `SKILL.md` 的 frontmatter `description` 明确体现触发分工（任务分解/测试策略/学派选型/重构演进）。
 5. **TDD-5 根文档同步（机检）**：根 `README.md` / `README.zh.md` 的 `Development workflow` / `开发流程` 新增 `tdd` 行且分类计数与总计数（64 → 65）中英自洽；按 `AGENTS.md` 同步更新 `CHANGELOG.md`（`tdd` 无外部运行前置依赖，`INSTALL.md` 无需新增前置节）。
    - 统一机检命令：`cd /Users/spoon/Code/.worktrees/skill-vault-tdd && python3 -m unittest tests/tdd/test_skill.py -v`（覆盖 TDD-1 ～ TDD-5）。
 6. **TDD-6 脱敏与可读性终审（人工）**：通读 5 份文档，确认无隐性课程示例改写痕迹、无特定业务耦合、结构渐进清晰、可直接用于任意语言项目。
