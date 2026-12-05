@@ -81,6 +81,16 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 - **不跳过 `_machine_preflight`、不做顶层全局 `--machine`**：保持 `protocol.md` 契约与错误码 7/8 一致性，不触动其余 10 个命令。
 - **不做 `ask`/`wait` 跨机完成通道**及真机联调（本机无远程 profile）。
 
+## 文档同步需求（2026-12-05 用户补充，G0 已确认）
+
+用户原话：“除了上述问题之外，还需要把 README/INSTALL/CHANGELOG 等都需要更新的”。#20 只改了 `hao/` 下的文档，根级文档没跟上。
+
+- **根 `README.md` / `README.zh.md`**：第 113 行 hao 的索引还是旧描述（“角色目录、按档位派活、命名/持久化、任务级等待”），要反映当前能力：编队协作（默认编队 + 门禁流程）、`hao formation` 一条命令挂编队、任务级等待（文件/哨兵/台账三通道）、跨机 `say --machine`、命名与恢复。中英两份同步。
+- **`INSTALL.md` / `INSTALL.zh.md`**：通用安装指南，没有 hao 的任何内容。补 hao 的前置条件（herdr ≥ 0.9.5、必须在 `HERDR_ENV=1` 的 pane 内运行、python ≥ 3.9 仅标准库、POSIX）和安装后自检（`python3 <skill目录>/scripts/hao doctor`）。通用指南的其它部分不动。
+- **CHANGELOG**：不存在，需要新建。放在 `hao/CHANGELOG.md`（这是 hao 技能的变更日志，不是全仓库的——仓库没有发布版本，只有 hao 有这一系列变更）。按 PR 记录本轮已合并的 hao 变更，不虚构版本号、不追溯无关历史。
+- **约束**：只改文档，不动代码和测试；所有命令行示例必须能被 `build_parser()` 接受；角色名用新名（无连字符）；不虚构未验证的能力（跨机仍只有桩验证，要写清）。
+- **归属**：并入 `feat/hao-say-cross-machine`（PR #20），不另开分支。
+
 ## 任务清单
 
 两张卡顺序执行（T2 依赖 T1 定下的 flag 语义）。执行顺序 T1 → T2，不并行。
