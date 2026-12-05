@@ -84,8 +84,8 @@
 <text x="228" y="1068" font-size="11.5" fill="#3a3a3a">herdr agent panes · hao multi-agent collab · hao-team team formation</text>
 <rect x="60" y="1093" width="150" height="100" rx="9" fill="#e8e6e3"/>
 <text x="135" y="1151.0" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1a1a1a">Official samples</text>
-<text x="228" y="1180" font-size="11.5" fill="#3a3a3a">anthropics (17): algorithmic-art · brand-guidelines · canvas-design · claude-api</text>
-<text x="228" y="1117" font-size="11.5" fill="#3a3a3a">doc-coauthoring · docx · pdf · pptx · xlsx · frontend-design · internal-comms</text>
-<text x="228" y="1138" font-size="11.5" fill="#3a3a3a">mcp-builder · skill-creator · slack-gif-creator · theme-factory</text>
-<text x="228" y="1159" font-size="11.5" fill="#3a3a3a">web-artifacts-builder · webapp-testing</text>
+<text x="228" y="1117" font-size="11.5" fill="#3a3a3a">anthropics (17): algorithmic-art · brand-guidelines · canvas-design · claude-api</text>
+<text x="228" y="1138" font-size="11.5" fill="#3a3a3a">doc-coauthoring · docx · pdf · pptx · xlsx · frontend-design · internal-comms</text>
+<text x="228" y="1159" font-size="11.5" fill="#3a3a3a">mcp-builder · skill-creator · slack-gif-creator · theme-factory</text>
+<text x="228" y="1180" font-size="11.5" fill="#3a3a3a">web-artifacts-builder · webapp-testing</text>
 </svg>
