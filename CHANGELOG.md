@@ -8,7 +8,7 @@
 - 语言无关：不绑定具体语言、框架或命令；课程内容已脱敏，开源参考实名列于 `references/sources.md`。
 - 根 `README.md` / `README.zh.md` 的技能索引与开发流程分类已同步（64→65、19→20）。
 
-## 2026-12-05 · #25 AGENTS.md 与 CLAUDE.md（待合并）
+## 2026-12-05 · #25 AGENTS.md 与 CLAUDE.md
 
 - 新增仓库级开发规则 `AGENTS.md` 与中文 `AGENTS.zh.md`；`CLAUDE.md` 作为入口指针。
 

@@ -86,10 +86,10 @@ def docs_in(directory):
             if p.is_file() and "__pycache__" not in p.parts]
 
 
-def all_text(case, rule):
+def workflow_text(case, rule):
     require(case, SKILL, rule)
     parts = []
-    for rel in ALL_DOCS:
+    for rel in WORKFLOW:
         parts.append(require(case, ROOT / "tdd-playbook" / rel, rule))
     return "\n".join(parts)
 
@@ -237,20 +237,20 @@ class TestTDD3LanguageAgnostic(unittest.TestCase):
 
 class TestTDD4Glossary(unittest.TestCase):
     def test_exact_terms_are_present(self):
-        text = all_text(self, "TDD-4")
+        text = workflow_text(self, "TDD-4")
         for term in EXACT_TERMS:
             self.assertIn(term, text,
                           f"TDD-4: missing required term {term!r}")
 
     def test_public_boundary_and_seam(self):
-        text = all_text(self, "TDD-4")
+        text = workflow_text(self, "TDD-4")
         self.assertIn("公共边界", text,
                       "TDD-4: missing required term '公共边界'")
         self.assertRegex(text, r"(?i)seam",
                          "TDD-4: missing required term 'seam'")
 
     def test_generic_phrase_distances(self):
-        text = all_text(self, "TDD-4")
+        text = workflow_text(self, "TDD-4")
         self.assertRegex(
             text, r"复现[\s\S]{0,12}?失败测试",
             "TDD-4: '复现…失败测试' must be within 12 characters")
