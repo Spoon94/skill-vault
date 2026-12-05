@@ -62,7 +62,7 @@ license: MIT
 | 遇阻、想跳过、修 bug、卡住、完成前核对 | `references/discipline.md` |
 | 查看开源参考与出处 | `references/sources.md` |
 
-**最小阅读路径**：小任务（单个纯函数或小模块）读 `references/tasking.md` 与 `references/test-design.md`，写测试时读 `references/test-honesty.md`；有协作者、时间、随机或外部依赖时加 `references/schools.md`；改造遗留代码读 `references/test-design.md` 的特征测试；以重构为主读 `references/refactoring.md`。
+**最小阅读路径**：小任务（单个纯函数或小模块）读 `references/tasking.md` 与 `references/test-design.md`，写测试时读 `references/test-honesty.md`；有协作者、时间、随机或外部依赖时加 `references/schools.md`；改造遗留代码读 `references/test-design.md` 的特征测试；以重构为主读 `references/refactoring.md`。切片大小：一个切片推进一条规则；规则用 `references/test-design.md` 的用例设计技术列出来，具体粒度见 `references/discipline.md`。
 
 ## 完成前核对
 
