@@ -1,0 +1,45 @@
+# Changelog
+
+`hao` 技能按**合并日期 + PR 编号**倒序记录，不使用语义化版本号；日期与 PR 可直接对照 `git log` 和 GitHub PR 追溯。
+
+## 2026-12-05 · #20 跨机 `say` 与文档同步
+
+- `say` 新增 `--machine`：经统一预检 `herdr machine status`，未知 machine exit 7，herdr 不可达 exit 8；带 `--machine` 省略 target 返回 exit 2，防止回退本地 `HERDR_PANE_ID` 误发到远端同名 pane。
+- 同步 hao 与根级文档，修复 `test_phase_r13r14` 的偶发超时（测试自身把 herdr 调用超时压得过短）。
+- 本机没有远程 machine profile，跨机路径只用桩验证，未做端到端真机验证。
+
+## 2026-12-05 · #19 编队名与位置名禁连字符
+
+- 编队名、位置名同样要求不含连字符（`^[a-z]{4,20}$`）；`references/roles.md` 的编队数据表里写了带连字符的键，hao 启动时直接报错，不再静默忽略。
+
+## 2026-12-02 · #18 读取闸门、角色名与残留进程
+
+- 读取闸门：对端 working 或界面仍在变化时不读屏，消除等待时的来回滚动。
+- `Breaking:` 12 个角色名去掉连字符，新名如 `prodmanager`、`techlead`、`testengineer`；旧 label 的连字符角色段不再识别为已知角色（tier 为 null）。
+- `status` 显示 pane 上的残留进程与等待方；`stop --waits` / `--orphans` 可结束遗留等待与 shell 命令。
+
+## 2026-12-01 · #17 编队协作
+
+- 新增 `hao formation`：默认编队、G0–G4 门禁与交接格式。
+- 一个 pane 同时只有一个在途任务；新派发取代旧任务，被顶替的等待方得到显式提示。
+- 引入文档命令守卫（`test_doc_commands.py`）：检查 `hao/README.md`、`SKILL.md`、`references/workflow.md` 里的 hao 命令均可被 `build_parser()` 解析。
+
+## 2026-11-27 · #14 hao/README.md 重写与命令面补齐
+
+- `hao/README.md` 重写并补齐命令面与使用说明。
+
+## 2026-11-27 · #13 哨兵连字符容忍
+
+- 哨兵匹配容忍 token 两段之间插入一个连字符（仅当两侧各 8 位且拼接后与已知令牌一致）。
+
+## 2026-11-27 · #12 等待内核拆分
+
+- 等待内核拆分为 `scripts/waiting.py`，加载时合并进 `hao` 命名空间，保持单测的 patch 与离线守卫不变。
+
+## 2026-11-27 · #11 读屏降频与滚动收敛
+
+- `wait` 的 fast path 按 agent 状态分流读取频率，降低对端活跃输出时的翻屏与滚动。
+
+## 2026-11-26 · #10 更名为 hao
+
+- `herdr-agent-ops` 更名为 `hao`，引入 28 个带档位的角色目录与按档位派活（简报长度与默认输出上限随档位收紧）。

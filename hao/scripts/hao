@@ -1729,18 +1729,20 @@ def cmd_status(target, text_mode=False):
         print(json.dumps(info, ensure_ascii=False))
     return 0
 
-def cmd_say(target, text, strict=False):
+def cmd_say(target, text, strict=False, machine=None):
+    if not target and machine:
+        return fail(2, "target required when --machine is set")
     if target:
-        pane, resolve_rc = _resolve_target_ex(target)
+        pane, resolve_rc = _resolve_target_ex(target, machine)
         if resolve_rc:
             return resolve_rc
     else:
         pane = os.environ.get("HERDR_PANE_ID")
     if not pane:
         return fail(3, "target required (or HERDR_PANE_ID)")
-    if strict and current_state(pane) == "working":
+    if strict and current_state(pane, machine) == "working":
         return fail(6, f"agent {pane} is working; --strict refuses")
-    rc, _, err = run_herdr(["agent", "prompt", pane, text])
+    rc, _, err = run_herdr(["agent", "prompt", pane, text], machine)
     if rc != 0:
         return herdr_error_rc(err, 8)
     if _JSON_OUTPUT:
@@ -2237,13 +2239,14 @@ def build_parser():
 
     def _say(a):
         if len(a.args) == 1:
-            return cmd_say(None, a.args[0], a.strict)
-        return cmd_say(a.args[0], " ".join(a.args[1:]), a.strict)
+            return cmd_say(None, a.args[0], a.strict, a.machine)
+        return cmd_say(a.args[0], " ".join(a.args[1:]), a.strict, a.machine)
 
     sp = add("say", _say, ["sy"],
              "Send a plain prompt to a pane, without creating a task.")
     sp.add_argument("args", nargs="+", metavar="TEXT", help="target and text, or just text")
     sp.add_argument("--strict", action="store_true", help="refuse to send while working")
+    sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
     sp = add("result", lambda a: cmd_result(a.shortid, a.target, a.file,

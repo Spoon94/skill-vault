@@ -75,6 +75,12 @@ ls ~/.claude/skills/<name>/SKILL.md
 
 Claude Code 里新开会话，skill 按 `description` 自动触发，或用 `/<name>` 显式调用。
 
+### 特定技能前置条件：hao
+
+- POSIX（macOS/Linux；台账依赖 `fcntl`，原生 Windows 不适用）。
+- `herdr >= 0.9.5`，在 `HERDR_ENV=1` 的 pane 内运行；`python3 >= 3.9`（仅标准库）。
+- 保持 `hao` 目录完整；装完后运行 `python3 ~/.claude/skills/hao/scripts/hao doctor` 自检（按目标平台替换 skills 目录）。
+
 ## 注意
 
 - `anthropics/template` 是脚手架模板，不是可用技能，不要装。

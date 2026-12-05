@@ -18,6 +18,13 @@
 herdr 的 JSON `error.code` / stderr 必须解析，**不透传 herdr 退出码**。映射见 `ERR`（scripts/hao）。纯文本 `unknown machine` 也映射 exit7；`--machine` 命令会先做 `herdr machine status <m>` 前置校验，未知 machine 不执行后续动作；herdr 不可达或返回非 JSON 时 exit8，不抛 Traceback（doctor 保持自己的报告形式）。
 mutating 命令（ask/name/clear/restore）**不盲目重试**（连接失败不代表 mutation 未执行）。
 
+## say
+
+- `say <target> "<text>" [--strict] [--machine MACHINE]` 直接发 `agent prompt`，不建任务、不读写台账；目标可以是 pane id（`w2:p9`）或 label / agent 名。
+- 带 `--machine` 时先做统一预检 `herdr machine status <m>`：未知 machine 不执行后续动作（exit7），herdr 不可达 exit8；带 `--machine` 必须显式给 target，否则 exit2（不回退本地 `HERDR_PANE_ID`）。
+- 单次跨机调用的 herdr 往返：pane id 2 次（预检 + prompt）、label 3 次（多一次 `pane list`）、agent 名 4 次（再多一次 `agent list`）；`--strict` 各多一次 `agent get`，对方 working 时 exit6 且不发 prompt（少一次）。
+- 本机没有保存任何远程 machine profile，跨机路径只用桩验证过，未做端到端真机验证。
+
 ## label、角色与档位
 
 - 受管 label 形如 `hao-<name>[-<role>]`，正则 `^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$`。`name` 是 agent 名；`role` 取自 `references/roles.md`，最长 20 字符。旧 label 的非角色段原样保留为 `role`，`tier` 为 `null`。
