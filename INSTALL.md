@@ -74,6 +74,12 @@ ls ~/.claude/skills/<name>/SKILL.md
 
 In Claude Code, start a new session: skills trigger automatically by their `description`, or are invoked explicitly with `/<name>`.
 
+### Skill-specific prerequisites: hao
+
+- POSIX (macOS/Linux; the task ledger depends on `fcntl`, so native Windows is not supported).
+- `herdr >= 0.9.5`, run inside a pane with `HERDR_ENV=1`; `python3 >= 3.9` (standard library only).
+- Keep the `hao` directory intact; after installing, run `python3 ~/.claude/skills/hao/scripts/hao doctor` as a self-check (replace the skills directory with the one for your target platform).
+
 ## Notes
 
 - `anthropics/template` is a scaffold template, not a usable skill; do not install it.
