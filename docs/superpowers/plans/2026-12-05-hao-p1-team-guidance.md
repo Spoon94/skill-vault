@@ -95,10 +95,42 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 
 ## 任务清单
 
-（技术负责人写）
+按依赖顺序 T1 → T2 → T3（锚点依赖禁区字段）。T1、T2 改代码，T3 纯文档。
 
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
+| T1 | 角色禁区 + compact 编队（数据 + 解析） | `roles.md`、`names.py`、`tests/hao/test_roles.py`、`test_formation_cmd.py` | P1-1 | 待做 | feat/hao-p1-team-guidance | 0 |
+| T2 | 角色锚点注入 | `hao/scripts/hao` 的 `build_prompt`、`cmd_ask`、`tests/hao/test_phase_roles_ask.py` | P1-2 | 待做 | feat/hao-p1-team-guidance | 0 |
+| T3 | 场景决策表与文档 | `workflow.md`、`SKILL.md`、`roles.md` 禁区写法说明、`hao/README.md`（≤200 行） | P1-3、P1-4 | 待做 | feat/hao-p1-team-guidance | 0 |
+
+### 任务卡 T1 —— 角色禁区 + compact 编队
+
+- **目标**：①`roles.md` 五张角色表统一加第 5 列 `禁区`，28 个角色各写 1 条 ≤16 字硬红线（orion 方案里给了 architect/developer/techlead/orchestrator 四条示例，其余 24 条按职责补）；`names.py` 的 `_ROLE_ROW` 扩展为兼容可选第 5 列，写入 `ROLES[role]["forbid"]`（缺省 `""`）。②`roles.md` 编队表加 compact 三行（coordinator=techlead、architect、worker），自动加载。
+- **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-p1`，分支 `feat/hao-p1-team-guidance`。所有读写用绝对路径。
+- **改动范围**：`hao/references/roles.md`、`hao/scripts/names.py`、`tests/hao/test_roles.py`、`tests/hao/test_formation_cmd.py`。不改 `build_prompt`。
+- **步骤（测试先行）**：①先写测试：`test_roles` 断言 28 个角色 `forbid` 非空、4 列旧表仍兼容（`forbid` 为 `""`）；`names.FORMATIONS["compact"]` 为 `[("coordinator","techlead"),("architect","architect"),("worker","developer")]`；`test_formation_cmd` 加 compact 三-pane dry-run 正常、standard 同 pane 两槽仍 exit 2。②跑 FAIL。③改 roles.md 与 names.py。④跑 PASS。
+- **验收（P1-1）**：`cd tests/hao && python3 -m unittest test_roles test_formation_cmd -v` 通过；`python3 -c '...names.FORMATIONS["compact"]...'` 结构正确。
+- **提交**：一个 commit，第一行 `feat(hao): role forbid list and the compact formation`，末尾 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
+- **超时**：900 秒。**交付单**（≤20 行）：28 条禁区是否齐、正则兼容怎么做的、compact 结构、测试数、commit 哈希、拿不准。
+
+### 任务卡 T2 —— 角色锚点注入
+
+- **目标**：`build_prompt(..., role=None)` 新增可选 `role`；当 `role` 在 `ROLES` 中时，在 `[TASK <shortid>]` 之后、`--- 任务开始 ---` 之前插入恰好 1 行 `[ROLE <role> | 职责：<duty>；禁区：<forbid>]`（forbid 为空则省略禁区段）。`cmd_ask` 把已解析的 `role` 传入。`role` 为 None/未知/旧带连字符 label 时逐字节不变。top/mid/low 三档都注入。
+- **工作目录与分支**：同 T1。
+- **改动范围**：`hao/scripts/hao`（只动 `build_prompt` 与 `cmd_ask` 里传 role 那一行）、`tests/hao/test_phase_roles_ask.py`。不改其它。
+- **步骤（测试先行）**：①先写测试：已知 role（含 top/mid/low）注入 1 行且位置正确、`forbid` 为空时省略禁区段、`role=None`/未知角色与 `prompt_*.golden` 逐字节一致、防回显（`token not in prompt`）。②跑 FAIL。③改代码。④跑 PASS。
+- **验收（P1-2）**：`cd tests/hao && python3 -m unittest test_phase_roles_ask -v` 通过；golden 测试零回归。
+- **提交**：一个 commit，第一行 `feat(hao): inject a one-line role anchor into the task brief`，末尾同 T1。
+- **超时**：900 秒。**交付单**（≤20 行）：注入格式、三档行为、无角色兼容性、测试数、commit 哈希、拿不准。
+
+### 任务卡 T3 —— 场景决策表与文档
+
+- **目标**：①`workflow.md` 顶部加“组队前 3 问 + 场景→形态决策表”（orion 方案的 5 档表），G2 交付门禁检查单加“对照目标角色在 `roles.md` 的禁区核对 diff 与行为”。②`SKILL.md` 编队协作流程补 2 行入口指针。③`roles.md` 开头说明补“禁区列”的含义与写法。④`hao/README.md` 提及 compact 与锚点（须先压缩别处，保持 ≤200 行）。
+- **工作目录与分支**：同 T1。
+- **改动范围**：`hao/references/workflow.md`、`hao/SKILL.md`、`hao/references/roles.md`、`hao/README.md`。不改代码。
+- **验收（P1-3、P1-4）**：`cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 通过；`wc -l hao/README.md` ≤ 200；全量单测两种模式通过；决策表含 3 问与 5 档、28 条禁区无旧连字符角色名。
+- **提交**：一个 commit，第一行 `docs(hao): scenario decision table and role forbid docs`，末尾同 T1。
+- **超时**：600 秒。**交付单**（≤20 行）：各文档改了什么、README 行数、验收输出、commit 哈希、拿不准。
 
 ## 执行记录
 
