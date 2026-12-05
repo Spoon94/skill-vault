@@ -143,3 +143,5 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 | 2026-12-05 | G2 交付门禁 T1 | 通过 | quill 重跑：test_presence_and_status_machine 16 个全过（三态、跨机同名 w1:p1 聚合、两级短路、不可达降级、互斥零调用、零快照落盘、status 0 额外往返）；test_phase_d9 因新 flag 未入 README 而失败，属预期依赖（T3 补）。提交 ca50a52 |
 | 2026-12-05 | G2 交付门禁 T2 | 通过 | quill 重跑：test_presence_and_status_machine 29 个全过（status --machine 透传 3/4/5 跳、exit 7/8/2、跨机跳过 ps、台账 running/cancelled/_status_tasks 按 machine 隔离）；running_for/cancelled_for 签名均加 machine。提交 ddc55c7。verse 指出 wait 未传 machine 给 running_for，与方案“跨机 ask/wait 仅 text-only”一致，不算缺陷 |
 | 2026-12-05 | G2 交付门禁 T3 | 通过 | quill 重跑：remote.md 约定与限制正确；README 恰 200 行、flag 补齐、test_phase_d9 转绿；全量 629 个两种模式全过；覆盖率 93.4%（_machine_snapshot 从误报 1/43 修到 37/43）；集成 OK。verse 顺带修复覆盖率工具的线程覆盖（sys.settrace 不覆盖线程池，补 threading.settrace），属必要工具修正，已核实 |
+| 2026-12-05 | G3 终审（P2） | 通过 | orion：三态与跨机聚合正确（同名 w1:p1 不误 join）、CLI 互斥两层成立、不带新参数逐字节不变、status --machine 与台账隔离成立、文档一致且写清限制、覆盖率工具的 threading.settrace 只消除线程盲区不改测量语义。整个 PR（11 个文件）可交付 |
+| 2026-12-05 | G4 验收 | 待人 | quill 推送并把 #22 转为正式 PR，等用户合并；之后启动 P3（独立薄 skill）方案 |
