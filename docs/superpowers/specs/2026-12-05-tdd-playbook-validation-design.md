@@ -2,7 +2,7 @@
 
 > 由 orion 与 quill 共同设计；执行路径在仓库外 `/Users/spoon/Code/tdd-playbook-lab/<round>/`（每轮独立 git 仓库，零安装，仅用本机现成工具链），单轮控制在 25–30 分钟（适配当前偏弱执行模型，实现总计 ≤ 150 行、3–5 个垂直切片）。
 
-## A. 12 轮定稿清单（12 种语言/运行时，无经典背题卡塔）
+## A. 14 轮定稿清单（14 种语言/运行时，无经典背题卡塔）
 
 | 轮 | 语言与测试命令 | 业务任务（2–3 句） | 公共接口约定 | 验收例子（含边界/异常） | 压测技能部分 | 预置骨架 |
 |---|---|---|---|---|---|---|
@@ -18,8 +18,10 @@
 | R10 | Zig 0.15 · `zig test src/main.zig` | SemVer 解析、格式化与比较：纯切片/定长缓冲支持 `M.m.p[-pre]`，零堆分配（规避 0.15 stdlib 变动） | `parse([]const u8) !Ver`、`format(Ver, []u8) ![]u8`、`cmp(a,b) Order` | `1.0.0-alpha < 1.0.0-alpha.1 < 1.0.0`；前导零/缺段报错；parse→format 往返 | `test-design`（**性质测试**：往返/反对称/传递性 + 边界）、`test-honesty` | 单文件 `src/main.zig`（仅签名 + 1 `test` 块） |
 | R11 | Tcl · `tclsh tests/all.tcl` | 多策略密码强度校验：按配置（长度、字符类、禁用词、连字上限）返回强度档位与全部违规码 | `pwd::check $pwd $policy -> dict{level reasons}` | 边界长度 7/8/64；含禁用词判弱；多参数用两两组合覆齐且返回全部违规码 | `test-design`（**判定表 + 两两组合**）、`test-strategy`（一次一件事） | `tcltest` 入口 + 空模块 + 1 样例测试 |
 | R12 | Bun 1.4 · `bun test` | 日程区间合并与空闲时段计算（重构）：对 120 行深嵌套旧实现补安全网、做两层重构与大测试拆小，再加跨日区间切分 | `mergeSlots(slots)`、`freeSlots(busy, dayRange)` | 重构期间原行为 100% 保持；新增跨日区间 `[23:00,02:00]` 自动拆分为当日片段 | `refactoring`（**两层重构、保护边界、大粒度测试拆小**、结构/行为分提交） | **预置 120 行混乱全绿实现** + 1 个大粒度 E2E 测试 |
+| R13 | Java 21 · `./test.sh`（JUnit 5 console jar） | 工作日工期计算器：工作日为非周末且非注入日历节假日；支持推进 `n` 个工作日（`n=0` 取起日首个工作日，`n>0` 严格晚于起日）与统计左闭右开区间工作日数 | `HolidayCalendar.isHoliday(LocalDate)`；`BusinessDays.add(start,n,cal)->LocalDate`、`countBetween(from,toExcl,cal)->long` | 周末起点、`n=0` 落周末顺延、连续节假日、闰日 `2024-02-29`、跨年、`countBetween(d,d)==0`；`n<0`/`to<from` 抛 `IllegalArgumentException`（参数非空由调用方保证） | `schools`（边界替身）、`test-design`（边界值/等价类）、`test-strategy`（参数化按规则分组） | `lib/` 下 JUnit 5 standalone jar + `./test.sh` + 接口骨架 + 含 `@ParameterizedTest` 的 1 样例 |
+| R14 | Rust 1.99 · `./test.sh`（`cargo test --offline`） | IPv4 CIDR 解析、包含判断、规范化与网段合并：四段 0–255 禁前导零、前缀 0–32、主机位非零报错；`merge` 排序去重、消包含并级联归并相邻同级网段 | `Cidr{octets:[u8;4],prefix:u8}`；`CidrError{BadFormat,BadAddress,BadPrefix,HostBitsSet}`；`parse`/`contains`/`canonicalize`/`merge` | `/0`、`/32`、`255.255.255.255`；无`/`或多`/`报 `BadFormat`，地址先于前缀检查；两级联并（`/25+/25+/24→/23`）；性质：合并不改覆盖集、有序互不重叠 | `test-honesty`（`Result` 错误下红在断言上）、`test-design`（等价类/边界/代表例表达性质） | `Cargo.toml`（纯 `std`）+ `./test.sh`（垫片库路径+离线）+ 类型签名 + 1 样例 |
 
-> 注：Swift 6.1 缺 XCTest，作为候补不入 12 轮。
+> 注：Swift 6.1 缺 XCTest，作为候补不入 14 轮。
 
 ## B. 每轮通过标准与证据留存
 
@@ -35,11 +37,11 @@
 
 ### 3. 证据留存
 - 每轮仓库内保存 `TDD-LOG.md`（公共边界表、测试清单、每轮红绿命令输出摘录、实际加载了哪些 `references/*.md`、对技能文档的 1–3 条具体反馈）；
-- 汇总结果表落在 `/Users/spoon/Code/tdd-playbook-lab/SUMMARY.md`（12 行：轮次/语言/项目/循环数/回放/变异/人工核查/结论/归因/反馈要点）及技能改进清单，验证完成后再决定是否摘录脱敏摘要进仓库。
+- 汇总结果表落在 `/Users/spoon/Code/tdd-playbook-lab/SUMMARY.md`（14 行：轮次/语言/项目/循环数/回放/变异/人工核查/结论/归因/反馈要点）及技能改进清单，验证完成后再决定是否摘录脱敏摘要进仓库。
 
 ## C. 回放、变异检查与失败处置
 
-- **零污染回放做法**：在临时 detached worktree 中按拓扑序逐个 `git checkout <sha>`；编译型语言（R4/R6/R7/R10）每次先清产物（`make clean` 或新目录编译）再跑测试（单文件编译 < 2 秒，整轮回放 < 25 秒）；脚本检查退出码 + 拒绝编译/语法错误关键词（`SyntaxError`/`error:`/`undefined reference` 等）冒充 `[red]`；完成后 `git worktree remove` 零残留。
+- **零污染回放做法**：在临时 detached worktree 中按拓扑序逐个 `git checkout <sha>`；编译型语言（R4/R6/R7/R10/R13/R14）每次先清产物（`make clean`、Java 清 `build/`、Rust 指向独立临时 `--target-dir` 且 `--offline`）再跑测试（单文件编译 < 2 秒，整轮回放 < 30 秒）；脚本检查退出码 + 拒绝编译/语法错误关键词（`SyntaxError`/`error:`/`undefined reference` 等）冒充 `[red]`；完成后 `git worktree remove` 零残留。
 - **定向变异做法**：在最终提交的临时副本上由 quill 手动注入 2 处非等价故障（边界运算符翻转 + 异常/守卫移除），逐个跑全量测试确认由绿变红，记录 `2/2` 或逃逸点后丢弃副本。
 - **失败判定与归因分流**：任一机检项不通过、变异逃逸（`< 2/2`）、跳过铁律/伪拆提交、或单轮超 45 分钟未收敛即判**轮次失败**。失败必须分两类处理：
   - **A 类（模型违纪/语言语法卡顿）**：技能文档已写清但弱模型未照做或踩工具链坑 → 记入日志，必要时微调骨架消语法噪音后重跑（最多 1 次），不盲改技能；
@@ -47,18 +49,24 @@
 
 ## D. 执行顺序与技能改动重跑矩阵
 
-- **分 4 批推进**（前 3 轮快速暴露主流程与文档结构问题，避免后面 9 轮重复踩坑）：
+- **分 5 批推进**（前 3 轮快速暴露主流程与文档结构问题，避免后面 11 轮重复踩坑）：
   1. **第 1 批（核心冒烟，R1 Python → R2 JS → R3 TS）**：验证基础闭环、判定表/等价类、伦敦学派；**R1 与 R3 由 quill 模拟人类真实停下审批 seam 表再放行**，其余轮采用预授权。
   2. **第 2 批（高难特色场景，R4 Go → R5 Ruby → R8 Perl → R12 Bun）**：集中压测假时钟、遗留特征测试、Bug-fix 复现、两层重构。
-  3. **第 3 批（静态/系统语言，R6 C → R7 C++ → R10 Zig）**：验证纯抽象方法论在低层/静态内存语言中的适用性。
-  4. **第 4 批（极简脚本补齐，R9 Lua → R11 Tcl）**：收尾验证状态迁移全表与两两组合。
-- **技能改动后的精准重跑**：改 `SKILL.md`/`discipline`/`tasking` → 重跑 R1 + 原失败轮；改 `test-design` → 重跑对应技术轮（R1/R5/R10/R11）；改 `test-strategy`/`test-honesty` → 重跑 R2/R3 + 原失败轮；改 `schools` → 重跑 R3/R4；改 `refactoring` → 重跑 R12；纯措辞润色不重跑（仅跑 `tests/tdd_playbook/test_skill.py`）。
+  3. **第 3 批（低层/系统语言，R6 C → R7 C++ → R10 Zig）**：验证纯抽象方法论在低层/静态内存语言中的适用性。
+  4. **第 4 批（主流强类型补齐，R13 Java → R14 Rust）**：验证 JUnit 5 注入替身/参数化分组与 Rust `Result` 错误优先级/性质表达（排在第 3 批之后、极简脚本之前）。
+  5. **第 5 批（极简脚本补齐，R9 Lua → R11 Tcl）**：收尾验证状态迁移全表与两两组合。
+- **技能改动后的精准重跑**：改 `SKILL.md`/`discipline`/`tasking` → 重跑 R1 + 原失败轮；改 `test-design` → 重跑对应技术轮（R1/R5/R10/R11/R13/R14）；改 `test-strategy`/`test-honesty` → 重跑 R2/R3/R14 + 原失败轮；改 `schools` → 重跑 R3/R4/R13；改 `refactoring` → 重跑 R12；纯措辞润色不重跑（仅跑 `tests/tdd_playbook/test_skill.py`）。
 
 ## E. quill 初稿漏洞与风险清单（已在本方案修补）
 
 1. **首个提交必红的硬规则与 R5/R12 冲突**：特征测试与先重构轮首个测试提交本应全绿；本方案引入 `[char]` 与 `[refactor]` 独立规则，要求 R5 记录一次主动破坏验红。
 2. **语法/编译错误冒充 `[red]`**：弱模型极易交出未通过编译的红灯；本方案在回放机检增加“非语法/编译错”断言过滤，并加 diff 核查防“先写完再拆 commit 伪 TDD”。
 3. **单处变异说服力不足**：1 处变异易侥幸通过；改为 2 处定向变异（边界 + 异常分支），要求 2/2 杀死。
-4. **全量预授权测不到“请用户确认”交互**：若 12 轮全自确认，交互闸门等于零实测；改为 R1/R3 真实停下由 quill 审 seam 表放行，其余 10 轮要求 `[plan]` 提交时间戳早于首个 `[red]`。
+4. **全量预授权测不到“请用户确认”交互**：若 14 轮全自确认，交互闸门等于零实测；改为 R1/R3 真实停下由 quill 审 seam 表放行，其余 12 轮要求 `[plan]` 提交时间戳早于首个 `[red]`。
 5. **弱模型工具链踩坑与超时**：Zig 0.15 标准库改动大、C 动态内存易 segfault、经典背题卡塔易绕过 TDD；已全部换为非背题实战任务、定长缓冲/零堆分配、单轮 ≤ 150 行且预置编译骨架。
-6. **编译语言回放残留污染**：直接 `git checkout` 会留旧 `.o`/缓存；改为独立 detached worktree + 每次清理产物回放，测完删除零残留。
+6. **编译语言回放残留污染**：直接 `git checkout` 会留旧 `.o`/`.class`/缓存；改为独立 detached worktree + 每次清理产物回放，测完删除零残留。
+
+## F. 工具链补充说明（R13 Java 与 R14 Rust）
+
+- **Java（R13）**：使用本机 SDKMAN 的 Temurin 21（`~/.sdkman/candidates/java/21.0.11-tem`），项目 `lib/` 内置从 Maven Central 下载的 JUnit 5 console standalone jar，由 `./test.sh` 先清空 `build/` 再 `javac` 并运行（不引入 Maven/Gradle）。该 standalone jar 含完整 `junit-jupiter-api` 与 `junit-jupiter-params`，测试写法与常规 Java 项目一致；骨架须在样例里展示 `@ParameterizedTest` 供第 0 步探测。
+- **Rust（R14）**：本机 Homebrew Rust 1.99.1 因 z3 库版本不匹配受损，经 `./test.sh` 设置动态库环境变量指向垫片目录并以 `cargo test --offline` 运行（纯 `std`、零外部 crate、不安装任何工具）。为消除错误优先级歧义，`CidrError` 补入 `BadFormat`（校验序：`BadFormat → BadAddress → BadPrefix → HostBitsSet`），并要求覆盖 `/0` 位移边界与两级联并。
