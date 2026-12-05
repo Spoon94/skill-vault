@@ -166,6 +166,7 @@ PRs and issues are welcome:
 - Adding a skill: put it under the matching category directory, and append a row to the table in this README.
 - Fixing / improving an existing skill: discuss it in an Issue first, then open a PR.
 - Commit conventions: follow [Conventional Commits](./git-commit).
+- Development rules: see [AGENTS.md](./AGENTS.md) (Chinese: [AGENTS.zh.md](./AGENTS.zh.md)); CLAUDE.md is the entry pointer.
 
 ## License
 

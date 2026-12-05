@@ -1,0 +1,69 @@
+# Changelog
+
+按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
+
+## 2026-12-05 · #25 AGENTS.md 与 CLAUDE.md（待合并）
+
+- 新增仓库级开发规则 `AGENTS.md` 与中文 `AGENTS.zh.md`；`CLAUDE.md` 作为入口指针。
+
+## 2026-12-05 · #24 hao-team 薄编排技能
+
+- 新增 `hao-team` 技能：4 问向导、Plan-then-Apply 确认闸门、复用 `hao` 实时编队数据、CLI/模型参数运行时探测。
+- 只做编排：建队由 `herdr` 执行，角色、编队与任务协作仍归 `hao`。
+
+## 2026-12-05 · #22 跨机状态与项目聚合
+
+- `hao list` 增加 `--status` 与 `--all-machines`：在线/离线/未纳管快照、按 workspace 名（如 `myproject`）跨机聚合、零快照落盘。
+- `hao status --machine` 与台账 `(machine, target)` 隔离；新增跨机纳管指南 `hao/references/remote.md`。
+
+## 2026-12-05 · #21 场景决策、角色锚点与 compact 编队
+
+- 新增组队前 3 问与场景→形态决策表；角色表增加“禁区”列，`ask` 简报注入一行 `[ROLE ...]` 锚点。
+- 编队数据新增 3 pane 的 `compact`（协调者兼技术负责人），由 `hao formation` 自动加载。
+
+## 2026-12-05 · #20 跨机 say 与根文档同步
+
+- `hao say` 支持 `--machine`：统一预检、未知 machine exit 7、不可达 exit 8；带 `--machine` 省略 target 返回 exit 2 防误发。
+- 同步根 README/INSTALL 与 hao 文档，新增 `hao/CHANGELOG.md`；修复 `test_phase_r13r14` 的测试超时。
+
+## 2026-12-05 · #19 编队键禁连字符
+
+- 编队名与位置名要求 `^[a-z]{4,20}$`；数据表里写带连字符的键时启动即报错，不再静默忽略。
+
+## 2026-12-02 · #18 读取闸门、角色名与残留进程
+
+- 等待时对端 working 或界面变化中不读屏，消除来回滚动；`Breaking:` 12 个角色名去掉连字符（如 `prodmanager`、`techlead`）。
+- `hao status` 显示 pane 残留进程与等待方；`stop --waits` / `--orphans` 可结束遗留等待与 shell 命令。
+
+## 2026-12-01 · #17 编队协作与门禁
+
+- 新增 `hao formation`、默认编队与 G0–G4 门禁流程。
+- 一个 pane 同时只有一个在途任务；新派发取代旧任务并显式提示被顶替的等待方。
+
+## 2026-11-28 · #16 英文默认文档
+
+- README 与 INSTALL 改为英文默认；中文版保留为对应的 `.zh.md` 文件。
+
+## 2026-11-28 · #15 双语 README
+
+- 根 README 增加中文版本，中英内容语义对齐。
+
+## 2026-11-27 · #14 hao/README 命令面
+
+- 重写 `hao/README.md`，补齐命令面与使用说明。
+
+## 2026-11-27 · #13 哨兵连字符容忍
+
+- 哨兵匹配容忍 token 两段之间插入一个连字符（仅当两侧各 8 位且拼接后与已知令牌一致）。
+
+## 2026-11-27 · #12 等待内核拆分
+
+- 等待内核拆分为 `hao/scripts/waiting.py`，加载时合并进 `hao` 命名空间。
+
+## 2026-11-27 · #11 读屏降频与滚动收敛
+
+- `hao wait` 的 fast path 按 agent 状态分流读取频率，降低对端活跃输出时的翻屏。
+
+## 2026-11-26 · #10 更名为 hao
+
+- `herdr-agent-ops` 更名为 `hao`，引入 28 个带档位的角色目录与按档位派活。

@@ -166,6 +166,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 - 新增 skill：请放在对应分类目录下。在本 README 表格中追加一行。
 - 修复/改进现有 skill：建议先在 Issue 中讨论，再提 PR。
 - 提交规范：遵循 [Conventional Commits](./git-commit)。
+- 开发规则见 [AGENTS.md](./AGENTS.md)（中文 [AGENTS.zh.md](./AGENTS.zh.md)），CLAUDE.md 是其入口指针。
 
 ## License
 
