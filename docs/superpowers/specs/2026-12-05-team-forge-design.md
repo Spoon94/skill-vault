@@ -1,4 +1,4 @@
-# team-forge 设计：自动组建团队与远程纳管（独立薄技能）
+# hao-team 设计：自动组建团队与远程纳管（独立薄技能）
 
 > 状态：**方案评审中，未实施**（2026-12-05）。本文件只含 orion 的方案与验收标准，供用户审核；批准后再拆卡实施。
 > 这是独立于 hao 的薄技能，不改动 hao/，纯文档、零代码、零残留。
@@ -7,9 +7,9 @@
 
 ### 1. 技能形态与命名
 
-- **技能名与目录**：新建顶层薄技能 `team-forge/`，仅含 2 份文档（零常驻进程、零代码耦合、零残留）：
-  - `team-forge/SKILL.md`（≤ 150 行）：触发条件、4 问向导、Plan-then-Apply 确认闸门、本地/远端落地序列与失败止损。
-  - `team-forge/references/cli-launch.md`（≤ 60 行）：CLI/模型参数的运行时探测与原生 `-- <args>` 透传模式（3 类常见形态，不写死 24 种 CLI）。
+- **技能名与目录**：新建顶层薄技能 `hao-team/`，仅含 2 份文档（零常驻进程、零代码耦合、零残留）：
+  - `hao-team/SKILL.md`（≤ 150 行）：触发条件、4 问向导、Plan-then-Apply 确认闸门、本地/远端落地序列与失败止损。
+  - `hao-team/references/cli-launch.md`（≤ 60 行）：CLI/模型参数的运行时探测与原生 `-- <args>` 透传模式（3 类常见形态，不写死 24 种 CLI）。
 - **形态选择（纯文档引导，不做 CLI 包装器、不做 `hao` 子命令）**：
   1. 组队核心是自然语言追问、场景权衡、CLI 参数现场探测与人类审批，属于调用方 agent 的编排强项，不适合做成确定性单次 CLI；
   2. 避免违背 `hao` 边界（不记模型、不做流水线命令、不替 `herdr` 建 pane/启进程）；
@@ -31,19 +31,27 @@
 
 ### 4. 与 `hao` / `herdr` 边界
 
+定位：**`hao` 是基础能力，`hao-team` 是基于 `hao` 的 agent team 编排**。一句话概括：**`hao` 提供“能做什么”，`hao-team` 决定“这次该做什么、怎么做”，`herdr` 负责“真的去做”**。
+
 | 职责 | 归属 | 说明 |
 |---|---|---|
-| 拓扑与进程原语（建 workspace/pane、启 agent、profile 状态） | `herdr` | 唯一底层执行通道 |
-| 角色目录/禁区、挂编队、成员快照、门禁协作（`ask`/`wait`/`say`/`status`） | `hao` | 零改动 `hao/` |
-| 交互选型、现场探测 CLI/模型参数、出表审批、串调 `herdr`+`hao` 建队与纳管 | `team-forge` | 独立薄引导技能 |
+| 拓扑与进程原语（建 workspace/pane、启 agent、profile 状态） | `herdr` | 负责“真的去做”，唯一底层执行通道 |
+| 角色目录/禁区、挂编队、成员快照、门禁协作（`ask`/`wait`/`say`/`status`） | `hao` | 提供“能做什么”，基础能力层，零改动 `hao/` |
+| 交互选型、现场探测 CLI/模型参数、出表审批、串调 `herdr`+`hao` 建队与纳管 | `hao-team` | 决定“这次该做什么、怎么做”，独立薄编排层 |
+
+**四条防耦合硬约束**：
+1. **不改 `hao/`**：`hao-team` 不改动 `hao/` 的任何代码和文档（验收 P3-3 机检：`git diff --name-only origin/main..HEAD -- hao/` 为空）。
+2. **不复制数据**：不复制 `hao` 的编队数据与角色目录，现场调 `hao formation --json` / `hao suggest` 读真值，零重复、零漂移。
+3. **不越权代劳**：不替 `herdr` 建 pane/启进程，不替 `hao` 做任务协作（`ask`/`wait` 等一律由 `hao` 做）。
+4. **只做编排**：只负责交互选型、现场探测 CLI/模型参数、出方案表请用户审批、串调 `herdr` + `hao` 落地（建队与远程纳管）。
 
 ### 验收标准
 
-1. **P3-1 结构与仓库不变式（机检）**：`team-forge/SKILL.md` 与 `references/cli-launch.md` 存在；frontmatter 合法、`name == "team-forge"`、`description` ≤ 1024 字符且加引号（I1/I2）、声明 `HERDR_ENV=1`；不含 12 个旧带连字符角色名。
-   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p3 && python3 -m unittest tests/team_forge/test_skill.py -v`（覆盖 P3-1～P3-3）。
-2. **P3-2 命令自洽与红线护栏（机检）**：`team-forge/` 中所有 `hao` 命令通过 `hao.build_parser().parse_args(...)`；文档明确要求“用户确认后再创建资源”“人做 SSH 认证”“不自动装/启远端 server”，不把 `machine add`/`reconnect`/`server` 写成自动执行命令；纳入 `test_skill.py`。
-3. **P3-3 不碰 `hao/` 与无静态模型表（机检）**：`git diff --name-only origin/main..HEAD -- hao/` 为空；`team-forge/` 不含硬编码 24-CLI 模型参数表，写明 `--help` 运行时探测 + `-- <args>` 透传；纳入 `test_skill.py`。
-4. **P3-4 根索引同步（机检/人工）**：根 `README.md` 与 `README.zh.md` 的「操作与集成 / Operations and integrations」同步新增 `team-forge` 行且计数一致（7 → 8）。
+1. **P3-1 结构与仓库不变式（机检）**：`hao-team/SKILL.md` 与 `references/cli-launch.md` 存在；frontmatter 合法、`name == "hao-team"`、`description` ≤ 1024 字符且加引号（I1/I2）、声明 `HERDR_ENV=1`；不含 12 个旧带连字符角色名。
+   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p3 && python3 -m unittest tests/hao_team/test_skill.py -v`（覆盖 P3-1～P3-3）。
+2. **P3-2 命令自洽与红线护栏（机检）**：`hao-team/` 中所有 `hao` 命令通过 `hao.build_parser().parse_args(...)`；文档明确要求“用户确认后再创建资源”“人做 SSH 认证”“不自动装/启远端 server”，不把 `machine add`/`reconnect`/`server` 写成自动执行命令；纳入 `test_skill.py`。
+3. **P3-3 不碰 `hao/` 与无静态模型表（机检）**：`git diff --name-only origin/main..HEAD -- hao/` 为空；`hao-team/` 不含硬编码 24-CLI 模型参数表，写明 `--help` 运行时探测 + `-- <args>` 透传；纳入 `test_skill.py`。
+4. **P3-4 根索引同步（机检/人工）**：根 `README.md` 与 `README.zh.md` 的「操作与集成 / Operations and integrations」同步新增 `hao-team` 行且计数一致（7 → 8）。
 5. **P3-5 端到端引导可读性（人工）**：通读 `SKILL.md` 与 `cli-launch.md`，确认 4 问向导清晰、复用 `hao` 编队数据无重复定义、远端路径如实注明仅桩验证与 `--text-only` 限制。
 
 ### 风险
@@ -53,5 +61,5 @@
 
 ### 不做
 
-- 不改动 `hao/` 任何代码或文档；不在 `team-forge` 写 Python 流水线脚本或保存团队配置/模型偏好文件；
+- 不改动 `hao/` 任何代码或文档；不在 `hao-team` 写 Python 流水线脚本或保存团队配置/模型偏好文件；
 - 不硬编码 24 种 CLI 模型 flag 映射表；不代用户做 SSH 认证或装/启远端 `herdr server`；不做 P4 事件订阅。
