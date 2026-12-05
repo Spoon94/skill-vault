@@ -837,7 +837,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     # "superseded by this task" apart from an unrelated earlier cancellation.
     l = _led.Ledger()
     try:
-        for old in l.running_for(pane):
+        for old in l.running_for(pane, machine):
             try:
                 l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
@@ -1209,7 +1209,7 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if blocked and not _stop_approved(pane):
         return fail(5, f"pane {pane} agent is blocked; stop requires TTY or 0600 approval")
 
-    procs = pane_processes(pane)
+    procs = [] if machine else pane_processes(pane)
     classes = classify_processes(procs, pane, agent.get("agent"))
     leftovers = _stop_items(procs, classes)
     if orphans and not classes.get("agent"):
@@ -1228,7 +1228,7 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
             led = _led.Ledger()
             cancelled = set()
             # tasks that were waiting on THIS pane ...
-            for rec in led.running_for(pane):
+            for rec in led.running_for(pane, machine):
                 if led.cancel(rec["shortid"]) == 0:
                     cancelled.add(rec["shortid"])
             # ... and the tasks the leftover wait processes were waiting on
@@ -1596,7 +1596,7 @@ def classify_processes(procs, pane, agent_kind):
             "shell": shell, "other": other}
 
 
-def _status_tasks(pane, agent_status=None):
+def _status_tasks(pane, agent_status=None, machine=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     tasks = {"running": [], "done": 0, "cancelled": 0}
@@ -1612,6 +1612,8 @@ def _status_tasks(pane, agent_status=None):
         except Exception:
             continue
         if rec.get("target") != pane:
+            continue
+        if (rec.get("machine") or None) != (machine or None):
             continue
         status = rec.get("status")
         shortid = fn[:-5]
@@ -1629,9 +1631,11 @@ def _status_tasks(pane, agent_status=None):
     tasks["running"].sort(key=lambda x: x["shortid"])
     return tasks
 
-def cmd_status(target, text_mode=False):
+def cmd_status(target, text_mode=False, machine=None):
+    if not target and machine:
+        return fail(2, "target required when --machine is set")
     if target:
-        pane, resolve_rc = _resolve_target_ex(target)
+        pane, resolve_rc = _resolve_target_ex(target, machine)
         if resolve_rc:
             return resolve_rc
     else:
@@ -1642,7 +1646,7 @@ def cmd_status(target, text_mode=False):
     ag = None
     pane_obj = None
     agent_err = pane_err = None
-    rc, out, err = run_herdr(["agent", "get", pane])
+    rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc == 0:
         try:
             ag = json.loads(out)["result"]["agent"]
@@ -1650,7 +1654,7 @@ def cmd_status(target, text_mode=False):
             agent_err = "invalid JSON for agent get"
     else:
         agent_err = err or f"agent get exit {rc}"
-    rcp, outp, errp = run_herdr(["pane", "get", pane])
+    rcp, outp, errp = run_herdr(["pane", "get", pane], machine)
     if rcp == 0:
         try:
             pane_obj = json.loads(outp)["result"]["pane"]
@@ -1676,7 +1680,7 @@ def cmd_status(target, text_mode=False):
     role = label_role(label)
     tier = nm.tier_of(role)
     group = nm.ROLES[role]["group"] if role in nm.ROLES else None
-    procs = pane_processes(pane)
+    procs = [] if machine else pane_processes(pane)
     classes = classify_processes(procs, pane, (ag or {}).get("agent")
                                  or (pane_obj or {}).get("agent"))
     kind_of = {}
@@ -1696,25 +1700,27 @@ def cmd_status(target, text_mode=False):
                            "pgid": p["pgid"], "elapsed_s": p["elapsed_s"],
                            "kind": kind_of.get(p["pid"], "other"),
                            "command": p["command"][:160]})
-    waiters = pane_waiters(pane)
+    waiters = [] if machine else pane_waiters(pane)
     info = {
         "pane_id": pane,
         "label": label,
         "agent": agent,
         "agent_status": agent_status,
         "name": name,
-        "machine": "local",
+        "machine": machine or "local",
         "presence": _member_presence(label, ag),
         "role": role,
         "tier": tier,
         "group": group,
-        "tasks": _status_tasks(pane, agent_status),
+        "tasks": _status_tasks(pane, agent_status, machine),
         "processes": {"count": len(proc_items), "items": proc_items},
         "waiters": waiters,
     }
+    read_cmd = (f"herdr --machine {machine} pane read {pane}"
+                if machine else f"herdr pane read {pane}")
     if any(t.get("suspected_missing_done")
            for t in info["tasks"]["running"]):
-        info["next"] = f"herdr pane read {pane}"
+        info["next"] = read_cmd
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
@@ -1730,7 +1736,7 @@ def cmd_status(target, text_mode=False):
             print(f"  {t['shortid']} age={t['age_s']}s{orphan}")
             if t.get("suspected_missing_done"):
                 print(f"对端已收尾但任务 {t['shortid']} 仍是 running："
-                      f"可能漏发了完成信号，先 herdr pane read {pane}")
+                      f"可能漏发了完成信号，先 {read_cmd}")
         if proc_items:
             print(f"该 pane 上还有 {len(proc_items)} 个进程：" +
                   ", ".join(f"{p['pid']} {p['command'][:40]}"
@@ -2445,10 +2451,11 @@ def build_parser():
                     help="workspace name to aggregate; default the current one")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
 
-    sp = add("status", lambda a: cmd_status(a.target, a.text), ["st"],
+    sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine), ["st"],
              "Show compact pane, agent, and outstanding task status.")
     sp.add_argument("target", nargs="?", help="pane id; default HERDR_PANE_ID")
     sp.add_argument("--text", action="store_true", help="human multi-line output")
+    sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit JSON with ok=true")
 
     def _say(a):

@@ -432,5 +432,245 @@ class TestStatusPresence(unittest.TestCase):
         self.assertEqual(json.loads(out)["presence"], "unadopted")
 
 
+class TestStatusMachine(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = env_for(os.path.join(self.tmp.name, "hao", "tasks"))
+        os.makedirs(self.env["HAO_STATE_DIR"], exist_ok=True)
+        self.env_patch = mock.patch.dict(os.environ, {
+            "HAO_STATE_DIR": self.env["HAO_STATE_DIR"],
+            "HERDR_WORKSPACE_ID": LOCAL_WS})
+        self.env_patch.start()
+        self.agent = (0, json.dumps({"result": {"agent": {
+            "agent_status": "idle", "name": "hawk"}}}), "")
+        self.pane = (0, json.dumps({"result": {"pane": {
+            "pane_id": "w1:p1", "label": "hao-hawk-reviewer"}}}), "")
+
+    def tearDown(self):
+        self.env_patch.stop()
+        self.tmp.cleanup()
+
+    def status(self, argv, panes=None, agents=None,
+               preflight=(0, "{}", "")):
+        calls = []
+
+        def fake(args, machine=None):
+            calls.append((machine, tuple(args)))
+            head = args[:2]
+            if head == ["machine", "status"]:
+                return preflight
+            if head == ["pane", "list"]:
+                return 0, json.dumps({"result": {"panes": panes or []}}), ""
+            if head == ["agent", "list"]:
+                return 0, json.dumps({"result": {"agents": agents or []}}), ""
+            if head == ["agent", "get"]:
+                return self.agent
+            if head == ["pane", "get"]:
+                return self.pane
+            return 0, "{}", ""
+
+        with mock.patch.object(hao, "run_herdr", side_effect=fake):
+            rc, out, err = run_cli(argv, self.env)
+        return rc, out, err, calls
+
+    def test_pane_id_three_jumps(self):
+        rc, out, err, calls = self.status(
+            ["status", "w1:p1", "--machine", "m1", "--json"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([a for _m, a in calls],
+                         [("machine", "status", "m1"),
+                          ("agent", "get", "w1:p1"),
+                          ("pane", "get", "w1:p1")])
+        self.assertEqual([m for m, _a in calls], [None, "m1", "m1"])
+        data = json.loads(out)
+        self.assertEqual((data["machine"], data["presence"]),
+                         ("m1", "online"))
+
+    def test_label_target_four_jumps(self):
+        rc, out, err, calls = self.status(
+            ["status", "hao-hawk-reviewer", "--machine", "m1", "--json"],
+            panes=[{"pane_id": "w1:p1", "label": "hao-hawk-reviewer"}])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([a for _m, a in calls],
+                         [("machine", "status", "m1"),
+                          ("pane", "list"),
+                          ("agent", "get", "w1:p1"),
+                          ("pane", "get", "w1:p1")])
+        self.assertEqual(json.loads(out)["pane_id"], "w1:p1")
+
+    def test_agent_name_target_five_jumps(self):
+        rc, out, err, calls = self.status(
+            ["status", "hawk", "--machine", "m1", "--json"],
+            panes=[{"pane_id": "w9:p9", "label": "plain"}],
+            agents=[{"name": "hawk", "pane_id": "w1:p1"}])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([a for _m, a in calls],
+                         [("machine", "status", "m1"),
+                          ("pane", "list"),
+                          ("agent", "list"),
+                          ("agent", "get", "w1:p1"),
+                          ("pane", "get", "w1:p1")])
+
+    def test_unknown_machine_exits_7_without_queries(self):
+        rc, _out, err, calls = self.status(
+            ["status", "w1:p1", "--machine", "m1", "--json"],
+            preflight=(1, "", '{"error":{"code":"unknown_machine"}}'))
+        self.assertEqual(rc, 7)
+        self.assertEqual([a for _m, a in calls],
+                         [("machine", "status", "m1")])
+        self.assertIn("unavailable", err)
+
+    def test_unreachable_machine_exits_8(self):
+        rc, _out, _err, calls = self.status(
+            ["status", "w1:p1", "--machine", "m1", "--json"],
+            preflight=(8, "", "herdr unavailable: boom"))
+        self.assertEqual(rc, 8)
+        self.assertEqual([a for _m, a in calls],
+                         [("machine", "status", "m1")])
+
+    def test_machine_without_target_exits_2(self):
+        env = {**self.env, "HERDR_PANE_ID": "w2:p1"}
+        calls = []
+
+        def fake(args, machine=None):
+            calls.append((machine, tuple(args)))
+            if args[:2] == ["machine", "status"]:
+                return 0, "{}", ""
+            raise AssertionError(f"unexpected herdr call: {args}")
+
+        with mock.patch.object(hao, "run_herdr", side_effect=fake):
+            rc, _out, err = run_cli(
+                ["status", "--machine", "m1", "--json"], env)
+        self.assertEqual(rc, 2)
+        self.assertIn("target required when --machine is set", err)
+        self.assertEqual([a for _m, a in calls],
+                         [("machine", "status", "m1")])
+
+    def test_next_names_the_remote_machine(self):
+        led = hao._load_module("hao_ledger", "ledger.py")
+        L = led.Ledger()
+        L.write_running("aaaaaaaaaaaa", target="w1:p1", machine="m1")
+        L.write_running("bbbbbbbbbbbb", target="w1:p1")
+        rc, out, err, _calls = self.status(
+            ["status", "w1:p1", "--machine", "m1", "--json"])
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertEqual([t["shortid"] for t in data["tasks"]["running"]],
+                         ["aaaaaaaaaaaa"])
+        self.assertEqual(data["next"],
+                         "herdr --machine m1 pane read w1:p1")
+        rc, out, err, _calls = self.status(
+            ["status", "w1:p1", "--machine", "m1", "--text"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("herdr --machine m1 pane read w1:p1", out)
+
+    def test_cross_machine_skips_local_process_scans(self):
+        with mock.patch.object(hao, "pane_processes",
+                               side_effect=AssertionError("ps")), \
+                mock.patch.object(hao, "pane_waiters",
+                                  side_effect=AssertionError("ps")):
+            rc, out, err, _calls = self.status(
+                ["status", "w1:p1", "--machine", "m1", "--json"])
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["processes"], {"count": 0, "items": []})
+        self.assertEqual(data["waiters"], [])
+
+    def test_local_status_still_scans_processes(self):
+        with mock.patch.object(hao, "pane_processes",
+                               return_value=[]) as procs, \
+                mock.patch.object(hao, "pane_waiters",
+                                  return_value=[]) as waiters:
+            rc, _out, err, _calls = self.status(
+                ["status", "w1:p1", "--json"])
+        self.assertEqual(rc, 0, err)
+        procs.assert_called_once()
+        waiters.assert_called_once()
+
+
+class TestMachineIsolation(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = os.path.join(self.tmp.name, "hao", "tasks")
+        os.makedirs(self.state, exist_ok=True)
+        self.env = mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state})
+        self.env.start()
+        self.led = hao._load_module("hao_ledger", "ledger.py")
+        self.L = self.led.Ledger()
+        self.L.write_running("aaaaaaaaaaaa", target="w1:p1")
+        self.L.write_running("bbbbbbbbbbbb", target="w1:p1", machine="m1")
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_running_and_cancelled_are_filtered_by_machine(self):
+        self.assertEqual(
+            [r["shortid"] for r in self.L.running_for("w1:p1")],
+            ["aaaaaaaaaaaa"])
+        self.assertEqual(
+            [r["shortid"] for r in self.L.running_for("w1:p1", "m1")],
+            ["bbbbbbbbbbbb"])
+        self.L.cancel("aaaaaaaaaaaa")
+        self.L.cancel("bbbbbbbbbbbb")
+        self.assertEqual(
+            [r["shortid"] for r in self.L.cancelled_for("w1:p1")],
+            ["aaaaaaaaaaaa"])
+        self.assertEqual(
+            [r["shortid"] for r in self.L.cancelled_for("w1:p1", "m1")],
+            ["bbbbbbbbbbbb"])
+
+    def test_status_tasks_are_filtered_by_machine(self):
+        local = hao._status_tasks("w1:p1")
+        remote = hao._status_tasks("w1:p1", machine="m1")
+        self.assertEqual([t["shortid"] for t in local["running"]],
+                         ["aaaaaaaaaaaa"])
+        self.assertEqual([t["shortid"] for t in remote["running"]],
+                         ["bbbbbbbbbbbb"])
+
+    def test_ask_supersedes_only_the_same_machine(self):
+        def fake(args, machine=None):
+            head = args[:2]
+            if head == ["pane", "get"]:
+                return 0, json.dumps({"result": {"pane": {
+                    "pane_id": "w1:p1",
+                    "label": "hao-hawk-reviewer"}}}), ""
+            if head == ["pane", "layout"]:
+                return 1, "", ""
+            if head == ["agent", "get"]:
+                return 0, json.dumps({"result": {"agent": {
+                    "agent_status": "idle",
+                    "state_change_seq": 1}}}), ""
+            if head == ["agent", "prompt"]:
+                return 0, '{"result":{}}', ""
+            return 0, "{}", ""
+
+        with mock.patch.object(hao, "run_herdr", side_effect=fake):
+            out = hao.cmd_ask("w1:p1", "task", False, "sentinel", None, 5,
+                              machine="m1")
+        self.assertIsInstance(out, dict)
+        remote = self.L.running_for("w1:p1", "m1")
+        self.assertEqual(len(remote), 1)
+        self.assertEqual(remote[0]["machine"], "m1")
+        self.assertNotEqual(remote[0]["shortid"], "bbbbbbbbbbbb")
+        self.assertEqual(self.L.get("bbbbbbbbbbbb")["status"], "cancelled")
+        self.assertEqual(self.L.get("aaaaaaaaaaaa")["status"], "running")
+
+    def test_stop_waits_cancels_only_the_same_machine(self):
+        def fake(args, machine=None):
+            if args[:2] == ["agent", "get"]:
+                return 0, json.dumps({"result": {"agent": {
+                    "agent_status": "idle"}}}), ""
+            return 0, "{}", ""
+
+        with mock.patch.object(hao, "run_herdr", side_effect=fake), \
+                mock.patch.object(hao, "pane_processes",
+                                  side_effect=AssertionError("ps")):
+            rc = hao.cmd_stop("w1:p1", machine="m1", waits=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.L.get("bbbbbbbbbbbb")["status"], "cancelled")
+        self.assertEqual(self.L.get("aaaaaaaaaaaa")["status"], "running")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -159,7 +159,7 @@ class Ledger:
         with open(p) as f:
             return json.load(f)
 
-    def running_for(self, target):
+    def running_for(self, target, machine=None):
         """Running task records whose target pane is `target`, oldest first."""
         base = state_dir()
         out = []
@@ -173,14 +173,15 @@ class Ledger:
                     rec = json.load(f)
             except Exception:
                 continue
-            if rec.get("status") == "running" and rec.get("target") == target:
+            if (rec.get("status") == "running" and rec.get("target") == target
+                    and (rec.get("machine") or None) == (machine or None)):
                 rec = dict(rec)
                 rec["shortid"] = fn[:-5]
                 out.append(rec)
         out.sort(key=lambda r: r.get("created") or 0)
         return out
 
-    def cancelled_for(self, target):
+    def cancelled_for(self, target, machine=None):
         """Cancelled task records whose target pane is `target`, oldest first."""
         base = state_dir()
         out = []
@@ -194,7 +195,8 @@ class Ledger:
                     rec = json.load(f)
             except Exception:
                 continue
-            if rec.get("status") == "cancelled" and rec.get("target") == target:
+            if (rec.get("status") == "cancelled" and rec.get("target") == target
+                    and (rec.get("machine") or None) == (machine or None)):
                 rec = dict(rec)
                 rec["shortid"] = fn[:-5]
                 out.append(rec)
