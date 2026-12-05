@@ -237,7 +237,8 @@ class TestPhaseAStatus(unittest.TestCase):
                 self.assertEqual(set(data), {"pane_id", "label", "agent",
                                              "agent_status", "name", "role",
                                              "tier", "group", "tasks", "next",
-                                             "processes", "waiters"})
+                                             "processes", "waiters",
+                                             "machine", "presence"})
                 self.assertEqual(data["role"], "ops")
                 self.assertIsNone(data["tier"])
                 self.assertIsNone(data["group"])
