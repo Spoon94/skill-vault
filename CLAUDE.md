@@ -1,13 +1,13 @@
 # CLAUDE.md
 
-本仓库的开发规则见 **[AGENTS.md](./AGENTS.md)**（中文见 **[AGENTS.zh.md](./AGENTS.zh.md)**）。
+The development rules for this repository live in **[AGENTS.md](./AGENTS.md)** (Chinese: **[AGENTS.zh.md](./AGENTS.zh.md)**).
 
-开始任何改动前，先读 `AGENTS.md`，其中约定了：
+Read `AGENTS.md` before making any change. It defines:
 
-- 仓库结构与技能的组织方式（每个技能是自包含目录，含 `SKILL.md`）。
-- 添加 / 修改技能的规则（根索引两份同步、文档与实现一致、角色/编队/agent 名不含连字符）。
-- 测试要求（标准库优先、单技能测试命令、hao 的离线模式、仅桩验证要如实标注）。
-- 硬约束（不污染主检出、不做流水线命令、不记模型、运行时零残留、远程资源先经人确认、文档不虚构能力）。
-- 提交流程（worktree + 分支 → conventional commit → push → PR，方案先 Draft，**PR 由人合并**）。
+- The repository structure and how skills are organized (each skill is a self-contained directory with `SKILL.md`).
+- Rules for adding and modifying skills (both index files stay in sync, docs match the implementation, role/formation/agent names carry no hyphen).
+- Testing requirements (standard library first, per-skill test commands, offline mode for `hao`, stub-only verification must be labeled).
+- Hard constraints (never dirty the main checkout, no pipeline commands, no recording which model an agent uses, zero runtime residue, remote resources need human confirmation first, no invented capabilities).
+- The submission process (worktree + branch → conventional commit → push → PR, designs start as a Draft PR, **PRs are merged by a human**).
 
-**本文件不重复这些规则的内容，只作入口指针；规则以 `AGENTS.md` 为准，改动只改那一处。**
+**This file is only an entry pointer and does not repeat those rules; `AGENTS.md` is the single source of truth — change rules there, not here.**
