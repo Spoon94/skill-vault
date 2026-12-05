@@ -34,9 +34,9 @@ LIMITS = {
 
 # Course identifiers are kept escaped; never restore them as plaintext here.
 COURSE_IDENTIFIERS = [
-    "徐昊", "70讲", "极客时间",
-    "极客邦", "geektim\x65", "geekban\x67",
-    "TDD项目实战",
+    "\u5f90\u660a", "70\u8bb2", "\u6781\u5ba2\u65f6\u95f4",
+    "\u6781\u5ba2\u90a6", "geektim\x65", "geekban\x67",
+    "TDD\u9879\u76ee\u5b9e\u6218",
 ]
 COURSE_PROJECTS = [
     "DI_Containe\x72", "di-containe\x72", "RESTful_AP\x49",
@@ -44,7 +44,7 @@ COURSE_PROJECTS = [
     "ResourceRoute\x72",
 ]
 STANDALONE_CLASS = "\x41rgs"
-COURSE_TERMS = ["功能上下文", "驱动极限"]
+COURSE_TERMS = ["\u529f\u80fd\u4e0a\u4e0b\u6587", "\u9a71\u52a8\u6781\u9650"]
 
 LANG_TAGS = {
     "python", "java", "typescript", "javascript", "js", "ts", "go",
