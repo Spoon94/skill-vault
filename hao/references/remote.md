@@ -1,6 +1,6 @@
 # 跨机纳管
 
-hao 把**同名 workspace 视为同一个项目组**：本机的 `skill-vault` 与远端机器上的 `skill-vault` 是同一个项目，成员是所有机器上该 workspace 下的 pane。pane id 只在单台机器内唯一，因此跨机记录用 `(machine, pane_id)` 隔离，聚合用 workspace 名。
+hao 把**同名 workspace 视为同一个项目组**：本机的 `myproject` 与远端机器上的 `myproject` 是同一个项目，成员是所有机器上该 workspace 下的 pane。pane id 只在单台机器内唯一，因此跨机记录用 `(machine, pane_id)` 隔离，聚合用 workspace 名。
 
 ## 前置条件
 
@@ -13,7 +13,7 @@ hao 把**同名 workspace 视为同一个项目组**：本机的 `skill-vault` �
 
 ```bash
 # 1. 建同名 workspace（label 即项目名），记下返回的 root pane
-herdr --machine <m> workspace create --label skill-vault
+herdr --machine <m> workspace create --label myproject
 
 # 2. 在 root pane 上拆出需要的 pane，再启动 agent
 herdr --machine <m> pane split <root> --direction right
@@ -30,7 +30,7 @@ hao formation compact coordinator=<p1> architect=<p2> worker=<p3> \
 
 ```bash
 hao list --all-machines --status          # 项目所有机器上的成员与 online/offline/unadopted
-hao list --all-machines --project skill-vault --status --json
+hao list --all-machines --project myproject --status --json
 hao status <pane> --machine <m>           # 远端单个 pane；带 --machine 必须给 target
 hao say <pane> "..." --machine <m>        # 直接发一条普通 prompt
 ```
