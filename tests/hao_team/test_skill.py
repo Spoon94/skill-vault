@@ -1,0 +1,166 @@
+import re
+import shlex
+import subprocess
+import sys
+import types
+import unittest
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TEAM = ROOT / "hao-team"
+SKILL = TEAM / "SKILL.md"
+CLI = TEAM / "references" / "cli-launch.md"
+HAO = ROOT / "hao" / "scripts" / "hao"
+
+sys.path.insert(0, str(HAO.parent))
+_loader = SourceFileLoader("hao", str(HAO))
+hao = types.ModuleType("hao")
+_loader.exec_module(hao)
+
+OLD_ROLE_NAMES = (
+    "product-manager", "project-manager", "tech-lead", "ux-designer",
+    "frontend-developer", "backend-developer", "test-engineer",
+    "doc-writer", "devops-engineer", "data-engineer",
+    "prompt-engineer", "memory-curator",
+)
+CLI_KINDS = (
+    "pi", "claude", "codex", "gemini", "cursor", "devin", "agy", "cline",
+    "omp", "mastracode", "opencode", "copilot", "kimi", "kiro", "droid",
+    "amp", "grok", "hermes", "kilo", "qodercli", "qwen", "letta", "maki",
+    "muse",
+)
+
+
+def read(path):
+    return Path(path).read_text(encoding="utf-8")
+
+
+def fences(text):
+    return re.findall(r"```[^\n]*\n(.*?)```", text, re.S)
+
+
+def hao_commands(text):
+    out = []
+    for fence in fences(text):
+        for line in fence.splitlines():
+            line = line.strip()
+            if line.startswith("hao "):
+                out.append(line[4:])
+    for inside in re.findall(r"`(hao [^`]+)`", text):
+        out.append(inside[4:])
+    return out
+
+
+class TestSkillDocs(unittest.TestCase):
+    def setUp(self):
+        self.skill = read(SKILL)
+        self.cli = read(CLI)
+        self.all = self.skill + "\n" + self.cli
+
+    def test_files_and_line_limits(self):
+        self.assertTrue(SKILL.is_file())
+        self.assertTrue(CLI.is_file())
+        self.assertLessEqual(len(self.skill.splitlines()), 150)
+        self.assertLessEqual(len(self.cli.splitlines()), 60)
+
+    def test_frontmatter(self):
+        m = re.match(r"\A---\n(.*?)\n---\n", self.skill, re.S)
+        self.assertIsNotNone(m, "frontmatter missing")
+        fm = m.group(1)
+        self.assertRegex(fm, r"(?m)^name:\s*hao-team\s*$")
+        line = next(l for l in fm.splitlines()
+                    if l.startswith("description:"))
+        value = line.split(":", 1)[1].strip()
+        self.assertTrue(value.startswith('"') and value.endswith('"'), value)
+        self.assertLessEqual(len(value[1:-1]), 1024)
+        self.assertIn("HERDR_ENV=1", fm)
+
+    def test_required_boundary_phrases(self):
+        for phrase in ("用户确认后再创建资源", "人做 SSH 认证",
+                       "不自动装/启远端 server"):
+            self.assertIn(phrase, self.skill)
+
+    def test_probe_and_passthrough_are_documented(self):
+        self.assertIn("--help", self.all)
+        self.assertIn("command -v <kind>", self.all)
+        self.assertIn("-- <", self.all)
+
+    def test_no_hardcoded_cli_model_table(self):
+        for kind in CLI_KINDS:
+            self.assertNotRegex(
+                self.all, rf"--kind\s+{kind}\b[^\n]*--model")
+
+    def test_no_old_hyphenated_role_names(self):
+        for name in OLD_ROLE_NAMES:
+            self.assertNotIn(name, self.all)
+
+    def test_fences_do_not_run_red_line_commands(self):
+        for fence in fences(self.all):
+            for bad in ("machine add", "machine reconnect", "herdr server"):
+                self.assertNotIn(bad, fence)
+
+
+class TestHaoCommands(unittest.TestCase):
+    def test_every_hao_command_parses(self):
+        parser = hao.build_parser()
+        cmds = hao_commands(read(SKILL) + "\n" + read(CLI))
+        self.assertGreaterEqual(len(cmds), 10)
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                parser.parse_args(shlex.split(cmd))
+
+
+class TestRepoInvariants(unittest.TestCase):
+    def test_hao_directory_is_untouched(self):
+        # Only meaningful when this PR touches hao-team/; must not block
+        # future hao/ PRs or fail on shallow clones without origin/main.
+        main = subprocess.run(["git", "-C", str(ROOT), "rev-parse",
+                               "--verify", "origin/main"],
+                              capture_output=True, text=True)
+        if main.returncode != 0:
+            self.skipTest("origin/main not available")
+        touched = subprocess.run(
+            ["git", "-C", str(ROOT), "diff", "--name-only",
+             "origin/main..HEAD", "--", "hao-team/"],
+            capture_output=True, text=True).stdout.strip()
+        if not touched:
+            self.skipTest("this change does not touch hao-team/")
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "diff", "--name-only",
+             "origin/main..HEAD", "--", "hao/"],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "")
+
+
+class TestRootIndex(unittest.TestCase):
+    CASES = (
+        ("README.md", r"(?m)^### Operations and integrations \((\d+)\)$"),
+        ("README.zh.md", r"(?m)^### 操作与集成（(\d+) 个）$"),
+    )
+
+    def test_index_counts_match_table_rows_and_list_hao_team(self):
+        counts = {}
+        for name, pattern in self.CASES:
+            with self.subTest(file=name):
+                text = read(ROOT / name)
+                m = re.search(pattern, text)
+                self.assertIsNotNone(m, f"heading missing in {name}")
+                declared = int(m.group(1))
+                # only count the rows of THIS section (up to the next heading)
+                rest = text[m.end():]
+                next_heading = re.search(r"(?m)^#{1,3} ", rest)
+                section = rest[:next_heading.start()] if next_heading else rest
+                rows = re.findall(r"(?m)^\| \[[^\]]+\]\([^)]*\) \|", section)
+                self.assertEqual(declared, len(rows),
+                                 f"{name}: declared {declared} != actual {len(rows)}")
+                counts[name] = declared
+                row = re.findall(
+                    r"(?m)^\| \[hao-team\]\(\./hao-team\) \|", text)
+                self.assertEqual(len(row), 1)
+        self.assertEqual(counts["README.md"], counts["README.zh.md"])
+
+
+if __name__ == "__main__":
+    unittest.main()
