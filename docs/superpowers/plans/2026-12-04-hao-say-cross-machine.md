@@ -91,6 +91,46 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 - **约束**：只改文档，不动代码和测试；所有命令行示例必须能被 `build_parser()` 接受；角色名用新名（无连字符）；不虚构未验证的能力（跨机仍只有桩验证，要写清）。
 - **归属**：并入 `feat/hao-say-cross-machine`（PR #20），不另开分支。
 
+## 文档同步方案
+
+### 1. 根 `README.md` / `README.zh.md`（第 113 行 `hao` 索引）
+
+仅替换第 113 行 `hao` 条目，其余不动：
+- `README.md`：
+  `| [hao](./hao) | Tiered multi-agent collaboration on herdr — gated formations (`formation`), file/sentinel/ledger waiting, cross-machine `say`, naming & restore |`
+- `README.zh.md`：
+  `| [hao](./hao) | 分档多 agent 编队协作——门禁流程与 `formation` 编队、文件/哨兵/台账三通道任务等待、跨机 `say`、命名与恢复 |`
+
+### 2. `INSTALL.md` / `INSTALL.zh.md`（补充 `hao` 前置条件与自检）
+
+保持现有全部一级/二级章节结构不变，仅在 `## Verify the installation` / `## 验证安装` 末尾新增紧凑三级小节 `### Skill-specific prerequisites: hao` / `### 特定技能前置条件：hao`（5–6 行）：
+- 前置条件：POSIX（macOS/Linux；台账依赖 `fcntl`，原生 Windows 不适用）、`herdr >= 0.9.5` 且在 `HERDR_ENV=1` 的 pane 内运行、`python3 >= 3.9`（仅标准库）。
+- 安装后自检：保持 `hao` 目录完整，直接运行 `python3 ~/.claude/skills/hao/scripts/hao doctor`（按目标平台替换为对应 skills 目录）。中英两份语义对齐，不改动其它章节。
+
+### 3. `hao/CHANGELOG.md`（新建）
+
+- **位置与语言**：新建 `hao/CHANGELOG.md`（`hao` 技能专属，中文，与 `hao/README.md` / `SKILL.md` / `references/` 一致）。
+- **格式与理由**：采用**按合并日期 + PR 倒序**（`## YYYY-MM-DD · #NN <主题>`），不虚构语义化版本号——仓库与 `hao` 均无 tag/VERSION，日期 + PR 可直接溯源 `git log` 与 GitHub PR；每条 1–3 行要点，破坏性变更标 `Breaking:`。
+- **收录范围（8 条）**：
+  - `2026-12-05 · #20`：`say --machine` 跨机发送（预检 exit 7/8、省略 target 返回 exit 2 防误发）、文档同步与 `test_phase_r13r14` 稳定性修复；明确注明本机无远程 profile，跨机路径仅用桩验证。
+  - `2026-12-02 · #18`：读取闸门（working/变化中不读屏）、`Breaking:` 12 个角色名去连字符（仅列新名如 `prodmanager`/`techlead`/`testengineer`）、`status` 残留进程与 `stop --waits`/`--orphans`。
+  - `2026-12-01 · #17`：编队协作（`hao formation`、默认编队与 G0–G4 门禁、单 pane 单在途任务及取代提示）。
+  - `2026-11-27 · #14`：`hao/README.md` 命令面与文档守卫；`#13` 哨兵连字符修复；`#12` 等待内核拆分为 `scripts/waiting.py`；`#11` `wait` 读屏降频与滚动收敛。
+  - `2026-11-26 · #10`：`herdr-agent-ops` 更名为 `hao`，引入 28 角色目录与按档位派活。
+- **明确不收录**：
+  - **不写 `#19`**：尚未合并到 `main`，不记录未落地变更，待其合并后自行追加。
+  - **不写 `#15`、`#16`**：经 `git show --stat` 核实两笔 PR 仅改动根级双语 `README*`/`INSTALL*`/`docs/images/`，未触及 `hao/`。
+
+### 4. 验收标准
+
+1. **D1 改动边界（机检）**：文档同步提交只改根 `README.md`、`README.zh.md`、`INSTALL.md`、`INSTALL.zh.md` 及新增 `hao/CHANGELOG.md`（不动 `hao/scripts/`、`tests/`，且 `hao/README.md` 保持 ≤ 200 行）。
+   命令：`git -C /Users/spoon/Code/.worktrees/skill-vault-say show --name-only <docs-sync-commit>` 与 `wc -l /Users/spoon/Code/.worktrees/skill-vault-say/hao/README.md`。
+2. **D2 命令可解析（机检）**：既有文档守卫通过，且新增文档里的 `hao` 命令可被 `build_parser()` 接受。
+   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 及 `python3 -c 'import types; from importlib.machinery import SourceFileLoader; m=types.ModuleType("hao"); SourceFileLoader("hao","/Users/spoon/Code/.worktrees/skill-vault-say/hao/scripts/hao").exec_module(m); m.build_parser().parse_args(["doctor"])'`。
+3. **D3 变更日志完整性与禁项（机检）**：`hao/CHANGELOG.md` 覆盖 `#10`–`#14`、`#17`、`#18`、`#20`，不含 `#19`、`#15`、`#16`、虚构版本号及 12 个旧带连字符角色名，且写明跨机仅桩验证。
+   命令：`python3 -c 'import pathlib,re; cl=pathlib.Path("/Users/spoon/Code/.worktrees/skill-vault-say/hao/CHANGELOG.md").read_text(); assert all(f"#{n}" in cl for n in (10,11,12,13,14,17,18,20)); assert not any(f"#{n}" in cl for n in (15,16,19)); assert "桩" in cl and not re.search(r"\bv\d+\.\d+|\b(product-manager|project-manager|tech-lead|ux-designer|frontend-developer|backend-developer|test-engineer|doc-writer|devops-engineer|data-engineer|prompt-engineer|memory-curator)\b", cl)'`。
+4. **D4 中英对齐与结构（人工）**：根 `README*.md` 第 113 行及 `INSTALL*.md` 中英语义一致，通用安装指南章节顺序与其它内容未被打乱。
+
 ## 任务清单
 
 两张卡顺序执行（T2 依赖 T1 定下的 flag 语义）。执行顺序 T1 → T2，不并行。
@@ -99,6 +139,7 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 |---|---|---|---|---|---|---|
 | T1 | `say` 支持 `--machine`（代码 + 测试，测试先行） | `hao/scripts/hao` 的 `cmd_say` 与 `say` 解析器；新增 `tests/hao/test_say_machine.py` | 1、2、3 | done | feat/hao-say-cross-machine | 0 |
 | T2 | 文档补 `say --machine` | `hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | 3、4 | done | feat/hao-say-cross-machine | 0 |
+| T3 | 根级文档同步 + 新建 CHANGELOG | 根 README*.md、INSTALL*.md、新增 hao/CHANGELOG.md | D1–D4 | 待做 | feat/hao-say-cross-machine | 0 |
 
 ### 任务卡 T1 —— `say` 支持 `--machine`
 
@@ -127,6 +168,19 @@ hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命�
 - **禁止事项**：同 T1。
 - **提交**：一个 commit，第一行 `docs(hao): document say --machine`，末尾同 T1。
 - **超时**：600 秒。**交付单**（不超过 20 行）：每份文档改了哪几句；验收命令与输出；commit 哈希；未完成；拿不准。
+
+### 任务卡 T3 —— 根级文档同步 + 新建 CHANGELOG（按“文档同步方案”执行）
+
+- **目标**：按 orion 的“文档同步方案”更新根 `README.md`、`README.zh.md`（只替换第 113 行 hao 索引）、`INSTALL.md`、`INSTALL.zh.md`（在“验证安装 / Verify the installation”末尾加三级小节，补 hao 前置条件与 `hao doctor` 自检），并新建 `hao/CHANGELOG.md`（按合并日期 + PR 倒序，收录 #10、#11–#14、#17、#18、#20，不写 #15、#16、#19，不虚构版本号，跨机注明只用桩验证）。
+- **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-say`，分支 `feat/hao-say-cross-machine`。所有读写用绝对路径。
+- **改动范围**：只改根 `README.md`、`README.zh.md`、`INSTALL.md`、`INSTALL.zh.md`，新增 `hao/CHANGELOG.md`。不改 `hao/README.md`（保持 ≤200 行）、不改代码、不改测试。
+- **验收（技术负责人在 G2 原样重跑）**：
+  - D1：`git -C /Users/spoon/Code/.worktrees/skill-vault-say show --name-only <commit>` 只含上述 5 个文件；`wc -l hao/README.md` ≤ 200。
+  - D2：`cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 通过；新增文档里的 hao 命令可被 `build_parser()` 接受。
+  - D3：`hao/CHANGELOG.md` 含 #10、#11、#12、#13、#14、#17、#18、#20，不含 #15、#16、#19，不含旧带连字符角色名，含“桩”。
+  - D4（人工）：中英两份语义对齐，INSTALL 通用指南结构未被打乱。
+- **提交**：一个 commit，第一行 `docs(hao): sync root README/INSTALL and add a changelog`，末尾 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
+- **超时**：600 秒。**交付单**（≤20 行）：每个文件改了什么；D1–D4 的命令与输出；commit 哈希；未完成；拿不准。
 
 ## 执行记录
 
