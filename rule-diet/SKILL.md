@@ -1,6 +1,6 @@
 ---
 name: rule-diet
-description: "Audit agent-facing rules and skills (CLAUDE.md, AGENTS.md, and skill docs). Convert enforceable rules into checks. Test uncertain rules with ablation. Output a report only by default. Run only when the user asks."
+description: "Audit and trim agent-facing rules and skills (CLAUDE.md, AGENTS.md, and skill docs). Convert enforceable rules into checks. Test uncertain rules with ablation. Output a report only by default. Run only when the user asks."
 disable-model-invocation: true
 compatibility: "No dependency on a specific language, framework, or toolchain; optional blinded ablation needs an agent CLI that can run non-interactively."
 license: MIT
