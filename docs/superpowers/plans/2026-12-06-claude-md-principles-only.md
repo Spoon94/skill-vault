@@ -9,6 +9,7 @@
   3. **`~/.claude/CLAUDE.md` 草稿**：状态为 **“待批准，未应用”**（第 2 节为最新逐字草稿，批准后才执行备份替换）。
   4. **消融试点**：**暂不跑**（第 6 节设计保留备查）。
   5. **`context-audit` 技能**：**尚未获准实施**（第 4 节已写清其作用，待用户确认）。
+  6. **安装与分发**：技能和指令怎么装到各个代理上，由另一个 agent team 负责，本方案不涉及；草稿获批后只按第 6 节的备份与替换步骤处理 `~/.claude/CLAUDE.md`。
 
 **来源（三个）**：① X 帖子 <https://x.com/poteto/status/2128595523787431957>（@poteto，审计面向代理的文本并用消融证明其价值）；② `backnotprop/pstack` <https://github.com/backnotprop/pstack>（帖子作者的技能包，MIT，v0.15.51）；③ 用户 `CLAUDE.md` 的源头 `multica-ai/andrej-karpathy-skills` <https://github.com/multica-ai/andrej-karpathy-skills>（MIT）。三个来源的原文和克隆件只留在 quill 本机的 `~/Code/agent-context-audit/source/`，不随仓库分发。设计推演过程见 `docs/superpowers/specs/2026-12-06-claude-md-principles-design.md`。
 
@@ -18,7 +19,7 @@
 
 - **三源关系（按场景互补，并非冲突）**：`andrej-karpathy-skills`（停下来问、先对齐再动手）面向**人在环**场景；`pstack` 的自主原则（`never-block-on-the-human`）面向**代理自动**场景；`@poteto` 推文的文本治理（第 6 节）与前两者**正交**，对两种模式同时生效。区分场景后三者各归其位，无需强行调和。
 - **三层分工**：① **常驻原则层（`~/.claude/CLAUDE.md`）**仅留模式边界、行为护栏、硬政策与文本负债元原则，不写步骤、命令或模板；② **按需执行层（`skill-vault` 技能）**承接多步流程、命令清单、模板与反例；③ **机检层（代码/类型/lint/测试/hook）**接管可机检规则并删散文。
-- **指针硬约束**：只能指向本机 `~/.claude/skills` **已安装**的技能（已装：`mcp2cli`、`writing-plans`、`brainstorming`、`executing-plans`、`hao`、`hao-team`、`tdd-playbook`——`tdd-playbook` 已随 #26 合并并经 magpie 装好；未建：`mcp-hub`，不得写入指针）；且只写硬政策路由（第 5 节 `mcp2cli`）与多步计划承接位（第 4 节 `writing-plans`/`executing-plans`）。
+- **指针硬约束**：只能指向本机 `~/.claude/skills` **已安装**的技能（已装：`mcp2cli`、`writing-plans`、`brainstorming`、`executing-plans`、`hao`、`hao-team`、`tdd-playbook`——`tdd-playbook` 已随 #26 合并并装好；未建：`mcp-hub`，不得写入指针）；且只写硬政策路由（第 5 节 `mcp2cli`）与多步计划承接位（第 4 节 `writing-plans`/`executing-plans`）。
 
 ## 2. 新版 `~/.claude/CLAUDE.md` 整份逐字草稿（待批准，未应用）
 
@@ -126,16 +127,6 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 2. **【暂缓，已由用户决定不建】** 新建并安装 `mcp-hub`。
 3. **【暂不执行，待用户批准第 2 节草稿】** 备份并替换 `~/.claude/CLAUDE.md`：`cp -p ~/.claude/CLAUDE.md ~/.claude/CLAUDE.md.bak.$(date +%Y%m%d-%H%M%S)`（核对 3283 B）→ 写入第 2 节草稿（2335 B / 49 行）→ 人工对照第 3 节核对；回滚命令 `cp -p ~/.claude/CLAUDE.md.bak.<时间戳> ~/.claude/CLAUDE.md`。
 4. **【暂不执行，设计保留备查】** 最小三条件消融试点（原版 3283 B / 新版 2335 B / 空文件 0 B）：须先过 3 项冒烟（① 临时 `CLAUDE_CONFIG_DIR` 下经用户代理与 `settings` 环境变量认证调模型，非 OAuth；② 已安装技能仍可见；③ `--append-system-prompt` 生效）；独立 detached worktree + 1 个真实编码任务 × 3 条件 × 3 重复 + 1 个 MCP 对抗探针 × 3 条件；异厂商盲评 0–10（换序消偏，禁含 eval/judge 词）+ 机械探针；预注册保留规则为机械/MCP 探针零回退且盲评中位分 ≥ 原版 − 0.5 且高于空文件 ≥ 1.5 分；标准公开 API 估算 Sonnet $5–$10 / 35–50 分钟（走代理与自定义别名实际不同）。
-
-## 6a. 安装与分发方式：经 magpie 的 Library（quill 补充，2026-12-06）
-
-用户问过“能不能用 magpie 直接安装 tdd-playbook”。quill 查到的事实：
-- 本机的技能是经 magpie 的 Library 分发的：`~/.claude/skills/<名字>` 是指向 `~/.config/magpie/library/skills/<名字>` 的符号链接，库里每个技能勾选给哪些代理（目前是 agy、claude、pi、qoder）。
-- **`tdd-playbook` 已经这样装好了**：库里的记录是来源 `Spoon94/skill-vault` 的 git 仓库、路径 `tdd-playbook`、提交 `57eda2a`（即 #26 的合并提交），内容与合并后的 main 逐字相同，四个代理都已勾选。不需要再做任何事。
-- 以后技能在仓库里更新后，用 `magpie library skill update <名字>` 从 git 重新拉取（也可以开 `magpie library skill auto-update on`）；新增技能目前是在 magpie 应用的 Library 页面里装，命令行没有 add。
-- magpie 的 Library 还能分发**共享指令**（`magpie library instructions set <文件>`，再选 `agents`），会写进每个代理的指令文件。目前这项是空的，用户的 `~/.claude/CLAUDE.md` 是一份普通文件，没有交给 magpie 管。
-
-对方案的影响：如果草稿获批，有两条安装路径可选。**路径 A**：按第 6 节直接替换 `~/.claude/CLAUDE.md`（只影响 Claude Code，已有备份和回滚步骤）。**路径 B**：把同一份原则交给 magpie 的共享指令，一次写给 agy、claude、pi、qoder 四个代理，这更贴近“原则与技能配合使用、由 magpie 统一分发”的现状。选路径 B 之前必须先确认两件事：magpie 把共享指令写进 Claude Code 时是整体替换 `~/.claude/CLAUDE.md` 还是追加一段；其它三个代理的指令文件现在各是什么内容、会不会被覆盖。这两件事 quill 还没有验证，验证前不建议执行路径 B。
 
 ## 7. 风险、不做与剩余待拍板事项
 
