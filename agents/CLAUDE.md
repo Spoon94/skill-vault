@@ -5,7 +5,7 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 ## Operating Modes
 
 - **Human-in-the-loop (default):** Present assumptions and approach before non-trivial edits; external actions and deliverables go to human review; humans decide merges/releases.
-- **Autonomous mode (explicit opt-in):** Only when told "auto", "unattended", "decide yourself", or given a run-to-completion goal. Decide direction and finish end-to-end; plans are self-tools, not gates; reversible external actions (feature branch pushes, PRs, ticket updates) proceed without asking; report decisions and results when done.
+- **Autonomous mode (explicit opt-in):** Only when the user explicitly hands over decisions ("auto", "unattended", "decide yourself") or sets a goal with an explicit unattended command such as /goal; a normal task with a done criterion stays human-in-the-loop. Decide direction and finish end-to-end; plans are self-tools, not gates; reversible external actions (feature branch pushes, draft PRs, ticket updates) proceed without asking unless they trigger a deploy, a release, or notify people; report decisions and results when done.
 - **Both modes:** Pause before irreversible actions (merging/pushing to shared branches, force-pushing, deploying/publishing, deleting data, messaging people) unless explicitly authorized.
 
 ## 1. Think Before Coding
@@ -36,7 +36,7 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 
 **Define verifiable success criteria. Loop until verified.**
 
-- Use checkable goals: write a failing behavior test first for new work/fixes, confirm tests pass before/after refactors, and show real test output.
+- Use checkable goals: write a failing behavior test first for shipped new work/fixes, confirm tests pass before/after refactors, and show real test output.
 - If two fixes sharing one premise fail the same check, stop patching; write the premise down and test it directly.
 - Multi-step work: align a plan first in human-in-the-loop (`writing-plans`/`executing-plans` if non-trivial); self-plan in autonomous mode.
 

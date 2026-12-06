@@ -2,7 +2,7 @@
 
 > 状态：**设计推演留档（v3）**。面向审核的完整方案（含整份 `CLAUDE.md` 草稿与逐句对照）见 `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`。原始状态：v3 待用户拍板（融合 @poteto 帖子、`backnotprop/pstack` v0.15.51 与源头仓库 `multica-ai/andrej-karpathy-skills`；本轮未修改 `~/.claude/` 及任何其他文件，未 commit/push）。
 
-> **补记（2026-12-06，方案 v8 定稿后）**：本文是 v3 推演留档，最终以 `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`（v8）为准。后续已定：技能定名 `rule-diet`，内容扩为 `no-prose` + `correct` + 测量验真 + `reflect` 耐久过滤（三份按需 references）；pstack 60 个技能已全量评估（审核方与架构师独立双评后按用户三条原则合并），只新建这 1 个技能，同时给 `hao` 增加四份参考，不改上游同步技能；`attack-the-premise` 一行已入草稿（3102 B / 53 行）；`create-verification-skill` 与 `typescript-best-practices` 暂缓。
+> **补记（2026-12-06，方案 v8 定稿后）**：本文是 v3 推演留档，最终以 `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`（v9）为准。后续已定：技能定名 `rule-diet`，内容扩为 `no-prose` + `correct` + 测量验真 + `reflect` 耐久过滤（三份按需 references）；pstack 60 个技能已全量评估（审核方与架构师独立双评后按用户三条原则合并），只新建这 1 个技能，同时给 `hao` 增加四份参考，不改上游同步技能；`attack-the-premise` 一行已入草稿，D1–D3 三处措辞修订已获用户同意并应用（3303 B / 53 行）；`create-verification-skill` 与 `typescript-best-practices` 暂缓。
 
 ## A. 目标与约束
 
