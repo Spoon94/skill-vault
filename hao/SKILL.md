@@ -96,7 +96,7 @@ agent 里的前台命令受工具超时约束（Claude Code 默认 120 秒），
 
 通知里带的是可直接执行的完整命令（`<python> <skill目录>/scripts/hao` 是调用方 ask 时解析出的 hao 完整调用命令）。它依赖对方调用 `hao done`，只在对方是会调用它的模型时使用。随时可用 `python3 scripts/hao status <target>` 查看任务；对端已收尾而任务仍是 running 时，该任务带 `suspected_missing_done`。
 
-完整命令、错误码、等待协议见 `references/protocol.md`；跨机纳管见 `references/remote.md`；restore 算法见 `references/restore.md`；词表见 `references/names.md`。
+完整命令、错误码、等待协议见 `references/protocol.md`；跨机纳管见 `references/remote.md`；restore 算法见 `references/restore.md`；词表见 `references/names.md`；G3 证据复核见 `references/evidence-review.md`，长任务决策台账见 `references/decision-log.md`，G4 汇报与恢复交接见 `references/handoff-brief.md`，架构师设计原则见 `references/architect-principles.md`。
 
 ## 约定
 

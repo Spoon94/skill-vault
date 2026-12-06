@@ -2,6 +2,12 @@
 
 `hao` 技能按**合并日期 + PR 编号**倒序记录，不使用语义化版本号；日期与 PR 可直接对照 `git log` 和 GitHub PR 追溯。
 
+## 2026-12-06 · hao 吸收四份工程参考与 B1 对外口径（待合并）
+
+- 新增 `references/evidence-review.md`、`decision-log.md`、`handoff-brief.md`、`architect-principles.md` 四份按需参考，分别挂 G3、自主模式、G4 与架构师角色。
+- G3 终审按证明阶梯核对关键安全事实；G4 汇报与续跑交接改用待拍板简报/恢复胶囊格式；架构师角色增加设计原则指针。
+- 对外动作口径与 B1 同步：人在环交人审核，自主模式可逆对外动作直接执行，不可逆动作一律暂停；仓库“不推 main、人合并 PR”硬约束不变。
+
 ## 2026-12-05 · #20 跨机 `say` 与文档同步
 
 - `say` 新增 `--machine`：经统一预检 `herdr machine status`，未知 machine exit 7，herdr 不可达 exit 8；带 `--machine` 省略 target 返回 exit 2，防止回退本地 `HERDR_PANE_ID` 误发到远端同名 pane。
