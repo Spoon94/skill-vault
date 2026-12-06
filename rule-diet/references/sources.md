@@ -5,7 +5,7 @@
 | 来源 | 许可 | 借鉴点 | 本土化剥离 |
 |---|---|---|---|
 | [backnotprop/pstack](https://github.com/backnotprop/pstack) | MIT | 代理技能包的整体方法论 | 不引入其运行时、插件或提示依赖 |
-| pstack 的 `no-prose` | MIT | 盘点三分类、先转检查再删散文、盲评消融、干跑报告 | 去掉上游播放本、编辑器专属路径与硬编码模型名 |
+| pstack 的 `no-prose` | MIT | 盘点三分类、先转检查再删散文、盲评消融、干跑报告 | 去掉上游工作流模板、编辑器专属路径与硬编码模型名 |
 | pstack 的 `correct` | MIT | 错误分类、四层堵漏、真实历史违例证明、规则与检查对应表 | 去掉只适用于上游编辑器的路径与命令 |
 | pstack 的 `reflect` | MIT | 会话教训耐久过滤、Accepted/Rejected/Backlog 三栏 | 去掉跨项目读取与上游私有的技能目录约定 |
 | pstack 的 `principle-explain-the-number` | MIT | 先写判定标准、限制因素、替代解释、运行数/区间 | 去掉具体性能工具与命令示例 |

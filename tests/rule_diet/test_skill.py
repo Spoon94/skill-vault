@@ -150,9 +150,12 @@ class TestRuleDietSkill(unittest.TestCase):
                 term, text, f"RD-6: sources.md missing {term!r}")
 
     def test_self_contained_no_external_paths(self):
-        for path in SKILL_DIR.rglob("*"):
-            if not path.is_file() or "__pycache__" in path.parts:
-                continue
+        targets = [
+            path for path in SKILL_DIR.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts
+        ]
+        targets.append(PLAN)
+        for path in targets:
             text = read(path)
             for banned in BANNED_PATHS:
                 self.assertNotIn(
@@ -228,8 +231,9 @@ class TestRuleDietSkill(unittest.TestCase):
 
     def test_changelog_mentions_rule_diet(self):
         text = self.require(ROOT / "CHANGELOG.md", "RD-10")
-        self.assertIn("rule-diet", text,
-                      "RD-10: CHANGELOG.md must mention rule-diet")
+        self.assertRegex(
+            text, r"(?m)^## \d{4}-\d{2}-\d{2} · rule-diet",
+            "RD-10: CHANGELOG.md needs a dated rule-diet entry heading")
 
     def test_plan_doc_exists(self):
         text = self.require(PLAN, "RD-11")
