@@ -174,6 +174,10 @@ hao/
     ├── roles.md                # 28 个角色、档位与默认编队
     ├── protocol.md             # 等待协议、错误码、JSON schema
     ├── restore.md              # label 解析、pre-flight、adopt、清理
+    ├── evidence-review.md      # G3 复核：证明阶梯与对抗缺陷门槛
+    ├── decision-log.md         # 自主模式：追加式决策台账与交差核验
+    ├── handoff-brief.md        # G4 汇报：待拍板简报与恢复胶囊
+    ├── architect-principles.md # 架构师：边界、幂等、隔离与领域设计
     └── workflow.md             # 编队流程、门禁、交接格式与启动简报
 ```
 

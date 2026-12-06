@@ -8,6 +8,7 @@
 - **按来源/主题再分组的目录**：`anthropics/skills/<skill>/`，以及 `diagram/`、`obsidian/`、`superpowers/` 下每个子目录也是一个技能，同样含 `SKILL.md`（`anthropics/template/` 是脚手架，不是技能）。
 - **文档**：`README.md`（英文默认）与 `README.zh.md` 是仓库索引；`INSTALL.md` / `INSTALL.zh.md` 是安装指南。`docs/superpowers/{specs,plans}/` 放设计与实施计划。
 - **测试**：`tests/<skill>/`（如 `tests/hao/`、`tests/hao_team/`）。
+- **`agents/`**：维护中的全局指令文件，`CLAUDE.md` 与 `AGENTS.md`（内容相同，仅标题不同）。这个目录不是技能。
 - **`hao/`、`herdr/`**：与 herdr 终端复用器相关的技能，有额外硬约束（见下）。
 
 ## 技能的结构约定

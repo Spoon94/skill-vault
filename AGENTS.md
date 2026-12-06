@@ -8,6 +8,7 @@ This repository is a **collection of Agent Skills** (`skill-vault`). Each skill 
 - **Directories grouped by source/topic**: `anthropics/skills/<skill>/`, and each subdirectory of `diagram/`, `obsidian/`, and `superpowers/` is also a skill with its own `SKILL.md` (`anthropics/template/` is a scaffold, not a skill).
 - **Documentation**: `README.md` (English, default) and `README.zh.md` are the repository index; `INSTALL.md` / `INSTALL.zh.md` are the install guide. `docs/superpowers/{specs,plans}/` holds designs and implementation plans.
 - **Tests**: `tests/<skill>/` (e.g. `tests/hao/`, `tests/hao_team/`).
+- **`agents/`**: the maintained global instruction files, `CLAUDE.md` and `AGENTS.md` (same content, different titles). This directory is not a skill.
 - **`hao/` and `herdr/`**: skills tied to the herdr terminal multiplexer, with extra hard constraints (below).
 
 ## Skill structure conventions
