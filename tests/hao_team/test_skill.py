@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TEAM = ROOT / "hao-team"
 SKILL = TEAM / "SKILL.md"
 CLI = TEAM / "references" / "cli-launch.md"
+MODES = TEAM / "references" / "mode-selection.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
 
 sys.path.insert(0, str(HAO.parent))
@@ -56,13 +57,20 @@ class TestSkillDocs(unittest.TestCase):
     def setUp(self):
         self.skill = read(SKILL)
         self.cli = read(CLI)
-        self.all = self.skill + "\n" + self.cli
+        self.modes = read(MODES)
+        self.all = self.skill + "\n" + self.cli + "\n" + self.modes
 
     def test_files_and_line_limits(self):
         self.assertTrue(SKILL.is_file())
         self.assertTrue(CLI.is_file())
         self.assertLessEqual(len(self.skill.splitlines()), 150)
         self.assertLessEqual(len(self.cli.splitlines()), 60)
+        self.assertTrue(MODES.is_file())
+        self.assertLessEqual(len(self.modes.splitlines()), 130)
+
+    def test_mode_selection_is_linked(self):
+        self.assertIn("references/mode-selection.md", self.skill)
+        self.assertIn("先判：该不该建队", self.skill)
 
     def test_frontmatter(self):
         m = re.match(r"\A---\n(.*?)\n---\n", self.skill, re.S)
@@ -104,7 +112,7 @@ class TestSkillDocs(unittest.TestCase):
 class TestHaoCommands(unittest.TestCase):
     def test_every_hao_command_parses(self):
         parser = hao.build_parser()
-        cmds = hao_commands(read(SKILL) + "\n" + read(CLI))
+        cmds = hao_commands(read(SKILL) + "\n" + read(CLI) + "\n" + read(MODES))
         self.assertGreaterEqual(len(cmds), 10)
         for cmd in cmds:
             with self.subTest(cmd=cmd):
