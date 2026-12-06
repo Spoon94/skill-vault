@@ -2,6 +2,10 @@
 
 `hao` 技能按**合并日期 + PR 编号**倒序记录，不使用语义化版本号；日期与 PR 可直接对照 `git log` 和 GitHub PR 追溯。
 
+## 2026-12-06 · #31 hao 对外动作口径补充草稿 PR 与工单通知（待合并）
+
+- 自主模式下开的 PR 一律是草稿；会通知到人的工单更新按不可逆动作处理，与全局指令的修订同步。
+
 ## 2026-12-06 · #30 hao 吸收四份工程参考与 B1 对外口径（待合并）
 
 - 新增 `references/evidence-review.md`、`decision-log.md`、`handoff-brief.md`、`architect-principles.md` 四份按需参考，分别挂 G3、自主模式、G4 与架构师角色。
