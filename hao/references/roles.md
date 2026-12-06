@@ -14,6 +14,8 @@ pane label 的格式是 `hao-<name>-<role>`。角色说明「做什么」，档�
 | `architect` | top | 决策 | 整体架构与技术设计 | 不直接改业务代码、不越过门禁 |
 | `arbiter` | top | 决策 | 最终审核与裁决 | 不参与实施、不推翻已定验收标准 |
 
+架构师的设计原则与两版草图方法见 `references/architect-principles.md`。
+
 ## 协调 — mid（拆解、衔接）
 
 | 角色 | 档位 | 职能组 | 职责 | 禁区 |

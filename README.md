@@ -41,7 +41,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 - `falsify` targets claims / explanations / plans, not pure rendering output. `diagram-*` only draws from a description and makes no falsifiable claims.
 - Single-skill combination polishes one deliverable inside one agent, serially. A multi-agent formation splits a complex task across panes by role and gate. Small jobs stay lightweight with no formation; once formed, any role can still use show-me / diagram-\* / falsify / clarify to polish its own output.
 
-## Skill index (65 · by scenario)
+## Skill index (66 · by scenario)
 
 ### Explaining and drawing (14 core skills)
 
@@ -62,7 +62,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [obsidian/defuddle](./obsidian/defuddle) | Extracts clean Markdown from web pages, saves tokens |
 | [obsidian/knap](./obsidian/knap) | Batch-renders Markdown notes from templates + structured data |
 
-### Development workflow (20)
+### Development workflow (21)
 
 | Skill | Purpose |
 |------|------|
@@ -73,6 +73,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [superpowers/dispatching-parallel-agents](./superpowers/dispatching-parallel-agents) | Dispatch 2+ independent tasks to parallel agents |
 | [superpowers/test-driven-development](./superpowers/test-driven-development) | Before writing the implementation: write the tests first |
 | [tdd-playbook](./tdd-playbook) | Standalone language-agnostic TDD playbook: boundaries, test design, honesty, schools and two-layer refactoring |
+| [rule-diet](./rule-diet) | Audit agent-facing rules and skills: convert enforceable rules into checks, test uncertain rules by ablation, output a report only by default |
 | [superpowers/systematic-debugging](./superpowers/systematic-debugging) | On a bug / test failure: systematic debugging |
 | [superpowers/verification-before-completion](./superpowers/verification-before-completion) | Before claiming completion: verify first |
 | [superpowers/requesting-code-review](./superpowers/requesting-code-review) | Before merging: request a code review |
