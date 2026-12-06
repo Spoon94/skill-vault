@@ -2,6 +2,8 @@
 
 > 状态：**设计推演留档（v3）**。面向审核的完整方案（含整份 `CLAUDE.md` 草稿与逐句对照）见 `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`。原始状态：v3 待用户拍板（融合 @poteto 帖子、`backnotprop/pstack` v0.15.51 与源头仓库 `multica-ai/andrej-karpathy-skills`；本轮未修改 `/Users/spoon/.claude/` 及任何其他文件，未 commit/push）。
 
+> **补记（2026-12-06，方案 v7 定稿后）**：本文是 v3 推演留档，最终以 `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`（v7）为准。后续已定：技能定名 `rule-diet`，内容扩为 `no-prose` + `correct` + 测量验真 + `reflect` 耐久过滤（三份按需 references）；pstack 60 个技能已全量评估（quill 与 orion 独立双评后按用户三条原则合并），只新建这 1 个技能，另开 1 个 `hao` 独立 PR 吸收四份参考，不改上游同步技能；`attack-the-premise` 一行已入草稿（3102 B / 53 行）；`create-verification-skill` 与 `typescript-best-practices` 暂缓。
+
 ## A. 目标与约束
 
 - **方法论内核**：面向 agent 的非结构化文本是持续付上下文租金且可能降质的**负债**。治理序：**① 代码/类型自明 → ② 可机检规则下沉到 lint/类型/测试/hook 后删散文 → ③ 写不成检查的判断类问题，锐化规则并配 1 个真实失败反例 → ④ 剩余文本经盲评消融证明净收益，未达阈值即删**。
@@ -13,11 +15,11 @@
 ### 1. 三层分工与上游技能版评估
 - **全局 `~/.claude/CLAUDE.md`**：只留极短常驻行为护栏（1–3 节精简版 + 第 5 节 MCP 指针 + 第 6 节文本负债原则）。**不把 1–4 节挪进上游的按需技能 `karpathy-guidelines`**：行为护栏须在落笔第一行代码前就位，按需加载存在滞后风险（犯完错才想起加载）与宽泛 description 导致的误/漏触发；精简后仅 ~1KB，常驻性价比远高于按需。
 - **不引用上游 `EXAMPLES.md`（14.8 KB）**：`encode-lessons-in-structure` 要求的是规则旁 1–2 行针对真实高频踩坑的反例，而非挂一份 14.8KB 通用 Python 教学示例集；在全局留指针要么从未打开白占字节，要么被 `Read` 后瞬间灌入 3500+ tokens，直接违背反堆文本原则。
-- **按需技能 `context-audit`**：承载盘点/三分类/转检查/盲评消融/报告 4 步低频重流程。
+- **按需技能 `rule-diet`**：承载盘点/三分类/转检查/盲评消融/报告 4 步低频重流程。
 - **测试 / CI / Hook**：可机检规则沉到单元测试、lint 或可选 `PreToolUse` hook，再删重复散文。
 
 ### 2. 审计技能路线（复用 vs 适配 vs 自建）
-| 维度 | 直接装 pstack `no-prose` | 适配进 `skill-vault` 为 `context-audit`（推荐） | 纯自建 |
+| 维度 | 直接装 pstack `no-prose` | 适配进 `skill-vault` 为 `rule-diet`（推荐） | 纯自建 |
 |---|---|---|---|
 | 依赖与适配 | 重依赖 `poteto-mode`/`eval.md`/`arena` 与 Cursor 映射；缺干跑与软链护栏 | **零外部依赖**，原生 Claude Code/通用写法，补齐 5 条安全护栏 | 零依赖，但漏吸收 `eval.md` 盲评防偏细节 |
 | 许可与维护 | MIT，受上游滚动更新影响 | MIT 实名署名 `backnotprop/pstack` 于 `sources.md`，随 `skill-vault` 自管 | 同左 |
@@ -53,9 +55,9 @@
 2. 将第 5 节 MCP（用户自加，**1119B 占全文 34%**）压成 3–4 行硬禁令 + 调 `mcp2cli` 技能指针；
 3. 合并第 1 节（L12/L15）与第 3 节（L37/L41）的重复句；第 4 节交试点消融决定删留。
 
-## D. 按需技能 `context-audit` 轮廓与安全护栏
+## D. 按需技能 `rule-diet` 轮廓与安全护栏
 
-- **形态**：`context-audit`（`disable-model-invocation: true`；`SKILL.md` + `references/ablation.md` + `references/sources.md`），仅在用户显式请求审计/精简规则或跑消融时触发。
+- **形态**：`rule-diet`（`disable-model-invocation: true`；`SKILL.md` + `references/ablation.md` + `references/sources.md`），仅在用户显式请求审计/精简规则或跑消融时触发。
 - **四步流程**：① 盘点字节与逐条三分类；② 先转 lint/测试/hook 验真再拟删散文（单文件且只剩简短运维/策略护栏时止步，不强跑消融）；③ 对存疑判断项跑盲评消融与 transcript 实读审计；④ 出记分卡，确认后执行。
 - **5 条护栏**：默认干跑；删改前逐批确认；仓库用独立 worktree、全局 `~/.claude/` 改前强制时间戳备份；软链/共享目录标 `[shared/symlink]` 禁沿链删源；安全/运维红线在真正执行检查上线验过前不得删除。
 
@@ -85,6 +87,6 @@
 ## H. 待用户拍板事项（按重要性排序）
 
 1. **全局 `CLAUDE.md` 改动**：是否认可 C.1（7 行第 6 节）与 C.2（第 1 节末尾补 1 行化解执行期张力）；同时批不批 C.3 精简项（把用户自加占 34% 的第 5 节压成指针、删 L84、去重第 1/3 节）？
-2. **审计技能路线**：同意将 `no-prose` + `encode-lessons-in-structure` + `eval.md` 适配进 `skill-vault` 为自包含 `context-audit`（MIT 署名、带 5 条安全护栏），还是直接装上游 `no-prose`？
+2. **审计技能路线**：同意将 `no-prose` + `encode-lessons-in-structure` + `eval.md` 适配进 `skill-vault` 为自包含 `rule-diet`（MIT 署名、带 5 条安全护栏），还是直接装上游 `no-prose`？
 3. **试点消融与 principle 精选**：是否先跑最小试点消融（$2–$5，重点验证上游第 4 节是否删留及精简前后对比）；pstack 8 条高增量 principle 先不装还是单装 2–3 条？
 4. **（可选）MCP 禁令增强**：第 5 节是否同步加轻量 `PreToolUse` hook 机械拦截直接写 MCP client 配置？

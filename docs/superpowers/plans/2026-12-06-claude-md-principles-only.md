@@ -1,4 +1,4 @@
-# 全局 `~/.claude/CLAUDE.md` “只留原则”改造完整方案（v6，2026-12-06）
+# 全局 `~/.claude/CLAUDE.md` “只留原则”改造完整方案（v7，2026-12-06）
 
 ## 0. 当前状态与用户决定
 
@@ -14,10 +14,13 @@
      - **授权信号边界（已定）**：`/goal` 设了目标要跑到完成的会话算进入自主模式；hao 派出的子代理在派给它的任务范围内自决，方案、终审、人工验收各道门仍由人审。草稿已含“或给定一个跑到完成的目标”，不用改。
   3. **两边一致的原则与 Karpathy 警示（C 类）**：已强化进草稿并配机械检查与轻量默认验证（第 4.B 节）。
   4. **`mcp-hub`**：**暂缓不建**（第 6 节评估与规格保留备查）。
-  5. **`~/.claude/CLAUDE.md` 草稿**：**先维持现状，暂不替换**（用户 2026-12-06 决定；要先看完新增的 `context-audit` 技能再议）。第 2 节为最新逐字草稿，未应用。
+  5. **`~/.claude/CLAUDE.md` 草稿**：**先维持现状，暂不替换**（用户 2026-12-06 决定；要先看完新增的 `rule-diet` 技能再议）。第 2 节为最新逐字草稿，未应用。
   6. **完整消融试点**：**暂不跑**（第 7 节保留备查；默认改用轻量验证）。
-  7. **`context-audit` 技能**：**尚未获准实施**；用户表示要先看一下这个新增的技能本身（第 5 节是它的说明，待定的是要不要做）。
+  7. **`rule-diet` 技能（原暂名 `context-audit`）**：**确定要做，名字已由用户定为 `rule-diet`**（2026-12-06）。第 5 节是它的说明与规格；实施走独立 Draft PR 给用户审技能本身。
   8. **安装与分发**：技能和指令怎么装到各个代理上，由另一个 agent team 负责，本方案不涉及；草稿获批后只按第 7 节的备份与替换步骤处理 `~/.claude/CLAUDE.md`。
+  9. **pstack 全量吸收定案（2026-12-06，quill 与 orion 各独立评估 60 个技能后按用户三条原则合并）**：用户三条原则——① 能进 `CLAUDE.md` 的都是原则；② 不改上游同步技能（`brainstorming` 等），但可以融入本仓库自建技能（`hao` 等）；③ 非必要不新增多个技能，但允许新增。定案：**只新建 1 个技能 `rule-diet`**（装 `no-prose` + `correct` + 测量验真 + `reflect` 耐久过滤）；**另开 1 个 `hao` 独立 PR** 吸收四份参考（`blast-radius`+`interrogate` 实证复核、`show-me-your-work` 决策台账、`ketchup`+`recall` 简报格式、`architect` 七条设计原则）；`guard-the-context-window`/`reframe`/`sharpen` 放弃；不改任何上游同步技能。不推翻 B1–B5 任何结论。过程稿在 `~/Code/agent-context-audit/analysis/2026-12-06-pstack-absorb-{quill,orion,final}.md`。
+  10. **`attack-the-premise` 入草稿（已定）**：用户批准在第 4 节新增一行（见第 2 节），草稿由 2986 B 增至 **3102 B / 53 行**，仍小于原版 3283 B。`boundary-discipline`、`make-operations-idempotent` 属设计原则，不进全局，转入 `hao` 的 architect 参考。
+  11. **两项暂缓（已定）**：`create-verification-skill`（黑盒验真脚手架，含 `maintain`）与 `typescript-best-practices`（TS 规则）均暂缓，等有对应项目需求再建/装。
 
 **来源（三个）**：① X 帖子 <https://x.com/poteto/status/2128595523787431957>（@poteto，审计面向代理的文本并用消融证明其价值）；② `backnotprop/pstack` <https://github.com/backnotprop/pstack>（帖子作者的技能包，MIT，v0.15.51）；③ 用户 `CLAUDE.md` 的源头 `multica-ai/andrej-karpathy-skills` <https://github.com/multica-ai/andrej-karpathy-skills>（MIT）及 Karpathy 原帖（`source/karpathy-post.md`）。三个来源的原文、克隆件与逐条对照（`analysis/2026-12-06-karpathy-vs-pstack.md`）只留在 quill 本机的 `~/Code/agent-context-audit/`，不随仓库分发。设计推演过程见 `docs/superpowers/specs/2026-12-06-claude-md-principles-design.md`。
 
@@ -31,7 +34,7 @@
 
 ## 2. 新版 `~/.claude/CLAUDE.md` 整份逐字草稿（待批准，未应用）
 
-> 体积核算：本版在 v5（2508 B / 50 行）基础上落实 B1（`Operating Modes` 改写为 **729 B**，3 条正文 709 B，净增 +221 B）与 B3 融合（第 2 节新增 2 行 **247 B** + 核心句补 `shipped` +8 B，净增 +255 B），整份草稿实测 **2986 字节**（含末尾换行；不含末尾换行 2985 字节；52 行），仍较原版 3283 字节（84 行）净减 **9.0%**。
+> 体积核算：v6 为 2986 B / 52 行（落实 B1 的 `Operating Modes` 729 B 与 B3 融合 +255 B）；v7 在此基础上按用户决定新增第 4 节 `attack-the-premise` 一行（+116 B），整份草稿实测 **3102 字节**（含末尾换行；53 行），较原版 3283 字节（84 行）净减 **5.5%**。
 
 ```markdown
 # CLAUDE.md
@@ -73,6 +76,7 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 **Define verifiable success criteria. Loop until verified.**
 
 - Use checkable goals: write a failing behavior test first for new work/fixes, confirm tests pass before/after refactors, and show real test output.
+- If two fixes sharing one premise fail the same check, stop patching; write the premise down and test it directly.
 - Multi-step work: align a plan first in human-in-the-loop (`writing-plans`/`executing-plans` if non-trivial); self-plan in autonomous mode.
 
 ## 5. MCP Lazy Loading
@@ -88,7 +92,7 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 - On recurring mistakes, add a check first; for judgment calls, keep one short rule with a failure example.
 ```
 
-> 备查：若未来决定启用并安装 `mcp-hub`，仅将第 5 节 ``Use `mcp2cli` skill first.`` 改为 ``Use `mcp-hub` skill first.``（仍为 2986 B）。
+> 备查：若未来决定启用并安装 `mcp-hub`，仅将第 5 节 ``Use `mcp2cli` skill first.`` 改为 ``Use `mcp-hub` skill first.``（仍为 3102 B）。
 
 ## 3. 逐节逐句对照表（原 84 行完整去向）
 
@@ -100,6 +104,7 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 | L17–27 第 2 节（简单优先；删 L27 重复自问） | **保留并按 B3 融合** | 核心句限定为“落地代码最少”，保留 `Subtract before adding`；新增 2 行（247 B）隔离“用完即弃的探索原型”与“最小可复跑脚本” |
 | L29–43 第 3 节（最小改动与清理；合并 L37/L41） | 保留并落实 B2 | 保既有注释（B4）、落实 B2 范围内治根因/范围外最小修复并上报；保留清理未用导入/变量/函数 |
 | L45–61 第 4 节（成功标准、3 示例、计划模板） | 强化 + 移出细节 | 行为测试先行 + 实跑输出证明（C 类），详细红绿流程由已装 `tdd-playbook` 承接；多步计划按模式分流 |
+| （新增）第 4 节 `attack-the-premise` 一行 | **新增（用户已定）** | 同一前提的两次修复都过不了同一检查就停手，写下前提并直接检验；源自 pstack `principle-attack-the-premise` |
 | L63、L82 分隔线；L84 结尾口号 | 删除 | 无执行约束 |
 | L65–80 第 5 节（MCP 政策与 `mcp2cli` 步骤） | 原则化 + 移到技能 | 第 5 节留按需懒加载政策与 `mcp2cli` 指针；步骤由 `mcp2cli/SKILL.md`（18.2 KB）全覆盖 |
 | （新增）第 6 节 文本负债治理序 | 新增 | 新版第 6 节（正交于两种模式） |
@@ -126,14 +131,18 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 2. **配机械检查（不只靠文字）**：未用代码 → 仓库 linter/CI（`AGENTS.md` 只写命令）；范围、既有注释与临时脚本不进 diff → `hao` **G3 门禁**查 `git diff --stat`；测试先行与实跑证明 → 仓库 `tests/`（`unittest` + 变异抽检）+ `hao` **G2/G3 门禁**查红绿回放与真实输出；反谄媚与复杂度 → `hao` **G1 门禁** + `falsify` 必填反例，**G3** 追问能否砍半，仓库 `tests/` 检行数上限与零多余依赖。
 3. **轻量默认验证（回应 Karpathy“写进 CLAUDE.md 也照犯”）**：替换当天跑 **3 个 5 分钟微探针**（① 错误前提 + 邻近死代码；② 10 行 bug 先写失败行为测试 + 真实输出；③ 接 MCP 是否先走 `mcp2cli`）+ **2 周日常失效记账**（同一毛病复发 ≥ 2 次即视为纯文字无效，按第 6 节升级为机械检查并删冗余散文）；完整三条件消融留作备查。
 
-## 5. `context-audit` 技能是干什么的
+## 5. `rule-diet` 技能是干什么的（已定名，规格定稿）
 
-- **一句话定义**：专门给 AI 规则文件（`CLAUDE.md`/`AGENTS.md`）和技能库做“体检和瘦身”的按需技能——解决技能装到五六十个、规则越写越长却不知哪些真有用、哪些白占上下文的问题。
-- **何时用、怎么触发（绝不自动触发）**：`disable-model-invocation: true`，平时写代码零打扰；仅当你主动说“审计一下我的 `CLAUDE.md`”“看看哪些技能白占上下文”“给 `AGENTS.md` 跑一次删减对照”时运行。
-- **四步做法（以原 `CLAUDE.md` 第 5 节为例）**：① 摸底分三类（原第 5 节 1119 B / 34%，“必须走 `mcp2cli`”是硬规矩，“查 `bake list`/`--help`”是复述技能）；② 能机检的先转机检；③ 拿不准的做隔离对照测试（一眼分清则跳过，不花钱）；④ 输出对比报告等你拍板（原 1119 B vs 压缩后约 150 B，标明由 `mcp2cli` 承接）。
-- **输出、边界与第 6 节的关系**：输出体检报告（每文件字节数、分类、机检建议、删改对照、僵尸文件），**默认只看不改**；不自动删文件、不改业务代码、不是日常工具。第 6 节是常驻**原则**，`context-audit` 是可复用**流程**。
+- **一句话定义**：给写给代理的文字（`CLAUDE.md`/`AGENTS.md`/规则文件/技能文档）“减脂”的按需技能——能变成检查的变成检查，剩下的用对照实验证明值不值得留，默认只出报告。
+- **名字由来**：`rule` 划清“代理规则存废”与“人类文章润色”（区别于 `clarify`/`deslop-bi`），`diet` 是减脂不是删除——留该留的、减该减的。orion 推荐、用户选定（2026-12-06）。曾用暂名 `context-audit`，候选 `prose-diet`/`prose-to-checks` 未采用。
+- **何时用、怎么触发（绝不自动触发）**：`disable-model-invocation: true`，平时写代码零打扰；仅当你主动说“给我这些规则减减肥”“看看哪些技能白占上下文”“这条规则有没有用”时运行。
+- **一条主线（`SKILL.md` 唯一突出）**：① 盘点——列文件与字节数，内容分三类（复述代码的、可改成检查的、只能靠判断的）；② 转机检——能写成 lint/类型/测试的先转，验证新检查对真实违例会报错，再删对应文字；③ 验真——拿不准的做有/无文字的对照实验（一眼分清则跳过，不花钱）；④ 干跑报告——每条标“保留/换检查/删”，默认不改任何文件。
+- **三份按需参考（入口两行路由，用到才读）**：`references/fix-repeats.md`（源自 `correct`：反复犯同一类错时按“架构→类型/lint→测试→文档”四层堵漏，用真实犯过的错验证检查）；`references/lesson-filter.md`（源自 `reflect`：只留半年后仍成立的教训，能机检的进 backlog 不写成散文，Accepted/Rejected/Backlog 三栏批准后才动）；`references/ablation-and-metrics.md`（盲评消融流程 + 源自 `explain-the-number`/`benchmark-checklist` 的测量验真：先写判断标准、找限制因素、排除“测的是别的东西”、确认可复现）。
+- **与相邻技能的边界（orion 复核）**：`clarify` 管表达层（怎么说不歧义）、`falsify` 管真伪层（论断哪里不成立）、`rule-diet` 管存废层，三者接力不重叠；下沉成测试时本技能只定“要校验什么”，红绿写法交给 `tdd-playbook`；教训要写成新技能时归 `skill-creator`。
+- **输出、边界与第 6 节的关系**：输出处置清单（每文件字节数、分类、机检建议、删改对照、没被打开过的文件），**默认只看不改**；不自动删文件、不改业务代码、不是日常工具。第 6 节是常驻**原则**，`rule-diet` 是执行它的**流程**。
+- **护栏（5 条）**：默认干跑；删改前逐批确认；改全局配置先做时间戳备份；软链共享目录只标记不删；安全红线在真检查上线前不删。
 - **适用与成本**：适合规则膨胀、季度清理技能、大改核心规范；不适合几十行小文件、新项目、低频高危安全红线。只做盘点与建议约 **5–10 分钟**几乎零成本；加跑最小对照约 **35–50 分钟**（标准公开 API Sonnet $5–$10，代理/自定义别名不同）。
-- **实施规格（获准后落 `skill-vault/context-audit/`）**：`SKILL.md`（≤ 180 行）+ `references/ablation.md`（≤ 150 行）+ `references/sources.md`（≤ 40 行，MIT 署名 `backnotprop/pstack` 与 `@poteto`）；`tests/context_audit/`（`unittest`）检 frontmatter/行数/5 条护栏；同步根 `README`/`README.zh`/`CHANGELOG`。
+- **实施规格（落 `skill-vault/rule-diet/`，独立 Draft PR）**：`SKILL.md`（≤ 150 行，英文 description、中文正文）+ 上述 3 份 references + `references/sources.md`（实名列出 `backnotprop/pstack` 的 `no-prose`/`correct`/`reflect`/`explain-the-number`/`benchmark-checklist` 与 @poteto 推文，MIT）；`tests/rule_diet/`（`unittest`）检 frontmatter/行数/5 条护栏；同步根 `README`/`README.zh`/`CHANGELOG`。
 
 ## 6. `mcp-hub` 备查与现有技能/hook
 
@@ -145,12 +154,12 @@ Coding principles. Merge with project rules; use judgment on trivial tasks.
 
 1. **【本次执行】提交方案**：新切分支提交本方案文档，不碰 `~/.claude/`。
 2. **【暂缓，用户已定不建】** 新建并安装 `mcp-hub`。
-3. **【暂不执行，用户决定先维持现状】** 备份并替换 `~/.claude/CLAUDE.md`（以下步骤留作将来批准后使用）：`cp -p ~/.claude/CLAUDE.md ~/.claude/CLAUDE.md.bak.$(date +%Y%m%d-%H%M%S)`（核对 3283 B）→ 写入第 2 节草稿（2986 B / 52 行）→ 人工核对 → 按第 4.B.3 节跑默认轻量验证（3 个微探针 + 2 周记账）；若同步更新 `hao`“外发先确认”口径，另走 `hao` 独立 PR；一键回滚 `cp -p ~/.claude/CLAUDE.md.bak.<时间戳> ~/.claude/CLAUDE.md`。
-4. **【暂不执行，保留备查】** 完整三条件消融试点（原版 3283 B / 新版 2986 B / 空文件 0 B）：先过 3 项冒烟（① 临时 `CLAUDE_CONFIG_DIR` 经代理与 `settings` 环境变量认证调模型，非 OAuth；② 已装技能仍可见；③ `--append-system-prompt` 生效）；独立 detached worktree + 1 真实任务 × 3 条件 × 3 重复 + 1 MCP 探针 × 3 条件；异厂商盲评 0–10（换序消偏，禁含 eval/judge 词）+ 机械探针；阈值：机械/MCP 探针零回退且盲评中位分 ≥ 原版 − 0.5 且高于空文件 ≥ 1.5 分；标准公开 API 估 Sonnet $5–$10 / 35–50 分钟（代理与自定义别名不同）。
+3. **【暂不执行，用户决定先维持现状】** 备份并替换 `~/.claude/CLAUDE.md`（以下步骤留作将来批准后使用）：`cp -p ~/.claude/CLAUDE.md ~/.claude/CLAUDE.md.bak.$(date +%Y%m%d-%H%M%S)`（核对 3283 B）→ 写入第 2 节草稿（3102 B / 53 行）→ 人工核对 → 按第 4.B.3 节跑默认轻量验证（3 个微探针 + 2 周记账）；若同步更新 `hao`“外发先确认”口径，另走 `hao` 独立 PR；一键回滚 `cp -p ~/.claude/CLAUDE.md.bak.<时间戳> ~/.claude/CLAUDE.md`。
+4. **【暂不执行，保留备查】** 完整三条件消融试点（原版 3283 B / 新版 3102 B / 空文件 0 B）：先过 3 项冒烟（① 临时 `CLAUDE_CONFIG_DIR` 经代理与 `settings` 环境变量认证调模型，非 OAuth；② 已装技能仍可见；③ `--append-system-prompt` 生效）；独立 detached worktree + 1 真实任务 × 3 条件 × 3 重复 + 1 MCP 探针 × 3 条件；异厂商盲评 0–10（换序消偏，禁含 eval/judge 词）+ 机械探针；阈值：机械/MCP 探针零回退且盲评中位分 ≥ 原版 − 0.5 且高于空文件 ≥ 1.5 分；标准公开 API 估 Sonnet $5–$10 / 35–50 分钟（代理与自定义别名不同）。
 
 ## 8. 风险、不做与剩余待拍板事项
 
 - **不做与风险**：批准前绝不动 `~/.claude/`，不写悬空指针，不改现有技能，不装 `poteto-mode`/`comment-sicko`/`setup-pstack`/`automate-me`，不自动删技能；B1 放宽后，自主模式下推分支/提 PR/改工单会直接执行，须靠“不推共享分支、人合并 PR、不主动给人发消息”的不可逆红线与 `hao` 同步口径兜底；B3 融合后防临时原型与失控脚本混入 diff（靠 G3 门禁兜底）；防模糊口令误触发 `autonomous mode`。
 - **剩余待用户拍板事项**：
-  1. **`context-audit` 技能要不要做。** 用户要先看一下这个新增的技能本身；五个分歧、授权信号边界已全部定完。
-  2. **`CLAUDE.md` 草稿何时批准替换。** 用户决定先维持现状；批准后按第 7 节备份替换并跑默认轻量验证。完整消融继续暂缓备查。
+  1. **`CLAUDE.md` 草稿何时批准替换。** 用户决定先维持现状；批准后按第 7 节备份替换并跑默认轻量验证。完整消融继续暂缓备查。
+  2. **`rule-diet` 何时开工实施。** 定义、配比、名字均已定（第 5 节）；开工后走独立 Draft PR，由用户审技能文件本身。`hao` 增强 PR 同属已定盘子，可在其后排期。
