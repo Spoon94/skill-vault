@@ -73,7 +73,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [superpowers/dispatching-parallel-agents](./superpowers/dispatching-parallel-agents) | 分发 2+ 个独立任务给并行代理 |
 | [superpowers/test-driven-development](./superpowers/test-driven-development) | 写实现前：先写测试 |
 | [tdd-playbook](./tdd-playbook) | 独立、语言无关的 TDD 技能：公共边界、用例设计、测试诚实性、双学派与两层重构 |
-| [rule-diet](./rule-diet) | 给代理规则/技能减脂：能转检查的转检查，拿不准的做消融，默认只出报告 |
+| [rule-diet](./rule-diet) | 审计代理规则与技能：能转检查的转检查，拿不准的做消融，默认只输出报告 |
 | [superpowers/systematic-debugging](./superpowers/systematic-debugging) | 遇 bug/测试失败：系统化调试 |
 | [superpowers/verification-before-completion](./superpowers/verification-before-completion) | 声称完工前：先验证 |
 | [superpowers/requesting-code-review](./superpowers/requesting-code-review) | 合并前：请求代码审查 |

@@ -73,7 +73,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [superpowers/dispatching-parallel-agents](./superpowers/dispatching-parallel-agents) | Dispatch 2+ independent tasks to parallel agents |
 | [superpowers/test-driven-development](./superpowers/test-driven-development) | Before writing the implementation: write the tests first |
 | [tdd-playbook](./tdd-playbook) | Standalone language-agnostic TDD playbook: boundaries, test design, honesty, schools and two-layer refactoring |
-| [rule-diet](./rule-diet) | Audit agent-facing rules/skills: turn enforceable prose into checks, ablate uncertain rules, report only |
+| [rule-diet](./rule-diet) | Audit agent-facing rules and skills: convert enforceable rules into checks, test uncertain rules by ablation, output a report only by default |
 | [superpowers/systematic-debugging](./superpowers/systematic-debugging) | On a bug / test failure: systematic debugging |
 | [superpowers/verification-before-completion](./superpowers/verification-before-completion) | Before claiming completion: verify first |
 | [superpowers/requesting-code-review](./superpowers/requesting-code-review) | Before merging: request a code review |
