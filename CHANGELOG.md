@@ -2,7 +2,7 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
-## 2026-12-11 · # hao list/status 补 tab 字段（待合并）
+## 2026-12-11 · #TBD hao list/status 补 tab 字段（待合并）
 
 - `hao list` / `hao status` JSON 在 pane 有 `tab_id` 时透出 `tab_id`；`--tab` 过滤，`--tab` / `--tabs` 补 `tab_label`，失败降级 `null`。
 - 不加新 flag 或旧 stub 无 `tab_id` 时输出与旧版逐字节一致，且不增加 herdr 调用；`--tab` 与 `--all-machines` 互斥 exit 2。
