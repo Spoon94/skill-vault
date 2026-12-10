@@ -105,33 +105,37 @@ herdr pane split <p1> --direction down --ratio 0.5 --cwd <cwd3> --no-focus
 herdr pane split <p2> --direction down --ratio 0.5 --cwd <cwd4> --no-focus
 ```
 
-**预设 3：`一主多工`（推荐 4–5 pane：多工作者 / 叠加专项门）** — 默认等分：左右 50/50，右列按行等分 3–4 格（用户要求某一格更大时再调比例）。
+**预设 3：`一主多工`（推荐 4–5 pane：多工作者 / 叠加专项门）** — 默认等分：左右 50/50，列内等分（4 pane 为**左 1 右 3**；5 pane 为**左 2 右 3**，原左 1 右 4 作废；用户要求某一格更大时再调比例）。
 
 ```text
-+-----------------+-----------------+
-|                 | p2 architect/rev|
-| p1 coordinator  +-----------------+
-|  (50% x 100%)   | p3 worker-1     |
-|                 +-----------------+
-|                 | p4 worker-2     |
-|                 +-----------------+
-|                 | p5 (可选第 5 格) |
-+-----------------+-----------------+
+4 pane（左 1 右 3）                     5 pane（左 2 右 3）
++-----------------+-----------------+   +-----------------+-----------------+
+|                 | p2 arch/review  |   | p1 coordinator  | p2 review/arch  |
+| p1 coordinator  +-----------------+   |   (50% x 50%)   +-----------------+
+|  (50% x 100%)   | p3 worker-1     |   +-----------------+ p4 worker-1     |
+|                 +-----------------+   | p3 arch/lead    +-----------------+
+|                 | p4 worker-2     |   |   (50% x 50%)   | p5 worker-2     |
++-----------------+-----------------+   +-----------------+-----------------+
 ```
 
+- **5 pane 角色落位**：左列 2 格（每格 50%×50%，纵向更宽裕）放核心协调与设计/把关角色（如 `p1` `orchestrator`/`coordinator`、`p3` `architect` 或 `techlead`）；右列 3 格（每格 50%×33%，74 行终端每格约 24 行）放实施与专项评审角色（如 `p2` 专项评审/`auditor` 或 `architect`、`p4`/`p5` `worker`，或 3 路并行 `worker`）。
+
 ```bash
-# 1) p1 留左 50%，右列 p2 占 50%
-herdr pane split <p1> --direction right --ratio 0.5 --cwd <cwd2> --no-focus
-# 若共 4 pane（右 3 格）：p2 留上 1/3 -> p3 在下占 2/3 -> p3 留上 1/2 得 p4
-herdr pane split <p2> --direction down --ratio 0.33 --cwd <cwd3> --no-focus
-herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
-# 若共 5 pane（右 4 格）：改用 0.25 -> 0.33 -> 0.5 依次对最新下方 pane 切分，四格均分
+# 4 pane（左 1 右 3）：p1 留左 50% 得 p2 -> 右列 p2 留上 1/3 得 p3 -> p3 留上 1/2 得 p4
+herdr pane split <p1> --direction right --ratio 0.5  --cwd <cwd2> --no-focus
+herdr pane split <p2> --direction down  --ratio 0.33 --cwd <cwd3> --no-focus
+herdr pane split <p3> --direction down  --ratio 0.5  --cwd <cwd4> --no-focus
+# 5 pane（左 2 右 3）：左右 50/50 -> 左列 0.5 两等分 -> 右列 0.33、0.5 三等分
+herdr pane split <p1> --direction right --ratio 0.5  --cwd <cwd2> --no-focus
+herdr pane split <p1> --direction down  --ratio 0.5  --cwd <cwd3> --no-focus
+herdr pane split <p2> --direction down  --ratio 0.33 --cwd <cwd4> --no-focus
+herdr pane split <p4> --direction down  --ratio 0.5  --cwd <cwd5> --no-focus
 ```
 
 ### 3.2 超人数拆 tab、小终端策略、宽度自检与人机分工
 
 - **人数 >5 提示拆双 tab（不强制）**：单 tab 超过 5 pane 时主动提示拆为 `<topic>-core`（协调/架构/评审）与 `<topic>-workers`（并行工作者），**经用户同意后再拆**，不擅自建第二个 tab。
-- **小终端规则**：282×74 终端下三套预设列宽均远超 40 列；编队 ≥4 pane 或 tab 总宽 `<160` 列（等分两列即任一格 `<80` 列）时先提示用户是否新开 tab，**绝不连切 3 竖列**；若切分后任一格 `<40` 列或 `<20` 行（例如 74 行终端里预设 3 右列切 4 格每格仅十几行），提示换布局或拆成两个 tab（同样等用户同意）。
+- **小终端规则**：282×74 终端下三套预设列宽与行高均安全（5 pane 改左 2 右 3 后右列每格约 24 行）；编队 ≥4 pane 或 tab 总宽 `<160` 列（等分两列即任一格 `<80` 列）时先提示用户是否新开 tab，**绝不连切 3 竖列**；若切分后任一格 `<40` 列或 `<20` 行（如 `<60` 行小屏切右列 3 格将 `<20` 行），提示换布局或拆成两个 tab（同样等用户同意）。
 - **建队后宽高自检**：落地后跑 `herdr pane layout --pane <p1>` 同时检查 `.result.layout.panes[].rect.width` 与 `rect.height`；任一成员 `<40` 列要求换布局或拆 tab（并提示 `hao` 将自动退回 `file` 模式），任一成员 `<20` 行同样提示换布局或拆 tab。
 - **留给人在界面做的事**：拖拽微调宽窄（不写 `pane resize` 猜像素）、切换 focus/zoom 细读输出、按外接屏/笔记本屏临时调整。
 
@@ -229,9 +233,9 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 | PR 1（`hao`） | `tests/hao/test_list_status_tab.py` | 新增 | 7 条离线替身测试（~130 行） |
 | PR 1（`hao`） | `hao/CHANGELOG.md`、根 `CHANGELOG.md` | 修改 | 各加 1 条记录（+6 行） |
 | PR 2（`hao-team`） | `hao-team/SKILL.md` | 修改 | 100（以 `main` 为准，PR #32 合并后下移约 10 行，实施时按小节标题定位）→ **~136–146 行（≤150 上限）**：第 1/3 问补 tab/布局/cwd、确认表加三列、本地/远端序列补 `tab create` 与 `--cwd`、补宽高自检与解散/换窗/扩缩入口指针 |
-| PR 2（`hao-team`） | `hao-team/references/layouts.md` | 新增 | 3 套预设字符画、切分顺序、`--ratio` 实测语义、>5 pane 拆 tab、小终端策略（~75 行） |
+| PR 2（`hao-team`） | `hao-team/references/layouts.md` | 新增 | 3 套预设字符画（含 4 pane 左 1 右 3 与 5 pane 左 2 右 3）、切分顺序、`--ratio` 实测语义、>5 pane 提示拆 tab、小终端策略（~85 行） |
 | PR 2（`hao-team`） | `hao-team/references/teardown.md` | 新增 | 归属判定、解散清单表（含 worktree）、7 步收尾、worktree 清理（两时机/三条件/三保护/永不自动清）、失败汇报、远端限制、换窗与扩缩（~110 行） |
-| PR 2（`hao-team`） | `tests/hao_team/test_skill.py` | 修改 | 扫描新增 references、行数上限（`layouts` ≤90、`teardown` ≤130）、禁 `--group`、必含关闭确认短语（+25 行） |
+| PR 2（`hao-team`） | `tests/hao_team/test_skill.py` | 修改 | 扫描新增 references、行数上限（`layouts` ≤100、`teardown` ≤130）、禁 `--group`、必含关闭确认短语（+25 行） |
 | PR 2（`hao-team`） | 根 `CHANGELOG.md`（及 `README*.md` 若调简介） | 修改 | 记录 `hao-team` 生命周期升级（+6 行） |
 
 ## 8. 分批与验收
@@ -241,7 +245,7 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
   - **真机验证 1**：在本地含 ≥2 个命名 tab 的 workspace 里跑 `hao list --tabs --json`、`hao list --tab <id> --json`、`hao status <pane> --json`，逐项核对 `tab_id`/`tab_label` 与 `herdr tab list` 完全一致。
 - **PR 2（核心，分支 `feat/hao-team-lifecycle`，PR 1 合并后从 `origin/main` 切独立 worktree）**：
   - 自动化验收：`cd tests/hao_team && python3 -m unittest discover -s . -p 'test_*.py'`（含 `test_hao_directory_is_untouched` 全绿）+ `tests/hao` 回归全绿。
-  - **真机验证 2（小终端布局）**：把测试终端缩至 `<160` 列（如 140×40），在自建测试 tab 中依次按 `layouts.md` 实跑三套预设，记录每格 `rect.width` 与 `rect.height`，核实 `--ratio` 语义与等分效果，并验证 `<160` 列提示、`<40` 列与 `<20` 行告警边界。
+  - **真机验证 2（小终端布局）**：把测试终端缩至 `<160` 列（如 140×40），在自建测试 tab 中依次按 `layouts.md` 实跑三套预设（预设 3 测 4 pane 左 1 右 3 与 5 pane 左 2 右 3），记录每格 `rect.width` 与 `rect.height`，核实 `--ratio` 语义与等分效果，并验证 `<160` 列提示、`<40` 列与 `<20` 行告警边界。
   - **真机验证 3（真 agent 完整解散）**：在专用测试 tab 建 2–3 pane 真 agent 编队 → 先手动切入 1 个无 `hao-` label 的普通 shell pane，走解散确认**拒绝关 tab、只关受管 pane** → 再建纯受管测试 tab 走完整 7 步解散（含 `stop --waits`、可选 `--orphans` 遇 exit 6 跳过、`clean --dry-run` 经人确认后执行 → 退出验 `agent list` 消失且 `pane get` 为 `unknown` → `clear` → `pane/tab close` → `hao list` 确认 0 残留），确认绝不触碰调用者自身 pane。
   - **真机验证 4（worktree 清理）**：用测试分支新建 1 个本队 worktree 与 1 个预置“非本队”worktree → 先在本队 worktree 留 1 个未跟踪文件或未推提交，验证盘点将其**保留并写明原因** → 清干净并模拟 PR 已合/用户确认不要后，验证仅对用户点头且属本队的 worktree 按“先 `git worktree remove` 再 `git branch -d`（不动远程）”清理，非本队 worktree 纹丝不动。
   - **真机验证 5（远端解散）**：若无真实远端 machine profile，在 `teardown.md` 与 PR 说明中明确标注“远端解散仅桩验证，首次真机须人盯”。
@@ -249,7 +253,7 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 ## 9. 已定事项（2026-12-11）
 
 1. **tab 默认策略（已定）**：默认在当前 tab 切兄弟 pane（不自动新开、不改既有 tab 名）；编队 ≥4 pane 或按布局算任一格 `<80` 列时提示是否新开专用 tab，由用户决定；保留复用已有空 tab。
-2. **预设布局（已定）**：采用 3 套预设，**切分默认等分、不偏向哪一格，只有用户明确要求某一格更大时才用非等分比例**——`主从左右` 50/50（右侧上下等分）、`田字四格` 50/50（四格等分）、`一主多工` 50/50（右列各行等分），保留“不预设/复用空 pane”；超过 5 个 pane 时**提示并等用户同意**再拆双 tab（不强制）。
+2. **预设布局（已定）**：采用 3 套预设，**切分默认等分、不偏向哪一格，只有用户明确要求某一格更大时才用非等分比例**——`主从左右` 50/50（右侧上下等分）、`田字四格` 50/50（四格等分）、`一主多工` 50/50（4 pane 左 1 右 3、**5 pane 左 2 右 3，原左 1 右 4 作废**，列内等分），保留“不预设/复用空 pane”；超过 5 个 pane 时**提示并等用户同意**再拆双 tab（不强制）。
 3. **解散三条硬规则（已定，不留例外）**：活跃 agent 优先让人优雅退出（不猜陌生 CLI 退出键）；永不关调用者自身 pane；永不自动带 `workspace close --group`。
 4. **`hao` 独立前置 PR（已定）**：选方案 **6A**（`tab_id` 零额外调用始终透出、`tab_label` 仅在 `list --tab`/`--tabs` 与带 `tab_id` 的 `status` 中查，既有 7 条守卫不改）；本次**不给 `hao clear` 扩批量参数**。
 5. **建队工作目录（已定）**：默认给写码成员填独立 worktree，**不强制**（用户可在确认表改为同目录）；协调者、架构师等只读角色可留主检出。
