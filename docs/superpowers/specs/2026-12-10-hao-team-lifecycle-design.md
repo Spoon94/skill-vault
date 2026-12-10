@@ -1,6 +1,6 @@
-# `hao-team` 优化与生命周期补全：设计稿（2026-12-10）
+# `hao-team` 优化与生命周期补全：设计稿（2026-12-10 起草，2026-12-11 定稿）
 
-> 状态：设计稿，待审，未实施。命令面与参数语义都在真机上实测过；源码分析基于仓库当前 `hao-team/`、`hao/` 与 `tests/`。严守约束：不碰非自建资源、零运行时残留、不写脚本/不存配置/不复制 `hao` 数据、不记模型、建/关资源均须人确认、改 `hao-team/` 的 PR 不动 `hao/`。
+> 状态：设计稿，待定点已于 2026-12-11 定完，未实施。命令面与参数语义都在真机上实测过；源码分析基于仓库当前 `hao-team/`、`hao/` 与 `tests/`。严守约束：不碰非自建资源、零运行时残留、不写脚本/不存配置/不复制 `hao` 数据、不记模型、建/关资源均须人确认、改 `hao-team/` 的 PR 不动 `hao/`。
 
 ## 1. 现状与问题
 
@@ -17,19 +17,19 @@
 
 | 选项 | 适用场景 | 规则 |
 |---|---|---|
-| **新开专用语义 tab（默认，用于多 pane 编队）** | 2+ pane 编队、并行工作 | 在目标 workspace 下建新 tab，整屏宽度归编队，不动用户当前 tab，解散时边界最干净 |
-| 复用当前 tab | 单 pane 轻量任务或用户明确要求同屏看 | 沿用当前 tab 切兄弟 pane，**绝不修改用户既有 tab 名** |
+| **复用当前 tab 切兄弟 pane（默认）** | 沿用 herdr 默认做法，不自动新开 tab | 在当前 tab 切兄弟 pane；**绝不修改用户既有 tab 名** |
+| 新开专用语义 tab（命中条件时主动提示，用户决定） | 编队需 **≥3 个 pane**，或按布局算当前 tab 内**任一格 `<80` 列**（哪怕仅 2 人） | 主动提示是否新开专用 tab，同意后在目标 workspace 下建新 tab（整屏宽、解散边界干净），绝不自动开 |
 | 复用已有空 tab | 用户提前手动建好空 tab | 只复用确认无普通进程/无其他编队的空 tab；改名须经人确认 |
 
 ### 2.2 命名规范与 `hao` 项目聚合的关系
 
-- **起名约定**：沿用用户日常习惯（如 `ai-work`/`dev`），按本次目标起简短语义名（如 `rule-diet`、`auth`、`audit`）；多队同项目时各自独立命名（如 `auth-core`、`auth-workers`）。
+- **起名约定**：沿用按用途起名的习惯（如 `ai-work`、`dev`），按本次目标起简短语义名（如 `rule-diet`、`auth`、`audit`）；多队同项目时各自独立命名（如 `auth-core`、`auth-workers`）。
 - **不唯一性硬约束**：真机已测 `herdr tab create --label` 允许重名，**禁止靠 tab 名反查 tab**；建完必须记下 `.result.tab.tab_id`（形如 `w1:t2`）用于后续所有命令。
 - **与 `hao` 聚合的关系**：`hao` 的跨机项目聚合键**仍然是 `workspace` 的 label**（`hao/references/remote.md` L3），不改变 `^hao-<name>[-<role>]$` label 协议；tab 只负责同项目内的编队分区，不升格为身份真源。
 
 ### 2.3 4 问向导与确认表改造
 
-- **第 1 问（项目与范围）补子项“放在哪里”**：确认项目名（workspace label）和机器范围后，紧接确认 tab 落点（默认：新开专用 tab，建议名为本次目标短词；备选：复用当前 tab / 复用已有空 tab）以及每个成员的工作目录/分支（默认要求工作者用独立 worktree，避免脏主检出）。
+- **第 1 问（项目与范围）补子项“放在哪里”**：确认项目名（workspace label）和机器范围后，说明默认在当前 tab 切兄弟 pane；当编队 ≥3 pane 或按布局算当前 tab 任一格 `<80` 列时，主动提示用户是否新开专用语义 tab（建议用目标短词，也可选复用已有空 tab，由用户拍板）。同时确认各成员工作目录/分支：写码成员默认填独立 worktree（不强制，用户可在确认表改为同目录），协调者/架构师等只读角色可留主检出。
 - **第 3 问（编队形态）补子项“布局”**：选定人数与编队后，按第 3 节给出默认布局示意图与备选。
 - **确认闸门表模板（用户明确回复“确认/开始/可以”前只读零创建）**：
 
@@ -130,8 +130,8 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 
 ### 3.2 超人数拆 tab、小终端策略、宽度自检与人机分工
 
-- **人数 >5 强制拆双 tab**：单 tab 最多 5 pane；达到 6+ pane（如扩展编队 + 多并行工作者/专项门）拆为 `<topic>-core`（协调/架构/评审）与 `<topic>-workers`（并行工作者），杜绝微型格。
-- **小终端规则**：282×74 终端下三套预设列宽均远超 40 列；当 tab 总宽 `<160` 列时先提示用户注意空间，**绝不连切 3 竖列**；若切分后任一格 `<40` 列或 `<20` 行（例如 74 行终端里预设 3 右列切 4 格每格仅十几行），要求换布局或拆成两个 tab。
+- **人数 >5 提示拆双 tab（不强制）**：单 tab 超过 5 pane 时主动提示拆为 `<topic>-core`（协调/架构/评审）与 `<topic>-workers`（并行工作者），**经用户同意后再拆**，不擅自建第二个 tab。
+- **小终端规则**：282×74 终端下三套预设列宽均远超 40 列；当 tab 总宽 `<160` 列（两列均 `<80` 列）时先提示用户是否新开 tab 或注意空间，**绝不连切 3 竖列**；若切分后任一格 `<40` 列或 `<20` 行（例如 74 行终端里预设 3 右列切 4 格每格仅十几行），提示换布局或拆成两个 tab（同样等用户同意）。
 - **建队后宽高自检**：落地后跑 `herdr pane layout --pane <p1>` 同时检查 `.result.layout.panes[].rect.width` 与 `rect.height`；任一成员 `<40` 列要求换布局或拆 tab（并提示 `hao` 将自动退回 `file` 模式），任一成员 `<20` 行同样提示换布局或拆 tab。
 - **留给人在界面做的事**：拖拽微调宽窄（不写 `pane resize` 猜像素）、切换 focus/zoom 细读输出、按外接屏/笔记本屏临时调整。
 
@@ -144,33 +144,41 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 - **Tab 归属**：须同时满足 ① 非调用者所在 tab；② `herdr pane list --workspace <ws>` 核实该 tab 下 **100% pane 都在已确认关闭的 `hao-` 清单内（0 个普通 pane 混居）**；③ tab 经用户确认。混入 1 个普通 pane 即**拒关 tab**，只逐个关受管 pane。
 - **Workspace 归属**：`herdr tab list --workspace <ws>` 核实除待关编队 tab 外再无任何 tab/pane，且获用户**二次确认**后才关；**硬红线：永远不传 `--group`**（防误删关联 worktree workspaces）。
 
-### 4.2 解散清单表模板（确认前零变更）
+### 4.2 解散清单表模板（确认前零变更，含 worktree）
 
-| 机器 | workspace | tab（混居检查） | pane | 名字/角色 | 状态 / 在途任务 / 进程 | 拟执行动作 |
+| 机器/类型 | workspace / 路径 | tab / 分支（检查） | pane | 名字/角色 | 状态 / 在途 / 干净与推送 | 拟执行动作 |
 |---|---|---|---|---|---|---|
-| `local` | `w1` | `w1:t2` `rule-diet`（0 混居） | `w1:p3` | `falcon`/`architect` | `idle` / 0 / 0 | 清标签并关 pane |
-| `local` | `w1` | 同上 | `w1:p4` | `robin`/`developer` | `working` / 1 / 1 | **待确认：等完或打断** |
-| `local` | `w1` | 同上（自身所在） | `w1:p2` | `heron`/`techlead` | 调用者自身 | **仅清标签，留给人关** |
-| `local` | `w1` | `w1:t2` | — | — | 待上述确认后 | 仅在无混居且非自身 tab 时关 tab |
+| `local` pane | `w1` | `w1:t2` `rule-diet`（0 混居） | `w1:p3` | `falcon`/`architect` | `idle` / 0 任务 / 0 进程 | 清标签并关 pane |
+| `local` pane | `w1` | 同上 | `w1:p4` | `robin`/`developer` | `working` / 1 / 1 | **待确认：等完或打断** |
+| `local` pane | `w1` | 同上（自身所在） | `w1:p2` | `heron`/`techlead` | 调用者自身 | **仅清标签，留给人关** |
+| `local` tab | `w1` | `w1:t2`（0 混居） | — | — | 非自身 tab 时可关 | 仅无混居且获批后关 tab |
+| `local` worktree | `../.worktrees/feat-x` | `feat/x`（本队建，PR 已合） | — | `robin` | 干净 / 无未跟踪 / 无未推 | 删 worktree 再删本地分支 |
+| `local` worktree | `../.worktrees/feat-y` | `feat/y`（本队建，PR 未合） | — | `robin` | 有未跟踪文件 | **保留（条件不满）** |
 
 ### 4.3 七步收尾顺序（含每步完成判据）
 
-1. **只读盘点**：`hao list --status --json` + `herdr tab list --workspace <ws>` + `herdr pane list --workspace <ws>` + 逐个 `hao status <pane> --json`。判据：拿到全部成员状态、在途任务、进程与各 tab 混居情况。
-2. **确认闸门**：出示 4.2 解散清单表，高亮 `working`/`blocked`/未保存风险项。判据：收到用户明确同意（未同意零动作）。
+1. **只读盘点**：`hao list --status --json` + `herdr tab list --workspace <ws>` + `herdr pane list --workspace <ws>` + 逐个 `hao status <pane> --json`；对受管成员 `cwd` 所在非主检出 worktree 跑 `git worktree list --porcelain`、`git status --porcelain` 与未推提交检查。判据：拿到全部成员状态、混居情况与 worktree 三条件核查结果。
+2. **确认闸门**：出示 4.2 解散清单表，高亮 `working`/`blocked` 与不满足三条件的 worktree。判据：收到用户明确同意（未同意零动作）。
 3. **停在途任务与孤儿进程**：对已批准打断的成员依次跑 `hao abort <shortid> --interrupt`（`blocked` 无授权时停手请人处理）与 `hao stop <pane> --waits`；`hao stop <pane> --orphans` 作为可选下一步，若因认不出代理进程返回 exit 6，记为“跳过并写入汇报”（不算失败）。台账清理因 `hao clean` 是全局命令，先跑 `hao clean --dry-run --json` 给人确认，人同意后再跑 `hao clean`（不带 `--all`）。判据：复跑 `hao status <pane> --json` 见 `tasks.running == []`、`waiters == []`（未跳过 `--orphans` 时 `processes.count == 0`）。
 4. **让 Agent 退出（对 Agent 负责）**：`herdr agent` 无关闭命令且各 CLI 退出键不同，不猜退出键。优先请用户在其 pane 优雅退出；若用户明确授权按已知退出键发送，用 `herdr agent send-keys <pane> <keys>` 后按两项判据确认已退出：`herdr agent list` 里不再有这个 agent 名，并且 `herdr pane get <pane>` 的 `agent_status` 为 `unknown`（或经人明确同意在步骤 6 随 pane 一起关闭）。
 5. **剥离 `hao` 身份**：对每个解散成员逐个执行 `hao clear <pane>`（先清 label 与 agent 名，防后续失败残留僵尸编队身份）。判据：`hao list --json` 中不再出现已清 pane。
-6. **由里到外关闭资源（跳过自身）**：
-   - 先逐个 `herdr pane close <pane_id>`（绝不关 `$HERDR_PANE_ID`）；
-   - 复跑 `herdr pane list --workspace <ws>` 确认目标 tab 剩余 pane 为 0（或仅剩已批准关闭且 0 混居）→ `herdr tab close <tab_id>`；
-   - 复跑 `herdr tab list --workspace <ws>` 确认目标 workspace 已无其他 tab 且获二次确认 → `herdr workspace close <ws>`（**禁 `--group`**）。
+6. **由里到外关闭资源并清理已批准 worktree（跳过自身）**：
+   - 先逐个 `herdr pane close <pane_id>`（绝不关 `$HERDR_PANE_ID`）；再复查 `pane list` 后关已批准且 0 混居的 `tab`；再复查 `tab list` 后关已空且二次确认的 `workspace`（**禁 `--group`**）。
+   - 对清单中用户点头清理的 worktree，按 **先 `git worktree remove <path>`、再 `git branch -d <branch>`** 执行（不动远程分支，除非用户另说）。
    - **调用者自己也是成员时**：清完他人后跑 `hao clear "$HERDR_PANE_ID"`，输出终态报告，把关闭自己所在最后一块 pane/tab 交给人（防止自杀中断汇报）。
-7. **终态复验**：`hao list --status --json` + `herdr tab list --workspace <ws>`，证实受管残留为 0 并出收尾摘要。
+7. **终态复验**：`hao list --status --json` + `herdr tab list --workspace <ws>`（有清 worktree 时补 `git worktree list`），证实受管残留为 0 并出收尾摘要。
 
 ### 4.4 中途失败止损与远端解散
 
-- **中途失败**：任一步非零立即停手，**绝不重试破坏性 `close` 命令**。先只读重查 `hao list` / `herdr pane list` / `herdr tab list`，固定汇报四项：① 已清/已关清单；② 失败命令、退出码与 stderr；③ 现场实剩 pane/tab/label；④ 供人选的下一步（单步重试 / 交人手工关 / 维持现状）。
+- **中途失败**：任一步非零立即停手，**绝不重试破坏性 `close`/`remove` 命令**。先只读重查现场，固定汇报四项：① 已清/已关清单；② 失败命令、退出码与 stderr；③ 现场实剩 pane/tab/label/worktree；④ 供人选的下一步（单步重试 / 交人手工关 / 维持现状）。
 - **远端解散**：先 `herdr machine list --json` 与 `hao doctor --machine <m>`；全部 `hao`/`herdr` 命令统一加 `--machine <m>`。注意限制：`status --machine` 不扫描远端进程树、`stop --machine` 不杀远端本地子进程，清单必须标明请人确认远端无未保存工作；无真实远端 profile 时文档明注“仅桩验证，首次真机操作须人盯”。
+
+### 4.5 worktree 清理（永不自动清）
+
+- **两个时机**：① 编队解散时，与 pane/tab 同表盘点；② 编队不散、连续做多个目标时，每个目标的 PR 合并后清一次（不等解散；清前先确认对应成员已切出该目录或空闲）。
+- **三个条件（须全部满足才列入可删，缺任一条即保留并在清单写明原因）**：① PR 已合并，或用户明确说这块工作不要了；② 工作树无未提交改动且无未跟踪文件；③ 无未推送提交。
+- **三条保护**：① **只删这个 team 建的 worktree**（无快照下仅把受管成员 `cwd` 所在非主检出 worktree 列为候选并交人确认归属，不是本队建的哪怕干过活也不碰）；② 删前入清单给人看，用户点头才删；③ 顺序为先移除 worktree（`git worktree remove`），再删本地分支（`git branch -d`），不动远程分支除非用户另说。
+- **永不自动清**：不满足条件或未获确认的 worktree 一直留着，等用户处理。
 
 ## 5. 额外的优化点（按优先级排序）
 
@@ -178,7 +186,7 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 
 | 优先级 | 优化点 | 解决的问题与现状依据 | 具体改法 |
 |---|---|---|---|
-| **P0** | 建队绑定 `--cwd` 与独立 worktree | `hao-team/SKILL.md` L45 确认表无目录列、L55 `pane split` 未传 `--cwd`，工作者默认落主检出，直接撞 `AGENTS.md` 禁脏主检出与 `hao/SKILL.md` L110 | 确认表增“工作目录/分支”列；`tab create` 与每步 `pane split` 必传 `--cwd <path>`；落地前提醒为写码工作者备好独立 worktree |
+| **P0** | 建队绑定 `--cwd` 与独立 worktree（默认推荐，不强制） | `hao-team/SKILL.md` L45 确认表无目录列、L55 `pane split` 未传 `--cwd`，工作者易落主检出（撞 `AGENTS.md` 与 `hao/SKILL.md` L110） | 确认表增“工作目录/分支”列，给写码成员默认填独立 worktree（不强制，用户确认时可改为同目录；只读角色可留主检出）；`tab create` 与每步 `pane split` 必传 `--cwd <path>` |
 | **P1** | 单成员热换窗（不解散全队） | 常驻成员上下文逼近 75–90% 易退化违纪（上轮实证），但 `hao-team` 无单人换窗流程；`hao/references/workflow.md` L55 虽写“一任务一窗”却无操作步 | `references/teardown.md` 增“单成员换窗”小节：`hao status` 确认无在途任务 → 人优雅退旧 agent（不关 pane、不 `clear` label）→ `herdr agent start` 启新窗 → `hao restore` 恢复名字与角色 |
 | **P1** | 建队后宽高（`<40` 列 / `<20` 行）自检 | 仅到派活 `hao ask` 或 `doctor` 时才暴露窄屏滚屏（`hao/scripts/hao` L799、L2223），且未查过矮格 | 建队验活后顺带跑 `herdr pane layout --pane <p1>` 检查全部成员 `width`/`height`，`<40` 列或 `<20` 行即建议换布局或拆 tab |
 | **P2** | 补齐“重塑团队（reshape）”增量流程 | `hao-team/SKILL.md` L3 description 承诺 `"reshape an agent team"`，但正文 L51–86 只有从零建队 | `SKILL.md` 加 4 行扩缩入口、细节放 `references/teardown.md`：增员（向现有编队 tab 或新 tab 切 pane → `agent start` → `hao name <p> <n> --role <r>`）；减员（对该单成员走第 4 节简化解散） |
@@ -198,12 +206,11 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 核查 `hao/scripts/hao` 源码发现关键约束：`tests/hao/test_presence_and_status_machine.py` 有 **7 条既有测试**精确断言了 `list`/`status` 的 JSON 键集合与 `herdr` 往返次数（L197、210、223、280、476、489、501）。若无条件追加 `herdr tab list`/`tab get` 调用，会直接破坏这 7 条守卫并给每次跨机调用多加 1 次 SSH 往返。
 
 - **改动位置**：`hao/scripts/hao` 的 `cmd_list`（L1991）、`_machine_snapshot`（L1896）、`cmd_status`（L1634）、`build_parser`（L2436/L2454），新增辅助函数 `_tab_labels(ws, machine)`（调 `herdr tab list --workspace <ws>` 返回 `{tab_id: label}`，失败或离线降级返回 `{}`，绝不阻断主流程）。
-- **推荐设计（方案 6A：零破坏既有 7 条守卫 + 零多余往返）**：
+- **已选方案 6A（零破坏既有 7 条守卫 + 零多余往返；`hao clear` 本次不扩批量参数以保持 PR 最小）**：
   1. `tab_id`：直接取自已拿到的 `pane` JSON 的 `p.get("tab_id")`（**0 额外 herdr 调用**）；仅当 `tab_id` 非空时写入输出（真机 herdr 恒带 `tab_id`，老 stub 缺该键时输出与旧字节完全一致，7 条既有测试 0 改动全绿）。
   2. `hao list --tab <tab_id>`：按 `p.get("tab_id") == tab_id` 过滤（单机与 `--machine` 可用；与 `--all-machines` 互斥报 exit 2，因 `tab_id` 仅单机唯一）。
   3. `tab_label`：`cmd_list` 仅在显式传 `--tab` 或 `--tabs` 时调一次 `_tab_labels` 补写 `tab_label`（失败/找不到填 `None`）；`cmd_status` 在 `pane_obj.get("tab_id")` 非空时调一次 `herdr tab get <tab_id>` 补 `tab_label`（老 stub 无 `tab_id` 不触发，失败降级 `None`）。
-  4. **备选（方案 6B）**：无论是否传参，所有 `list` 均多调 1 次 `tab list` 恒出 `tab_id`/`tab_label`（含 null）。代价：须经用户批准升级 `protocol.md` 往返契约并修改 4 条 `list` 守卫断言。
-- **可选顺带（独立子项，等拍板）**：① `hao/references/workflow.md` 补 4 行“单成员上下文超 75% 原地换窗”约定；② `hao clear` 支持多 pane 参数（`nargs="+"`，仍只清标签不关 pane）。
+  4. 备选 6B（无条件在所有 `list` 增调 `tab list` 并改既有守卫测试）已弃用；顺带在 `hao/references/workflow.md` 补 4 行“单成员上下文超 75% 原地换窗”约定。
 - **离线测试（新增 `tests/hao/test_list_status_tab.py`，使用 `World` 替身 `herdr` + `install_offline_guard(hao)`，全离线可跑）**：
   1. `list --json` 在 pane 含 `tab_id` 时透出 `tab_id` 且 0 额外调用；不含时与旧输出字节一致。
   2. `list --tab <id> --json` 精确过滤目标 tab，并补出 `tab_label`；`list --tabs --json` 列出全 workspace 各成员的 `tab_id`/`tab_label`。
@@ -223,8 +230,8 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 | PR 1（`hao`） | `hao/CHANGELOG.md`、根 `CHANGELOG.md` | 修改 | 各加 1 条记录（+6 行） |
 | PR 2（`hao-team`） | `hao-team/SKILL.md` | 修改 | 100（以 `main` 为准，PR #32 合并后下移约 10 行，实施时按小节标题定位）→ **~136–146 行（≤150 上限）**：第 1/3 问补 tab/布局/cwd、确认表加三列、本地/远端序列补 `tab create` 与 `--cwd`、补宽高自检与解散/换窗/扩缩入口指针 |
 | PR 2（`hao-team`） | `hao-team/references/layouts.md` | 新增 | 3 套预设字符画、切分顺序、`--ratio` 实测语义、>5 pane 拆 tab、小终端策略（~75 行） |
-| PR 2（`hao-team`） | `hao-team/references/teardown.md` | 新增 | 归属判定、解散清单表、7 步收尾顺序、失败 4 项汇报、远端限制、单成员换窗与扩缩流程（~95 行） |
-| PR 2（`hao-team`） | `tests/hao_team/test_skill.py` | 修改 | 扫描新增 references、行数上限（`layouts` ≤90、`teardown` ≤110）、禁 `--group`、必含关闭确认短语（+25 行） |
+| PR 2（`hao-team`） | `hao-team/references/teardown.md` | 新增 | 归属判定、解散清单表（含 worktree）、7 步收尾、worktree 清理（两时机/三条件/三保护/永不自动清）、失败汇报、远端限制、换窗与扩缩（~110 行） |
+| PR 2（`hao-team`） | `tests/hao_team/test_skill.py` | 修改 | 扫描新增 references、行数上限（`layouts` ≤90、`teardown` ≤130）、禁 `--group`、必含关闭确认短语（+25 行） |
 | PR 2（`hao-team`） | 根 `CHANGELOG.md`（及 `README*.md` 若调简介） | 修改 | 记录 `hao-team` 生命周期升级（+6 行） |
 
 ## 8. 分批与验收
@@ -236,12 +243,14 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
   - 自动化验收：`cd tests/hao_team && python3 -m unittest discover -s . -p 'test_*.py'`（含 `test_hao_directory_is_untouched` 全绿）+ `tests/hao` 回归全绿。
   - **真机验证 2（小终端布局）**：把测试终端缩至 `<160` 列（如 140×40），在自建测试 tab 中依次按 `layouts.md` 实跑三套预设，记录每格 `rect.width` 与 `rect.height`，核实 `--ratio` 方向未压窄主窗，并验证 `<160` 列提示、`<40` 列与 `<20` 行告警边界。
   - **真机验证 3（真 agent 完整解散）**：在专用测试 tab 建 2–3 pane 真 agent 编队 → 先手动切入 1 个无 `hao-` label 的普通 shell pane，走解散确认**拒绝关 tab、只关受管 pane** → 再建纯受管测试 tab 走完整 7 步解散（含 `stop --waits`、可选 `--orphans` 遇 exit 6 跳过、`clean --dry-run` 经人确认后执行 → 退出验 `agent list` 消失且 `pane get` 为 `unknown` → `clear` → `pane/tab close` → `hao list` 确认 0 残留），确认绝不触碰调用者自身 pane。
-  - **真机验证 4（远端解散）**：若无真实远端 machine profile，在 `teardown.md` 与 PR 说明中明确标注“远端解散仅桩验证，首次真机须人盯”。
+  - **真机验证 4（worktree 清理）**：用测试分支新建 1 个本队 worktree 与 1 个预置“非本队”worktree → 先在本队 worktree 留 1 个未跟踪文件或未推提交，验证盘点将其**保留并写明原因** → 清干净并模拟 PR 已合/用户确认不要后，验证仅对用户点头且属本队的 worktree 按“先 `git worktree remove` 再 `git branch -d`（不动远程）”清理，非本队 worktree 纹丝不动。
+  - **真机验证 5（远端解散）**：若无真实远端 machine profile，在 `teardown.md` 与 PR 说明中明确标注“远端解散仅桩验证，首次真机须人盯”。
 
-## 9. 需要用户拍板的点（共 5 件）
+## 9. 已定事项（2026-12-11）
 
-1. **Tab 默认策略**：多 pane 编队默认在当前 workspace **新开专用语义 tab**（按目标命名，如 `rule-diet`），还是保持“默认当前 tab 切兄弟 pane”？→ **建议：默认新开专用 tab**（避开 25 列挤屏，且解散边界天然干净）。
-2. **预设布局集合**：采用 3 套预设（`主从左右` 55/45、`田字四格` 50/50、`一主多工` 45/55 + `>5 pane` 拆双 tab），是否需要增删或调主窗比例？→ **建议：按本稿 3 套先落地，真机小屏复测微调**。
-3. **解散三条硬规则**：活跃 agent 优先交人优雅退出（不猜陌生 CLI 退出键）；永远不关调用者自身 pane；永远不自动传 `workspace close --group`——是否全部定死为不可越红线？→ **建议：全部定死**。
-4. **`hao` 独立 PR 的往返契约（方案 6A vs 6B）及 `clear` 批量**：选 **6A**（`tab_id` 零额外调用始终透出、`tab_label` 按 `--tab`/`--tabs` 与有 `tab_id` 的 `status` 查，0 改动既有 7 条守卫测试），还是 **6B**（每次 `list` 恒多 1 次 `tab list` 并升级既有测试）？是否顺带给 `hao clear` 加多 pane 参数？→ **建议：选 6A，且 `clear` 暂不扩参以保持 PR 1 极小**。
-5. **建队 `--cwd` 强制级别**：确认表加“工作目录/分支”列后，对写码工作者是“默认提醒建独立 worktree（允许用户选同目录）”还是“强制独立目录”？→ **建议：默认推荐独立 worktree，最终由用户在确认表拍板**。
+1. **tab 默认策略（已定）**：默认在当前 tab 切兄弟 pane（不自动新开、不改既有 tab 名）；编队 ≥3 pane 或按布局算任一格 `<80` 列时提示是否新开专用 tab，由用户决定；保留复用已有空 tab。
+2. **预设布局（已定）**：采用 3 套预设（`主从左右` 55/45、`田字四格` 50/50、`一主多工` 45/55）加“不预设/复用空 pane”，小屏实测后再微调；超过 5 个 pane 时**提示并等用户同意**再拆双 tab（不强制）。
+3. **解散三条硬规则（已定，不留例外）**：活跃 agent 优先让人优雅退出（不猜陌生 CLI 退出键）；永不关调用者自身 pane；永不自动带 `workspace close --group`。
+4. **`hao` 独立前置 PR（已定）**：选方案 **6A**（`tab_id` 零额外调用始终透出、`tab_label` 仅在 `list --tab`/`--tabs` 与带 `tab_id` 的 `status` 中查，既有 7 条守卫不改）；本次**不给 `hao clear` 扩批量参数**。
+5. **建队工作目录（已定）**：默认给写码成员填独立 worktree，**不强制**（用户可在确认表改为同目录）；协调者、架构师等只读角色可留主检出。
+6. **worktree 清理（已定，补充）**：两时机（解散同表盘点 / 编队不散时每目标 PR 合并后清一次）、三条件全满足才可列删、三条保护（只删本队建、清单经人点头、先删 worktree 再删本地分支不动远程）、**永不自动清**。
