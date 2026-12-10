@@ -18,7 +18,7 @@
 | 选项 | 适用场景 | 规则 |
 |---|---|---|
 | **复用当前 tab 切兄弟 pane（默认）** | 沿用 herdr 默认做法，不自动新开 tab | 在当前 tab 切兄弟 pane；**绝不修改用户既有 tab 名** |
-| 新开专用语义 tab（命中条件时主动提示，用户决定） | 编队需 **≥3 个 pane**，或按布局算当前 tab 内**任一格 `<80` 列**（哪怕仅 2 人） | 主动提示是否新开专用 tab，同意后在目标 workspace 下建新 tab（整屏宽、解散边界干净），绝不自动开 |
+| 新开专用语义 tab（命中条件时主动提示，用户决定） | 编队需 **≥4 个 pane**，或按布局算当前 tab 内**任一格 `<80` 列**（哪怕仅 2–3 人） | 主动提示是否新开专用 tab，同意后在目标 workspace 下建新 tab（整屏宽、解散边界干净），绝不自动开 |
 | 复用已有空 tab | 用户提前手动建好空 tab | 只复用确认无普通进程/无其他编队的空 tab；改名须经人确认 |
 
 ### 2.2 命名规范与 `hao` 项目聚合的关系
@@ -29,7 +29,7 @@
 
 ### 2.3 4 问向导与确认表改造
 
-- **第 1 问（项目与范围）补子项“放在哪里”**：确认项目名（workspace label）和机器范围后，说明默认在当前 tab 切兄弟 pane；当编队 ≥3 pane 或按布局算当前 tab 任一格 `<80` 列时，主动提示用户是否新开专用语义 tab（建议用目标短词，也可选复用已有空 tab，由用户拍板）。同时确认各成员工作目录/分支：写码成员默认填独立 worktree（不强制，用户可在确认表改为同目录），协调者/架构师等只读角色可留主检出。
+- **第 1 问（项目与范围）补子项“放在哪里”**：确认项目名（workspace label）和机器范围后，说明默认在当前 tab 切兄弟 pane；当编队 ≥4 pane 或按布局算当前 tab 任一格 `<80` 列时，主动提示用户是否新开专用语义 tab（建议用目标短词，也可选复用已有空 tab，由用户拍板）。同时确认各成员工作目录/分支：写码成员默认填独立 worktree（不强制，用户可在确认表改为同目录），协调者/架构师等只读角色可留主检出。
 - **第 3 问（编队形态）补子项“布局”**：选定人数与编队后，按第 3 节给出默认布局示意图与备选。
 - **确认闸门表模板（用户明确回复“确认/开始/可以”前只读零创建）**：
 
@@ -60,31 +60,31 @@ herdr pane layout --pane <p1>
 
 ## 3. 布局的设计
 
-> **实测语义警示（真机实测）**：`pane split --ratio R` 的 `R` 是**原 pane 保留的比例**！`--direction right --ratio 0.55` 表示原 pane 留在**左侧占 55%**、新 pane 在右侧占 45%；`--direction down --ratio 0.5` 表示原 pane 留在**上方占 50%**、新 pane 在下方占 50%。
+> **比例原则与实测语义**：**切分默认等分，不偏向哪一格；只有用户明确要求某一格更大时才用非等分比例。** 按真机实测，`pane split --ratio R` 的 `R` 是**原 pane 保留的比例**（例：`--direction right --ratio 0.3` 原 pane 留左占 30%、新 pane 在右占 70%；`--direction down --ratio 0.5` 上下各 50%）。
 
 ### 3.1 三套固定预设（加“不预设 / 复用空 pane”）
 
-**预设 1：`主从左右`（推荐 `compact` 3 pane）** — 主窗口 `p1` 占左半 55% × 100%，右侧上下均分各 45% × 50%。
+**预设 1：`主从左右`（推荐 `compact` 3 pane）** — 默认等分：左右 50/50，右侧上下各 50%（用户要求某一格更大时再调比例）。
 
 ```text
-+-------------------+---------------+
-|                   | p2 architect  |
-| p1 coordinator    | (45% x 50%)   |
-|    (techlead)     +---------------+
-|   (55% x 100%)    | p3 developer  |
-|                   | (45% x 50%)   |
-+-------------------+---------------+
++-----------------+-----------------+
+|                 | p2 architect    |
+| p1 coordinator  |   (50% x 50%)   |
+|   (techlead)    +-----------------+
+|  (50% x 100%)   | p3 developer    |
+|                 |   (50% x 50%)   |
++-----------------+-----------------+
 ```
 
 ```bash
 # p1 = root_pane（已在 tab create 绑定 cwd1）
-# 1) p1 留左 55%，新 p2 在右 45% -> 取 .result.pane.pane_id 为 p2
-herdr pane split <p1> --direction right --ratio 0.55 --cwd <cwd2> --no-focus
+# 1) p1 留左 50%，新 p2 在右 50% -> 取 .result.pane.pane_id 为 p2
+herdr pane split <p1> --direction right --ratio 0.5 --cwd <cwd2> --no-focus
 # 2) p2 留上 50%，新 p3 在下 50% -> 取 .result.pane.pane_id 为 p3
 herdr pane split <p2> --direction down --ratio 0.5 --cwd <cwd3> --no-focus
 ```
 
-**预设 2：`田字四格`（推荐 `standard` 4 pane）** — 2×2 对称，每格 50% × 50%（主窗口 `p1` 坐左上）。
+**预设 2：`田字四格`（推荐 `standard` 4 pane）** — 默认等分：2×2 对称，四格各 50% × 50%（用户要求某一格更大时再调比例）。
 
 ```text
 +-----------------+-----------------+
@@ -105,23 +105,23 @@ herdr pane split <p1> --direction down --ratio 0.5 --cwd <cwd3> --no-focus
 herdr pane split <p2> --direction down --ratio 0.5 --cwd <cwd4> --no-focus
 ```
 
-**预设 3：`一主多工`（推荐 4–5 pane：多工作者 / 叠加专项门）** — 主窗口 `p1` 占左列 45% × 100%，右列 55% 按行等分 3–4 格。
+**预设 3：`一主多工`（推荐 4–5 pane：多工作者 / 叠加专项门）** — 默认等分：左右 50/50，右列按行等分 3–4 格（用户要求某一格更大时再调比例）。
 
 ```text
-+----------------+------------------+
-|                | p2 architect/rev |
-| p1 coordinator +------------------+
-|  (45% x 100%)  | p3 worker-1      |
-|                +------------------+
-|                | p4 worker-2      |
-|                +------------------+
-|                | p5 (可选第 5 格)  |
-+----------------+------------------+
++-----------------+-----------------+
+|                 | p2 architect/rev|
+| p1 coordinator  +-----------------+
+|  (50% x 100%)   | p3 worker-1     |
+|                 +-----------------+
+|                 | p4 worker-2     |
+|                 +-----------------+
+|                 | p5 (可选第 5 格) |
++-----------------+-----------------+
 ```
 
 ```bash
-# 1) p1 留左 45%，右列 p2 占 55%
-herdr pane split <p1> --direction right --ratio 0.45 --cwd <cwd2> --no-focus
+# 1) p1 留左 50%，右列 p2 占 50%
+herdr pane split <p1> --direction right --ratio 0.5 --cwd <cwd2> --no-focus
 # 若共 4 pane（右 3 格）：p2 留上 1/3 -> p3 在下占 2/3 -> p3 留上 1/2 得 p4
 herdr pane split <p2> --direction down --ratio 0.33 --cwd <cwd3> --no-focus
 herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
@@ -131,7 +131,7 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
 ### 3.2 超人数拆 tab、小终端策略、宽度自检与人机分工
 
 - **人数 >5 提示拆双 tab（不强制）**：单 tab 超过 5 pane 时主动提示拆为 `<topic>-core`（协调/架构/评审）与 `<topic>-workers`（并行工作者），**经用户同意后再拆**，不擅自建第二个 tab。
-- **小终端规则**：282×74 终端下三套预设列宽均远超 40 列；当 tab 总宽 `<160` 列（两列均 `<80` 列）时先提示用户是否新开 tab 或注意空间，**绝不连切 3 竖列**；若切分后任一格 `<40` 列或 `<20` 行（例如 74 行终端里预设 3 右列切 4 格每格仅十几行），提示换布局或拆成两个 tab（同样等用户同意）。
+- **小终端规则**：282×74 终端下三套预设列宽均远超 40 列；编队 ≥4 pane 或 tab 总宽 `<160` 列（等分两列即任一格 `<80` 列）时先提示用户是否新开 tab，**绝不连切 3 竖列**；若切分后任一格 `<40` 列或 `<20` 行（例如 74 行终端里预设 3 右列切 4 格每格仅十几行），提示换布局或拆成两个 tab（同样等用户同意）。
 - **建队后宽高自检**：落地后跑 `herdr pane layout --pane <p1>` 同时检查 `.result.layout.panes[].rect.width` 与 `rect.height`；任一成员 `<40` 列要求换布局或拆 tab（并提示 `hao` 将自动退回 `file` 模式），任一成员 `<20` 行同样提示换布局或拆 tab。
 - **留给人在界面做的事**：拖拽微调宽窄（不写 `pane resize` 猜像素）、切换 focus/zoom 细读输出、按外接屏/笔记本屏临时调整。
 
@@ -241,15 +241,15 @@ herdr pane split <p3> --direction down --ratio 0.5  --cwd <cwd4> --no-focus
   - **真机验证 1**：在本地含 ≥2 个命名 tab 的 workspace 里跑 `hao list --tabs --json`、`hao list --tab <id> --json`、`hao status <pane> --json`，逐项核对 `tab_id`/`tab_label` 与 `herdr tab list` 完全一致。
 - **PR 2（核心，分支 `feat/hao-team-lifecycle`，PR 1 合并后从 `origin/main` 切独立 worktree）**：
   - 自动化验收：`cd tests/hao_team && python3 -m unittest discover -s . -p 'test_*.py'`（含 `test_hao_directory_is_untouched` 全绿）+ `tests/hao` 回归全绿。
-  - **真机验证 2（小终端布局）**：把测试终端缩至 `<160` 列（如 140×40），在自建测试 tab 中依次按 `layouts.md` 实跑三套预设，记录每格 `rect.width` 与 `rect.height`，核实 `--ratio` 方向未压窄主窗，并验证 `<160` 列提示、`<40` 列与 `<20` 行告警边界。
+  - **真机验证 2（小终端布局）**：把测试终端缩至 `<160` 列（如 140×40），在自建测试 tab 中依次按 `layouts.md` 实跑三套预设，记录每格 `rect.width` 与 `rect.height`，核实 `--ratio` 语义与等分效果，并验证 `<160` 列提示、`<40` 列与 `<20` 行告警边界。
   - **真机验证 3（真 agent 完整解散）**：在专用测试 tab 建 2–3 pane 真 agent 编队 → 先手动切入 1 个无 `hao-` label 的普通 shell pane，走解散确认**拒绝关 tab、只关受管 pane** → 再建纯受管测试 tab 走完整 7 步解散（含 `stop --waits`、可选 `--orphans` 遇 exit 6 跳过、`clean --dry-run` 经人确认后执行 → 退出验 `agent list` 消失且 `pane get` 为 `unknown` → `clear` → `pane/tab close` → `hao list` 确认 0 残留），确认绝不触碰调用者自身 pane。
   - **真机验证 4（worktree 清理）**：用测试分支新建 1 个本队 worktree 与 1 个预置“非本队”worktree → 先在本队 worktree 留 1 个未跟踪文件或未推提交，验证盘点将其**保留并写明原因** → 清干净并模拟 PR 已合/用户确认不要后，验证仅对用户点头且属本队的 worktree 按“先 `git worktree remove` 再 `git branch -d`（不动远程）”清理，非本队 worktree 纹丝不动。
   - **真机验证 5（远端解散）**：若无真实远端 machine profile，在 `teardown.md` 与 PR 说明中明确标注“远端解散仅桩验证，首次真机须人盯”。
 
 ## 9. 已定事项（2026-12-11）
 
-1. **tab 默认策略（已定）**：默认在当前 tab 切兄弟 pane（不自动新开、不改既有 tab 名）；编队 ≥3 pane 或按布局算任一格 `<80` 列时提示是否新开专用 tab，由用户决定；保留复用已有空 tab。
-2. **预设布局（已定）**：采用 3 套预设（`主从左右` 55/45、`田字四格` 50/50、`一主多工` 45/55）加“不预设/复用空 pane”，小屏实测后再微调；超过 5 个 pane 时**提示并等用户同意**再拆双 tab（不强制）。
+1. **tab 默认策略（已定）**：默认在当前 tab 切兄弟 pane（不自动新开、不改既有 tab 名）；编队 ≥4 pane 或按布局算任一格 `<80` 列时提示是否新开专用 tab，由用户决定；保留复用已有空 tab。
+2. **预设布局（已定）**：采用 3 套预设，**切分默认等分、不偏向哪一格，只有用户明确要求某一格更大时才用非等分比例**——`主从左右` 50/50（右侧上下等分）、`田字四格` 50/50（四格等分）、`一主多工` 50/50（右列各行等分），保留“不预设/复用空 pane”；超过 5 个 pane 时**提示并等用户同意**再拆双 tab（不强制）。
 3. **解散三条硬规则（已定，不留例外）**：活跃 agent 优先让人优雅退出（不猜陌生 CLI 退出键）；永不关调用者自身 pane；永不自动带 `workspace close --group`。
 4. **`hao` 独立前置 PR（已定）**：选方案 **6A**（`tab_id` 零额外调用始终透出、`tab_label` 仅在 `list --tab`/`--tabs` 与带 `tab_id` 的 `status` 中查，既有 7 条守卫不改）；本次**不给 `hao clear` 扩批量参数**。
 5. **建队工作目录（已定）**：默认给写码成员填独立 worktree，**不强制**（用户可在确认表改为同目录）；协调者、架构师等只读角色可留主检出。
