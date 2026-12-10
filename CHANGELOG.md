@@ -2,10 +2,12 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
-## 2026-12-11 · #34 hao list/status 补 tab 字段（待合并）
+## 2026-12-11 · #34 hao list/status 补 tab 字段，hao-team 补齐选型与全生命周期（待合并）
 
 - `hao list` / `hao status` JSON 在 pane 有 `tab_id` 时透出 `tab_id`；`--tab` 过滤，`--tab` / `--tabs` 补 `tab_label`，失败降级 `null`。
 - 不加新 flag 或旧 stub 无 `tab_id` 时输出与旧版逐字节一致，且不增加 herdr 调用；`--tab` 与 `--all-machines` 互斥 exit 2。
+- `hao-team` 新增单代理、单代理加子代理、编队三种方式的选型指南与“先判：该不该建队”入口（原 #32）。
+- `hao-team` 补齐 tab 编排、等分布局、解散 7 步与 worktree 清理；根 README 双语行同步。
 
 ## 2026-12-06 · #31 全局指令定稿的三处措辞修订（待合并）
 
