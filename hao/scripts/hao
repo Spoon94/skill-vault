@@ -1716,6 +1716,10 @@ def cmd_status(target, text_mode=False, machine=None):
         "processes": {"count": len(proc_items), "items": proc_items},
         "waiters": waiters,
     }
+    tab_id = (pane_obj or {}).get("tab_id")
+    if tab_id:
+        info["tab_id"] = tab_id
+        info["tab_label"] = _tab_label_by_id(tab_id, machine)
     read_cmd = (f"herdr --machine {machine} pane read {pane}"
                 if machine else f"herdr pane read {pane}")
     if any(t.get("suspected_missing_done")
@@ -1848,6 +1852,31 @@ def _workspace_name(ws):
     return ws.get("label") or ws.get("name") or _workspace_id(ws)
 
 
+def _tab_labels(ws, machine=None):
+    """Return {tab_id: label} for one workspace; never block the caller."""
+    try:
+        rc, out, _err = run_herdr(
+            ["tab", "list", "--workspace", ws], machine)
+        if rc != 0:
+            return {}
+        tabs = json.loads(out)["result"]["tabs"]
+        return {t["tab_id"]: t.get("label") for t in tabs
+                if t.get("tab_id")}
+    except Exception:
+        return {}
+
+
+def _tab_label_by_id(tab_id, machine=None):
+    """Return one tab label, or None when the lookup fails."""
+    try:
+        rc, out, _err = run_herdr(["tab", "get", tab_id], machine)
+        if rc != 0:
+            return None
+        return json.loads(out)["result"]["tab"].get("label")
+    except Exception:
+        return None
+
+
 def _snapshot_error(machine, rc, err, out):
     detail = (err or out or "").strip()
     detail = detail.splitlines()[-1] if detail else f"herdr exit {rc}"
@@ -1893,7 +1922,8 @@ def _current_project():
     return None, fail(8, f"workspace {ws_id} not found; pass --project")
 
 
-def _machine_snapshot(selector, display, project, with_status, nm):
+def _machine_snapshot(selector, display, project, with_status, nm,
+                      with_tabs=False):
     """One machine, pruned to at most workspace -> pane -> agent calls."""
     rc, out, err = run_herdr(["workspace", "list"], selector)
     if rc != 0:
@@ -1922,6 +1952,7 @@ def _machine_snapshot(selector, display, project, with_status, nm):
                  if HAO_LABEL_RE.match(p.get("label") or "")]
     if not hao_panes:
         return [], None
+    tab_map = _tab_labels(ws_id, selector) if with_tabs else None
     agents = {}
     if with_status:
         rc, out, err = run_herdr(["agent", "list"], selector)
@@ -1942,6 +1973,11 @@ def _machine_snapshot(selector, display, project, with_status, nm):
                "label": p.get("label"), "role": role,
                "tier": nm.tier_of(role), "agent": p.get("agent"),
                "cwd": p.get("cwd")}
+        tab_id = p.get("tab_id")
+        if tab_id:
+            row["tab_id"] = tab_id
+        if tab_map is not None:
+            row["tab_label"] = tab_map.get(tab_id)
         if with_status:
             ag = agents.get(p["pane_id"])
             row["presence"] = _member_presence(p.get("label") or "", ag)
@@ -1951,7 +1987,7 @@ def _machine_snapshot(selector, display, project, with_status, nm):
     return rows, None
 
 
-def _list_all_machines(project, with_status, json_out):
+def _list_all_machines(project, with_status, json_out, with_tabs=False):
     if not project:
         project, project_rc = _current_project()
         if project_rc:
@@ -1962,7 +1998,7 @@ def _list_all_machines(project, with_status, json_out):
     with ThreadPoolExecutor(max_workers=min(8, len(machines))) as pool:
         results = list(pool.map(
             lambda pair: _machine_snapshot(pair[0], pair[1], project,
-                                           with_status, nm),
+                                           with_status, nm, with_tabs),
             machines))
     panes, unreachable, reachable = [], [], 0
     for (_selector, display), (rows, error) in zip(machines, results):
@@ -1989,11 +2025,13 @@ def _list_all_machines(project, with_status, json_out):
 
 
 def cmd_list(workspace=None, machine=None, json_out=False, status=False,
-             all_machines=False, project=None):
+             all_machines=False, project=None, tab=None, tabs=False):
     if machine and all_machines:
         return fail(2, "--machine and --all-machines are mutually exclusive")
+    if tab and all_machines:
+        return fail(2, "--tab and --all-machines are mutually exclusive")
     if all_machines:
-        return _list_all_machines(project, status, json_out)
+        return _list_all_machines(project, status, json_out, tabs)
     ws = workspace or default_workspace()
     rc, out, err = run_herdr(["pane", "list", "--workspace", ws], machine)
     if rc != 0:
@@ -2004,6 +2042,9 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
         pane_rows = json.loads(out)["result"]["panes"]
     except Exception:
         return fail(8, "herdr returned invalid JSON for pane list")
+    if tab:
+        pane_rows = [p for p in pane_rows if p.get("tab_id") == tab]
+    tab_map = _tab_labels(ws, machine) if (tab or tabs) else None
     agents = {}
     if status:
         rc2, out2, err2 = run_herdr(["agent", "list"], machine)
@@ -2023,6 +2064,11 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
             row = {"pane_id": p["pane_id"], "label": p.get("label"),
                    "role": role, "tier": nm.tier_of(role),
                    "agent": p.get("agent"), "cwd": p.get("cwd")}
+            tab_id = p.get("tab_id")
+            if tab_id:
+                row["tab_id"] = tab_id
+            if tab_map is not None:
+                row["tab_label"] = tab_map.get(tab_id)
             if status:
                 ag = agents.get(p["pane_id"])
                 row["presence"] = _member_presence(p.get("label") or "", ag)
@@ -2435,7 +2481,8 @@ def build_parser():
 
     sp = add("list", lambda a: cmd_list(a.workspace or a.workspace_opt,
                                         a.machine, a.json, a.status,
-                                        a.all_machines, a.project), ["l"],
+                                        a.all_machines, a.project,
+                                        a.tab, a.tabs), ["l"],
              "List hao- labeled panes.")
     sp.add_argument("workspace", nargs="?", default=None,
                     help="workspace id (positional alternative to --workspace)")
@@ -2449,6 +2496,8 @@ def build_parser():
                     help="join live agents for presence and agent status")
     sp.add_argument("--project", metavar="NAME",
                     help="workspace name to aggregate; default the current one")
+    sp.add_argument("--tab", metavar="TAB", help="filter by tab id")
+    sp.add_argument("--tabs", action="store_true", help="join tab labels")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
 
     sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine), ["st"],
