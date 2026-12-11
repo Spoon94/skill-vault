@@ -2,6 +2,12 @@
 
 `hao` 技能按**合并日期 + PR 编号**倒序记录，不使用语义化版本号；日期与 PR 可直接对照 `git log` 和 GitHub PR 追溯。
 
+## 2026-12-11 · #34 hao list/status 补 tab 字段（待合并）
+
+- `hao list` / `hao status` 的 JSON 在 pane 有 `tab_id` 时透出 `tab_id`；`--tab` 按 tab 过滤，`--tab` / `--tabs` 补 `tab_label`，查询失败降级为 `null`。
+- 不传新 flag 或旧 stub 无 `tab_id` 时，输出与旧版逐字节一致，且不增加 herdr 调用；`--tab` 与 `--all-machines` 互斥，冲突 exit 2。
+- 更新 `protocol.md` schema 与 `workflow.md` 的上下文交接约定；新增 7 条离线测试。
+
 ## 2026-12-06 · #31 hao 对外动作口径补充草稿 PR 与工单通知（待合并）
 
 - 自主模式下开的 PR 一律是草稿；会通知到人的工单更新按不可逆动作处理，与全局指令的修订同步。

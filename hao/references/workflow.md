@@ -60,6 +60,10 @@ hao 的协作单位是**编队**：几个带角色的 agent，加上门禁。先
 - **目标大时把技术负责人一分为二。** 任务超过 12 张卡，或工作者并行超过 3 个时，拆成两个 mid：`projectmanager` 负责拆解与派活，`reviewer` 负责交付门禁。
 - **工作者按任务换专长**：`frontenddeveloper`、`backenddeveloper`、`testengineer`，返工用 `debugger`，纯文档用 `docwriter`。连续接了几个任务后会变慢，任务多时换新实例。
 - 模型是例子，不写死、不记录：协调者 deepseek v4.1 flash，架构师 kimi k3.1 pro，技术负责人 qwen-3.8-max，工作者 deepseek v4.1 flash 或 glm-5.3-flash。
+- 成员上下文超过 75% 时，不解散全队。
+- 协调者在原位置优雅停止旧 agent。
+- 协调者重开该位置的 agent。
+- 协调者用 `hao restore` 恢复名字与角色。
 
 ## 五道门
 

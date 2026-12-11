@@ -53,7 +53,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 | `hao cancel <shortid> [--json]` | 只取消等待，不停止对方 |
 | `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
 | `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | 只停当前这一轮；它启动的后台命令不会停，`hao status <pane>` 看残留，`hao stop <pane> --waits` / `--orphans` 结束 |
-| `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--all-machines] [--project NAME] [--status] [--json]` | 列出 hao- pane（含 role、tier）；`--status` 补 presence/agent_status/agent_name；`--all-machines` 按 workspace 名跨机聚合（与 `--machine` 互斥，可选 `--project`，默认当前项目），详见 `references/remote.md` |
+| `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--all-machines] [--project NAME] [--tab TAB] [--tabs] [--status] [--json]` | 列出 hao- pane（含 role、tier）；`--status` 补 presence/agent_status/agent_name；`--all-machines` 按 workspace 名跨机聚合（与 `--machine` 互斥，可选 `--project`，默认当前项目）；`--tab` 按 tab id 过滤，`--tab`/`--tabs` 补 tab_label（与 `--all-machines` 互斥），详见 `references/remote.md` |
 | `hao status [TARGET] [--text] [--machine MACHINE] [--json]` | pane/agent/任务概览（role、tier、group、`presence`、`machine`；running 任务带 `suspected_missing_done`；`processes`/`waiters` 列出残留进程与等待方），默认当前 pane；`--machine` 查远端 pane（不报远端进程） |
 | `hao say TEXT... [--strict] [--machine MACHINE] [--json]` | 发普通 prompt，不建任务；跨机器加 `--machine`；带 `--machine` 时必须给 target（否则 exit 2） |
 | `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | 读取结果或显式允许的文件 |

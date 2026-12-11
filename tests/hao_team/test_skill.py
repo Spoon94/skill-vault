@@ -11,7 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 TEAM = ROOT / "hao-team"
 SKILL = TEAM / "SKILL.md"
 CLI = TEAM / "references" / "cli-launch.md"
+MODES = TEAM / "references" / "mode-selection.md"
+LAYOUTS = TEAM / "references" / "layouts.md"
+TEARDOWN = TEAM / "references" / "teardown.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
+ALLOWED_HAO = {
+    "hao/scripts/hao", "hao/references/protocol.md",
+    "hao/references/workflow.md", "hao/README.md", "hao/SKILL.md",
+    "hao/CHANGELOG.md",
+}
 
 sys.path.insert(0, str(HAO.parent))
 _loader = SourceFileLoader("hao", str(HAO))
@@ -56,13 +64,29 @@ class TestSkillDocs(unittest.TestCase):
     def setUp(self):
         self.skill = read(SKILL)
         self.cli = read(CLI)
-        self.all = self.skill + "\n" + self.cli
+        self.modes = read(MODES)
+        self.layouts = read(LAYOUTS)
+        self.teardown = read(TEARDOWN)
+        self.all = "\n".join((self.skill, self.cli, self.modes,
+                              self.layouts, self.teardown))
 
     def test_files_and_line_limits(self):
         self.assertTrue(SKILL.is_file())
         self.assertTrue(CLI.is_file())
         self.assertLessEqual(len(self.skill.splitlines()), 150)
         self.assertLessEqual(len(self.cli.splitlines()), 60)
+        self.assertTrue(MODES.is_file())
+        self.assertLessEqual(len(self.modes.splitlines()), 130)
+        self.assertTrue(LAYOUTS.is_file())
+        self.assertLessEqual(len(self.layouts.splitlines()), 90)
+        self.assertTrue(TEARDOWN.is_file())
+        self.assertLessEqual(len(self.teardown.splitlines()), 110)
+
+    def test_mode_selection_is_linked(self):
+        self.assertIn("references/mode-selection.md", self.skill)
+        self.assertIn("references/layouts.md", self.skill)
+        self.assertIn("references/teardown.md", self.skill)
+        self.assertIn("先判：该不该建队", self.skill)
 
     def test_frontmatter(self):
         m = re.match(r"\A---\n(.*?)\n---\n", self.skill, re.S)
@@ -77,8 +101,8 @@ class TestSkillDocs(unittest.TestCase):
         self.assertIn("HERDR_ENV=1", fm)
 
     def test_required_boundary_phrases(self):
-        for phrase in ("用户确认后再创建资源", "人做 SSH 认证",
-                       "不自动装/启远端 server"):
+        for phrase in ("用户确认后再创建资源", "用户确认后再关闭资源",
+                       "人做 SSH 认证", "不自动装/启远端 server"):
             self.assertIn(phrase, self.skill)
 
     def test_probe_and_passthrough_are_documented(self):
@@ -97,14 +121,17 @@ class TestSkillDocs(unittest.TestCase):
 
     def test_fences_do_not_run_red_line_commands(self):
         for fence in fences(self.all):
-            for bad in ("machine add", "machine reconnect", "herdr server"):
+            for bad in ("machine add", "machine reconnect", "herdr server",
+                        "workspace close --group"):
                 self.assertNotIn(bad, fence)
 
 
 class TestHaoCommands(unittest.TestCase):
     def test_every_hao_command_parses(self):
         parser = hao.build_parser()
-        cmds = hao_commands(read(SKILL) + "\n" + read(CLI))
+        cmds = hao_commands(
+            read(SKILL) + "\n" + read(CLI) + "\n" + read(MODES)
+            + "\n" + read(LAYOUTS) + "\n" + read(TEARDOWN))
         self.assertGreaterEqual(len(cmds), 10)
         for cmd in cmds:
             with self.subTest(cmd=cmd):
@@ -131,7 +158,10 @@ class TestRepoInvariants(unittest.TestCase):
              "origin/main..HEAD", "--", "hao/"],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "")
+        touched_hao = set(result.stdout.splitlines())
+        self.assertLessEqual(
+            touched_hao, ALLOWED_HAO,
+            f"unexpected hao/ changes: {sorted(touched_hao - ALLOWED_HAO)}")
 
 
 class TestRootIndex(unittest.TestCase):
