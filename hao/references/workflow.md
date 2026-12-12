@@ -24,6 +24,28 @@ hao 的协作单位是**编队**：几个带角色的 agent，加上门禁。先
 
 命令里的 `python3 scripts/hao` 均相对 SKILL.md 目录；`<pane>` 是 pane id、label 或 agent 名。派发前确认对方输入框为空：`hao ask` 会消费输入框里已有的未提交文字（pi 把它拼在任务前面一起提交，Claude Code 直接丢弃）。看到未提交文字时，先请对方用户清空或发送。
 
+## 全机盘点与查重（四个节点必做）
+
+`hao list` 默认只扫本机当前 workspace，不能说明远端是否已有成员。**建队 / 扩编前、派活或转交前、验收前、解散 / 驱逐前**，都先跑这两条命令，并以其结果作为唯一盘点依据：
+
+```bash
+herdr machine list --json
+hao list --all-machines --project <project> --status --json
+```
+
+无远端 profile 时只查 `local`，零 SSH 成本；单台不可达会落进 `unreachable`，不会静默跳过。新建或扩编任何 agent 前，按结果逐条判定：
+
+| 全机盘点结果 | 动作 |
+|---|---|
+| 同角色（或同档可替代角色）`presence == "online"` 且 `agent_status` 为 `idle` / `done` | 直接复用，禁止新建；远端成员按 `references/remote.md` 用 `--machine <m>` 派活 |
+| 同角色 `presence == "unadopted"` | 先核实归属并用 `hao restore` 纳管复用，不新建 |
+| 同角色 `presence == "offline"` | 在原 pane 评估重开或清理，不另切重复 pane |
+| 同角色正在 `working` | 向人报告在忙；只有人明确要求并行加人时才新建 |
+| `unreachable` 非空 | 全局状态未知，停手报人；禁止假定远端无人而在本机补建 |
+| 角色确实空缺且 `unreachable == []` | 才允许写入确认表提议新建（仍须用户确认） |
+
+**`hao stop` / `hao clear` 不是移除。** `stop` 只打断当前这一轮，`clear` 只清标签和名字，agent 进程与 pane 都还在。只有进程已退出（或随 pane 结束）、`hao-` 标签已清、pane 已关、全机复验无残留，才算移除完成。
+
 ## 流程总览
 
 ```
@@ -59,6 +81,7 @@ hao 的协作单位是**编队**：几个带角色的 agent，加上门禁。先
 - **位置可以合并，门禁不能合并。** 人手不足时协调者和技术负责人可以由同一个 agent 担任；但定验收标准的人不能同时是按它把关的人，写代码的人不能同时是审这段代码的人。合并协调者和技术负责人的代价：这个 agent 既常驻又做技术评审，上下文最重。
 - **目标大时把技术负责人一分为二。** 任务超过 12 张卡，或工作者并行超过 3 个时，拆成两个 mid：`projectmanager` 负责拆解与派活，`reviewer` 负责交付门禁。
 - **工作者按任务换专长**：`frontenddeveloper`、`backenddeveloper`、`testengineer`，返工用 `debugger`，纯文档用 `docwriter`。连续接了几个任务后会变慢，任务多时换新实例。
+- **扩编前先做全机盘点**：按“全机盘点与查重”判定，已有同角色 `online` 成员时复用，不新建。
 - 模型是例子，不写死、不记录：协调者 deepseek v4.1 flash，架构师 kimi k3.1 pro，技术负责人 qwen-3.8-max，工作者 deepseek v4.1 flash 或 glm-5.3-flash。
 - 成员上下文超过 75% 时，不解散全队。
 - 协调者在原位置优雅停止旧 agent。
@@ -232,6 +255,9 @@ hao 的协作单位是**编队**：几个带角色的 agent，加上门禁。先
    同一位评审角色复审；第二次仍不过，交架构师裁决。全部专项门通过后才做第 5 步。
 5. 请架构师终审。不通过就把必须修改项原样转给技术负责人；第二次仍不通过，停下来向我报告。
 6. 用不超过 15 行向我汇报：结论；证据（跑过的命令与结果）；需要我决定的事。
+派活、扩编或解散前，先跑 herdr machine list --json 与
+   hao list --all-machines --project <项目名> --status --json：同角色已有 online 成员时复用；
+   unreachable 非空时停手向我报告。stop + clear 不是移除，移除要退出进程并关 pane。
 你不改任何文件（“执行记录”除外），不替别人做门禁，不直接派活给工作者，转交不转述。
 任何一步超时、失败或拿不准：停下来，用不超过 10 行向我说明。
 ```

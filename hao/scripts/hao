@@ -2214,8 +2214,42 @@ def cmd_clean(ttl=86400, all_=False, dry_run=False):
               f"kept_running {stats['kept_running']}")
     return 0
 
+def _enabled_remote_machines():
+    """Enabled remote machine labels from the local herdr profile store.
+
+    One local-only read, no SSH round trips; never raises. Used by doctor as
+    a reminder only, never as a health check."""
+    try:
+        rc, out, _ = run_herdr(["machine", "list", "--json"])
+        if rc != 0:
+            return []
+        data = json.loads(out)
+        if isinstance(data, dict):
+            result = data.get("result")
+            data = ((result.get("machines") if isinstance(result, dict) else None)
+                    or data.get("machines") or [])
+        if not isinstance(data, list):
+            return []
+        names = []
+        for p in data:
+            if not isinstance(p, dict) or p.get("enabled") is not True:
+                continue
+            name = p.get("label") or p.get("name") or p.get("id")
+            if name:
+                names.append(str(name))
+        return sorted(names)
+    except Exception:
+        return []
+
+
+def _print_remote_reminder(names):
+    print("remote machines enabled: " + ",".join(names)
+          + "; use hao list --all-machines --project <name> --status --json")
+
+
 def cmd_doctor(machine=None):
     global _JSON_HANDLED
+    remote_machines = _enabled_remote_machines()
     ledger_stats = {"removed": 0, "kept_running": 0}
     ledger_ok = True
     state_check = {"name": "state dir", "ok": True}
@@ -2236,8 +2270,11 @@ def cmd_doctor(machine=None):
         ok = rc == 0
         checks = [{"name": "machine", "ok": ok}, ledger_check]
         all_ok = ok and ledger_ok
+        payload = {"ok": all_ok, "checks": checks}
+        if remote_machines:
+            payload["remote_machines"] = remote_machines
         if _JSON_OUTPUT:
-            _json_out({"ok": all_ok, "checks": checks})
+            _json_out(payload)
             _JSON_HANDLED = True
         if not ok:
             return fail(7, f"machine {machine} unavailable")
@@ -2245,6 +2282,8 @@ def cmd_doctor(machine=None):
             return fail(8, "ledger cleanup failed")
         if not _JSON_OUTPUT:
             print(out)
+            if remote_machines:
+                _print_remote_reminder(remote_machines)
         return 0
     def ver(cmd):
         try:
@@ -2268,8 +2307,11 @@ def cmd_doctor(machine=None):
                            "pane_id": pane_id, "cols": cols, "width": cols,
                            "warn": cols < 40})
     ok = all(c["ok"] for c in checks)
+    payload = {"ok": ok, "checks": checks}
+    if remote_machines:
+        payload["remote_machines"] = remote_machines
     if _JSON_OUTPUT:
-        _json_out({"ok": ok, "checks": checks})
+        _json_out(payload)
         _JSON_HANDLED = True
     else:
         for c in checks:
@@ -2279,6 +2321,8 @@ def cmd_doctor(machine=None):
             if c["name"] == "pane width":
                 print(f"  cols={c['cols']}" + (" warn: <40 columns"
                                                 if c["warn"] else ""))
+        if remote_machines:
+            _print_remote_reminder(remote_machines)
 
     if not ok:
         return fail(8, "one or more doctor checks failed")

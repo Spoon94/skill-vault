@@ -38,11 +38,20 @@ hao doctor
 
 探测不到 `hao` 时停手：先装好 `hao`，不要在本技能里重建角色或编队数据。
 
+再跑全机盘点，确认没有可复用的现有成员：
+
+```bash
+herdr machine list --json
+hao list --all-machines --project <project> --status --json
+```
+
+`unreachable` 非空时停手报人；同角色 `online` 成员直接复用，不新建。盘点结果写进确认表。
+
 ## 4 问向导
 
 按顺序问，一次问一个；用户答完再进入下一问。**问完并确认方案前，不创建任何资源。**
 
-1. **项目与范围**：项目名（即跨机 workspace name，默认当前 workspace 名）；只在本机，还是包含远端机器（哪些 `<m>`）。再问两个子项：**放哪里**：默认留在当前 tab 切兄弟 pane，不改用户 tab 名；编队 ≥4 个 pane，或按布局算任一格 <80 列时，提示是否新开专用语义 tab（用户决定，不自动开；可复用已有空 tab）。**工作目录与分支**：写码成员默认推荐独立 worktree（不强制，确认表可改同目录；只读角色可留主检出）。
+1. **项目与范围**：项目名（即跨机 workspace name，默认当前 workspace 名）；只在本机，还是包含远端机器（哪些 `<m>`）。先跑全机盘点：同项目已有同角色 `online` 成员时复用，`unreachable` 非空时停手报人。再问两个子项：**放哪里**：默认留在当前 tab 切兄弟 pane，不改用户 tab 名；编队 ≥4 个 pane，或按布局算任一格 <80 列时，提示是否新开专用语义 tab（用户决定，不自动开；可复用已有空 tab）。**工作目录与分支**：写码成员默认推荐独立 worktree（不强制，确认表可改同目录；只读角色可留主检出）。
 2. **问题与规模**：当前要解决什么问题？是一步能完成的小活、要拆多张卡走门禁，还是涉及安全、交互、性能等专项领域？
 3. **编队形态**：先跑 `hao formation --json` 读现行编队，再按 `../hao/references/workflow.md` 顶部的场景决策表推荐：轻量（不建队）、`compact`（3 pane）、`standard`（4 pane）、扩展（`projectmanager` + `reviewer`）、按需叠加专项门。名字用 `hao suggest "<任务>" --json` 选。选定人数后，按 `references/layouts.md` 给三套等分预设供选（默认等分；`>5` pane 先问再拆双 tab）。不要在本技能里复制编队或角色表。
 4. **各槽 CLI 与模型**：每个位置问 CLI 类型（从 `herdr agent start --help` 的 `--kind` 选）与模型参数（按 `references/cli-launch.md` 现场探测；用户可以选择“启动后在界面里切换”）。
@@ -106,6 +115,7 @@ herdr pane layout --pane <p1>
 ## 解散与调整（换窗 / 扩缩 / worktree）
 
 - **用户确认后再关闭资源**；没有明确同意，只出清单。
+- **禁止只做 `hao stop <pane>` + `hao clear <pane>`**：那只是逻辑摘牌，进程和 pane 还在；单成员移除按 `references/teardown.md` 的真清理走完并全机复验。
 - 活跃 agent 优先交人在界面里优雅退出；不猜退出键。
 - 永不关调用者自身 pane；永不自动加 `workspace close --group`。
 - 7 步解散（盘点 → 清单同意 → 停在途 → agent 退出 → `hao clear <pane>` → pane/tab/workspace 复查 → 终态复验）见 `references/teardown.md`。
