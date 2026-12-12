@@ -2,6 +2,12 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-12 · #<PR> 全局盘点防重复建员与单成员真清理（待合并）
+
+- `hao doctor` 在存在 `enabled: true` 的远端 profile 时输出 `remote_machines` 与一行提醒，指向 `hao list --all-machines`；无远端时输出与旧版逐字节一致，`ok` 与退出码不变。
+- `hao` 与 `hao-team` 文档要求建队、派活、验收、解散前做全机盘点，`unreachable` 非空时停手；新建前按在线成员查重，同角色直接复用。
+- `hao-team` 解散与 teardown 写明 `hao stop` + `hao clear` 只是逻辑摘牌；单成员移除必须退出进程、清身份、关 pane 并全机复验。远端移除仅桩验证，首次真机须人盯。
+
 ## 2026-12-11 · #34 hao list/status 补 tab 字段，hao-team 补齐选型与全生命周期（待合并）
 
 - `hao list` / `hao status` JSON 在 pane 有 `tab_id` 时透出 `tab_id`；`--tab` 过滤，`--tab` / `--tabs` 补 `tab_label`，失败降级 `null`。

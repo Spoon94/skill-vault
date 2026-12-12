@@ -17,8 +17,8 @@ TEARDOWN = TEAM / "references" / "teardown.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
 ALLOWED_HAO = {
     "hao/scripts/hao", "hao/references/protocol.md",
-    "hao/references/workflow.md", "hao/README.md", "hao/SKILL.md",
-    "hao/CHANGELOG.md",
+    "hao/references/workflow.md", "hao/references/remote.md",
+    "hao/README.md", "hao/SKILL.md", "hao/CHANGELOG.md",
 }
 
 sys.path.insert(0, str(HAO.parent))
@@ -104,6 +104,16 @@ class TestSkillDocs(unittest.TestCase):
         for phrase in ("用户确认后再创建资源", "用户确认后再关闭资源",
                        "人做 SSH 认证", "不自动装/启远端 server"):
             self.assertIn(phrase, self.skill)
+
+    def test_all_machines_inventory_and_true_removal(self):
+        for name, text in (("SKILL.md", self.skill),
+                           ("teardown.md", self.teardown)):
+            with self.subTest(file=name):
+                self.assertIn("--all-machines", text)
+                self.assertIn("unreachable", text)
+        self.assertIn("禁只做 stop + clear", self.teardown)
+        self.assertIn("两者相加也不是移除", self.teardown)
+        self.assertIn("禁止只做 `hao stop <pane>` + `hao clear <pane>`", self.skill)
 
     def test_probe_and_passthrough_are_documented(self):
         self.assertIn("--help", self.all)
