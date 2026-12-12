@@ -2,7 +2,7 @@
 
 `hao` 技能按**合并日期 + PR 编号**倒序记录，不使用语义化版本号；日期与 PR 可直接对照 `git log` 和 GitHub PR 追溯。
 
-## 2026-12-12 · #<PR> 全局盘点提醒与移除真终态（待合并）
+## 2026-12-12 · #35 全局盘点提醒与移除真终态（待合并）
 
 - `hao doctor` 增加纯本地 `herdr machine list --json` 检查：存在 `enabled: true` 的远端 profile 时，输出 `remote_machines` 字段与一行提醒，指向 `hao list --all-machines --project <name> --status --json`；无远端、列表失败或格式不对时输出与旧版逐字节一致，`ok` 与退出码不变。
 - `workflow.md` 补全机盘点四节点、`unreachable` 停手、新建前查重复用，并写明 `stop` + `clear` 不是移除。
