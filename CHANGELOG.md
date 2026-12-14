@@ -2,6 +2,12 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-14 · #<PR> hao 等待滚屏与台账缺失死等修复（待合并）
+
+- `hao wait` 的读屏门控改为 `(seq, revision)` + `visible` 优先：稳态 idle 不再每 2 秒触发 `--lines 200` 翻页，同 `seq` 深扫最多 1 次并带 `(2, 8, 30)` 秒退避；覆盖 sentinel/lifecycle/file 与命中确认。
+- 台账健康但记录自始缺失时，同 pane 有更新 `running` 立即 exit 10，否则 `idle`/`done` 满 10 秒仍无证据 exit 3；台账不可读（含 `chmod 000`）仍降级到 pane 证据。
+- 同步 `hao/references/protocol.md`，新增 8 条离线测试。
+
 ## 2026-12-12 · #35 全局盘点防重复建员与单成员真清理（待合并）
 
 - `hao doctor` 在存在 `enabled: true` 的远端 profile 时输出 `remote_machines` 与一行提醒，指向 `hao list --all-machines`；无远端时输出与旧版逐字节一致，`ok` 与退出码不变。
