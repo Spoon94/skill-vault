@@ -161,6 +161,17 @@ class TestScrollGate(ScrollDeadwaitCase):
         self.assertEqual(stub.calls["deep"], 0)
         self.assertGreaterEqual(stub.calls["visible"], 2)  # scan + confirm
 
+    def test_deep_only_sentinel_is_confirmed_and_completes(self):
+        self.seed_record()
+        clock = FakeClock()
+        stub = PaneStub(clock, status="idle", visible="",
+                        deep="HAO_DONE " + TOKEN)
+        result, _elapsed = self.run_wait(stub, timeout=10)
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result["status"], "done")
+        self.assertEqual(stub.calls["visible"], 2)  # scan + confirm
+        self.assertEqual(stub.calls["deep"], 2)  # scan + confirm
+
 
 class TestDeadLedger(ScrollDeadwaitCase):
     def test_missing_record_idle_exits_3_only_after_ten_seconds(self):

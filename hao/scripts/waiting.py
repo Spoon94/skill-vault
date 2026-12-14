@@ -510,9 +510,13 @@ def _sentinel_scan_tail(pane, token, sid, machine, lines=200,
 def _sentinel_scan_settled(pane, token, sid, machine, allow_deep=True):
     """Visible first; at most one --lines 200 when explicitly allowed.
 
+    A visible read failure (pane gone, herdr error) is returned at once:
+    swallowing it would turn exit 3/8 into a timeout or a false miss.
     Returns (last_line | None, error_rc | None, did_deep)."""
-    last, _err = _sentinel_scan_tail(pane, token, sid, machine,
-                                     source="visible")
+    last, err = _sentinel_scan_tail(pane, token, sid, machine,
+                                    source="visible")
+    if err is not None:
+        return None, err, False
     if last:
         return last, None, False
     if not allow_deep:
@@ -721,12 +725,11 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
         elif (not seen_record and last_status in ("idle", "done")
               and idle_since is None):
             idle_since = time.time()
-        if last_status not in ("idle", "done") or scanned:
-            verdict = _missing_record_verdict(
-                l, pane, sid, machine, last_status, seen_record,
-                idle_since, scanned)
-            if verdict is not None:
-                return verdict
+        verdict = _missing_record_verdict(
+            l, pane, sid, machine, last_status, seen_record,
+            idle_since, scanned)
+        if verdict is not None:
+            return verdict
         if gate is not None:
             # Herdr-level failure (8) must not trigger another herdr call.
             if gate == 8:
@@ -778,7 +781,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     _CONFIRM_DEEP = False
                     conf = _confirm_sentinel(
                         pane, token, sid, machine, no_agent,
-                        allow_deep=deep_allowed and not did_deep)
+                        allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
@@ -804,7 +807,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     _CONFIRM_DEEP = False
                     conf = _confirm_sentinel(
                         pane, token, sid, machine, no_agent,
-                        allow_deep=deep_allowed and not did_deep)
+                        allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
@@ -876,7 +879,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     _CONFIRM_DEEP = False
                     conf = _confirm_sentinel(
                         pane, token, sid, machine, no_agent,
-                        allow_deep=deep_allowed and not did_deep)
+                        allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
@@ -937,7 +940,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     _CONFIRM_DEEP = False
                     conf = _confirm_sentinel(
                         pane, token, sid, machine, no_agent,
-                        allow_deep=deep_allowed and not did_deep)
+                        allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
@@ -1023,7 +1026,7 @@ def _settled_sentinel(pane, token, sid, machine, no_agent, allow_deep=True):
         return None, None, did_deep
     _CONFIRM_DEEP = False
     conf = _confirm_sentinel(pane, token, sid, machine, no_agent,
-                             allow_deep=allow_deep and not did_deep)
+                             allow_deep=True)
     return conf, None, did_deep or _CONFIRM_DEEP
 
 
@@ -1080,11 +1083,10 @@ def _wait_file(pane, sid, token, timeout, machine):
         elif (not seen_record and st in ("idle", "done")
               and idle_since is None):
             idle_since = time.time()
-        if st not in ("idle", "done") or scanned:
-            verdict = _missing_record_verdict(
-                l, pane, sid, machine, st, seen_record, idle_since, scanned)
-            if verdict is not None:
-                return verdict
+        verdict = _missing_record_verdict(
+            l, pane, sid, machine, st, seen_record, idle_since, scanned)
+        if verdict is not None:
+            return verdict
         if rc == 0:
             if st == "blocked":
                 if _deadline_passed(deadline):
