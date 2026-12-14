@@ -2,6 +2,12 @@
 
 `hao` 技能按**合并日期 + PR 编号**倒序记录，不使用语义化版本号；日期与 PR 可直接对照 `git log` 和 GitHub PR 追溯。
 
+## 2026-12-14 · #36 等待滚屏与台账缺失死等修复（待合并）
+
+- `_ReadGate` 改为按 `(state_change_seq, pane.revision)` 门控：稳态 idle 每轮仅 1 次 `pane get`、0 次 `pane read`；`note_read` 移到读屏之后并吸收 `--lines 200` 翻页造成的 revision 递增，同 `seq` 重扫受 `(2, 8, 30)` 秒退避与次数封顶约束。
+- settle 读屏改为 `visible` 优先；同一 `seq` 最多 1 次 `recent-unwrapped --lines 200` 深扫，覆盖 sentinel/lifecycle/file 三种模式与命中确认；完成时 `tail` 不足再补 1 次深读。
+- 台账健康但记录自始缺失：同 pane 有更新 `running` 立即 exit 10；否则 `idle`/`done` 完成首轮扫描后满 10 秒仍无证据 exit 3；台账不可读或目录不可访问仍按 r9#2 降级。新增 9 条离线测试，同步 `protocol.md`。
+
 ## 2026-12-12 · #35 全局盘点提醒与移除真终态（待合并）
 
 - `hao doctor` 增加纯本地 `herdr machine list --json` 检查：存在 `enabled: true` 的远端 profile 时，输出 `remote_machines` 字段与一行提醒，指向 `hao list --all-machines --project <name> --status --json`；无远端、列表失败或格式不对时输出与旧版逐字节一致，`ok` 与退出码不变。

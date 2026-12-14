@@ -107,6 +107,69 @@ def _wait_record_gone(l, sid):
     except Exception:
         return False
 
+MISSING_RECORD_GRACE_SECONDS = 10
+
+def _ledger_healthy_and_missing(l, sid):
+    """True only when the ledger root is accessible and sid.json is absent.
+
+    Ledger.get() calls os.path.exists(), which swallows PermissionError and
+    returns False, so a chmod-000 directory looks like a missing record.
+    Check the directory first: a broken ledger must fall back to pane
+    evidence (r9#2), never to the missing-record fast fail."""
+    if _LEDGER_WARNED:
+        return False
+    try:
+        base = _load_module("hao_ledger", "ledger.py").state_dir()
+    except Exception:
+        return False
+    probe = base
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    if not probe or not os.path.isdir(probe):
+        return False
+    if not os.access(probe, os.R_OK | os.W_OK | os.X_OK):
+        return False
+    try:
+        return l.get(sid) is None
+    except Exception:
+        return False
+
+def _superseded_by_newer_running(l, pane, sid, machine=None):
+    """Newest other running shortid on the same pane, or None."""
+    try:
+        others = [r for r in l.running_for(pane, machine=machine)
+                  if r.get("shortid") != sid]
+        return others[-1].get("shortid") if others else None
+    except Exception:
+        return None
+
+def _missing_record_verdict(l, pane, sid, machine, status, seen_record,
+                            idle_since, scanned):
+    """H2 verdict for a record that was never seen: 10 or 3, else None.
+
+    10 wins immediately when a newer running task owns the pane; a missing
+    record alone only fails after a full idle/done grace window and at
+    least one fallback scan, so a slow ledger write or a consumed record
+    cannot kill a legitimate wait."""
+    if seen_record or not _ledger_healthy_and_missing(l, sid):
+        return None
+    newer = _superseded_by_newer_running(l, pane, sid, machine)
+    if newer:
+        _set_error(f"task {sid} was superseded by a newer running task "
+                   f"({newer}) on {pane}")
+        return 10
+    if (scanned and idle_since is not None
+            and status in ("idle", "done")
+            and time.time() - idle_since >= MISSING_RECORD_GRACE_SECONDS):
+        _set_error(f"task {sid} not found in a healthy ledger and {pane} "
+                   f"is {status} (already consumed, superseded, or never "
+                   f"dispatched)")
+        return 3
+    return None
+
 def _wait_consumed(l, sid, seen):
     if seen and _wait_record_gone(l, sid):
         _set_error("task record already consumed")
@@ -270,6 +333,8 @@ def _join_wrapped_sentinels(lines):
 
 _LAST_PANE_TEXT = None
 
+_LAST_PANE_VISIBLE = False
+
 _TUI_BORDERS = set("│┃┆┇┊┄┈─━└┘|╎╏")
 
 _TUI_MARKERS = set("●⏺✻▸▶")
@@ -383,38 +448,58 @@ def _tail_from_pane_text(text, token, sid, prompt=None):
     tail = "\n".join(cleaned[-40:])
     return tail[-2000:] if len(tail) > 2000 else tail
 
+def _read_pane_text(pane, machine, source="recent-unwrapped", lines=200):
+    """One pane read; returns (text | None, error_rc | None)."""
+    if source == "visible":
+        args = ["pane", "read", pane, "--source", "visible"]
+    else:
+        args = ["pane", "read", pane, "--source", source,
+                "--lines", str(lines)]
+    rc, out, err = run_herdr(args, machine)
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    try:
+        return json.loads(out)["result"]["read"]["text"], None
+    except Exception:
+        return out, None
+
 def _completion_tail(pane, token, sid, machine, prompt=None):
-    global _LAST_PANE_TEXT
+    global _LAST_PANE_TEXT, _LAST_PANE_VISIBLE
     text = _LAST_PANE_TEXT
     if text is None:
-        rc, out, err = run_herdr(
-            ["pane", "read", pane, "--source", "recent-unwrapped",
-             "--lines", "200"], machine)
-        if rc != 0:
+        text, errc = _read_pane_text(pane, machine)
+        if errc is not None:
             return None, None, "peer screen not readable (dialog may cover it)"
-        try:
-            text = json.loads(out)["result"]["read"]["text"]
-        except Exception:
-            text = out
         _LAST_PANE_TEXT = text
+        _LAST_PANE_VISIBLE = False
     tail = _tail_from_pane_text(text, token, sid, prompt=prompt)
+    if tail is None and _LAST_PANE_VISIBLE:
+        # The viewport hit: complete the answer with a single completion-time
+        # deep read (never loops; only when the tail was extracted from
+        # --source visible).
+        deep, errc = _read_pane_text(pane, machine)
+        if errc is not None:
+            return None, None, "peer screen not readable (dialog may cover it)"
+        _LAST_PANE_TEXT = deep
+        _LAST_PANE_VISIBLE = False
+        tail = _tail_from_pane_text(deep, token, sid, prompt=prompt)
     if tail is None:
         return None, None, "peer screen not readable (dialog may cover it)"
     last_line = tail.splitlines()[-1] if tail.splitlines() else None
     return tail, last_line, None
 
-def _sentinel_scan_tail(pane, token, sid, machine, lines=200):
-    """Big-window rescan: return the LAST matching sentinel line for this task."""
-    global _LAST_PANE_TEXT
-    rc, out, err = run_herdr(
-        ["pane", "read", pane, "--source", "recent-unwrapped", "--lines", str(lines)], machine)
-    if rc != 0:
-        return None, herdr_error_rc(err, 8)
-    try:
-        txt = json.loads(out)["result"]["read"]["text"]
-    except Exception:
-        txt = out
+def _sentinel_scan_tail(pane, token, sid, machine, lines=200,
+                        source="recent-unwrapped"):
+    """Rescan: return the LAST matching sentinel line for this task.
+
+    source="visible" reads the current viewport only and never scrolls an
+    alternate-screen agent; other sources keep the big-window behavior."""
+    global _LAST_PANE_TEXT, _LAST_PANE_VISIBLE
+    txt, errc = _read_pane_text(pane, machine, source=source, lines=lines)
+    if errc is not None:
+        return None, errc
     _LAST_PANE_TEXT = txt
+    _LAST_PANE_VISIBLE = source == "visible"
     last = None
     for line, joined in _join_wrapped_sentinels(txt.splitlines()):
         m = SENTINEL_RE.match(_rejoin_split_token(line))
@@ -422,10 +507,32 @@ def _sentinel_scan_tail(pane, token, sid, machine, lines=200):
             last = line
     return last, None
 
-def _confirm_sentinel(pane, token, sid, machine, no_agent):
+def _sentinel_scan_settled(pane, token, sid, machine, allow_deep=True):
+    """Visible first; at most one --lines 200 when explicitly allowed.
+
+    A visible read failure (pane gone, herdr error) is returned at once:
+    swallowing it would turn exit 3/8 into a timeout or a false miss.
+    Returns (last_line | None, error_rc | None, did_deep)."""
+    last, err = _sentinel_scan_tail(pane, token, sid, machine,
+                                    source="visible")
+    if err is not None:
+        return None, err, False
+    if last:
+        return last, None, False
+    if not allow_deep:
+        return None, None, False
+    last, err = _sentinel_scan_tail(pane, token, sid, machine)
+    return last, err, True
+
+_CONFIRM_DEEP = False
+
+def _confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True):
     """Hit confirmation: agent must not be working/blocked before AND after
     the 2s stability window (r5#2), and the matched line must still be the
-    last HAO_DONE for this task. Returns the line or None."""
+    last HAO_DONE for this task. Returns the line or None; _CONFIRM_DEEP
+    records whether this confirmation actually ran --lines 200."""
+    global _CONFIRM_DEEP
+    _CONFIRM_DEEP = False
     def _st():
         if no_agent:
             return None
@@ -441,7 +548,9 @@ def _confirm_sentinel(pane, token, sid, machine, no_agent):
     time.sleep(2)
     if _st() in ("working", "blocked"):
         return None
-    last, _err = _sentinel_scan_tail(pane, token, sid, machine)
+    last, _err, did_deep = _sentinel_scan_settled(
+        pane, token, sid, machine, allow_deep=allow_deep)
+    _CONFIRM_DEEP = did_deep
     return last
 
 FAST_PATH_SECONDS = 30
@@ -453,6 +562,8 @@ FILE_GRACE_SECONDS = 5
 
 
 def _pane_revision(pane, machine=None):
+    if not pane:
+        return None
     rc, out, _ = run_herdr(["pane", "get", pane], machine)
     if rc != 0:
         return None
@@ -462,15 +573,26 @@ def _pane_revision(pane, machine=None):
         return None
 
 
-def _pane_quiet(pane, machine=None):
-    first = _pane_revision(pane, machine)
+def _pane_quiet(pane, machine=None, first=None):
+    first = _pane_revision(pane, machine) if first is None else first
     time.sleep(0.4)
     second = _pane_revision(pane, machine)
     return first is None or second is None or first == second
 
 
+SETTLED_RESCAN_BACKOFF = (2, 8, 30)
+
+_NO_SEQ = object()
+
+
 class _ReadGate:
-    """Only read a settled pane when it is not changing."""
+    """Only read a settled pane when it is not changing.
+
+    Reads are gated on (state_change_seq, pane revision): a steady idle peer
+    costs one pane get per round and zero pane reads. Same-seq rescans back
+    off (2, 8, 30) seconds with a hard cap, and note_read() must be called
+    AFTER a read so the revision bump caused by herdr's own --lines 200
+    page-back is absorbed instead of mistaking it for new output."""
 
     def __init__(self, pane=None):
         self.pane = pane
@@ -478,18 +600,39 @@ class _ReadGate:
 
     def reset(self):
         self._last_seq = None
+        self._last_rev = None
         self._last_read = 0.0
+        self._same_seq_reads = 0
+        self._deep_scanned_seq = _NO_SEQ
 
     def allow(self, status, seq, machine=None):
         if status in ("working", "blocked"):
             return False
+        cur_rev = _pane_revision(self.pane, machine)
         if self._last_seq is None or seq != self._last_seq:
-            return _pane_quiet(self.pane, machine)
-        return (time.time() - self._last_read >= SETTLED_SCAN_INTERVAL
-                and _pane_quiet(self.pane, machine))
+            return _pane_quiet(self.pane, machine, first=cur_rev)
+        if (cur_rev is not None and self._last_rev is not None
+                and cur_rev == self._last_rev):
+            return False
+        if self._same_seq_reads >= len(SETTLED_RESCAN_BACKOFF):
+            return False
+        wait_s = SETTLED_RESCAN_BACKOFF[self._same_seq_reads]
+        if time.time() - self._last_read < wait_s:
+            return False
+        return _pane_quiet(self.pane, machine, first=cur_rev)
 
-    def note_read(self, status, seq):
+    def allow_deep_scan(self, seq):
+        return self._deep_scanned_seq != seq
+
+    def note_read(self, status, seq, machine=None, deep=False):
+        if seq != self._last_seq:
+            self._same_seq_reads = 0
+        else:
+            self._same_seq_reads += 1
         self._last_seq = seq
+        if deep:
+            self._deep_scanned_seq = seq
+        self._last_rev = _pane_revision(self.pane, machine)
         self._last_read = time.time()
 
 def _finish_sentinel(l, sid, ml, pane, token, machine, prompt=None):
@@ -538,8 +681,9 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
     Completion always needs task-level evidence (sentinel or ledger done).
     """
     _led = _load_module("hao_ledger", "ledger.py")
-    global _LAST_PANE_TEXT, _WAIT_PANE
+    global _LAST_PANE_TEXT, _LAST_PANE_VISIBLE, _WAIT_PANE, _CONFIRM_DEEP
     _LAST_PANE_TEXT = None
+    _LAST_PANE_VISIBLE = False
     _WAIT_PANE = pane
     l = _led.Ledger()
     rec0 = _safe_get(l, sid) or {}
@@ -555,6 +699,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
     response_warned = False
     read_gate = _ReadGate(pane)
     saw_activity = False
+    idle_since = None
+    scanned = False
     while deadline is None or time.time() < deadline:
         rec = _wait_round_rec(l, sid)
         if rec:
@@ -575,6 +721,15 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
             True if mode == "lifecycle" else accept_unknown)
         if last_status == "working":
             observed_working = True
+            idle_since = None
+        elif (not seen_record and last_status in ("idle", "done")
+              and idle_since is None):
+            idle_since = time.time()
+        verdict = _missing_record_verdict(
+            l, pane, sid, machine, last_status, seen_record,
+            idle_since, scanned)
+        if verdict is not None:
+            return verdict
         if gate is not None:
             # Herdr-level failure (8) must not trigger another herdr call.
             if gate == 8:
@@ -612,7 +767,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
             # (r5#3): a late sentinel wins over the activity gate. Pane reads
             # go through the gate; working peers are only agent-waited.
             if read_gate.allow(last_status, seq, machine):
-                read_gate.note_read(last_status, seq)
+                deep_allowed = read_gate.allow_deep_scan(seq)
+                did_deep = False
                 ml, errc, _stale = _sentinel_check(pane, token, sid, machine)
                 if errc is not None:
                     return errc
@@ -622,15 +778,25 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     if _deadline_passed(deadline):
                         return _wait_timeout(observed_working, last_status,
                                              timeout, seen_record)
-                    conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
+                    _CONFIRM_DEEP = False
+                    conf = _confirm_sentinel(
+                        pane, token, sid, machine, no_agent,
+                        allow_deep=True)
+                    did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine, prompt=prompt)
                 if _deadline_passed(deadline):
                     return _wait_timeout(observed_working, last_status,
                                          timeout, seen_record)
-                last, errc2 = _sentinel_scan_tail(pane, token, sid, machine)
+                last, errc2, deep = _sentinel_scan_settled(
+                    pane, token, sid, machine,
+                    allow_deep=deep_allowed and not did_deep)
+                did_deep = did_deep or deep
+                scanned = True
                 if errc2 is not None:
+                    read_gate.note_read(last_status, seq, machine,
+                                        deep=did_deep)
                     return errc2
                 if last:
                     sentinel_seen = True
@@ -638,12 +804,23 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     if _deadline_passed(deadline):
                         return _wait_timeout(observed_working, last_status,
                                              timeout, seen_record)
-                    conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
+                    _CONFIRM_DEEP = False
+                    conf = _confirm_sentinel(
+                        pane, token, sid, machine, no_agent,
+                        allow_deep=True)
+                    did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine, prompt=prompt)
                 elif last_status in ("idle", "done"):
                     time.sleep(SETTLED_SCAN_INTERVAL)
+                if not last:
+                    verdict = _missing_record_verdict(
+                        l, pane, sid, machine, last_status, seen_record,
+                        idle_since, scanned)
+                    if verdict is not None:
+                        return verdict
+                read_gate.note_read(last_status, seq, machine, deep=did_deep)
             elif last_status in ("idle", "done"):
                 time.sleep(SETTLED_SCAN_INTERVAL)
             response_warned = _maybe_warn_unresponsive(
@@ -666,7 +843,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
         seq = (agent or {}).get("state_change_seq") or 0
         if time.time() - start < FAST_PATH_SECONDS:
             if read_gate.allow(last_status, seq, machine):
-                read_gate.note_read(last_status, seq)
+                deep_allowed = read_gate.allow_deep_scan(seq)
+                did_deep = False
                 ml, errc, stale = _sentinel_check(pane, token, sid, machine)
                 if errc is not None:
                     return errc
@@ -676,12 +854,19 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     # for the time a real 1s wait would have taken, then scan
                     # the tail for this task's sentinel in the same round.
                     time.sleep(1)
-                    last, serr = _sentinel_scan_tail(pane, token, sid, machine)
+                    last, serr, deep = _sentinel_scan_settled(
+                        pane, token, sid, machine, allow_deep=deep_allowed)
+                    did_deep = did_deep or deep
+                    scanned = True
                     if serr is not None:
                         return serr
                     ml = last
                 if not ml and last_status not in ("working", "blocked"):
-                    last, serr = _sentinel_scan_tail(pane, token, sid, machine)
+                    last, serr, deep = _sentinel_scan_settled(
+                        pane, token, sid, machine,
+                        allow_deep=deep_allowed and not did_deep)
+                    did_deep = did_deep or deep
+                    scanned = True
                     if serr is not None:
                         return serr
                     ml = last
@@ -691,11 +876,22 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     if _deadline_passed(deadline):
                         return _wait_timeout(observed_working, last_status,
                                              timeout, seen_record)
-                    conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
+                    _CONFIRM_DEEP = False
+                    conf = _confirm_sentinel(
+                        pane, token, sid, machine, no_agent,
+                        allow_deep=True)
+                    did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine,
                             prompt=prompt)
+                if not ml:
+                    verdict = _missing_record_verdict(
+                        l, pane, sid, machine, last_status, seen_record,
+                        idle_since, scanned)
+                    if verdict is not None:
+                        return verdict
+                read_gate.note_read(last_status, seq, machine, deep=did_deep)
                 time.sleep(1)
             else:
                 if last_status in ("working", "blocked"):
@@ -727,9 +923,13 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                 return _wait_timeout(observed_working, last_status, timeout,
                                      seen_record)
             if read_gate.allow(last_status, seq, machine):
-                read_gate.note_read(last_status, seq)
-                last, errc = _sentinel_scan_tail(pane, token, sid, machine)
+                deep_allowed = read_gate.allow_deep_scan(seq)
+                last, errc, did_deep = _sentinel_scan_settled(
+                    pane, token, sid, machine, allow_deep=deep_allowed)
+                scanned = True
                 if errc is not None:
+                    read_gate.note_read(last_status, seq, machine,
+                                        deep=did_deep)
                     return errc
                 if last:
                     sentinel_seen = True
@@ -737,12 +937,25 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                     if _deadline_passed(deadline):
                         return _wait_timeout(observed_working, last_status,
                                              timeout, seen_record)
-                    conf = _confirm_sentinel(pane, token, sid, machine, no_agent)
+                    _CONFIRM_DEEP = False
+                    conf = _confirm_sentinel(
+                        pane, token, sid, machine, no_agent,
+                        allow_deep=True)
+                    did_deep = did_deep or _CONFIRM_DEEP
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine,
                             prompt=prompt)
+                    read_gate.note_read(last_status, seq, machine,
+                                        deep=did_deep)
                 else:
+                    verdict = _missing_record_verdict(
+                        l, pane, sid, machine, last_status, seen_record,
+                        idle_since, scanned)
+                    if verdict is not None:
+                        return verdict
+                    read_gate.note_read(last_status, seq, machine,
+                                        deep=did_deep)
                     time.sleep(SETTLED_SCAN_INTERVAL
                                if last_status in ("idle", "done") else 0.5)
             else:
@@ -802,14 +1015,19 @@ def _finish_file(l, sid, rp):
     return out
 
 
-def _settled_sentinel(pane, token, sid, machine, no_agent):
-    """Return (confirmed_line, error_rc) for a settled peer's wrapped sentinel."""
-    last, err = _sentinel_scan_tail(pane, token, sid, machine)
+def _settled_sentinel(pane, token, sid, machine, no_agent, allow_deep=True):
+    """Return (confirmed_line, error_rc, did_deep) for a settled peer."""
+    global _CONFIRM_DEEP
+    last, err, did_deep = _sentinel_scan_settled(
+        pane, token, sid, machine, allow_deep=allow_deep)
     if err is not None:
-        return None, err
+        return None, err, did_deep
     if not last:
-        return None, None
-    return _confirm_sentinel(pane, token, sid, machine, no_agent), None
+        return None, None, did_deep
+    _CONFIRM_DEEP = False
+    conf = _confirm_sentinel(pane, token, sid, machine, no_agent,
+                             allow_deep=True)
+    return conf, None, did_deep or _CONFIRM_DEEP
 
 
 def _wait_file(pane, sid, token, timeout, machine):
@@ -822,6 +1040,8 @@ def _wait_file(pane, sid, token, timeout, machine):
     deadline = None if timeout == 0 else time.time() + (timeout or 1800)
     last_size = None
     seen_record = False
+    idle_since = None
+    scanned = False
     while deadline is None or time.time() < deadline:
         rec = _wait_round_rec(l, sid)
         if rec:
@@ -858,6 +1078,16 @@ def _wait_file(pane, sid, token, timeout, machine):
             except Exception:
                 st = None
                 seq = None
+        if st == "working":
+            idle_since = None
+        elif (not seen_record and st in ("idle", "done")
+              and idle_since is None):
+            idle_since = time.time()
+        verdict = _missing_record_verdict(
+            l, pane, sid, machine, st, seen_record, idle_since, scanned)
+        if verdict is not None:
+            return verdict
+        if rc == 0:
             if st == "blocked":
                 if _deadline_passed(deadline):
                     return 4
@@ -885,9 +1115,12 @@ def _wait_file(pane, sid, token, timeout, machine):
             last_size = sz
         if (st in ("idle", "done") and not (rp and os.path.isfile(rp))
                 and read_gate.allow(st, seq, machine)):
-            read_gate.note_read(st, seq)
-            conf, serr = _settled_sentinel(pane, token, sid, machine, False)
+            deep_allowed = read_gate.allow_deep_scan(seq)
+            conf, serr, did_deep = _settled_sentinel(
+                pane, token, sid, machine, False, allow_deep=deep_allowed)
+            scanned = True
             if serr is not None:
+                read_gate.note_read(st, seq, machine, deep=did_deep)
                 return serr
             if conf:
                 grace_end = time.time() + FILE_GRACE_SECONDS
@@ -903,6 +1136,11 @@ def _wait_file(pane, sid, token, timeout, machine):
                                           prompt=(rec or {}).get("prompt"))
                 result["via"] = "sentinel"
                 return result
+            verdict = _missing_record_verdict(
+                l, pane, sid, machine, st, seen_record, idle_since, scanned)
+            if verdict is not None:
+                return verdict
+            read_gate.note_read(st, seq, machine, deep=did_deep)
         if st == "working":
             rw, _, ew = run_herdr(["agent", "wait", pane,
                                    "--until", "idle", "--until", "done",
@@ -994,12 +1232,13 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
             _led = _load_module("hao_ledger", "ledger.py")
             _l10 = _led.Ledger()
             rec10 = _safe_get(_l10, sid) or {}
-            if rec10.get("superseded_by"):
-                # SG1-F1: say why, so the waiter knows a newer dispatch to
-                # the same pane took over rather than someone cancelling it
-                _set_error(f"task {sid} was superseded by a newer dispatch "
-                           f"to the same pane (task {rec10['superseded_by']})")
-            _l10.consume(sid)
+            if rec10:
+                if rec10.get("superseded_by"):
+                    # SG1-F1: say why, so the waiter knows a newer dispatch to
+                    # the same pane took over rather than someone cancelling it
+                    _set_error(f"task {sid} was superseded by a newer dispatch "
+                               f"to the same pane (task {rec10['superseded_by']})")
+                _l10.consume(sid)
         except Exception as e:
             _ledger_warn(e)
     if result == 4 and timeout:
