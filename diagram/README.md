@@ -80,7 +80,7 @@
 - **导出菜单**：按 E 键打开，复制 PNG 到剪贴板，下载 PNG/JPEG/WebP/SVG，或导出 WebM 动图
 - **校验闭环**：`bin/archify.mjs finalize` 串起 schema 校验、严格 check、真实浏览器 browser-check
 - **结构**：`SKILL.md` + `bin/`（7 个）+ `renderers/`（10 种图渲染器 + 共享库）+ `explainer/` + `references/`（9 篇）+ `schemas/`（13 个 JSON schema）+ `examples/` + `assets/`
-- **来源**：导入自 archify v3.2（基于 Cocoon-AI/architecture-diagram-generator v1.0 演化）
+- **来源**：导入自 archify v3.4.0（基于 Cocoon-AI/architecture-diagram-generator v1.0 演化）
 
 ### diagram-image
 
@@ -157,7 +157,7 @@ cp -r diagram-mermaid diagram-plantuml diagram-html diagram-image diagram-graphv
 |---|---|---|---|
 | diagram-mermaid | —（全新创建） | — | — |
 | diagram-plantuml | markdown-viewer/skills (9 个 PlantUML 子技能合并) | — | https://github.com/markdown-viewer/skills |
-| diagram-html | archify | v3.2 | https://github.com/tt-a1i/archify (基于 Cocoon-AI/architecture-diagram-generator v1.0) |
+| diagram-html | archify | v3.4.0 | https://github.com/tt-a1i/archify (基于 Cocoon-AI/architecture-diagram-generator v1.0) |
 | diagram-image | fireworks-tech-graph | v1.2.0 | https://github.com/yizhiyanhua-ai/fireworks-tech-graph |
 | diagram-graphviz | markdown-viewer/skills（上游目录名 `graphviz`，已合并为 documd-visuals） | 冻结于 2026-10 前 | https://github.com/markdown-viewer/skills |
 | diagram-infocard | markdown-viewer/skills（上游目录名 `infocard`，已合并为 documd-visuals） | 冻结于 2026-10 前 | https://github.com/markdown-viewer/skills |
@@ -167,6 +167,6 @@ cp -r diagram-mermaid diagram-plantuml diagram-html diagram-image diagram-graphv
 
 各 skill 沿用其来源项目的 license：
 
-- `diagram-html`：**Apache-2.0**（archify v3.2；其中部分文件为 MIT，见 `LICENSE-MIT` 与 `THIRD_PARTY_NOTICES.md`）
+- `diagram-html`：**Apache-2.0**（archify v3.4.0；其中部分文件为 MIT，完整许可与第三方声明见 `LICENSE`、`LICENSE-MIT`、`NOTICE` 与 `THIRD_PARTY_NOTICES.md`）
 - `diagram-mermaid`、`diagram-plantuml`、`diagram-image`：MIT（diagram-mermaid 为新建，无 license 限制）
 - `diagram-graphviz`、`diagram-infocard`、`diagram-infographic`：复制自 markdown-viewer/skills 合并前的版本。当时仓库无 LICENSE 文件，README 声明 **GPL-3.0**（该声明是唯一依据）；上游现改为 `documd-visuals` 的 CC-BY-4.0，不适用于本仓库的冻结副本。使用/再分发请按 GPL-3.0 处理
