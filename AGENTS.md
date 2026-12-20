@@ -13,7 +13,7 @@ This repository is a **collection of Agent Skills** (`skill-vault`). Each skill 
 
 ## Skill structure conventions
 
-- Every skill directory must contain `SKILL.md`, whose frontmatter includes at least `name` (matching the directory name, kebab-case), `description` (quoted), and `compatibility` (the prerequisites, e.g. `HERDR_ENV=1` when required).
+- Every skill directory must contain `SKILL.md`, whose frontmatter includes at least `name` (matching the directory name, kebab-case), `description` (a valid YAML string: quote it or use a block scalar when it contains YAML special characters such as `: `, quotes, or backticks), and `compatibility` (required when the skill has prerequisites — OS, CLI, or environment variables, e.g. `HERDR_ENV=1` when required).
 - Skills are self-contained: everything they need at runtime lives inside the directory, never outside the repository.
 - Skill docs are written in each skill's own language (Chinese for `hao/` and `hao-team/`, English for `herdr/`). Commands, flags, and field names stay verbatim. Command examples must actually work.
 
