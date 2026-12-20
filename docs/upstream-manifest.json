@@ -460,7 +460,7 @@
       "upstream_repo": "https://github.com/cli/cli",
       "upstream_path": "skills/gh",
       "release_tag": "v2.108.0",
-      "pinned_commit": "151cd6f54c6a4f81944b4dc71f6379ebea554c8e",
+      "pinned_commit": "2f28d66fec4786d7e0fe6e549407932b73435b81",
       "upstream_head_at_review": "c74e78b8edd6d50cc41e4db2be4865513e43ee9b",
       "synced_at": "2026-12-21",
       "license": "MIT",
@@ -468,7 +468,7 @@
       "local_adaptations": [
         "I2"
       ],
-      "verification_evidence": "2026-12-21: pure sync from cli/cli target commit 151cd6f54c6a4f81944b4dc71f6379ebea554c8e (2026-12-06, Split `gh` agent skill into on-demand reference files); diff -rq clean for skills/gh (11 files: SKILL.md + 10 references/*.md); release_tag v2.108.0 is the latest cli/cli release tag containing target (tag commit 2f28d66fec4786d7e0fe6e549407932b73435b81); later skills/gh commits 997fff9 and c43773d postdate target and are not included; upstream HEAD at review c74e78b8edd6d50cc41e4db2be4865513e43ee9b; no LICENSE/NOTICE files in skill subtree; root LICENSE unchanged (MIT; sha256 6da4adc42392c8485e40b4251c7e332fc3352df1947c9ffade71dd60b14a7a4f); excluded_paths empty. C12b re-check: tests/test_repo_skills.py 10 tests OK; description quoted for I2 (382 chars <=1024; backticks in upstream description); all 10 relative links from SKILL.md to references/*.md resolve (0 broken, 10/10 target files present); no other local adaptations required."
+      "verification_evidence": "2026-12-21: synced from cli/cli release tag v2.108.0 at tag commit 2f28d66fec4786d7e0fe6e549407932b73435b81 (2026-12-16); pure sync of skills/gh verified with diff -rq clean (11 files: SKILL.md + 10 references/*.md); includes post-2026-12-06 skills/gh commits c43773dee (docs(skills/gh): warn agents not to kill gh mid-refresh) and 997fff9eb (feat(event): support pull request comment created events) that follow the prior pinned 151cd6f54c6a4f81944b4dc71f6379ebea554c8e; upstream HEAD at review c74e78b8edd6d50cc41e4db2be4865513e43ee9b; no LICENSE/NOTICE files in skill subtree; root LICENSE unchanged (MIT; sha256 6da4adc42392c8485e40b4251c7e332fc3352df1947c9ffade71dd60b14a7a4f); excluded_paths empty. C12f re-check: tests/test_repo_skills.py 10 tests OK; description quoted for I2 (382 chars <=1024; backticks in upstream description); all 10 relative links from SKILL.md to references/*.md resolve (0 broken, 10/10 target files present); no other local adaptations required."
     },
     {
       "path": "git-commit",
