@@ -698,14 +698,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/brainstorming",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/brainstorming; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/dispatching-parallel-agents",
@@ -713,14 +713,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/dispatching-parallel-agents",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/dispatching-parallel-agents; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/executing-plans",
@@ -728,14 +728,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/executing-plans",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/executing-plans; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/finishing-a-development-branch",
@@ -743,14 +743,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/finishing-a-development-branch",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/finishing-a-development-branch; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/receiving-code-review",
@@ -758,14 +758,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/receiving-code-review",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/receiving-code-review; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/requesting-code-review",
@@ -773,14 +773,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/requesting-code-review",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/requesting-code-review; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/subagent-driven-development",
@@ -788,14 +788,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/subagent-driven-development",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/subagent-driven-development; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/systematic-debugging",
@@ -803,14 +803,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/systematic-debugging",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/systematic-debugging; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/using-superpowers",
@@ -818,14 +818,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/using-superpowers",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/using-superpowers; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/verification-before-completion",
@@ -833,14 +833,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/verification-before-completion",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/verification-before-completion; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "superpowers/writing-plans",
@@ -848,14 +848,14 @@
       "source": "obra/superpowers",
       "upstream_repo": "https://github.com/obra/superpowers",
       "upstream_path": "skills/writing-plans",
-      "release_tag": "v7.0.2",
-      "pinned_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "release_tag": "v7.1.0",
+      "pinned_commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "upstream_head_at_review": "522986dabe61efd8bee711a6ffe30df679cf6195",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/writing-plans; 4 excluded paths absent; no LICENSE/NOTICE files changed."
     },
     {
       "path": "tavily",
