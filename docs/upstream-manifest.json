@@ -71,6 +71,11 @@
       "upstream_repo": "https://github.com/cli/cli",
       "local_root": "gh",
       "excluded_paths": []
+    },
+    "modem-dev/hunk": {
+      "upstream_repo": "https://github.com/modem-dev/hunk",
+      "local_root": "hunk-review",
+      "excluded_paths": []
     }
   },
   "skills": [
@@ -519,18 +524,18 @@
     },
     {
       "path": "hunk-review",
-      "origin": "upstream_unknown",
-      "source": null,
-      "upstream_repo": null,
-      "upstream_path": null,
-      "release_tag": null,
-      "pinned_commit": null,
-      "upstream_head_at_review": null,
-      "synced_at": null,
-      "license": null,
-      "merge_strategy": "skip",
+      "origin": "vendored",
+      "source": "modem-dev/hunk",
+      "upstream_repo": "https://github.com/modem-dev/hunk",
+      "upstream_path": "packages/hunk/skills/hunk-review",
+      "release_tag": "v0.26.0",
+      "pinned_commit": "924f95a1fec4d554ce61abae61e3a75333820809",
+      "upstream_head_at_review": "5547a0cf1f58da1cd053e2f8b461287ae07229a9",
+      "synced_at": "2026-12-21",
+      "license": "MIT",
+      "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from modem-dev/hunk target commit 924f95a1fec4d554ce61abae61e3a75333820809 (2026-12-08, fix(skill): respect sandbox limits in Hunk reviews (#1388)); diff -rq clean for packages/hunk/skills/hunk-review (1 file: SKILL.md, 239 lines); release_tag v0.26.0 is the latest hunk release tag containing target (annotated tag commit 903dca8e93be7e5c63832af1dd5ff4d1ac89799c; skill file unchanged between target and tag); upstream HEAD at review 5547a0cf1f58da1cd053e2f8b461287ae07229a9; no LICENSE/NOTICE files in skill subtree; root LICENSE unchanged (MIT; sha256 83fee01b5d874e1a0f57be868acdb90167b15963cebc2c9b9b75a27af063f3e6); excluded_paths empty."
     },
     {
       "path": "mcp2cli",
