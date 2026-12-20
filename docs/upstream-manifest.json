@@ -553,7 +553,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/defuddle; obsidian-headless excluded; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/defuddle; obsidian-headless excluded; no LICENSE/NOTICE files changed. C08 re-check: tests/test_repo_skills.py 10 tests OK; obsidian/ relative links 0 broken; obsidian-headless excluded; no compliance or path adaptations required."
     },
     {
       "path": "obsidian/json-canvas",
@@ -568,7 +568,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/json-canvas; obsidian-headless excluded; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/json-canvas; obsidian-headless excluded; no LICENSE/NOTICE files changed. C08 re-check: tests/test_repo_skills.py 10 tests OK; obsidian/ relative links 0 broken; obsidian-headless excluded; no compliance or path adaptations required."
     },
     {
       "path": "obsidian/knap",
@@ -583,7 +583,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/knap; obsidian-headless excluded; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/knap; obsidian-headless excluded; no LICENSE/NOTICE files changed. C08 re-check: tests/test_repo_skills.py 10 tests OK; obsidian/ relative links 0 broken; obsidian-headless excluded; no compliance or path adaptations required."
     },
     {
       "path": "obsidian/obsidian-bases",
@@ -598,7 +598,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-bases; obsidian-headless excluded; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-bases; obsidian-headless excluded; no LICENSE/NOTICE files changed. C08 re-check: tests/test_repo_skills.py 10 tests OK; obsidian/ relative links 0 broken; obsidian-headless excluded; no compliance or path adaptations required. obsidian-bases kept unsplit at 636 lines (500-line lint warning only)."
     },
     {
       "path": "obsidian/obsidian-cli",
@@ -613,7 +613,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-cli; obsidian-headless excluded; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-cli; obsidian-headless excluded; no LICENSE/NOTICE files changed. C08 re-check: tests/test_repo_skills.py 10 tests OK; obsidian/ relative links 0 broken; obsidian-headless excluded; no compliance or path adaptations required."
     },
     {
       "path": "obsidian/obsidian-markdown",
@@ -628,7 +628,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-markdown; obsidian-headless excluded; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-markdown; obsidian-headless excluded; no LICENSE/NOTICE files changed. C08 re-check: tests/test_repo_skills.py 10 tests OK; obsidian/ relative links 0 broken; obsidian-headless excluded; no compliance or path adaptations required."
     },
     {
       "path": "opencli",
