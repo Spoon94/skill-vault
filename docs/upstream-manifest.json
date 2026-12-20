@@ -28,7 +28,9 @@
     "kepano/obsidian-skills": {
       "upstream_repo": "https://github.com/kepano/obsidian-skills",
       "local_root": "obsidian",
-      "excluded_paths": []
+      "excluded_paths": [
+        "obsidian/obsidian-headless"
+      ]
     },
     "max-sixty/worktrunk": {
       "upstream_repo": "https://github.com/max-sixty/worktrunk",
@@ -544,14 +546,14 @@
       "source": "kepano/obsidian-skills",
       "upstream_repo": "https://github.com/kepano/obsidian-skills",
       "upstream_path": "plugins/obsidian/skills/defuddle",
-      "release_tag": "1.2.1",
-      "pinned_commit": "b110b2f8e9eb1f287892f937050dfd40af862cbb",
+      "release_tag": "1.2.4",
+      "pinned_commit": "bd08ace5b4261e2c8ae5f606e9cfb1ae3be26bab",
       "upstream_head_at_review": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/defuddle; obsidian-headless excluded; no LICENSE/NOTICE files changed."
     },
     {
       "path": "obsidian/json-canvas",
@@ -559,14 +561,14 @@
       "source": "kepano/obsidian-skills",
       "upstream_repo": "https://github.com/kepano/obsidian-skills",
       "upstream_path": "plugins/obsidian/skills/json-canvas",
-      "release_tag": "1.2.1",
-      "pinned_commit": "b110b2f8e9eb1f287892f937050dfd40af862cbb",
+      "release_tag": "1.2.4",
+      "pinned_commit": "bd08ace5b4261e2c8ae5f606e9cfb1ae3be26bab",
       "upstream_head_at_review": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/json-canvas; obsidian-headless excluded; no LICENSE/NOTICE files changed."
     },
     {
       "path": "obsidian/knap",
@@ -574,14 +576,14 @@
       "source": "kepano/obsidian-skills",
       "upstream_repo": "https://github.com/kepano/obsidian-skills",
       "upstream_path": "plugins/obsidian/skills/knap",
-      "release_tag": "1.2.1",
-      "pinned_commit": "b110b2f8e9eb1f287892f937050dfd40af862cbb",
+      "release_tag": "1.2.4",
+      "pinned_commit": "bd08ace5b4261e2c8ae5f606e9cfb1ae3be26bab",
       "upstream_head_at_review": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/knap; obsidian-headless excluded; no LICENSE/NOTICE files changed."
     },
     {
       "path": "obsidian/obsidian-bases",
@@ -589,14 +591,14 @@
       "source": "kepano/obsidian-skills",
       "upstream_repo": "https://github.com/kepano/obsidian-skills",
       "upstream_path": "plugins/obsidian/skills/obsidian-bases",
-      "release_tag": "1.2.1",
-      "pinned_commit": "b110b2f8e9eb1f287892f937050dfd40af862cbb",
+      "release_tag": "1.2.4",
+      "pinned_commit": "bd08ace5b4261e2c8ae5f606e9cfb1ae3be26bab",
       "upstream_head_at_review": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-bases; obsidian-headless excluded; no LICENSE/NOTICE files changed."
     },
     {
       "path": "obsidian/obsidian-cli",
@@ -604,14 +606,14 @@
       "source": "kepano/obsidian-skills",
       "upstream_repo": "https://github.com/kepano/obsidian-skills",
       "upstream_path": "plugins/obsidian/skills/obsidian-cli",
-      "release_tag": "1.2.1",
-      "pinned_commit": "b110b2f8e9eb1f287892f937050dfd40af862cbb",
+      "release_tag": "1.2.4",
+      "pinned_commit": "bd08ace5b4261e2c8ae5f606e9cfb1ae3be26bab",
       "upstream_head_at_review": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-cli; obsidian-headless excluded; no LICENSE/NOTICE files changed."
     },
     {
       "path": "obsidian/obsidian-markdown",
@@ -619,14 +621,14 @@
       "source": "kepano/obsidian-skills",
       "upstream_repo": "https://github.com/kepano/obsidian-skills",
       "upstream_path": "plugins/obsidian/skills/obsidian-markdown",
-      "release_tag": "1.2.1",
-      "pinned_commit": "b110b2f8e9eb1f287892f937050dfd40af862cbb",
+      "release_tag": "1.2.4",
+      "pinned_commit": "bd08ace5b4261e2c8ae5f606e9cfb1ae3be26bab",
       "upstream_head_at_review": "43d0e1faa2c671b07264cfd5e2406d6f5745eba5",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from kepano/obsidian-skills 1.2.4 (bd08ace); diff -rq clean for plugins/obsidian/skills/obsidian-markdown; obsidian-headless excluded; no LICENSE/NOTICE files changed."
     },
     {
       "path": "opencli",
