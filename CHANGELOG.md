@@ -2,7 +2,7 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
-## 2026-12-21 · #TBD Prune unused upstream skills, sync vendored skills, and translate hao/hao-team to English (pending merge)
+## 2026-12-21 · #38 Prune unused upstream skills, sync vendored skills, and translate hao/hao-team to English (pending merge)
 
 - **Guardrails**: add a stdlib repository validator (`tests/test_repo_skills.py`) and `docs/upstream-manifest.json` recording per-skill origin, release tag, pinned commit, review head, license, merge strategy, local adaptations, `excluded_paths`, and verification evidence; point the Codex install paths in `INSTALL.md` / `INSTALL.zh.md` to `~/.agents/skills/` and project `.agents/skills/`; add `rule-diet/agents/openai.yaml` with implicit invocation disabled while keeping `show-me`'s field; narrow the `AGENTS.md` / `AGENTS.zh.md` frontmatter rules (`compatibility` only when prerequisites exist; descriptions must be valid YAML strings).
 - **Part C — remove 12 unused upstream skills (`66 -> 54`)**: delete 8 `anthropics/skills/*` and 4 `superpowers/*` directories; update the bilingual README indexes and counts (`21 -> 17`, `6 -> 5`, `8 -> 7`, `12 -> 6`), `anthropics/README.md`, both `skill-map` SVGs, `.ai_task/skills-task.md`, and `tdd-playbook/SKILL.md` with its test; register the 12 paths in `excluded_paths`. Known dangling skill-name instructions in retained upstream files are intentional and left unpatched.
