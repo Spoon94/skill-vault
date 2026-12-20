@@ -55,8 +55,8 @@ class TestParser(unittest.TestCase):
         p = build_parser()
         a = p.parse_args(["n", "w2:p9", "hawk", "--role", "reviewer"])
         self.assertEqual(a.name, "hawk")
-        a2 = p.parse_args(["s", "审查 PR"])
-        self.assertEqual(a2.task, "审查 PR")
+        a2 = p.parse_args(["s", "review PR"])
+        self.assertEqual(a2.task, "review PR")
 
 
 class TestIds(unittest.TestCase):
@@ -285,14 +285,14 @@ class TestSentinelRobustness(unittest.TestCase):
                                            joined=True))
 
     def test_bare_keyword_followed_by_non_hex_not_joined(self):
-        lines = ["  打印：HAO_DONE", "  加一个空格再拼接"]
+        lines = ["  printed: HAO_DONE", "  add a space and concatenate"]
         self.assertEqual([l for l, _ in hao._join_wrapped_sentinels(lines)], lines)
 
     def test_prompt_echo_keyword_never_joins(self):
-        # r11#1: non-standalone keyword lines (prompt echoes like 打印：HAO_DONE)
+        # r11#1: non-standalone keyword lines (prompt echoes like printed: HAO_DONE)
         # must not absorb a following shortid-looking line
         sid = "abcd1234" + "ef56"
-        lines = ["  打印：HAO_DONE", "  " + sid]
+        lines = ["  printed: HAO_DONE", "  " + sid]
         self.assertEqual([l for l, _ in hao._join_wrapped_sentinels(lines)], lines)
 
     def test_keyword_plus_bare_shortid_line_not_joined(self):
@@ -357,7 +357,7 @@ class TestSentinelRobustness(unittest.TestCase):
                                            joined=True))
 
     def test_keyword_with_trailing_decoration_joins(self):
-        # r11#1 漏报修复: trailing 。/│ decorations must not block the join
+        # r11#1 missed-join fix: trailing ./│ decorations must not block the join
         full = "00112233" + "445566ff"
         lines = ["  HAO_DONE。", "  hao-" + full]
         joined = hao._join_wrapped_sentinels(lines)
@@ -567,7 +567,7 @@ class TestCLI(unittest.TestCase):
     def test_suggest_json(self):
         r = subprocess.run(
             [sys.executable, os.path.join(SKILL_DIR, "scripts", "hao"),
-             "suggest", "审查 PR", "--json",
+             "suggest", "review PR", "--json",
              "--live-names", "--live-labels"],
             capture_output=True, text=True, timeout=15)
         self.assertEqual(r.returncode, 0)

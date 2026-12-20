@@ -1,7 +1,7 @@
-## 规划编排
-主题：地图/方向/星光/秩序
-关键词（中文）：规划/拆解/编排/方案/plan/strategy/architecture
-关键词（英文）：规划/拆解/编排/方案/plan/strategy/architecture
+## Planning & Orchestration
+Theme: 地图/方向/星光/秩序
+Keywords (zh): 规划/拆解/编排/方案/plan/strategy/architecture
+Keywords (en): 规划/拆解/编排/方案/plan/strategy/architecture
 名字：
 - `atlas` — 地图/全局
 - `north` — 方向/北极星
@@ -44,10 +44,10 @@
 - `tactic` — 策略
 - `method` — 方法
 
-## 需求产品
-主题：价值/用户/市场/目标
-关键词（中文）：需求/产品/用户/市场/product/requirement/user
-关键词（英文）：需求/产品/用户/市场/product/requirement/user
+## Product & Requirements
+Theme: 价值/用户/市场/目标
+Keywords (zh): 需求/产品/用户/市场/product/requirement/user
+Keywords (en): 需求/产品/用户/市场/product/requirement/user
 名字：
 - `value` — （代号）
 - `worth` — （代号）
@@ -90,10 +90,10 @@
 - `agile` — （代号）
 - `sprint` — （代号）
 
-## 用户研究
-主题：观察/倾听/行为/群体
-关键词（中文）：用户研究/调研/观察/访谈/research/interview/observe
-关键词（英文）：用户研究/调研/观察/访谈/research/interview/observe
+## User Research
+Theme: 观察/倾听/行为/群体
+Keywords (zh): 用户研究/调研/观察/访谈/research/interview/observe
+Keywords (en): 用户研究/调研/观察/访谈/research/interview/observe
 名字：
 - `study` — （代号）
 - `learn` — （代号）
@@ -136,10 +136,10 @@
 - `basin` — （代号）
 - `mind` — （代号）
 
-## 架构接口
-主题：结构/边界/契约/骨架
-关键词（中文）：架构/接口/契约/architecture/interface/contract/schema
-关键词（英文）：架构/接口/契约/architecture/interface/contract/schema
+## Architecture & Interfaces
+Theme: 结构/边界/契约/骨架
+Keywords (zh): 架构/接口/契约/architecture/interface/contract/schema
+Keywords (en): 架构/接口/契约/architecture/interface/contract/schema
 名字：
 - `frame` — （代号）
 - `shell` — （代号）
@@ -182,10 +182,10 @@
 - `myrtle` — （代号）
 - `trie` — （代号）
 
-## 设计体验
-主题：色彩/形态/笔触/韵律
-关键词（中文）：设计/体验/交互/design/ux/interaction
-关键词（英文）：设计/体验/交互/design/ux/interaction
+## Design & Experience
+Theme: 色彩/形态/笔触/韵律
+Keywords (zh): 设计/体验/交互/design/ux/interaction
+Keywords (en): 设计/体验/交互/design/ux/interaction
 名字：
 - `muse` — （代号）
 - `iris` — （代号）
@@ -228,10 +228,10 @@
 - `swatch` — （代号）
 - `icon` — （代号）
 
-## 视觉品牌
-主题：标识/排版/质感/风格
-关键词（中文）：视觉/品牌/标识/visual/brand/logo
-关键词（英文）：视觉/品牌/标识/visual/brand/logo
+## Visual & Brand
+Theme: 标识/排版/质感/风格
+Keywords (zh): 视觉/品牌/标识/visual/brand/logo
+Keywords (en): 视觉/品牌/标识/visual/brand/logo
 名字：
 - `brand` — （代号）
 - `logo` — （代号）
@@ -274,10 +274,10 @@
 - `clean` — （代号）
 - `subtle` — （代号）
 
-## 前端体验
-主题：交互/动效/组件/界面
-关键词（中文）：前端/界面/组件/frontend/ui/component
-关键词（英文）：前端/界面/组件/frontend/ui/component
+## Frontend Experience
+Theme: 交互/动效/组件/界面
+Keywords (zh): 前端/界面/组件/frontend/ui/component
+Keywords (en): 前端/界面/组件/frontend/ui/component
 名字：
 - `cursor` — （代号）
 - `click` — （代号）
@@ -320,10 +320,10 @@
 - `sheet` — （代号）
 - `dialog` — （代号）
 
-## 后端服务
-主题：服务/队列/协议/并发
-关键词（中文）：后端/服务/接口/backend/service/api/server
-关键词（英文）：后端/服务/接口/backend/service/api/server
+## Backend Services
+Theme: 服务/队列/协议/并发
+Keywords (zh): 后端/服务/接口/backend/service/api/server
+Keywords (en): 后端/服务/接口/backend/service/api/server
 名字：
 - `serve` — （代号）
 - `route` — （代号）
@@ -366,10 +366,10 @@
 - `lease` — （代号）
 - `atomic` — （代号）
 
-## 移动桌面
-主题：触控/设备/离线/同步
-关键词（中文）：移动/桌面/离线/mobile/desktop/offline
-关键词（英文）：移动/桌面/离线/mobile/desktop/offline
+## Mobile & Desktop
+Theme: 触控/设备/离线/同步
+Keywords (zh): 移动/桌面/离线/mobile/desktop/offline
+Keywords (en): 移动/桌面/离线/mobile/desktop/offline
 名字：
 - `mobile` — （代号）
 - `birch` — （代号）
@@ -412,10 +412,10 @@
 - `blade` — （代号）
 - `lemur` — （代号）
 
-## 实现构建
-主题：锻造/金属/结构/火
-关键词（中文）：实现/构建/编码/开发/build/implement/code
-关键词（英文）：实现/构建/编码/开发/build/implement/code
+## Implementation & Build
+Theme: 锻造/金属/结构/火
+Keywords (zh): 实现/构建/编码/开发/build/implement/code
+Keywords (en): 实现/构建/编码/开发/build/implement/code
 名字：
 - `forge` — 锻造
 - `flint` — 火石
@@ -458,10 +458,10 @@
 - `resin` — （代号）
 - `clay` — （代号）
 
-## 数据工程
-主题：管道/存储/格式/血缘
-关键词（中文）：数据工程/管道/etl/data/pipeline/etl
-关键词（英文）：数据工程/管道/etl/data/pipeline/etl
+## Data Engineering
+Theme: 管道/存储/格式/血缘
+Keywords (zh): 数据工程/管道/etl/data/pipeline/etl
+Keywords (en): 数据工程/管道/etl/data/pipeline/etl
 名字：
 - `ingest` — （代号）
 - `dedupe` — （代号）
@@ -504,10 +504,10 @@
 - `mapper` — （代号）
 - `sorter` — （代号）
 
-## 数据科学
-主题：统计/推断/图表/概率
-关键词（中文）：数据科学/统计/分析/statistics/analysis/data science
-关键词（英文）：数据科学/统计/分析/statistics/analysis/data science
+## Data Science
+Theme: 统计/推断/图表/概率
+Keywords (zh): 数据科学/统计/分析/statistics/analysis/data science
+Keywords (en): 数据科学/统计/分析/statistics/analysis/data science
 名字：
 - `stats` — （代号）
 - `blimp` — （代号）
@@ -550,10 +550,10 @@
 - `lasso` — （代号）
 - `gini` — （代号）
 
-## 机器学习
-主题：模型/训练/推理/神经
-关键词（中文）：机器学习/模型/训练/ml/model/train/neural
-关键词（英文）：机器学习/模型/训练/ml/model/train/neural
+## Machine Learning
+Theme: 模型/训练/推理/神经
+Keywords (zh): 机器学习/模型/训练/ml/model/train/neural
+Keywords (en): 机器学习/模型/训练/ml/model/train/neural
 名字：
 - `neuron` — （代号）
 - `neural` — （代号）
@@ -596,10 +596,10 @@
 - `tiny` — （代号）
 - `giant` — （代号）
 
-## 测试实验
-主题：试验/基准/模糊/金丝雀
-关键词（中文）：测试/试验/基准/test/qa/benchmark/fuzz
-关键词（英文）：测试/试验/基准/test/qa/benchmark/fuzz
+## Testing & Experiments
+Theme: 试验/基准/模糊/金丝雀
+Keywords (zh): 测试/试验/基准/test/qa/benchmark/fuzz
+Keywords (en): 测试/试验/基准/test/qa/benchmark/fuzz
 名字：
 - `trial` — （代号）
 - `sample` — （代号）
@@ -642,10 +642,10 @@
 - `green` — （代号）
 - `check` — （代号）
 
-## 调试修复
-主题：追踪/探针/疗愈/修补
-关键词（中文）：调试/修复/排错/debug/fix/trace
-关键词（英文）：调试/修复/排错/debug/fix/trace
+## Debugging & Fixes
+Theme: 追踪/探针/疗愈/修补
+Keywords (zh): 调试/修复/排错/debug/fix/trace
+Keywords (en): 调试/修复/排错/debug/fix/trace
 名字：
 - `hound` — 猎犬/追踪
 - `trace` — （代号）
@@ -688,10 +688,10 @@
 - `loop` — （代号）
 - `broom` — （代号）
 
-## 验证审阅
-主题：锐眼/量具/证明/守卫
-关键词（中文）：验证/审阅/审查/评审/检查/review/verify/audit/check
-关键词（英文）：验证/审阅/审查/评审/检查/review/verify/audit/check
+## Verification & Review
+Theme: 锐眼/量具/证明/守卫
+Keywords (zh): 验证/审阅/审查/评审/检查/review/verify/audit/check
+Keywords (en): 验证/审阅/审查/评审/检查/review/verify/audit/check
 名字：
 - `hawk` — 鹰/锐眼
 - `lens` — 透镜/审视
@@ -734,10 +734,10 @@
 - `look` — （代号）
 - `rule` — （代号）
 
-## 安全隐私
-主题：锁/密钥/防护/威胁
-关键词（中文）：安全/隐私/加密/security/privacy/secret/auth
-关键词（英文）：安全/隐私/加密/security/privacy/secret/auth
+## Security & Privacy
+Theme: 锁/密钥/防护/威胁
+Keywords (zh): 安全/隐私/加密/security/privacy/secret/auth
+Keywords (en): 安全/隐私/加密/security/privacy/secret/auth
 名字：
 - `guard` — （代号）
 - `lock` — （代号）
@@ -780,10 +780,10 @@
 - `cairn` — （代号）
 - `cake` — （代号）
 
-## 基础设施
-主题：云/网络/存储/平台
-关键词（中文）：基础设施/云/平台/infra/cloud/platform
-关键词（英文）：基础设施/云/平台/infra/cloud/platform
+## Infrastructure
+Theme: 云/网络/存储/平台
+Keywords (zh): 基础设施/云/平台/infra/cloud/platform
+Keywords (en): 基础设施/云/平台/infra/cloud/platform
 名字：
 - `cloud` — （代号）
 - `infra` — （代号）
@@ -826,10 +826,10 @@
 - `cert` — （代号）
 - `jump` — （代号）
 
-## 发布运维
-主题：信标/港湾/航行/信号
-关键词（中文）：发布/运维/上线/release/ops/deploy
-关键词（英文）：发布/运维/上线/release/ops/deploy
+## Release & Operations
+Theme: 信标/港湾/航行/信号
+Keywords (zh): 发布/运维/上线/release/ops/deploy
+Keywords (en): 发布/运维/上线/release/ops/deploy
 名字：
 - `beacon` — （代号）
 - `harbor` — （代号）
@@ -872,10 +872,10 @@
 - `latest` — （代号）
 - `pinned` — （代号）
 
-## 监控成本
-主题：告警/预算/计量/节俭
-关键词（中文）：监控/成本/预算/monitor/cost/budget/alert
-关键词（英文）：监控/成本/预算/monitor/cost/budget/alert
+## Monitoring & Cost
+Theme: 告警/预算/计量/节俭
+Keywords (zh): 监控/成本/预算/monitor/cost/budget/alert
+Keywords (en): 监控/成本/预算/monitor/cost/budget/alert
 名字：
 - `candle` — （代号）
 - `canoe` — （代号）
@@ -918,10 +918,10 @@
 - `chant` — （代号）
 - `twig` — （代号）
 
-## 网络通信
-主题：协议/信号/传输/连接
-关键词（中文）：网络/通信/协议/network/protocol/comm
-关键词（英文）：网络/通信/协议/network/protocol/comm
+## Networking & Communication
+Theme: 协议/信号/传输/连接
+Keywords (zh): 网络/通信/协议/network/protocol/comm
+Keywords (en): 网络/通信/协议/network/protocol/comm
 名字：
 - `https` — （代号）
 - `smtp` — （代号）
@@ -964,10 +964,10 @@
 - `hail` — （代号）
 - `blink` — （代号）
 
-## 存储检索
-主题：索引/结构/容器/查找
-关键词（中文）：存储/检索/索引/storage/index/search
-关键词（英文）：存储/检索/索引/storage/index/search
+## Storage & Retrieval
+Theme: 索引/结构/容器/查找
+Keywords (zh): 存储/检索/索引/storage/index/search
+Keywords (en): 存储/检索/索引/storage/index/search
 名字：
 - `folder` — （代号）
 - `seek` — （代号）
@@ -1010,10 +1010,10 @@
 - `closet` — （代号）
 - `spool` — （代号）
 
-## 研究检索
-主题：智慧/索引/解密/探索
-关键词（中文）：研究/检索/探索/research/search/explore
-关键词（英文）：研究/检索/探索/research/search/explore
+## Research & Retrieval
+Theme: 智慧/索引/解密/探索
+Keywords (zh): 研究/检索/探索/research/search/explore
+Keywords (en): 研究/检索/探索/research/search/explore
 名字：
 - `sage` — （代号）
 - `index` — （代号）
@@ -1056,10 +1056,10 @@
 - `puffin` — 海鹦/可爱
 - `petrel` — 海燕/远航
 
-## 文档表达
-主题：书写/诗行/故事/清晰
-关键词（中文）：文档/写作/说明/docs/write/readme/explain
-关键词（英文）：文档/写作/说明/docs/write/readme/explain
+## Docs & Writing
+Theme: 书写/诗行/故事/清晰
+Keywords (zh): 文档/写作/说明/docs/write/readme/explain
+Keywords (en): 文档/写作/说明/docs/write/readme/explain
 名字：
 - `quill` — （代号）
 - `verse` — （代号）
@@ -1102,10 +1102,10 @@
 - `issue` — （代号）
 - `figure` — （代号）
 
-## 本地化翻译
-主题：语言/文字/区域/文化
-关键词（中文）：本地化/翻译/语言/localization/translate/i18n
-关键词（英文）：本地化/翻译/语言/localization/translate/i18n
+## Localization & Translation
+Theme: 语言/文字/区域/文化
+Keywords (zh): 本地化/翻译/语言/localization/translate/i18n
+Keywords (en): 本地化/翻译/语言/localization/translate/i18n
 名字：
 - `locale` — （代号）
 - `lingua` — （代号）
@@ -1148,10 +1148,10 @@
 - `city` — （代号）
 - `clam` — （代号）
 
-## 合规治理
-主题：议事/契约/裁决/秩序
-关键词（中文）：合规/治理/议事/compliance/governance/legal
-关键词（英文）：合规/治理/议事/compliance/governance/legal
+## Compliance & Governance
+Theme: 议事/契约/裁决/秩序
+Keywords (zh): 合规/治理/议事/compliance/governance/legal
+Keywords (en): 合规/治理/议事/compliance/governance/legal
 名字：
 - `nexus` — （代号）
 - `envoy` — （代号）
@@ -1194,10 +1194,10 @@
 - `equity` — （代号）
 - `fair` — （代号）
 
-## 法务风控
-主题：法律/合同/风险/保险
-关键词（中文）：法务/风险/合同/legal/risk/contract
-关键词（英文）：法务/风险/合同/legal/risk/contract
+## Legal & Risk
+Theme: 法律/合同/风险/保险
+Keywords (zh): 法务/风险/合同/legal/risk/contract
+Keywords (en): 法务/风险/合同/legal/risk/contract
 名字：
 - `clown` — （代号）
 - `clump` — （代号）
@@ -1240,10 +1240,10 @@
 - `lien` — （代号）
 - `escrow` — （代号）
 
-## 教学讲解
-主题：导师/课程/练习/启发
-关键词（中文）：教学/讲解/教程/teach/explain/tutor/guide
-关键词（英文）：教学/讲解/教程/teach/explain/tutor/guide
+## Teaching & Explanation
+Theme: 导师/课程/练习/启发
+Keywords (zh): 教学/讲解/教程/teach/explain/tutor/guide
+Keywords (en): 教学/讲解/教程/teach/explain/tutor/guide
 名字：
 - `tutor` — （代号）
 - `mentor` — （代号）
@@ -1286,10 +1286,10 @@
 - `collar` — （代号）
 - `mentee` — （代号）
 
-## 支持成功
-主题：帮助/关怀/响应/忠诚
-关键词（中文）：支持/客服/成功/support/success/help
-关键词（英文）：支持/客服/成功/support/success/help
+## Support & Success
+Theme: 帮助/关怀/响应/忠诚
+Keywords (zh): 支持/客服/成功/support/success/help
+Keywords (en): 支持/客服/成功/support/success/help
 名字：
 - `help` — （代号）
 - `care` — （代号）
@@ -1332,10 +1332,10 @@
 - `hand` — （代号）
 - `conga` — （代号）
 
-## 销售市场
-主题：交易/推广/渠道/激励
-关键词（中文）：销售/市场/推广/sales/marketing/growth
-关键词（英文）：销售/市场/推广/sales/marketing/growth
+## Sales & Marketing
+Theme: 交易/推广/渠道/激励
+Keywords (zh): 销售/市场/推广/sales/marketing/growth
+Keywords (en): 销售/市场/推广/sales/marketing/growth
 名字：
 - `sell` — （代号）
 - `sale` — （代号）
@@ -1378,10 +1378,10 @@
 - `outlet` — （代号）
 - `kiosk` — （代号）
 
-## 内容社交
-主题：媒体/社区/互动/创作
-关键词（中文）：内容/社交/媒体/content/social/media
-关键词（英文）：内容/社交/媒体/content/social/media
+## Content & Social
+Theme: 媒体/社区/互动/创作
+Keywords (zh): 内容/社交/媒体/content/social/media
+Keywords (en): 内容/社交/媒体/content/social/media
 名字：
 - `vlog` — （代号）
 - `reel` — （代号）
@@ -1424,10 +1424,10 @@
 - `about` — （代号）
 - `mosaic` — （代号）
 
-## 财务计费
-主题：货币/账务/薪酬/投资
-关键词（中文）：财务/计费/薪酬/finance/billing/payroll
-关键词（英文）：财务/计费/薪酬/finance/billing/payroll
+## Finance & Billing
+Theme: 货币/账务/薪酬/投资
+Keywords (zh): 财务/计费/薪酬/finance/billing/payroll
+Keywords (en): 财务/计费/薪酬/finance/billing/payroll
 名字：
 - `copper` — （代号）
 - `cord` — （代号）
@@ -1470,10 +1470,10 @@
 - `creek` — （代号）
 - `creep` — （代号）
 
-## 人力招聘
-主题：人才/职业/团队/流动
-关键词（中文）：人力/招聘/团队/hr/hiring/team/recruit
-关键词（英文）：人力/招聘/团队/hr/hiring/team/recruit
+## HR & Recruiting
+Theme: 人才/职业/团队/流动
+Keywords (zh): 人力/招聘/团队/hr/hiring/team/recruit
+Keywords (en): 人力/招聘/团队/hr/hiring/team/recruit
 名字：
 - `talent` — （代号）
 - `hire` — （代号）
@@ -1516,10 +1516,10 @@
 - `roost` — （代号）
 - `burrow` — （代号）
 
-## 项目管理
-主题：进度/看板/节奏/交付
-关键词（中文）：项目/管理/进度/project/manage/sprint/kanban
-关键词（英文）：项目/管理/进度/project/manage/sprint/kanban
+## Project Management
+Theme: 进度/看板/节奏/交付
+Keywords (zh): 项目/管理/进度/project/manage/sprint/kanban
+Keywords (en): 项目/管理/进度/project/manage/sprint/kanban
 名字：
 - `scrum` — （代号）
 - `wrap` — （代号）
@@ -1562,10 +1562,10 @@
 - `hold` — （代号）
 - `hare` — （代号）
 
-## 采购供应链
-主题：物流/仓储/运输/交易
-关键词（中文）：采购/供应链/物流/procurement/supply/logistics
-关键词（英文）：采购/供应链/物流/procurement/supply/logistics
+## Procurement & Supply Chain
+Theme: 物流/仓储/运输/交易
+Keywords (zh): 采购/供应链/物流/procurement/supply/logistics
+Keywords (en): 采购/供应链/物流/procurement/supply/logistics
 名字：
 - `supply` — （代号）
 - `tender` — （代号）
@@ -1608,10 +1608,10 @@
 - `pier` — （代号）
 - `wharf` — （代号）
 
-## 生态合作
-主题：连接/共生/联盟/共享
-关键词（中文）：生态/合作/联盟/ecosystem/partner/alliance
-关键词（英文）：生态/合作/联盟/ecosystem/partner/alliance
+## Ecosystem & Partnerships
+Theme: 连接/共生/联盟/共享
+Keywords (zh): 生态/合作/联盟/ecosystem/partner/alliance
+Keywords (en): 生态/合作/联盟/ecosystem/partner/alliance
 名字：
 - `place` — （代号）
 - `crust` — （代号）
@@ -1654,10 +1654,10 @@
 - `curate` — （代号）
 - `merit` — （代号）
 
-## 战略分析
-主题：框架/决策/竞争/格局
-关键词（中文）：战略/分析/决策/strategy/analysis/swot
-关键词（英文）：战略/分析/决策/strategy/analysis/swot
+## Strategy & Analysis
+Theme: 框架/决策/竞争/格局
+Keywords (zh): 战略/分析/决策/strategy/analysis/swot
+Keywords (en): 战略/分析/决策/strategy/analysis/swot
 名字：
 - `swot` — （代号）
 - `pest` — （代号）
@@ -1700,10 +1700,10 @@
 - `domain` — （代号）
 - `basis` — （代号）
 
-## 创意灵感
-主题：想象/新奇/玩心/火花
-关键词（中文）：创意/灵感/想象/idea/creative/brainstorm
-关键词（英文）：创意/灵感/想象/idea/creative/brainstorm
+## Creativity & Ideas
+Theme: 想象/新奇/玩心/火花
+Keywords (zh): 创意/灵感/想象/idea/creative/brainstorm
+Keywords (en): 创意/灵感/想象/idea/creative/brainstorm
 名字：
 - `idea` — （代号）
 - `dream` — （代号）
@@ -1746,10 +1746,10 @@
 - `solo` — （代号）
 - `encore` — （代号）
 
-## 伦理安全
-主题：伤害/美德/诚实/守护
-关键词（中文）：伦理/安全/美德/ethics/safety/virtue
-关键词（英文）：伦理/安全/美德/ethics/safety/virtue
+## Ethics & Safety
+Theme: 伤害/美德/诚实/守护
+Keywords (zh): 伦理/安全/美德/ethics/safety/virtue
+Keywords (en): 伦理/安全/美德/ethics/safety/virtue
 名字：
 - `cynic` — （代号）
 - `acorn` — （代号）
@@ -1792,10 +1792,10 @@
 - `esteem` — （代号）
 - `ebony` — （代号）
 
-## 领域专家
-主题：医学/科学/工程/艺术
-关键词（中文）：领域/专家/医学/科学/domain/expert/medic/science
-关键词（英文）：领域/专家/医学/科学/domain/expert/medic/science
+## Domain Experts
+Theme: 医学/科学/工程/艺术
+Keywords (zh): 领域/专家/医学/科学/domain/expert/medic/science
+Keywords (en): 领域/专家/医学/科学/domain/expert/medic/science
 名字：
 - `medic` — （代号）
 - `vital` — （代号）

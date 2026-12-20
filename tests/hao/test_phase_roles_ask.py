@@ -5,7 +5,7 @@ _l = SourceFileLoader("hao", os.path.join(os.path.dirname(__file__), "..", "..",
 hao = types.ModuleType("hao"); _l.exec_module(hao)
 install_offline_guard(hao)
 
-FULL = "以下完成上报是协议步骤"
+FULL = "The completion report below is a protocol step"
 TOK = "hao-" + "aabbccdd" + "eeff0011"
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -16,7 +16,7 @@ def golden(name):
 
 
 def prompt(tier, text_only=False, max_lines=None, role=None):
-    p = hao.build_prompt("评审这个方案", TOK, text_only=text_only, tier=tier,
+    p = hao.build_prompt("Review this proposal", TOK, text_only=text_only, tier=tier,
                          max_lines=max_lines, role=role)
     return p.replace(hao.hao_command(), "<HAO>")
 
@@ -25,19 +25,19 @@ class TestTierBriefs(unittest.TestCase):
     def test_top_is_compact_and_capped(self):
         p = prompt("top")
         self.assertNotIn(FULL, p)
-        self.assertIn("正文不超过 15 行", p)
+        self.assertIn("keep the reply body within 15 lines", p)
         self.assertLess(len(p), len(prompt("low")))
 
     def test_mid_is_full_with_cap(self):
         p = prompt("mid")
         self.assertIn(FULL, p)
-        self.assertIn("不超过 40 行", p)
+        self.assertIn("at most 40 lines", p)
 
     def test_low_and_unknown_match_the_golden_prompts(self):
         self.assertEqual(prompt("low"), golden("prompt_low.golden"))
         self.assertEqual(prompt(None), golden("prompt_low.golden"))
         self.assertEqual(prompt("low", text_only=True), golden("prompt_low_text_only.golden"))
-        self.assertNotIn("不超过", prompt("low"))
+        self.assertNotIn("at most", prompt("low"))
 
     def test_top_matches_the_golden_prompt(self):
         self.assertEqual(prompt("top"), golden("prompt_top.golden"))
@@ -48,13 +48,13 @@ class TestTierBriefs(unittest.TestCase):
                 p = prompt(tier)
                 self.assertIn("done --summary", p)
                 self.assertNotIn("done --token", p)
-                self.assertNotIn("<完整令牌>", p)
-                self.assertIn("不要重试", p)
+                self.assertNotIn("<full token>", p)
+                self.assertIn("do not retry", p)
 
     def test_max_lines_overrides_and_zero_means_unlimited(self):
-        self.assertIn("不超过 5 行", prompt("top", max_lines=5))
-        self.assertIn("不超过 5 行", prompt("low", max_lines=5))
-        self.assertNotIn("不超过", prompt("top", max_lines=0))
+        self.assertIn("keep the reply body within 5 lines", prompt("top", max_lines=5))
+        self.assertIn("at most 5 lines", prompt("low", max_lines=5))
+        self.assertNotIn("at most", prompt("top", max_lines=0))
         self.assertEqual(prompt("low", max_lines=0), golden("prompt_low.golden"))
 
     def test_compact_keeps_sentinel_before_done_command(self):
@@ -87,20 +87,20 @@ class TestTierBriefs(unittest.TestCase):
         hao.run_herdr = fake
         with tempfile.TemporaryDirectory() as d:
             os.environ["HAO_STATE_DIR"] = d
-            out = hao.cmd_ask("w2:p9", "定夺方案", False, "sentinel", None, 30)
-            out7 = hao.cmd_ask("w2:p9", "定夺方案", False, "sentinel", None, 30, max_lines=7)
-            bad = hao.cmd_ask("w2:p9", "定夺方案", False, "sentinel", None, 30, max_lines=-1)
+            out = hao.cmd_ask("w2:p9", "Decide the proposal", False, "sentinel", None, 30)
+            out7 = hao.cmd_ask("w2:p9", "Decide the proposal", False, "sentinel", None, 30, max_lines=7)
+            bad = hao.cmd_ask("w2:p9", "Decide the proposal", False, "sentinel", None, 30, max_lines=-1)
         os.environ.pop("HAO_STATE_DIR", None)
         self.assertEqual((out["role"], out["tier"], out["max_lines"]), ("arbiter", "top", 15))
         self.assertEqual((out7["tier"], out7["max_lines"]), ("top", 7))
         self.assertNotIn(FULL, sent["prompt"])
         self.assertEqual(bad, 2)
-        role_line = "[ROLE arbiter | 职责：最终审核与裁决；禁区：不参与实施、不推翻已定验收标准]"
+        role_line = "[ROLE arbiter | duty: Final review and adjudication; forbid: Never implement or overturn settled acceptance criteria]"
         self.assertIn(role_line, sent["prompt"].splitlines())
         lines = sent["prompt"].splitlines()
         self.assertEqual(sum(1 for l in lines if l.startswith("[ROLE ")), 1)
         task_i = next(i for i, l in enumerate(lines) if l.startswith("[TASK "))
-        begin_i = lines.index("--- 任务开始 ---")
+        begin_i = lines.index("--- TASK START ---")
         self.assertEqual(lines.index(role_line), task_i + 1)
         self.assertLess(task_i, begin_i)
 
@@ -117,14 +117,14 @@ class TestTierBriefs(unittest.TestCase):
         hao.run_herdr = fake
         with tempfile.TemporaryDirectory() as d:
             os.environ["HAO_STATE_DIR"] = d
-            out = hao.cmd_ask("w2:p9", "做这件事", False, "sentinel", None, 30)
+            out = hao.cmd_ask("w2:p9", "Do this task", False, "sentinel", None, 30)
         os.environ.pop("HAO_STATE_DIR", None)
         self.assertEqual((out["role"], out["tier"], out["max_lines"]), (None, None, None))
 
 
 class TestRoleAnchor(unittest.TestCase):
-    ARBITER = ("[ROLE arbiter | 职责：最终审核与裁决；"
-               "禁区：不参与实施、不推翻已定验收标准]")
+    ARBITER = ("[ROLE arbiter | duty: Final review and adjudication; "
+               "forbid: Never implement or overturn settled acceptance criteria]")
 
     def test_anchor_injected_for_every_tier(self):
         for tier in ("top", "mid", "low"):
@@ -134,7 +134,7 @@ class TestRoleAnchor(unittest.TestCase):
                 self.assertIn(self.ARBITER, lines)
                 task_i = next(i for i, l in enumerate(lines)
                               if l.startswith("[TASK "))
-                begin_i = lines.index("--- 任务开始 ---")
+                begin_i = lines.index("--- TASK START ---")
                 self.assertEqual(lines.index(self.ARBITER), task_i + 1)
                 self.assertLess(task_i, begin_i)
 
@@ -148,8 +148,8 @@ class TestRoleAnchor(unittest.TestCase):
         finally:
             meta["forbid"] = saved
         role_lines = [l for l in lines if l.startswith("[ROLE ")]
-        self.assertEqual(role_lines, ["[ROLE arbiter | 职责：最终审核与裁决]"])
-        self.assertNotIn("禁区", role_lines[0])
+        self.assertEqual(role_lines, ["[ROLE arbiter | duty: Final review and adjudication]"])
+        self.assertNotIn("forbid", role_lines[0])
 
     def test_none_unknown_and_legacy_roles_keep_golden_prompts(self):
         self.assertEqual(prompt("low", role=None), golden("prompt_low.golden"))
@@ -164,7 +164,7 @@ class TestRoleAnchor(unittest.TestCase):
                 self.assertNotIn(TOK, prompt(tier, role="arbiter"))
 
     def test_tail_excludes_the_role_anchor(self):
-        p = hao.build_prompt("定夺方案", TOK, role="arbiter")
+        p = hao.build_prompt("Decide the proposal", TOK, role="arbiter")
         lines = []
         for line in p.splitlines():
             for i in range(0, len(line), 40):

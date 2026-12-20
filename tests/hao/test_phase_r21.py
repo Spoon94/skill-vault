@@ -53,7 +53,7 @@ class TestR21TextOnly(unittest.TestCase):
         self.assertNotIn("done --token", prompt)
         self.assertNotIn("hao done", prompt)
         self.assertIn("HAO_DONE", prompt)
-        self.assertIn("不要调用任何命令", prompt)
+        self.assertIn("Do not call any command", prompt)
 
     def test_text_only_flag_parses(self):
         a = hao.build_parser().parse_args(
@@ -63,16 +63,29 @@ class TestR21TextOnly(unittest.TestCase):
     def test_tail_drops_before_last_delimiter_and_noise(self):
         text = "\n".join([
             "old prompt line",
-            "--- 任务结束 ---",
+            "--- TASK END ---",
             "protocol echo before last delimiter",
-            "--- 任务结束 ---",
-            "以下完成上报是协议步骤",
-            "完成时，将令牌",
+            "--- TASK END ---",
+            "The completion report below is a protocol step",
+            "When done, concatenate the two token halves",
             "Thought for 3s",
             "✻ Worked for 2m",
             "Update available",
             "────────",
             ">",
+            "answer line 1",
+            "answer line 2",
+            "HAO_DONE " + TOKEN,
+        ])
+        self.assertEqual(hao._tail_from_pane_text(text, TOKEN, TOKEN[4:16]),
+                         "answer line 1\nanswer line 2")
+
+    def test_tail_still_accepts_legacy_zh_delimiter_and_echo(self):
+        text = "\n".join([
+            "old prompt line",
+            "--- \u4efb\u52a1\u7ed3\u675f ---",
+            "\u4ee5\u4e0b\u5b8c\u6210\u4e0a\u62a5\u662f\u534f\u8bae\u6b65\u9aa4",
+            "\u5b8c\u6210\u65f6\uff0c\u5c06\u4ee4\u724c",
             "answer line 1",
             "answer line 2",
             "HAO_DONE " + TOKEN,

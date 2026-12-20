@@ -108,11 +108,11 @@ class TestPstackReferences(unittest.TestCase):
 
     def test_workflow_has_b1_boundary(self):
         text = self.require(REFS / "workflow.md", "HAO-P5")
-        for term in ("人在环", "自主模式", "可逆对外动作", "不可逆动作",
-                     "不推到 main"):
+        for term in ("\u4eba\u5728\u73af", "\u81ea\u4e3b\u6a21\u5f0f", "\u53ef\u9006\u5bf9\u5916\u52a8\u4f5c", "\u4e0d\u53ef\u9006\u52a8\u4f5c",
+                     "\u4e0d\u63a8\u5230 main"):
             self.assertIn(term, text, f"HAO-P5: workflow.md missing {term!r}")
         self.assertTrue(
-            "合并 PR 只由人" in text or "通过合并 PR 完成" in text,
+            "\u5408\u5e76 PR \u53ea\u7531\u4eba" in text or "\u901a\u8fc7\u5408\u5e76 PR \u5b8c\u6210" in text,
             "HAO-P5: workflow.md missing the human-only merge boundary")
 
 

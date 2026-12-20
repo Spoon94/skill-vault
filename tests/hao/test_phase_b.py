@@ -281,22 +281,22 @@ class TestPhaseBRestore(unittest.TestCase):
 
 class TestPhaseBCustom(unittest.TestCase):
     def test_custom_valid(self):
-        rc, out, _ = run_cli(["suggest", "审查", "--custom", "hawk"])
+        rc, out, _ = run_cli(["suggest", "review", "--custom", "hawk"])
         self.assertEqual(rc, 0)
         self.assertIn("hawk", out)
 
     def test_custom_invalid(self):
-        rc, _, err = run_cli(["suggest", "审查", "--custom", "Hawk"])
+        rc, _, err = run_cli(["suggest", "review", "--custom", "Hawk"])
         self.assertEqual(rc, 2)
         self.assertIn("custom", err)
 
     def test_custom_reserved_rejected(self):
-        rc, _, err = run_cli(["suggest", "审查", "--custom", "wait"])
+        rc, _, err = run_cli(["suggest", "review", "--custom", "wait"])
         self.assertEqual(rc, 2)
         self.assertIn("custom", err)
 
     def test_custom_json(self):
-        rc, out, _ = run_cli(["suggest", "审查", "--custom", "hawk", "--json"])
+        rc, out, _ = run_cli(["suggest", "review", "--custom", "hawk", "--json"])
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["candidates"], ["hawk"])
 

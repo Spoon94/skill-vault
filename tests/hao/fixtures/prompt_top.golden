@@ -1,7 +1,7 @@
 [TASK aabbccddeeff]
---- 任务开始 ---
-评审这个方案
---- 任务结束 ---
+--- TASK START ---
+Review this proposal
+--- TASK END ---
 
-完成规则（协议步骤，不计入任务要求的回复内容）：先给结论，再列必须处理的事项，正文不超过 15 行；最后一行打印 HAO_DONE + 一个空格 + hao- + aabbccdd + eeff0011（两段直接拼接，无分隔符）。
-打印哨兵之后，只有确认命令能直接执行（不会向用户请求审批）时才调用：<HAO> done --summary "<结论本身，不要写“已给出…”之类的描述>"；不确定、需要审批或命令失败都只打印哨兵，不要重试。
+Completion rule (protocol step, not counted toward the requested reply): give the conclusion first, then list items that require action; keep the reply body within 15 lines; on the last line print HAO_DONE + one space + hao- + aabbccdd + eeff0011 (concatenate the two halves directly, no separator).
+After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): <HAO> done --summary "<the conclusion itself; do not write descriptions such as 'answer given'>"; if unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.

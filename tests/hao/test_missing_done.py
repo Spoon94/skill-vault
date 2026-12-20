@@ -77,7 +77,7 @@ class TestStatusMissingDone(MissingDoneCase):
                 contextlib.redirect_stdout(out):
             rc = hao.cmd_status("w2:p9", text_mode=True)
         self.assertEqual(rc, 0)
-        self.assertIn("可能漏发了完成信号", out.getvalue())
+        self.assertIn("may have missed the completion signal", out.getvalue())
         self.assertIn("herdr pane read w2:p9", out.getvalue())
 
 

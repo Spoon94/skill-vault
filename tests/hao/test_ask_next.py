@@ -92,7 +92,7 @@ class TestAskNext(AskNextCase):
 
     def test_full_brief_says_done_is_the_only_immediate_channel(self):
         prompt = hao.build_prompt("task", "hao-" + "aabbccdd" + "eeff0011")
-        self.assertIn("这是等待方唯一能立即返回的途径", prompt)
+        self.assertIn("This is the only channel that lets the waiter return immediately", prompt)
 
 
 if __name__ == "__main__":

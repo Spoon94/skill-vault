@@ -257,7 +257,7 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
     if clear_role:
         role = None
     if role is not None and role not in nm.ROLES:
-        return fail(2, f"unknown role {role!r}（角色名不含连字符）; "
+        return fail(2, f"unknown role {role!r} (role names contain no hyphens); "
                     f"available roles: " + ", ".join(sorted(nm.ROLES)))
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
@@ -723,51 +723,51 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None,
     head = [f"[TASK {shortid}]"]
     meta = _load_module("names", "names.py").ROLES.get(role) if role else None
     if meta:
-        anchor = f"[ROLE {role} | 职责：{meta['duty']}"
+        anchor = f"[ROLE {role} | duty: {meta['duty']}"
         if meta.get("forbid"):
-            anchor += f"；禁区：{meta['forbid']}"
+            anchor += f"; forbid: {meta['forbid']}"
         head.append(anchor + "]")
-    head += ["--- 任务开始 ---", task, "--- 任务结束 ---", ""]
+    head += ["--- TASK START ---", task, "--- TASK END ---", ""]
     if tier == "top":
         # compact brief: the peer is the most expensive model
-        limit = f"正文不超过 {cap} 行；" if cap else ""
+        limit = f"keep the reply body within {cap} lines; " if cap else ""
         lines = head + [
-            "完成规则（协议步骤，不计入任务要求的回复内容）：先给结论，再列必须处理的事项，"
-            f"{limit}最后一行打印 HAO_DONE + 一个空格 + hao- + {h[:half]} + {h[half:]}（两段直接拼接，无分隔符）。",
+            "Completion rule (protocol step, not counted toward the requested reply): give the conclusion first, then list items that require action; "
+            f"{limit}on the last line print HAO_DONE + one space + hao- + {h[:half]} + {h[half:]} (concatenate the two halves directly, no separator).",
         ]
         if not text_only:
             lines.append(
-                "打印哨兵之后，只有确认命令能直接执行（不会向用户请求审批）时才调用："
-                f"{hao_command()} done --summary \"<结论本身，不要写“已给出…”之类的描述>\"；"
-                "不确定、需要审批或命令失败都只打印哨兵，不要重试。")
+                "After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): "
+                f"{hao_command()} done --summary \"<the conclusion itself; do not write descriptions such as 'answer given'>\"; "
+                "if unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.")
     else:
         lines = head + [
-            "以下完成上报是协议步骤，不属于任务正文；无论任务要求只回复多少字或不输出其他内容，这些步骤都必须执行，且不计入任务要求的回复内容。",
-            f"完成时，将令牌的两段直接拼接为一个完整令牌：第一段 {h[:half]}，第二段 {h[half:]}（两段之间没有任何分隔符）。",
+            "The completion report below is a protocol step, not part of the task body; regardless of how many words the task asks for, or whether it asks for text only, these steps must be followed and are not counted toward the requested reply.",
+            f"When done, concatenate the two token halves into one token: first half {h[:half]}, second half {h[half:]} (concatenate directly with no separator).",
         ]
         if text_only:
             lines += [
-                "完成顺序：输出完最终答复的全部正文后，在最终消息的最后一行打印备份信号：HAO_DONE + 一个空格 + hao- + 第一段第二段直接拼接。",
-                "不要调用任何命令；只输出最终答复和最后一行哨兵。",
+                "Completion order: after outputting the full final reply, print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
+                "Do not call any command; output only the final reply and the sentinel on the last line.",
             ]
         else:
             lines += [
-                "完成顺序：先输出最终答复的全部正文；随后在最终消息的最后一行打印备份信号：HAO_DONE + 一个空格 + hao- + 第一段第二段直接拼接。",
-                f"只有确认下面这条命令可以直接执行（不会向用户请求审批）时，才在打印哨兵之后调用：{hao_command()} done "
-                '--summary "<关键结论/答复正文>"（摘要是给等待方的结果载荷，务必包含任务要求的答复本身，长度 ≤600 字）'
-                "；若无法执行该命令、执行它需要向用户申请审批，或你不确定：不要请求审批，直接只打印备份信号，不要为了调用命令而阻塞最终消息。（这是等待方唯一能立即返回的途径）"
-                "命令失败或被拒绝时不要重试、不要排查，直接输出最终答复和最后一行哨兵。",
-                "——台账副作用可靠，不受渲染折行或 secret 掩码影响；台账 done 会让等待方立即返回。",
+                "Completion order: output the full final reply first; then print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
+                f"Only when you confirm the command below can run directly (without asking the user for approval), call it after printing the sentinel: {hao_command()} done "
+                '--summary "<key conclusion / reply body>" (the summary is the result payload for the waiter; include the requested answer itself, length ≤600 characters)'
+                "; if you cannot run the command, it needs user approval, or you are unsure: do not request approval, print only the backup signal, and do not block the final message to call the command. (This is the only channel that lets the waiter return immediately.)"
+                " If the command fails or is refused, do not retry or investigate; output the final reply and the sentinel on the last line.",
+                "Ledger side effects are reliable and unaffected by closing line wraps or secret masking; the ledger done call makes the waiter return immediately.",
             ]
         if cap:
-            lines.append(f"输出要求：最终消息总长不超过 {cap} 行（最后一行哨兵不计）。")
+            lines.append(f"Output requirement: the final message must be at most {cap} lines long (the sentinel line is not counted).")
     if result_path:
         # File mode completes on the file itself; the sentinel/done steps
         # below are only a backup, and `done` often finds the task already
         # consumed (exit 3). Say so, or peers stop to investigate the "failure".
-        lines.append(f"请先把最终结果完整写入文件 {result_path}；文件写稳就算完成，"
-                     "之后的哨兵与 done 只是备份——done 返回非 0（例如 exit 3）说明"
-                     "等待方已经取走结果，不必排查。")
+        lines.append(f"First write the final result in full to file {result_path}; once the file is written the task is complete. "
+                     "The sentinel and done call after that are only a backup — a non-zero done exit (for example exit 3) means "
+                     "the waiter has already taken the result; do not investigate.")
     return "\n".join(lines)
 
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
@@ -1739,10 +1739,10 @@ def cmd_status(target, text_mode=False, machine=None):
             orphan = " orphan" if t.get("orphan") else ""
             print(f"  {t['shortid']} age={t['age_s']}s{orphan}")
             if t.get("suspected_missing_done"):
-                print(f"对端已收尾但任务 {t['shortid']} 仍是 running："
-                      f"可能漏发了完成信号，先 {read_cmd}")
+                print(f"peer has finished but task {t['shortid']} is still running: "
+                      f"it may have missed the completion signal; run {read_cmd} first")
         if proc_items:
-            print(f"该 pane 上还有 {len(proc_items)} 个进程：" +
+            print(f"pane still has {len(proc_items)} process(es): " +
                   ", ".join(f"{p['pid']} {p['command'][:40]}"
                             for p in proc_items))
     else:

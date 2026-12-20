@@ -120,7 +120,7 @@ class TestNameRole(unittest.TestCase):
             return 1, "", '{"error":{"code":"agent_not_found"}}'
         hao.run_herdr = fake
         rc, out = run_json(hao.cmd_status, "w2:p9")
-        self.assertEqual((out["role"], out["tier"], out["group"]), ("reviewer", "mid", "设计评审"))
+        self.assertEqual((out["role"], out["tier"], out["group"]), ("reviewer", "mid", "Design Review"))
 
     def test_parser_has_role_not_scope(self):
         p = hao.build_parser()

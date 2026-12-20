@@ -44,12 +44,12 @@ def _load(path=None):
         if line.startswith("## "):
             group = line[3:].strip()
             names[group] = {"names": [], "keywords_zh": [], "keywords_en": [], "theme": ""}
-        elif line.startswith("主题："):
-            names[group]["theme"] = line[3:].strip()
-        elif line.startswith("关键词（中文）："):
-            names[group]["keywords_zh"] = [k.strip() for k in line[8:].split("/") if k.strip()]
-        elif line.startswith("关键词（英文）："):
-            names[group]["keywords_en"] = [k.strip() for k in line[8:].split("/") if k.strip()]
+        elif line.startswith("Theme:"):
+            names[group]["theme"] = line[len("Theme:"):].strip()
+        elif line.startswith("Keywords (zh):"):
+            names[group]["keywords_zh"] = [k.strip() for k in line[len("Keywords (zh):"):].split("/") if k.strip()]
+        elif line.startswith("Keywords (en):"):
+            names[group]["keywords_en"] = [k.strip() for k in line[len("Keywords (en):"):].split("/") if k.strip()]
         elif line.startswith("- `"):
             m = re.match(r"- `([a-z]{4,6})`", line)
             if m:
