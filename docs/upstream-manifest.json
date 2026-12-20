@@ -1,5 +1,11 @@
 {
   "schema_version": 1,
+  "field_definitions": {
+    "release_tag": "Latest release anchor at review time; may be null when the upstream has no releases.",
+    "pinned_commit": "The upstream commit whose tree matches the local files byte-for-byte; it may predate or postdate release_tag.",
+    "upstream_head_at_review": "Upstream HEAD when reviewed.",
+    "verification_evidence": "Records the comparison commands and conclusions."
+  },
   "sources": {
     "anthropics/skills": {
       "upstream_repo": "https://github.com/anthropics/skills",
@@ -322,7 +328,7 @@
       "local_adaptations": [
         "I7"
       ],
-      "verification_evidence": "2026-12-21: pinned_commit corrected to 1ca1ff9cfcb67893a43d32b9ef3a1b782c44a46f; local subset matches that upstream commit (2026-10-21) with I7 name diagram-image, which postdates release tag v1.2.0 (ea534c2); release_tag kept as v1.2.0; upstream HEAD 8a6972b; no file changes."
+      "verification_evidence": "2026-12-21: pinned_commit 1ca1ff9cfcb67893a43d32b9ef3a1b782c44a46f is a post-release content pin: it is the upstream commit whose tree matches the local subset byte-for-byte (2026-10-21), with I7 name diagram-image, and it postdates release tag v1.2.0 (ea534c2); release_tag v1.2.0 is only the latest release anchor at review time. upstream HEAD 8a6972b; no file changes."
     },
     {
       "path": "diagram/diagram-infocard",
@@ -539,13 +545,13 @@
       "upstream_repo": "https://github.com/modem-dev/hunk",
       "upstream_path": "packages/hunk/skills/hunk-review",
       "release_tag": "v0.26.0",
-      "pinned_commit": "924f95a1fec4d554ce61abae61e3a75333820809",
+      "pinned_commit": "903dca8e93be7e5c63832af1dd5ff4d1ac89799c",
       "upstream_head_at_review": "5547a0cf1f58da1cd053e2f8b461287ae07229a9",
       "synced_at": "2026-12-21",
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from modem-dev/hunk target commit 924f95a1fec4d554ce61abae61e3a75333820809 (2026-12-08, fix(skill): respect sandbox limits in Hunk reviews (#1388)); diff -rq clean for packages/hunk/skills/hunk-review (1 file: SKILL.md, 239 lines); release_tag v0.26.0 is the latest hunk release tag containing target (annotated tag commit 903dca8e93be7e5c63832af1dd5ff4d1ac89799c; skill file unchanged between target and tag); upstream HEAD at review 5547a0cf1f58da1cd053e2f8b461287ae07229a9; no LICENSE/NOTICE files in skill subtree; root LICENSE unchanged (MIT; sha256 83fee01b5d874e1a0f57be868acdb90167b15963cebc2c9b9b75a27af063f3e6); excluded_paths empty. C12d re-check: tests/test_repo_skills.py 10 tests OK; frontmatter name hunk-review matches directory, description valid YAML plain scalar (306 chars <=1024, no YAML special chars requiring quotes), 0 relative links in SKILL.md; no compliance or path adaptations required."
+      "verification_evidence": "2026-12-21: local packages/hunk/skills/hunk-review content (1 file: SKILL.md, 239 lines; sha256 9a935a6b052b135b5cc3463bc82f4ceb8c9e5bba48b74b5c68154147395dacb2) is byte-for-byte identical to release tag v0.26.0 (peeled annotated tag commit 903dca8e93be7e5c63832af1dd5ff4d1ac89799c); diff -rq clean against that tag. First sync used target commit 924f95a1fec4d554ce61abae61e3a75333820809 (2026-12-08, fix(skill): respect sandbox limits in Hunk reviews (#1388)), and the skill file was unchanged between 924f95a and the tag. upstream HEAD at review 5547a0cf1f58da1cd053e2f8b461287ae07229a9; release_tag v0.26.0 is the latest release anchor; no LICENSE/NOTICE files in skill subtree; root LICENSE unchanged (MIT; sha256 83fee01b5d874e1a0f57be868acdb90167b15963cebc2c9b9b75a27af063f3e6); excluded_paths empty. C12d re-check: tests/test_repo_skills.py 10 tests OK; frontmatter name hunk-review matches directory, description valid YAML plain scalar (306 chars <=1024, no YAML special chars requiring quotes), 0 relative links in SKILL.md; no compliance or path adaptations required."
     },
     {
       "path": "mcp2cli",
