@@ -705,7 +705,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/brainstorming; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/brainstorming; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/dispatching-parallel-agents",
@@ -720,7 +720,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/dispatching-parallel-agents; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/dispatching-parallel-agents; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/executing-plans",
@@ -735,7 +735,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/executing-plans; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/executing-plans; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/finishing-a-development-branch",
@@ -750,7 +750,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/finishing-a-development-branch; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/finishing-a-development-branch; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/receiving-code-review",
@@ -765,7 +765,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/receiving-code-review; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/receiving-code-review; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/requesting-code-review",
@@ -780,7 +780,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/requesting-code-review; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/requesting-code-review; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/subagent-driven-development",
@@ -795,7 +795,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/subagent-driven-development; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/subagent-driven-development; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/systematic-debugging",
@@ -810,7 +810,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/systematic-debugging; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/systematic-debugging; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/using-superpowers",
@@ -825,7 +825,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/using-superpowers; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/using-superpowers; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/verification-before-completion",
@@ -840,7 +840,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/verification-before-completion; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/verification-before-completion; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "superpowers/writing-plans",
@@ -855,7 +855,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/writing-plans; 4 excluded paths absent; no LICENSE/NOTICE files changed."
+      "verification_evidence": "2026-12-21: pure sync from obra/superpowers v7.1.0 (522986d); diff -rq clean for skills/writing-plans; 4 excluded paths absent; no LICENSE/NOTICE files changed. C06 re-check: tests/test_repo_skills.py 10 tests OK; executing-plans sibling relative paths intact; no compliance or path adaptations required; accepted dangling skill-name references left unpatched."
     },
     {
       "path": "tavily",
