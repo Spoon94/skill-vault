@@ -1,155 +1,155 @@
-# hao：分档角色协作 skill 设计（v3）
+# hao: tiered-role collaboration skill design (v3)
 
-> 状态：v3 已获用户授权，2026-11-26 起实施（分支 `feat/hao-skill`）。前序设计见 `2026-11-22-herdr-agent-ops-design.md`（v33，已实现并合并）。
-> v2：角色改为带档位的目录、命名与角色解耦。v3：角色目录从 11 个扩到 27 个（联网调研业界划分后精选）。
+> Status: v3 authorized by the user, implementation starts 2026-11-26 (branch `feat/hao-skill`). Earlier design is `2026-11-22-herdr-agent-ops-design.md` (v33, implemented and merged).
+> v2: roles changed to a tiered catalog, naming decoupled from role. v3: role catalog expanded from 11 to 27 (selected after online research into industry divisions).
 
-## 1. 目标
+## 1. Goal
 
-把 `herdr-agent-ops` 改名为 **`hao`**，定位从「herdr agent 运维」调整为「多 agent 分档协作」——herdr 只是底层通道。围绕三件事：**角色、协作、工作流**。
+Rename `herdr-agent-ops` to **`hao`**; reposition from "herdr agent ops" to "tiered multi-agent collaboration" — herdr is only the transport. Centered on three things: **roles, collaboration, workflow**.
 
-背景（用户诉求）：三档模型协作——
+Background (user request): three-tier model collaboration —
 
-| 档位 | 职责 | token |
+| Tier | Duty | token |
 |---|---|---|
-| 顶级 | 整体规划、设计、最终审核 | 最有限，只花在最难的部分 |
-| 中间 | 拆解规划、细化设计、初步审核 | 较充裕 |
-| 垫底 | 实施、优化 | 几乎无限 |
+| Top | Overall planning, design, final review | Most limited; spend only on the hardest parts |
+| Middle | Decomposition planning, design refinement, initial review | More ample |
+| Bottom | Implementation, optimization | Almost unlimited |
 
-技能的职责是让「贵模型只在最难处花钱」：贵模型的输入要短、输出要被约束得短；机械性的衔接由便宜的模型或调用方完成。
+The skill's job is to make "expensive models spend only on the hardest parts": input to expensive models should be short, and output constrained short; mechanical glue is done by cheaper models or the caller.
 
-## 2. 改名（硬改，不保留兼容层）
+## 2. Rename (hard break, no compatibility layer)
 
-- 目录 `herdr-agent-ops/` → `hao/`；`tests/herdr-agent-ops/` → `tests/hao/`
-- `SKILL.md` 的 `name: hao`；`description` 以「分档多 agent 协作（规划 / 拆解 / 实施 / 审核）」为主，herdr 作为前提条件出现
-- 根 `README.md` 索引、脚本里内嵌的路径与说明文字（`hao_command()`、帮助文案）、`references/*.md`
-- CLI 名不变（仍是 `hao`）；历史设计文档（`docs/superpowers/` 下已合并的 5 份）保持原样
-- 仓库之外：已安装的副本由用户同步（`hao` 进技能库，移除旧名 `herdr-agent-ops`）
+- Directory `herdr-agent-ops/` → `hao/`; `tests/herdr-agent-ops/` → `tests/hao/`
+- `SKILL.md` `name: hao`; `description` centered on "tiered multi-agent collaboration (plan / decompose / implement / review)", with herdr as a prerequisite
+- Root `README.md` index, embedded paths and explanatory text in scripts (`hao_command()`, help text), `references/*.md`
+- CLI name unchanged (still `hao`); historical design docs (5 already-merged docs under `docs/superpowers/`) stay untouched
+- Outside the repo: installed copies are synced by the user (`hao` enters the skill library; remove old name `herdr-agent-ops`)
 
-## 3. 角色：一份带档位的目录
+## 3. Roles: one tiered catalog
 
-### 3.1 标注方式——命名与角色解耦
+### 3.1 Labeling — naming decoupled from role
 
-pane label 的格式是 **`hao-<name>-<role>`**：
+Pane label format is **`hao-<name>-<role>`**:
 
-- `name` 是 agent 的代号，怎么选与角色无关（`hao suggest "<task>"` 保持现状，按任务关键词从词表里选）。
-- `role` 是独立的字段，来自角色目录。`hao name <target> <name> --role <role>`；取值必须是目录里的角色，否则返回 2 并列出可用角色。
-- 重启后 `hao restore` 连同角色一起恢复；不带 `--role` 重跑 `hao name` 时保留原有角色。
-- `hao list` / `hao status` 显示角色与档位。
-- 已有的非角色 scope（如 `hao-verse-ops`）仍能解析，视为「无角色」。
-- label 里角色段的长度上限从 12 个字符放宽到 20 个（为了容纳 `frontend-developer` 这类角色名）。
+- `name` is the agent codename, chosen independently of role (`hao suggest "<task>"` stays as-is, picking from the glossary by task keywords).
+- `role` is an independent field from the role catalog. `hao name <target> <name> --role <role>`; the value must be a catalog role, otherwise returns 2 and lists available roles.
+- After restart, `hao restore` restores the role too; rerunning `hao name` without `--role` preserves the existing role.
+- `hao list` / `hao status` show role and tier.
+- Existing non-role scopes (such as `hao-verse-ops`) still parse, treated as "no role".
+- Role segment length limit in labels widened from 12 characters to 20 (to fit role names such as `frontend-developer`).
 
-### 3.2 角色目录（初始 27 个，可扩充）
+### 3.2 Role catalog (initial 27, extensible)
 
-角色名都不少于 7 个字符，因此不可能与 agent 名（4–6 个字符）混淆。
+All role names are at least 7 characters, so they cannot be confused with agent names (4–6 characters).
 
-**决策 — 顶级 `top`**（规划、设计、终审）
+**Decision — top `top`** (planning, design, final review)
 
-| 角色 | 职责 |
+| Role | Duty |
 |---|---|
-| `strategist` | 方向判断、方案取舍 |
-| `product-manager` | 需求与范围、优先级 |
-| `planner` | 把需求展开为规格与验收标准 |
-| `architect` | 整体架构与技术设计 |
-| `arbiter` | 最终审核与裁决 |
+| `strategist` | Direction decisions, option trade-offs |
+| `product-manager` | Requirements and scope, priorities |
+| `planner` | Expand requirements into specifications and acceptance criteria |
+| `architect` | Overall architecture and technical design |
+| `arbiter` | Final review and adjudication |
 
-**协调 — 中间 `mid`**（拆解、衔接）
+**Coordination — middle `mid`** (decomposition, liaison)
 
-| 角色 | 职责 |
+| Role | Duty |
 |---|---|
-| `project-manager` | 拆解任务、排期、派活 |
-| `orchestrator` | 多 agent 之间的路由与编排 |
-| `synthesizer` | 汇总多方结果，向上浓缩 |
+| `project-manager` | Decompose tasks, schedule, dispatch |
+| `orchestrator` | Routing and orchestration across agents |
+| `synthesizer` | Synthesize multi-party results, condense upward |
 
-**设计评审 — 中间 `mid`**（细化、初审）
+**Design review — middle `mid`** (refinement, initial review)
 
-| 角色 | 职责 |
+| Role | Duty |
 |---|---|
-| `designer` | 细化设计、接口与数据结构 |
-| `ux-designer` | 交互与体验设计 |
-| `reviewer` | 初审、代码评审 |
-| `evaluator` | 评估产出质量、给出评分与依据 |
-| `analyst` | 调研分析、定位问题 |
-| `auditor` | 安全与合规审计 |
+| `designer` | Refine design, interfaces, and data structures |
+| `ux-designer` | Interaction and experience design |
+| `reviewer` | Initial review, code review |
+| `evaluator` | Assess output quality, give scores and evidence |
+| `analyst` | Research and analysis, locate problems |
+| `auditor` | Security and compliance audit |
 
-**实施 — 垫底 `low`**（实现、优化）
+**Implementation — bottom `low`** (build, optimize)
 
-| 角色 | 职责 |
+| Role | Duty |
 |---|---|
-| `developer` | 实现功能 |
-| `frontend-developer` | 前端实现 |
-| `backend-developer` | 后端实现 |
-| `debugger` | 定位并修复缺陷 |
-| `refactorer` | 重构与优化 |
-| `test-engineer` | 编写测试、验证 |
+| `developer` | Implement features |
+| `frontend-developer` | Frontend implementation |
+| `backend-developer` | Backend implementation |
+| `debugger` | Locate and fix defects |
+| `refactorer` | Refactoring and optimization |
+| `test-engineer` | Write tests and verify |
 
-**支撑 — 垫底 `low`**（信息与基础设施）
+**Support — bottom `low`** (information and infrastructure)
 
-| 角色 | 职责 |
+| Role | Duty |
 |---|---|
-| `explorer` | 检索代码库 |
-| `researcher` | 检索资料、调研 |
-| `doc-writer` | 文档、说明、示例 |
-| `devops-engineer` | 部署、运维、基础设施 |
-| `data-engineer` | 数据管道、存储 |
-| `prompt-engineer` | 提示词设计与优化 |
-| `memory-curator` | 知识与记忆的整理 |
+| `explorer` | Search the codebase |
+| `researcher` | Search materials and research |
+| `doc-writer` | Docs, explanations, examples |
+| `devops-engineer` | Deployment, ops, infrastructure |
+| `data-engineer` | Data pipelines, storage |
+| `prompt-engineer` | Prompt design and optimization |
+| `memory-curator` | Organize knowledge and memory |
 
-目录是数据，放在 `references/roles.md`（一张表：角色、档位、职能组、职责）。新增角色只需在表里加一行；档位只有 `top` / `mid` / `low` 三种。
+The catalog is data, stored in `references/roles.md` (one table: role, tier, function group, duty). Adding a role requires only one row in the table; tiers are only `top` / `mid` / `low`.
 
-### 3.3 调研依据
+### 3.3 Research basis
 
-角色是以下来源的归并与精选（同名或近义的角色合并为一个）：
+Roles are a merge and selection of the following sources (roles with the same name or near-synonyms merged into one):
 
-- MetaGPT 的「软件公司」五角色：产品经理、架构师、项目经理、工程师、QA 工程师（arxiv.org/html/2308.00352v6）
-- BMAD Method：分析师、产品经理、架构师、UX 设计师、Scrum Master、开发、QA、编排者（docs.bmad-method.org/start/how-bmad-works）
-- Anthropic 的 Planner / Generator / Evaluator 三角色（shiplight.ai/blog/planner-generator-evaluator-multi-agent-qa）
-- 编排模式：orchestrator / worker，researcher、coder、reviewer、synthesizer、memory curator（explainx.ai/blog/multi-agent-orchestration-patterns-guide-2026）
-- Claude Code 与 Codex 的内置子 agent：Explore、Plan、General-purpose；worker、explorer、reviewer、docs researcher
-- awesome-claude-code-subagents：10 类共 173 个专家角色（github.com/VoltAgent/awesome-claude-code-subagents）
+- MetaGPT's "software company" five roles: product manager, architect, project manager, engineer, QA engineer (arxiv.org/html/2308.00352v6)
+- BMAD Method: analyst, product manager, architect, UX designer, Scrum Master, developer, QA, orchestrator (docs.bmad-method.org/start/how-bmad-works)
+- Anthropic's Planner / Generator / Evaluator three roles (shiplight.ai/blog/planner-generator-evaluator-multi-agent-qa)
+- Orchestration patterns: orchestrator / worker, researcher, coder, reviewer, synthesizer, memory curator (explainx.ai/blog/multi-agent-orchestration-patterns-guide-2026)
+- Built-in subagents of Claude Code and Codex: Explore, Plan, General-purpose; worker, explorer, reviewer, docs researcher
+- awesome-claude-code-subagents: 10 categories, 173 expert roles total (github.com/VoltAgent/awesome-claude-code-subagents)
 
-未收录的是按语言、框架、云平台细分的专家（如 `typescript-pro`、`terraform-engineer`）和业务类角色（如 `legal-advisor`、`content-marketer`）——它们是领域细分而非协作职能，需要时在目录里自行添加。
+Excluded are experts split by language, framework, or cloud platform (such as `typescript-pro`, `terraform-engineer`) and business roles (such as `legal-advisor`, `content-marketer`) — they are domain specialization, not collaboration function; add them to the catalog as needed.
 
-## 4. 协作：按档位选择简报
+## 4. Collaboration: choose brief by tier
 
-**角色说明「做什么」，档位决定「怎么派活」。** `hao ask` 读取目标 label 里的角色，查出档位，据此选择简报的繁简与输出上限；`--max-lines N` 可覆盖输出上限。
+**Role says "what to do"; tier decides "how to dispatch".** `hao ask` reads the role from the target label, looks up the tier, and selects brief verbosity and output limit accordingly; `--max-lines N` overrides the output limit.
 
-| 目标档位 | 简报 | 默认输出上限 |
+| Target tier | Brief | Default output limit |
 |---|---|---|
-| `top` | 精简：任务正文 + 一句完成规则 | 结论先行，不超过 15 行 |
-| `mid` | 标准 | 不超过 40 行 |
-| `low` 或无角色 | 完整协议（现状） | 不限 |
+| `top` | Compact: task body + one completion rule sentence | Conclusion first, no more than 15 lines |
+| `mid` | Standard | No more than 40 lines |
+| `low` or no role | Full protocol (current) | Unlimited |
 
-- 完成信号协议不变（先打印哨兵，再视情况调用 `hao done`；审批型对方用 `--text-only`），只是措辞随简报繁简而不同。精简模板同样遵守「哨兵在前」的顺序。
-- **实施更正（2026-11-26，验收时补记）**：`mid` 与 `low`（及无角色目标）共用同一份完整简报，区别只在默认输出上限——`mid` 多一行「输出要求：…不超过 40 行」。只有 `top` 使用精简简报。中间档不单独精简：完整简报里的协议说明正是中间模型可靠完成上报所依赖的，省下的一百余 token 不值得冒不合规的风险。上表的「标准」按此理解。
-- 其余命令（`wait` / `done` / `cancel` / `abort` / `stop` / `clean` 等）不变。
+- Completion signal protocol unchanged (print sentinel first, then call `hao done` as appropriate; approval-type peers use `--text-only`), only wording varies with brief verbosity. The compact template also follows "sentinel first".
+- **Implementation correction (2026-11-26, noted at acceptance)**: `mid` and `low` (and no-role targets) share the same full brief, differing only in default output limit — `mid` adds one line "output requirement: ... no more than 40 lines". Only `top` uses the compact brief. The middle tier is not separately condensed: the protocol explanation in the full brief is exactly what middle models rely on to report reliably, and saving one hundred-odd tokens is not worth the non-compliance risk. Read "Standard" in the table accordingly.
+- Other commands (`wait` / `done` / `cancel` / `abort` / `stop` / `clean`, etc.) unchanged.
 
-## 5. 工作流（写进文档，不新增流水线命令）
+## 5. Workflow (written in docs, no pipeline commands added)
 
-`SKILL.md` 以分档流程为主工作流，细节放在 `references/workflow.md`：
+`SKILL.md` uses the tiered flow as the main workflow, details in `references/workflow.md`:
 
 ```
-1 规划   strategist / product-manager / planner / architect   产出方案与验收标准
-2 拆解   project-manager                                   把方案拆成任务清单
-3 实施   developer 等                                      可并行多个；project-manager 派活并等待
-4 初审   reviewer / evaluator / auditor                    不通过则交给 debugger 修复后回到 4
-5 终审   arbiter                                           只看结论与必须修改项
+1 Plan      strategist / product-manager / planner / architect   produce proposal and acceptance criteria
+2 Decompose project-manager                                    split proposal into task list
+3 Implement developer etc.                                   multiple in parallel; project-manager dispatches and waits
+4 Initial review reviewer / evaluator / auditor            if rejected, assign debugger to fix then return to 4
+5 Final review arbiter                                     only look at conclusions and must-fix items
 ```
 
-每一步写明：谁来派、用什么命令、产物怎么交给下一步（`summary` 或报告路径）、失败怎么处理（对方被审批卡住 → 交用户；超时 → `cancel` 或 `abort`）。
-编排动作由调用方（通常是 project-manager）完成；顶级角色只在第 1 步和第 5 步出现。
+Each step states: who dispatches, what command, how artifacts reach the next step (`summary` or report path), how to handle failure (peer blocked by approval → hand to user; timeout → `cancel` or `abort`).
+Orchestration is done by the caller (usually project-manager); top roles appear only in step 1 and step 5.
 
-## 6. 不做的事
+## 6. Non-goals
 
-- 不做「按任务 id 自动拼接上下文」、不做流水线命令、不做摘要长度分档——用户明确表示「主要就是角色、协作、工作流，没那么复杂」。
-- 不按角色约束取名（用户要求命名与角色解耦）。
-- 不记录 agent 使用的模型。
+- No "automatic context stitching by task id", no pipeline commands, no summary-length tiering — the user explicitly said "mainly roles, collaboration, workflow, not that complex".
+- No naming constrained by role (user requires naming decoupled from role).
+- Do not record which model an agent uses.
 
-## 7. 验收标准
+## 7. Acceptance criteria
 
-1. 改名后仓库内没有 `herdr-agent-ops` 的活引用（历史文档除外）；根 README 索引与文档守卫测试全部通过。
-2. `hao name w2:p9 moth --role frontend-developer` 得到 label `hao-moth-frontend-developer`；`--role foo` 返回 2 并列出可用角色；`hao restore` 之后角色仍在；不带 `--role` 重跑保留角色。
-3. 27 个角色每个都能通过 `--role` 使用，并按其档位选择简报；在 `roles.md` 加一行自定义角色后立即可用。
-4. 同一句任务分别派给 `top` / `mid` / `low` 三种档位的角色，prompt 的长度与输出上限符合第 4 节的表；`--max-lines` 能覆盖默认值。
-5. `hao list` / `hao status` 正确显示角色、职能组与档位。
-6. 真机：一次性实例分别以三种档位的角色命名后派活，都能完成；派给 `top` 的 prompt 明显短于派给 `low` 的。
-7. 单元测试在三种运行方式下全部通过（正常、herdr 不可达、集成冒烟）。
+1. After rename, no live reference to `herdr-agent-ops` remains in the repo (historical docs excepted); root README index and doc guard tests all pass.
+2. `hao name w2:p9 moth --role frontend-developer` yields label `hao-moth-frontend-developer`; `--role foo` returns 2 and lists available roles; role persists after `hao restore`; rerun without `--role` preserves role.
+3. All 27 roles usable via `--role`, each choosing brief by tier; adding a custom role row to `roles.md` makes it usable immediately.
+4. Dispatch the same task to `top` / `mid` / `low` roles respectively; prompt length and output limit match the section 4 table; `--max-lines` overrides defaults.
+5. `hao list` / `hao status` correctly show role, function group, and tier.
+6. Live: one-shot instances named with roles of each of the three tiers can complete dispatched tasks; prompts dispatched to `top` are noticeably shorter than to `low`.
+7. Unit tests pass in all three run modes (normal, herdr unreachable, integration smoke).

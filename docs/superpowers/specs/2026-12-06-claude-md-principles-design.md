@@ -1,39 +1,39 @@
-# 三源融合（帖子 + pstack + karpathy-skills）优化全局 CLAUDE.md 设计方案（v3，2026-12-06）
+# Three-source merge (post + pstack + karpathy-skills) global CLAUDE.md optimization design (v3, 2026-12-06)
 
-> 状态：**设计推演留档（v3）**。面向审核的完整方案（含整份 `CLAUDE.md` 草稿与逐句对照）见 `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`。原始状态：v3 待用户拍板（融合 @poteto 帖子、`backnotprop/pstack` v0.15.51 与源头仓库 `multica-ai/andrej-karpathy-skills`；本轮未修改 `~/.claude/` 及任何其他文件，未 commit/push）。
+> Status: **design reasoning archive (v3)**. For the complete review-ready proposal (including the full `CLAUDE.md` draft and sentence-by-sentence mapping), see `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`. Original status: v3 awaiting the user's decision (merging the @poteto post, `backnotprop/pstack` v0.15.51, and the upstream repo `multica-ai/andrej-karpathy-skills`; this round changed no `~/.claude/` or any other file, and did not commit/push).
 
-> **补记（2026-12-06，方案 v8 定稿后）**：本文是 v3 推演留档，最终以 `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md`（v9）为准。后续已定：技能定名 `rule-diet`，内容扩为 `no-prose` + `correct` + 测量验真 + `reflect` 耐久过滤（三份按需 references）；pstack 60 个技能已全量评估（审核方与架构师独立双评后按用户三条原则合并），只新建这 1 个技能，同时给 `hao` 增加四份参考，不改上游同步技能；`attack-the-premise` 一行已入草稿，D1–D3 三处措辞修订已获用户同意并应用（3303 B / 53 行）；`create-verification-skill` 与 `typescript-best-practices` 暂缓。
+> **Addendum (2026-12-06, after proposal v8 was finalized)**: this document is the v3 reasoning archive; the final authority is `docs/superpowers/plans/2026-12-06-claude-md-principles-only.md` (v9). Decided since: skill named `rule-diet`, scope expanded to `no-prose` + `correct` + measurement verification + `reflect` durability filter (three on-demand references); all 60 pstack skills evaluated (merged per the user's three principles after independent dual review by reviewer and architect), creating only this 1 new skill and adding four references to `hao`, without changing upstream-synced skills; the `attack-the-premise` line is in the draft, and wording revisions D1–D3 were approved and applied (3303 B / 53 lines); `create-verification-skill` and `typescript-best-practices` deferred.
 
-## A. 目标与约束
+## A. Goals and constraints
 
-- **方法论内核**：面向 agent 的非结构化文本是持续付上下文租金且可能降质的**负债**。治理序：**① 代码/类型自明 → ② 可机检规则下沉到 lint/类型/测试/hook 后删散文 → ③ 写不成检查的判断类问题，锐化规则并配 1 个真实失败反例 → ④ 剩余文本经盲评消融证明净收益，未达阈值即删**。
-- **三源定位与所有权**：用户 `~/.claude/CLAUDE.md`（3283B）前 64 行与 L84 来自 `andrej-karpathy-skills`（MIT，正文自 1 月起冻结、上游基本停更），第 5 节 MCP（1119B）为用户自加。上游停更意味着**零同步负担，用户完全拥有该文件，可按个人工作流自由裁剪与演进**。
-- **核心约束**：反堆文本（不把长审计流或 `poteto-mode` 塞进全局）；坚持用户“先审方案、人合并 PR”工作方式；审计默认干跑、可回滚、严禁删软链共享技能。
+- **Methodology core**: unstructured text aimed at agents is a **liability** that pays ongoing context rent and can degrade quality. Governance order: **① code/types are self-evident → ② push machine-checkable rules into lint/types/tests/hooks, then delete the prose → ③ for judgment calls that cannot become checks, sharpen the rule and attach 1 real failure counterexample → ④ for remaining text, prove net benefit through blind-evaluation ablation; delete below threshold**.
+- **Three-source positioning and ownership**: lines 1–64 and L84 of the user's `~/.claude/CLAUDE.md` (3283B) come from `andrej-karpathy-skills` (MIT; body frozen since January, upstream mostly inactive); section 5 MCP (1119B) was added by the user. Upstream inactivity means **zero sync burden: the user fully owns this file and can freely tailor and evolve it for their personal workflow**.
+- **Core constraints**: no prose piling (do not stuff long audit streams or `poteto-mode` into global instructions); uphold the user's "review the proposal first, human merges the PR" workflow; audits default to dry-run, are reversible, and must never delete symlink-shared skills.
 
-## B. 形式分工、技能选型与三源取舍
+## B. Form split, skill selection, and three-source trade-offs
 
-### 1. 三层分工与上游技能版评估
-- **全局 `~/.claude/CLAUDE.md`**：只留极短常驻行为护栏（1–3 节精简版 + 第 5 节 MCP 指针 + 第 6 节文本负债原则）。**不把 1–4 节挪进上游的按需技能 `karpathy-guidelines`**：行为护栏须在落笔第一行代码前就位，按需加载存在滞后风险（犯完错才想起加载）与宽泛 description 导致的误/漏触发；精简后仅 ~1KB，常驻性价比远高于按需。
-- **不引用上游 `EXAMPLES.md`（14.8 KB）**：`encode-lessons-in-structure` 要求的是规则旁 1–2 行针对真实高频踩坑的反例，而非挂一份 14.8KB 通用 Python 教学示例集；在全局留指针要么从未打开白占字节，要么被 `Read` 后瞬间灌入 3500+ tokens，直接违背反堆文本原则。
-- **按需技能 `rule-diet`**：承载盘点/三分类/转检查/盲评消融/报告 4 步低频重流程。
-- **测试 / CI / Hook**：可机检规则沉到单元测试、lint 或可选 `PreToolUse` hook，再删重复散文。
+### 1. Three-layer split and evaluation of upstream skill forms
+- **Global `~/.claude/CLAUDE.md`**: keep only very short resident behavior guardrails (condensed sections 1–3 + section 5 MCP pointer + section 6 text-liability principle). **Do not move sections 1–4 into the upstream on-demand skill `karpathy-guidelines`**: behavior guardrails must be in place before writing the first line of code; on-demand loading risks delay (remembering to load only after making a mistake) and broad-description false/missed triggers; after condensing it is only ~1KB, far higher value resident than on demand.
+- **Do not reference upstream `EXAMPLES.md` (14.8 KB)**: `encode-lessons-in-structure` calls for 1–2 lines of real high-frequency failure counterexample next to the rule, not a 14.8KB general Python teaching example set; keeping a pointer in global instructions either wastes bytes unread forever or floods 3500+ tokens at once when `Read`, directly violating the no-prose-piling principle.
+- **On-demand skill `rule-diet`**: carries the low-frequency 4-step heavy process of inventory / three-way classification / convert to checks / blind-evaluation ablation / reporting.
+- **Tests / CI / Hook**: push machine-checkable rules down into unit tests, lint, or an optional `PreToolUse` hook, then delete duplicate prose.
 
-### 2. 审计技能路线（复用 vs 适配 vs 自建）
-| 维度 | 直接装 pstack `no-prose` | 适配进 `skill-vault` 为 `rule-diet`（推荐） | 纯自建 |
+### 2. Audit skill route (reuse vs adapt vs build)
+| Dimension | Install pstack `no-prose` directly | Adapt into `skill-vault` as `rule-diet` (recommended) | Build from scratch |
 |---|---|---|---|
-| 依赖与适配 | 重依赖 `poteto-mode`/`eval.md`/`arena` 与 Cursor 映射；缺干跑与软链护栏 | **零外部依赖**，原生 Claude Code/通用写法，补齐 5 条安全护栏 | 零依赖，但漏吸收 `eval.md` 盲评防偏细节 |
-| 许可与维护 | MIT，受上游滚动更新影响 | MIT 实名署名 `backnotprop/pstack` 于 `sources.md`，随 `skill-vault` 自管 | 同左 |
+| Dependencies and adaptation | Heavy dependency on `poteto-mode`/`eval.md`/`arena` and Cursor mapping; lacks dry-run and symlink guardrails | **Zero external dependencies**, native Claude Code/generic style, adds 5 safety guardrails | Zero dependencies, but misses `eval.md`'s blind-evaluation bias-prevention details |
+| License and maintenance | MIT, affected by upstream rolling updates | MIT with attribution `backnotprop/pstack` in `sources.md`, maintained with `skill-vault` | Same as left |
 
-### 3. 三源哲学冲突裁定与 pstack 其余组件取舍
-- **冲突 ①（Karpathy 第 1 节“不清楚就停下问” vs pstack `never-block-on-the-human`“可逆直接做”）**：按阶段划界——**需求与设计阶段**守 Karpathy（歧义与方案取舍先停下确认）；**方案已定或显式授权后的执行阶段**采纳 pstack 克制内核（可逆步骤直接做完汇报，不可逆动作与新设计歧义仍暂停）。**该句放进第 1 节末尾**，不放第 6 节，保证文题一致。
-- **冲突 ②（Karpathy 第 4 节“多步先列计划” vs pstack“不相信规划”）**：坚持用户“先审方案”工作方式，拒绝 pstack 反规划主张；但 Karpathy 第 4 节的 3 个入门示例与计划模板和现代模型默认行为及 `tdd-playbook`/`writing-plans` 重叠，**列为试点消融第一候选**验证删留。
-- **pstack 24 条 `principle-*`**：8 条高增量可作参考或按需单装 2–3 条（`encode-lessons-in-structure`、`attack-the-premise`、`explain-the-number`、`model-the-domain`、`boundary-discipline`、`type-system-discipline`、`make-operations-idempotent`、`separate-before-serializing-shared-state`）；11 条与 `CLAUDE.md`/`tdd-playbook`/`superpowers`/`hao` 重叠不装；5 条冲突不装（`outcome-oriented-execution`、`migrate-callers-then-delete-legacy-apis`、`redesign-from-first-principles`、`exhaust-the-design-space`、`build-the-lever`）。
-- **`poteto-mode` / `automate-me`**：均不用（前者反规划且全生态撞车；后者默认路由回 `pstack` 且多叠一份 `-mode` 违背反堆文本）。
-- **安装与 `~/.claude/rules/` 核实**：`npx skills add backnotprop/pstack` 仅交互安装选中技能到 `.claude/skills/`（`-g` 为 `~/.claude/skills/`），**不动 `CLAUDE.md`**；但 `setup-pstack` 会写无 `paths:` 的 `~/.claude/rules/pstack-models.md`——已查官方 `code.claude.com` 证实，无 `paths:` frontmatter 的规则每会话自动加载，故也不用 `setup-pstack`。
+### 3. Three-source philosophical conflict rulings and remaining pstack component trade-offs
+- **Conflict ① (Karpathy section 1 "stop and ask when unclear" vs pstack `never-block-on-the-human` "do reversible steps directly")**: draw by phase — **requirements and design phase** follows Karpathy (stop and confirm ambiguity and proposal trade-offs first); **execution phase after direction is settled or explicitly authorized** adopts pstack's restrained core (complete reversible steps directly and report; resolve irreversible actions and new design ambiguity still pause). **Put this sentence at the end of section 1, not section 6**, keeping title and content consistent.
+- **Conflict ② (Karpathy section 4 "plan first for multi-step" vs pstack "don't trust planning")**: uphold the user's "review the proposal first" workflow and reject pstack's anti-planning claim; but Karpathy section 4's 3 introductory examples and plan template overlap modern model defaults and `tdd-playbook`/`writing-plans`, so **list it as the first candidate for pilot ablation** to test deleting vs keeping.
+- **24 pstack `principle-*` items**: 8 high-increment ones can serve as reference or 2–3 installed individually on demand (`encode-lessons-in-structure`, `attack-the-premise`, `explain-the-number`, `model-the-domain`, `boundary-discipline`, `type-system-discipline`, `make-operations-idempotent`, `separate-before-serializing-shared-state`); 11 overlap `CLAUDE.md`/`tdd-playbook`/`superpowers`/`hao` and are not installed; 5 conflict and are not installed (`outcome-oriented-execution`, `migrate-callers-then-delete-legacy-apis`, `redesign-from-first-principles`, `exhaust-the-design-space`, `build-the-lever`).
+- **`poteto-mode` / `automate-me`**: neither installed (the former is anti-planning and collides across the ecosystem; the latter routes back to `pstack` by default and adds another `-mode`, violating the no-prose-piling rule).
+- **Installation and `~/.claude/rules/` verification**: `npx skills add backnotprop/pstack` only interactively installs selected skills into `.claude/skills/` (`-g` means `~/.claude/skills/`), **does not touch `CLAUDE.md`**; but `setup-pstack` writes `~/.claude/rules/pstack-models.md` without `paths:` — confirmed via official `code.claude.com` that rules without `paths:` frontmatter load automatically in every session, so do not use `setup-pstack` either.
 
-## C. `~/.claude/CLAUDE.md` 拟改动逐字稿
+## C. Draft verbatim changes to `~/.claude/CLAUDE.md`
 
-### 1. 新增第 6 节（纯讲文本治理，英文 7 行）
+### 1. Add section 6 (pure text governance, 7 lines in English)
 ```markdown
 ## 6. Treat Agent-Facing Text as Liability
 
@@ -45,48 +45,48 @@
 - Keep only irreducible judgment calls — concise, and worth their context window.
 ```
 
-### 2. 第 1 节 `Think Before Coding` 拟追加 1 行（化解与无人模式/pstack 的冲突）
+### 2. Section 1 `Think Before Coding`: add 1 line (resolves conflict with autonomous mode/pstack)
 ```markdown
 - Once direction or a plan is settled (or autonomy is explicitly granted), proceed on reversible execution steps and report results; still pause before irreversible actions or unresolved design ambiguity.
 ```
 
-### 3. 可选同步精简项（不与上面捆绑，须用户单独拍板）
-1. 删 L84 结尾口号（上游原文，无执行约束）；
-2. 将第 5 节 MCP（用户自加，**1119B 占全文 34%**）压成 3–4 行硬禁令 + 调 `mcp2cli` 技能指针；
-3. 合并第 1 节（L12/L15）与第 3 节（L37/L41）的重复句；第 4 节交试点消融决定删留。
+### 3. Optional sync simplifications (not bundled with the above; require separate user approval)
+1. Delete the closing slogan at L84 (upstream text, no execution constraint);
+2. Compress section 5 MCP (user-added, **1119B, 34% of the file**) to 3–4 lines of hard prohibitions + a pointer to the `mcp2cli` skill;
+3. Merge duplicate sentences in section 1 (L12/L15) and section 3 (L37/L41); leave section 4 to pilot ablation to decide deletion/retention.
 
-## D. 按需技能 `rule-diet` 轮廓与安全护栏
+## D. On-demand skill `rule-diet` outline and safety guardrails
 
-- **形态**：`rule-diet`（`disable-model-invocation: true`；`SKILL.md` + `references/ablation.md` + `references/sources.md`），仅在用户显式请求审计/精简规则或跑消融时触发。
-- **四步流程**：① 盘点字节与逐条三分类；② 先转 lint/测试/hook 验真再拟删散文（单文件且只剩简短运维/策略护栏时止步，不强跑消融）；③ 对存疑判断项跑盲评消融与 transcript 实读审计；④ 出记分卡，确认后执行。
-- **5 条护栏**：默认干跑；删改前逐批确认；仓库用独立 worktree、全局 `~/.claude/` 改前强制时间戳备份；软链/共享目录标 `[shared/symlink]` 禁沿链删源；安全/运维红线在真正执行检查上线验过前不得删除。
+- **Form**: `rule-diet` (`disable-model-invocation: true`; `SKILL.md` + `references/ablation.md` + `references/sources.md`), triggered only when the user explicitly requests auditing/trimming rules or running ablation.
+- **Four-step flow**: ① inventory bytes and classify each item into three categories; ② convert to lint/tests/hooks and verify first before drafting prose deletions (stop when a single file has only short operations/policy guardrails; do not force ablation); ③ run blind-evaluation ablation and transcript read-through audit for doubtful judgment items; ④ produce a scorecard and execute after confirmation.
+- **5 guardrails**: dry-run by default; confirm before deleting/changing each batch; use an independent worktree for repos and force a timestamped backup before changing global `~/.claude/`; mark symlinks/shared directories `[shared/symlink]` and never delete source through a link; never delete safety/operations red lines before the corresponding mechanical check is live and verified.
 
-## E. 单机消融实验做法（经 `claude --help` 实测 + 吸收 `eval.md`）
+## E. Single-machine ablation experiment method (verified via `claude --help` + absorbing `eval.md`)
 
-- **隔离**：`claude` 支持 `-p`、`--model`、`--effort`、`--no-session-persistence`、`--output-format stream-json`、`--max-budget-usd`、`--append-system-prompt`、`--disable-slash-commands`、`--strict-mcp-config`、`--safe-mode`、`--setting-sources`。避坑：`--bare` 跳过 OAuth，订阅用户改用 `--safe-mode`（先 10 秒冒烟确认是否透传 `--append-system-prompt`，否则改 `--setting-sources "" --disable-slash-commands --strict-mcp-config --append-system-prompt`）；多条件技能对照用独立 detached worktree + 临时 `CLAUDE_CONFIG_DIR`（仅复用凭据）。
-- **盲评与保留规则**：候选路径/prompt 禁含 `eval`/`judge`/`rubric`/`benchmark`/`candidate` 词且不问用了哪条规则；配 1–2 真实任务 + 1 负控制任务 + 隐藏探针；`stream-json` 审真实打开记录并按 intention-to-treat 统计；异厂商裁判单标尺 0–10 盲评 + A/B 换序消位置偏置。预注册阈值：长文本组须探针无回退且盲评中位分高 ≥ 2 分才保留；安全红线改用专项对抗探针。
-- **成本**：最小试点（1 任务 × 2 条件 × 3 重复，设 `--max-budget-usd 1.0`）约 **$2–$5、20–30 分钟**；完整 3 条件（2 任务 × 3 条件 × 3 重复 + 负控制）约 **$8–$20、60–90 分钟**（高阶模型约为 2–3 倍）。
+- **Isolation**: `claude` supports `-p`, `--model`, `--effort`, `--no-session-persistence`, `--output-format stream-json`, `--max-budget-usd`, `--append-system-prompt`, `--disable-slash-commands`, `--strict-mcp-config`, `--safe-mode`, `--setting-sources`. Pitfall: `--bare` skips OAuth; subscription users switch to `--safe-mode` (first do a 10-second smoke to confirm `--append-system-prompt` passes through, otherwise use `--setting-sources "" --disable-slash-commands --strict-mcp-config --append-system-prompt`); multi-condition skill comparison uses an independent detached worktree + temporary `CLAUDE_CONFIG_DIR` (reusing only credentials).
+- **Blind evaluation and retention rules**: candidate paths/prompts must not contain `eval`/`judge`/`rubric`/`benchmark`/`candidate` words and must not ask which rule was used; pair 1–2 real tasks + 1 negative-control task + hidden probes; `stream-json` checks actual opened records and counts by intention-to-treat; cross-vendor judge with a single 0–10 scale blind evaluation + A/B order swap to remove position bias. Pre-registered thresholds: the long-text group is kept only if probes show no regression and blind-evaluation median is ≥ 2 points higher; safety red lines use a dedicated adversarial probe.
+- **Cost**: minimal pilot (1 task × 2 conditions × 3 repetitions, `--max-budget-usd 1.0`) about **$2–$5, 20–30 minutes**; full 3 conditions (2 tasks × 3 conditions × 3 repetitions + negative control) about **$8–$20, 60–90 minutes** (higher-tier models about 2–3×).
 
-## F. 现有 `~/.claude/CLAUDE.md`（84 行 / 3283B）盘点
+## F. Inventory of current `~/.claude/CLAUDE.md` (84 lines / 3283B)
 
-| 节（行号 / 占比） | 来源 | 分类判断 | 建议 |
+| Section (line range / share) | Source | Classification judgment | Recommendation |
 |---|---|---|---|
-| 导语（L1–5 / ~6%） | 上游原文（karpathy-skills） | 不可归约判断 | 设谨慎基调，精炼，**常驻保留** |
-| 1. Think Before Coding（L7–15 / ~12%） | 上游原文（karpathy-skills） | 不可归约判断（含重复） | **常驻保留**；建议补 C.2 一行化解执行期张力并去重 L12/L15 |
-| 2. Simplicity First（L17–27 / ~14%） | 上游原文（karpathy-skills） | 不可归约判断（微冗余） | 前沿模型仍易过度工程，**常驻保留**，可略压 L25/L27 |
-| 3. Surgical Changes（L29–43 / ~18%） | 上游原文（karpathy-skills） | 混合（判断 + 可机检） | “只改任务行”极有价值，**常驻保留**；unused import 交 linter，去重 L37/L41 |
-| 4. Goal-Driven Execution（L45–61 / ~17%） | 上游原文（karpathy-skills） | 偏模型默认 / 技能重叠 | 3 个入门示例与 `tdd-playbook`/`writing-plans` 重叠，**首选进试点消融验证删留** |
-| 5. MCP via mcp2cli（L65–80 / **1119B, 34%**） | **用户自加** | 私有硬偏好 + 复述技能 | 禁手动配 MCP 必留（可选配 hook）；12 行步骤重复 `mcp2cli/SKILL.md`，**最优先压成 3–4 行指针** |
-| 结尾总结（L84 / ~5%） | 上游原文（karpathy-skills） | 复述 / 口号 | 无执行约束，**建议删除** |
+| Intro (L1–5 / ~6%) | Upstream text (karpathy-skills) | Irreducible judgment | Sets a cautious tone; concise, **keep resident** |
+| 1. Think Before Coding (L7–15 / ~12%) | Upstream text (karpathy-skills) | Irreducible judgment (with duplicates) | **Keep resident**; add C.2 line to resolve execution-phase tension and deduplicate L12/L15 |
+| 2. Simplicity First (L17–27 / ~14%) | Upstream text (karpathy-skills) | Irreducible judgment (minor redundancy) | Frontier models still over-engineer; **keep resident**, can lightly compress L25/L27 |
+| 3. Surgical Changes (L29–43 / ~18%) | Upstream text (karpathy-skills) | Mixed (judgment + machine-checkable) | "Only change task lines" is very valuable, **keep resident**; move unused import to linter, deduplicate L37/L41 |
+| 4. Goal-Driven Execution (L45–61 / ~17%) | Upstream text (karpathy-skills) | Leans model defaults / skill overlap | 3 introductory examples overlap `tdd-playbook`/`writing-plans`; **first choice for pilot ablation** to verify deletion/retention |
+| 5. MCP via mcp2cli (L65–80 / **1119B, 34%**) | **User-added** | Private hard preference + restating a skill | The prohibition on manual MCP config must stay (hook optional); 12-step procedure duplicates `mcp2cli/SKILL.md`; **highest priority: compress to 3–4 pointer lines** |
+| Closing summary (L84 / ~5%) | Upstream text (karpathy-skills) | Restatement / slogan | No execution constraint; **recommend deleting** |
 
-## G. 风险、方法局限与不做
+## G. Risks, method limits, and non-goals
 
-- **局限**：小样本噪声大易误删；低频高危红线常规任务不触发须用专项探针；单仓库结论难外推全局；静态检查无法替代语义克制。
-- **不做**：不改 `~/.claude/` 任何文件；不挪 1–4 节进按需技能；不引用 `EXAMPLES.md`；不装 `poteto-mode`/`setup-pstack`/`automate-me`；不自动删技能。
+- **Limits**: small samples are noisy and easily delete wrongly; low-frequency high-risk red lines do not trigger in normal tasks and need dedicated probes; single-repo conclusions are hard to extrapolate globally; static checks cannot replace semantic restraint.
+- **Non-goals**: do not change any file under `~/.claude/`; do not move sections 1–4 into an on-demand skill; do not reference `EXAMPLES.md`; do not install `poteto-mode`/`setup-pstack`/`automate-me`; do not delete skills automatically.
 
-## H. 待用户拍板事项（按重要性排序）
+## H. Items awaiting user decision (by importance)
 
-1. **全局 `CLAUDE.md` 改动**：是否认可 C.1（7 行第 6 节）与 C.2（第 1 节末尾补 1 行化解执行期张力）；同时批不批 C.3 精简项（把用户自加占 34% 的第 5 节压成指针、删 L84、去重第 1/3 节）？
-2. **审计技能路线**：同意将 `no-prose` + `encode-lessons-in-structure` + `eval.md` 适配进 `skill-vault` 为自包含 `rule-diet`（MIT 署名、带 5 条安全护栏），还是直接装上游 `no-prose`？
-3. **试点消融与 principle 精选**：是否先跑最小试点消融（$2–$5，重点验证上游第 4 节是否删留及精简前后对比）；pstack 8 条高增量 principle 先不装还是单装 2–3 条？
-4. **（可选）MCP 禁令增强**：第 5 节是否同步加轻量 `PreToolUse` hook 机械拦截直接写 MCP client 配置？
+1. **Global `CLAUDE.md` changes**: accept C.1 (7-line section 6) and C.2 (1 line at end of section 1 to resolve execution-phase tension); also approve C.3 simplifications (compress the user-added 34% section 5 into a pointer, delete L84, deduplicate sections 1/3)?
+2. **Audit skill route**: approve adapting `no-prose` + `encode-lessons-in-structure` + `eval.md` into `skill-vault` as self-contained `rule-diet` (MIT attribution, with 5 safety guardrails), or install upstream `no-prose` directly?
+3. **Pilot ablation and principle selection**: run the minimal pilot ablation first ($2–$5, focusing on whether upstream section 4 is deleted or kept and before/after comparison); install the 8 high-increment pstack principles 2–3 individually, or none for now?
+4. **(Optional) MCP prohibition reinforcement**: add a lightweight `PreToolUse` hook to section 5 to mechanically block direct writes to MCP client config?

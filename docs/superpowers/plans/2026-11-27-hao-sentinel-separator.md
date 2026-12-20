@@ -1,32 +1,32 @@
-# hao 哨兵：容忍"两段之间插连字符"的令牌损坏
+# hao sentinel: tolerate token corruption of a "hyphen inserted between the two halves"
 
-> 分工：quill 设计并验收，verse 实施。分支 `fix/hao-sentinel-separator`（基于 main 8303415，PR #12 已合并）。用户已同意改匹配器。
+> Division: quill designs and verifies; verse implements. Branch `fix/hao-sentinel-separator` (based on main 8303415, PR #12 merged). User has agreed to change the matcher.
 
-## 背景（2026-11-27 真机实测）
+## Background (live test 2026-11-27)
 
-pi 在一个 text-only 任务里把完成信号打印成：
+In a text-only task, pi printed the completion signal as:
 
 ```
 HAO_DONE hao-6d913218-c808bdde
 ```
 
-令牌两段（各 8 位十六进制）之间多了一个连字符。`SENTINEL_RE` 只认连续的十六进制，这一行不算哨兵，等待方拿不到完成证据，等到超时（`timeout after 60s; agent_status=done`）。同一场景重跑 3/3 通过，属模型偶发；约八十多次文本通道完成里出现 1 次。
+There is one extra hyphen between the token's two halves (8 hex digits each). `SENTINEL_RE` only accepts consecutive hex digits, so this line is not a sentinel; the waiter gets no completion evidence and waits until timeout (`timeout after 60s; agent_status=done`). The same scenario passed 3/3 on rerun, an occasional model quirk; 1 occurrence in about 80+ text-channel completions.
 
-后果在 text-only 模式最大：prompt 里没有 `hao done` 命令，哨兵是唯一的完成通道，默认超时 30 分钟。
+The impact is greatest in text-only mode: the prompt contains no `hao done` command, so the sentinel is the only completion channel, with a default timeout of 30 minutes.
 
-协议文档早已把"重复段 / 丢前缀 / 插分隔符"列为实测出现的三种拼错形态，匹配器只容忍了前两种。
+The protocol docs already listed "repeated segment / dropped prefix / inserted separator" as the three observed typo shapes, but the matcher tolerated only the first two.
 
-## 设计原则
+## Design principle
 
-**身份校验一点不放宽。** 令牌是十六进制，里面不可能有连字符，所以"两段之间恰有一个连字符"可以无歧义地去掉；去掉之后走**现有的** `SENTINEL_RE` 和 `_token_matches`，两段拼接后必须与已知令牌完全一致才接受。证据强度与完整令牌相同，不引入误判。
+**Do not loosen identity verification at all.** The token is hex and cannot contain a hyphen, so "exactly one hyphen between the two halves" can be removed unambiguously; after removal, run the **existing** `SENTINEL_RE` and `_token_matches`, and accept only if the joined halves exactly match the known token. Evidence strength equals a complete token; no false positives introduced.
 
-只容忍这一个形状（连字符，两侧各 8 位）。空格、下划线、各种长横线、`..`、多段——一律不动，保持"宁漏判不误判"。
+Tolerate only this shape (a hyphen with 8 digits on each side). Spaces, underscores, various dashes, `..`, multiple segments — all untouched, keeping "prefer a miss over a false positive".
 
-## 改动（`hao/scripts/waiting.py`）
+## Changes (`hao/scripts/waiting.py`)
 
-**不改**：`SENTINEL_RE`、`_token_matches`、`_join_wrapped_sentinels`、`_confirm_sentinel`、`_PREFIX_LINE_RE`、`_HEX_CONT_RE`。
+**Unchanged**: `SENTINEL_RE`, `_token_matches`, `_join_wrapped_sentinels`, `_confirm_sentinel`, `_PREFIX_LINE_RE`, `_HEX_CONT_RE`.
 
-**新增**（紧跟 `SENTINEL_RE` 之后）：
+**Added** (right after `SENTINEL_RE`):
 
 ```python
 # Fast-path pattern handed to `pane wait-output` (Rust regex on the herdr
@@ -53,59 +53,59 @@ def _rejoin_split_token(line):
     return _SPLIT_TOKEN_RE.sub(r"\1\2\3", line, count=1)
 ```
 
-**四处匹配点各加一步归一化**（先 `_rejoin_split_token`，再用原来的 `SENTINEL_RE`）：
+**Add one normalization step at each of four match points** (first `_rejoin_split_token`, then the original `SENTINEL_RE`):
 
-1. `_sentinel_check`：`pane wait-output --regex` 改用 `SENTINEL_RE_WIDE.pattern`；拿到 `matched_line` 后先归一化再 `SENTINEL_RE.search`。返回值仍是**原始行**（对方实际打印的内容，作为证据）。
-2. `_sentinel_scan_tail`：循环里 `SENTINEL_RE.match(_rejoin_split_token(line))`；`last` 仍记原始行。
-3. `_tail_from_pane_text`：两处循环（合并折行后的那处，和按原始行回退的那处）都先归一化。这样提取答复时哨兵那一行不会混进 `tail`。
-4. 以上覆盖了全部匹配点（lifecycle 模式也走 `_sentinel_check` 与 `_sentinel_scan_tail`）。
+1. `_sentinel_check`: `pane wait-output --regex` uses `SENTINEL_RE_WIDE.pattern`; after getting `matched_line`, normalize first, then `SENTINEL_RE.search`. The return value is still the **original line** (what the peer actually printed, as evidence).
+2. `_sentinel_scan_tail`: in the loop `SENTINEL_RE.match(_rejoin_split_token(line))`; `last` still records the original line.
+3. `_tail_from_pane_text`: both loops (the one after joining wrapped lines and the fallback over raw lines) normalize first. This prevents the sentinel line from leaking into `tail` when extracting the reply.
+4. These cover all match points (lifecycle mode also goes through `_sentinel_check` and `_sentinel_scan_tail`).
 
-行为说明：
-- 另一个任务的"连字符哨兵"在快路径命中 → 归一化后 `_token_matches` 不通过 → `stale=True`，走现有的同轮重扫（W2）。
-- 台账降级、拿不到完整令牌时：16 位的哨兵（含归一化后的）照旧不匹配（现有规则："完整 token 不可得时，13-hex 以上一律不匹配"）。
+Behavior notes:
+- Another task's "hyphen sentinel" hits in the fast path → after normalization `_token_matches` fails → `stale=True`, taking the existing same-round rescan (W2).
+- With ledger degradation when the full token is unavailable: 16-digit sentinels (including normalized ones) still do not match (existing rule: "when full token unavailable, anything of 13+ hex does not match").
 
-## 设计已做的验证（quill）
+## Verification already done for the design (quill)
 
-- 按下面的代码在进程内做了原型：连字符形式（带各种前后缀装饰）被接受；空格、下划线、`–`、`—`、`..`、`--`、三段、两半 7 位或 9 位全部不接受；身份校验（第二半错、第一半错、属于别的任务）照旧；宽模式与 `SENTINEL_RE` 在 14 个样例上判定一致，唯一多接受的是连字符形式；宽模式里没有环视和反向引用；台账降级时 16 位哨兵（含归一化后的）照旧不匹配。
-- 在真 herdr 上验证了服务端：`pane wait-output --regex <宽模式>` 能匹配 `HAO_DONE hao-5e1f0a2b-3c4d9a7b`（旧模式会跳过它），也照常匹配正常形式。
+- Prototyped in-process with the code below: hyphen form (with various prefix/suffix decorations) is accepted; spaces, underscores, `–`, `—`, `..`, `--`, three segments, 7- or 9-digit halves all rejected; identity checks (wrong second half, wrong first half, belongs to another task) unchanged; wide mode and `SENTINEL_RE` agree on 14 samples, the only extra match is the hyphen form; wide mode has no lookaround or backreferences; under ledger degradation 16-digit sentinels (including normalized) still do not match.
+- Verified server-side on real herdr: `pane wait-output --regex <wide pattern>` matches `HAO_DONE hao-5e1f0a2b-3c4d9a7b` (old pattern skips it), and still matches the normal form.
 
-## 测试（新模块 `tests/hao/test_sentinel_separator.py`，装离线守卫，全部用桩）
+## Tests (new module `tests/hao/test_sentinel_separator.py`, offline guard, all stubs)
 
-令牌统一用运行时拼接：`SID = "5e1f0a2b3c4d"`，`TOKEN = "hao-" + SID + "9a7b"`（两半 `5e1f0a2b` / `3c4d9a7b`）。
+Tokens are always concatenated at runtime: `SID = "5e1f0a2b3c4d"`, `TOKEN = "hao-" + SID + "9a7b"` (halves `5e1f0a2b` / `3c4d9a7b`).
 
-1. **`_rejoin_split_token` 只动这一个形状**：`hao-A-B`、不带前缀的 `A-B`、带装饰的（`⏺ `、`│ `、`❯ ` 开头，`│`、` ┃`、`…` 结尾）→ 都变成连续形式。以下保持原样：空格、下划线、`–`、`—`、`..`、`--`、`A-B-C`、两半是 7 位或 9 位、连字符后面不是 8 位。
-2. **身份校验不变**（`_sentinel_scan_tail`，桩 `pane read` 返回屏幕文本）：
-   - 屏幕上是本任务的两半加连字符 → 返回该原始行；
-   - 第二半差一位 → `None`；
-   - 两半属于另一个任务 → `None`；
-   - 空格分隔的同两半 → `None`。
-3. **快路径**（`_sentinel_check`，桩 `pane wait-output` 的 `matched_line`）：本任务的连字符哨兵 → `(原始行, None, False)`；另一个任务的 → `(None, None, True)`（stale）；并且断言传给 wait-output 的是 `SENTINEL_RE_WIDE.pattern`。
-4. **端到端**（`cmd_wait`，桩 herdr：`agent get` → done，`pane wait-output` → 本任务的连字符哨兵，`pane read` → `"answer\nHAO_DONE hao-A-B"`）：返回 `status == "done"`，`matched_line` 是**原始的**连字符行，`tail == "answer"`（哨兵行没混进答复）。
-5. **台账降级**：只有 shortid、没有完整令牌时，连字符形式的 16 位哨兵不被接受。
-6. **宽模式是严格超集**：对一组样例行（旧模式接受的全部形状：带/不带 `hao-`、12–32 位、各种前后缀装饰；以及不该匹配的：行中出现的 `…打印：HAO_DONE …`、只有令牌没有 `HAO_DONE`、空格/下划线分隔），断言 `SENTINEL_RE_WIDE` 与 `SENTINEL_RE` 判定一致；唯一多接受的是连字符形状。另断言 `SENTINEL_RE_WIDE.pattern` 里没有环视和反向引用（`(?=`、`(?<=`、`(?!=`、`\1`），因为 herdr 侧是 Rust regex。
+1. **`_rejoin_split_token` changes only this one shape**: `hao-A-B`, `A-B` without prefix, decorated forms (starting with `⏺ `, `│ `, `❯ `; ending with `│`, ` ┃`, `…`) → all become contiguous. These stay unchanged: spaces, underscores, `–`, `—`, `..`, `--`, `A-B-C`, 7- or 9-digit halves, non-8-digit after hyphen.
+2. **Identity verification unchanged** (`_sentinel_scan_tail`, stub `pane read` returns screen text):
+   - current task's two halves joined by hyphen on screen → returns that original line;
+   - second half off by one digit → `None`;
+   - halves belong to another task → `None`;
+   - same two halves separated by a space → `None`.
+3. **Fast path** (`_sentinel_check`, stub `pane wait-output`'s `matched_line`): current task's hyphen sentinel → `(original line, None, False)`; another task's → `(None, None, True)` (stale); and assert that what was passed to wait-output is `SENTINEL_RE_WIDE.pattern`.
+4. **End-to-end** (`cmd_wait`, stub herdr: `agent get` → done, `pane wait-output` → current task's hyphen sentinel, `pane read` → `"answer\nHAO_DONE hao-A-B"`): returns `status == "done"`, `matched_line` is the **original** hyphen line, `tail == "answer"` (sentinel line not mixed into the reply).
+5. **Ledger degradation**: with only shortid and no full token, the hyphen-form 16-digit sentinel is not accepted.
+6. **Wide mode is a strict superset**: for a set of sample lines (all shapes accepted by the old mode: with/without `hao-`, 12–32 digits, various prefix/suffix decorations; and those that should not match: `… printed: HAO_DONE …` appearing mid-line, token without `HAO_DONE`, space/underscore separated), assert `SENTINEL_RE_WIDE` and `SENTINEL_RE` agree; the only extra match is the hyphen shape. Also assert `SENTINEL_RE_WIDE.pattern` has no lookaround or backreferences (`(?=`, `(?<=`, `(?!=`, `\1`), because the herdr side is Rust regex.
 
-验收：正常环境与 herdr 不可达两种模式全过；集成冒烟通过；**变异自检**：在未修的代码上跑这个新模块，第 2–4 项必须失败。
+Acceptance: pass in both normal and herdr-unreachable modes; integration smoke test passes; **mutation self-check**: run this new module against the unfixed code, items 2–4 must fail.
 
-## 真机验证（quill 做）
+## Live verification (quill)
 
-在真机套件里加一个**不依赖模型**的确定性场景 `sentinel_split_by_hyphen_is_accepted`（`tests/hao/live/run_live.py`）：
+Add a **model-independent** deterministic scenario `sentinel_split_by_hyphen_is_accepted` (`tests/hao/live/run_live.py`) to the live suite:
 
-- 套件的 `Ctx` 加一个只建标签页、不起 agent 的辅助（把 `new_instance` 拆出一个 `kind=None` 的分支），得到一个 shell pane。
-- 在套件自己的 `HAO_STATE_DIR` 里种一条 running 记录（进程内加载 `hao/scripts/ledger.py`，`Ledger().write_running(sid, token=…, target=<pane>, prompt="probe")`）。
-- 后台起 `hao wait <pane> --token <token> --no-agent --timeout 15 --json`；2 秒后 `herdr pane run <pane> "printf 'answer\nHAO_DONE hao-5e1f0a2b-3c4d9a7b\n'"`。
-- 断言：等待在 printf 之后 **8 秒内**返回（说明是快路径 `pane wait-output --regex SENTINEL_RE_WIDE` 认出来的，不是 30 秒后的大窗口重扫），rc 0，`status == "done"`，`matched_line` 含 `hao-5e1f0a2b-3c4d9a7b`（原始行），`tail == "answer"`。
-- 反例：另种一条记录，打印 `HAO_DONE hao-5e1f0a2b-3c4dffff`（第二半不对）→ `--timeout 8` 的等待返回 rc 4。
+- Add a helper to the suite's `Ctx` that creates only a tab and starts no agent (split a `kind=None` branch out of `new_instance`), yielding a shell pane.
+- Seed a running record in the suite's own `HAO_STATE_DIR` (load `hao/scripts/ledger.py` in-process, `Ledger().write_running(sid, token=…, target=<pane>, prompt="probe")`).
+- In the background start `hao wait <pane> --token <token> --no-agent --timeout 15 --json`; 2 seconds later `herdr pane run <pane> "printf 'answer\nHAO_DONE hao-5e1f0a2b-3c4d9a7b\n'"`.
+- Assert: the wait returns **within 8 seconds** after printf (showing it was recognized by fast-path `pane wait-output --regex SENTINEL_RE_WIDE`, not a 30-second-later large-window rescan), rc 0, `status == "done"`, `matched_line` contains `hao-5e1f0a2b-3c4d9a7b` (original line), `tail == "answer"`.
+- Negative case: seed another record, print `HAO_DONE hao-5e1f0a2b-3c4dffff` (wrong second half) → wait with `--timeout 8` returns rc 4.
 
-这个场景同时验证了 herdr 服务端接受 `SENTINEL_RE_WIDE.pattern`（Rust regex），这是桩测试验不到的。
+This scenario also verifies that the herdr server accepts `SENTINEL_RE_WIDE.pattern` (Rust regex), which stub tests cannot verify.
 
-通过后跑一遍完整真机套件（要求 44 PASS / 0 FAIL / 1 SKIP，新场景计入），再提 PR，**不合并**。
+After passing, run the full live suite once (require 44 PASS / 0 FAIL / 1 SKIP, including the new scenario), then open the PR and **do not merge**.
 
-## 文档
+## Docs
 
-`hao/references/protocol.md` 的「匹配器」一条补上：两段之间插连字符的形态，仅在连字符两侧各 8 位、且拼接后与已知令牌完全一致时接受（快路径用 `SENTINEL_RE_WIDE`，匹配前去掉该连字符）；其它分隔符不容忍。「peer 完成上报」里"实测出现过重复段/丢前缀/插分隔符三种拼错形态"后面注明三种都已容忍。
+In `hao/references/protocol.md`, add to the "matcher" item: accept a hyphen between the two halves only when each side is 8 digits and the joined token exactly matches a known token (fast path uses `SENTINEL_RE_WIDE`, removing that hyphen before matching); other separators not tolerated. After "observed typo shapes: repeated segment / dropped prefix / inserted separator" under "peer completion report", note that all three are now tolerated.
 
-## 约束
+## Constraints
 
-- 除上面列出的新增与四处归一化外，不改等待内核和匹配器的任何逻辑；不改简报措辞。
-- 自包含，入口仍是 `python3 scripts/hao`，零外部依赖。
-- 测试不启动真实 agent、不发送按键（真机场景由 quill 跑）；禁止 `pkill -f` / `killall`；hao 只留在 skill 目录内。
+- Except the additions and four normalizations listed above, do not change any wait-kernel or matcher logic; do not change brief wording.
+- Self-contained; entry remains `python3 scripts/hao`; zero external dependencies.
+- Tests do not start real agents or send keystrokes (quill runs live scenarios); `pkill -f` / `killall` forbidden; hao stays inside the skill directory.

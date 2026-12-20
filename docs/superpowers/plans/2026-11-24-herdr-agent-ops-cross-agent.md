@@ -1,106 +1,106 @@
-# herdr-agent-ops 跨 agent 通用化方案
+# herdr-agent-ops cross-agent generalization proposal
 
-> 背景：本 skill 不只在 Claude Code 中使用，还要在其他 CLI agent（herdr 支持的 25 种：pi/codex/gemini/cursor/opencode/copilot…）中使用。
-> 角色：Claude 审核/设计 + 跨 agent 实测；forge 实施。分支 `docs/herdr-agent-team-design`（PR #8）。
+> Background: this skill is not only for Claude Code, but also for other CLI agents (25 kinds supported by herdr: pi/codex/gemini/cursor/opencode/copilot…).
+> Roles: Claude reviews/designs + cross-agent live testing; forge implements. Branch `docs/herdr-agent-team-design` (PR #8).
 
-## 实证：当前代码对通用 agent 的表现（基线失败）
+## Evidence: current code's behavior with generic agents (baseline failure)
 
-用一次性 pi 实例实测（pane `w2:p2E`，cwd `/private/tmp/hao-xagent`——不在本仓库、未装 skill、`hao` 不在 PATH）：
+Live-tested with a one-shot pi instance (pane `w2:p2E`, cwd `/private/tmp/hao-xagent` — outside this repo, skill not installed, `hao` not on PATH):
 
 ```
-hao ask w2:p2E "只回答 pi-ok" --wait --timeout 180   → rc=4（超时）
-pi 的原话："Let me just answer "pi-ok" and print the backup signal."
+hao ask w2:p2E "answer only pi-ok" --wait --timeout 180   → rc=4 (timeout)
+pi's exact words: "Let me just answer "pi-ok" and print the backup signal."
 ```
 
-| # | 发现 | 证据 | 影响 |
+| # | Finding | Evidence | Impact |
 |---|---|---|---|
-| 1 | **prompt 让 peer"调用 hao done"但不带路径** | `build_prompt` 输出 `调用 hao done --token …`；此前测试能过仅因 forge 的 cwd 恰在本仓库 | 任何 cwd 不同/未装 skill/不在 PATH 的 agent 都调不了主通道，只能退回脆弱的文本哨兵 |
-| 2 | **匹配器尾部装饰缺 pi 的边框字形** | 真实 pi pane 采样：内容行以 `│` 结尾，最后一块用 `┃`（U+2503）；`SENTINEL_RE` 尾部类含 `│` 无 `┃` | pi 即使正常宽度打出 `HAO_DONE hao-… ┃` 也匹配不上 |
-| 3 | 装饰符集合三处各抄一份 | `SENTINEL_RE` / `_PREFIX_LINE_RE` / `_HEX_CONT_RE` 各自内联字符类 | 适配新 agent TUI 要改三处，易漏 |
-| 4 | 文档 CC 专属引用 | SKILL.md `${CLAUDE_SKILL_DIR}`；README alias `~/.claude/skills/…`；protocol.md "Bash tool stdout 不进 pane snapshot" | 其他 agent 读入口文档无法解析路径 |
-| 5 | 状态未知的 agent 无指引 | herdr 检测不到状态的 agent → `agent_status=unknown` → wait 默认 exit 9 | 通用 agent 首次使用即失败，不知该加 `--accept-unknown` |
-| 6 | 平台限制未说明 | ledger 用 `fcntl`（POSIX） | Windows 原生不可用，文档未提 |
+| 1 | **The prompt tells the peer to "call hao done" without a path** | `build_prompt` outputs `call hao done --token …`; earlier tests passed only because forge's cwd happened to be this repo | Any agent with a different cwd, no skill installed, or not on PATH cannot call the main channel and falls back to the fragile text sentinel |
+| 2 | **Matcher tail decoration lacks pi's border glyph** | Real pi pane sample: content lines end with `│`, last block ends with `┃` (U+2503); `SENTINEL_RE` tail class includes `│` but not `┃` | Even when pi prints `HAO_DONE hao-… ┃` at normal width, it does not match |
+| 3 | Decoration character sets copied in three places | `SENTINEL_RE` / `_PREFIX_LINE_RE` / `_HEX_CONT_RE` each inline their own character class | Adapting to a new agent TUI requires editing three places, easy to miss |
+| 4 | Docs contain Claude Code-specific references | SKILL.md `${CLAUDE_SKILL_DIR}`; README alias `~/.claude/skills/…`; protocol.md "Bash tool stdout does not enter pane snapshot" | Other agents reading entry docs cannot resolve paths |
+| 5 | No guidance for unknown-status agents | herdr cannot detect agent status → `agent_status=unknown` → wait defaults to exit 9 | Generic agents fail on first use without knowing to add `--accept-unknown` |
+| 6 | Platform limits undocumented | Ledger uses `fcntl` (POSIX) | Native Windows unsupported; docs do not mention it |
 
-pi 真实渲染字形清单（采样自 wG:p1）：`│ ┃ ─ └`（边框）、`● ·`（项目符号）、`✓ ↺ █ …`（状态）。
+Real pi glyphs (sampled from wG:p1): `│ ┃ ─ └` (borders), `● ·` (bullets), `✓ ↺ █ …` (status).
 
-## 修复项
+## Fixes
 
-### G1（P1）主通道对任何 agent 可用：prompt 内嵌 hao 的绝对调用命令
-- 新增 `hao_command()`：`shutil.which("hao")` 命中 → `hao`；否则 `"<sys.executable 或 python3> "<脚本 realpath>""`（`__file__` 不可用时回退 `co_filename`，同 `_load_module` 既有模式）。
-- `build_prompt` 的首选上报改为给出**完整可执行命令**：`执行：<HAO_CMD> done --token <完整令牌> --summary "<关键结论>"`；并加一句：若无法执行该命令（如跨机器），仅打印备份信号。防回显约束不变。
-- **验收**：对 `/tmp` cwd 的一次性 pi 实例 `hao ask … --wait` 经台账完成并带 summary（由 Claude 实测， hostile 窄 pane 宽度下亦成立——主通道不依赖渲染）。
-- 测试：prompt 含绝对路径（或 PATH 命中时为裸 `hao`）。
+### G1 (P1) Main channel usable for any agent: embed hao's absolute command in the prompt
+- Add `hao_command()`: if `shutil.which("hao")` hits → `hao`; otherwise `"<sys.executable or python3> "<script realpath>""` (when `__file__` is unavailable, fall back to `co_filename`, same existing pattern as `_load_module`).
+- The preferred report in `build_prompt` changes to a **complete executable command**: `execute: <HAO_CMD> done --token <full token> --summary "<key conclusion>"`; add a sentence: if that command cannot be executed (e.g. cross-machine), print only the backup signal. Echo-protection constraint unchanged.
+- **Acceptance**: one-shot pi instance with `/tmp` cwd completes via ledger with summary on `hao ask … --wait` (live-tested by Claude, also true in hostile narrow panes — main channel does not depend on rendering).
+- Tests: prompt contains an absolute path (or bare `hao` when PATH hits).
 
-### G2（P1）文档去 CC 专属化
-- SKILL.md：`${CLAUDE_SKILL_DIR}/scripts/hao` → 通用表述：`scripts/hao`（与本文件同目录，按加载本 skill 的路径解析；shell 中 `python3 <skill目录>/scripts/hao`），另注 PATH/alias 方式。
-- README：alias 示例改为通用路径 `/path/to/herdr-agent-ops/scripts/hao`，注明各 agent 平台的 skill 目录见仓库 `INSTALL.md`。
-- protocol.md："Bash tool stdout 不进 pane snapshot" → "部分 agent（如 Claude Code）的工具 stdout 不进 pane 快照"。
+### G2 (P1) Remove Claude Code specifics from docs
+- SKILL.md: `${CLAUDE_SKILL_DIR}/scripts/hao` → generic wording: `scripts/hao` (same directory as this file, resolved from the path that loaded this skill; in shell `python3 <skill directory>/scripts/hao`), plus a note on PATH/alias approaches.
+- README: change alias example to generic path `/path/to/herdr-agent-ops/scripts/hao`, noting each agent platform's skill directory is in repo `INSTALL.md`.
+- protocol.md: "Bash tool stdout does not enter pane snapshot" → "tool stdout from some agents (such as Claude Code) does not enter pane snapshots".
 
-### G3（P1）哨兵匹配器适配其他 agent TUI
-- 把装饰符收敛为**单一共享常量**（前缀类 + 尾部类），三处正则统一引用。
-- 尾部/前缀类补入边框与状态字形：`┃ ┆ ┇ ┊ ┄ ┈`（竖线变体）、`─ ━`（横线）、`└ ┘`（角）、`✓ ✔`。保持 r8–r14 全部防护（standalone 锚定、<12-hex 片段、总长 ≤32、重组行强校验）不变。
-- 测试夹具（正常宽度合成行，token 运行时构造）：`HAO_DONE hao-<tok> ┃`、`… │`、`│ HAO_DONE hao-<tok> │`、`● HAO_DONE hao-<tok>`、`… ┃ ✓`；并保留"提示词回现行不合并"的负例。
-- protocol.md：写明装饰符集合是数据驱动的单一常量，以及如何为新 agent 采样（`herdr pane read <pane> --source recent-unwrapped`）。
+### G3 (P1) Sentinel matcher adapts to other agent TUIs
+- Consolidate decoration characters into **one shared constant** (prefix class + tail class), referenced by all three regexes.
+- Add border and status glyphs to the tail/prefix classes: `┃ ┆ ┇ ┊ ┄ ┈` (vertical line variants), `─ ━` (horizontal), `└ ┘` (corners), `✓ ✔`. Keep all r8–r14 protections (standalone anchoring, <12-hex fragments, total length ≤32, strict recomposed-line validation) unchanged.
+- Test fixtures (normal-width synthetic lines, token constructed at runtime): `HAO_DONE hao-<tok> ┃`, `… │`, `│ HAO_DONE hao-<tok> │`, `● HAO_DONE hao-<tok>`, `… ┃ ✓`; keep the negative case "prompt echo line is not joined".
+- protocol.md: state that the decoration character set is a single data-driven constant, and how to sample for a new agent (`herdr pane read <pane> --source recent-unwrapped`).
 
-### G4（P2）状态未知/无 agent 的指引
-- SKILL.md 与 README：`agent_status=unknown` 的 agent 加 `--accept-unknown`；无 agent 的 pane 用 `--no-agent` 或 `file` 模式。
-- 核对 exit 9 / exit 3（无 agent pane 未带 `--no-agent`）的 stderr 文案已直接提示对应 flag。
+### G4 (P2) Guidance for unknown status/no agent
+- SKILL.md and README: add `--accept-unknown` for agents with `agent_status=unknown`; for panes without agents, use `--no-agent` or `file` mode.
+- Verify that exit 9 / exit 3 (agent-less pane without `--no-agent`) stderr text already directly hints the corresponding flag.
 
-### G5（P2）平台与适用范围说明
-- README 前置条件：POSIX（macOS/Linux，台账依赖 `fcntl`）、python3 ≥ 3.9、适用任何 herdr 支持的 agent（`herdr agent start --help` 列出种类）。
+### G5 (P2) Platform and scope notes
+- README prerequisites: POSIX (macOS/Linux, ledger depends on `fcntl`), python3 ≥ 3.9, works with any agent supported by herdr (`herdr agent start --help` lists kinds).
 
-## 约束
+## Constraints
 
-1. G3 只改装饰符常量与夹具，不改合并/校验逻辑。
-2. 每项带测试；全绿 + 集成冒烟；文档受 D9/D10 守卫保护。
-3. 一个 conventional commit：`feat(hao): cross-agent portability (G1-G5)`，push 后简报 ≤20 行再 `hao done`。
+1. G3 changes only decoration constants and fixtures, not join/validation logic.
+2. Each item has tests; all green + integration smoke test; docs protected by D9/D10 guards.
+3. One conventional commit: `feat(hao): cross-agent portability (G1-G5)`; after push, brief ≤20 lines and then `hao done`.
 
 ---
 
-# 第二轮（H1–H5）：对齐官方规范与仓库惯例
+# Second round (H1–H5): align with official spec and repository conventions
 
-## 调研结论（仓库内 + 外部官方文档）
+## Research conclusions (inside repo + external official docs)
 
-| 来源 | 约定 |
+| Source | Convention |
 |---|---|
-| Agent Skills 官方规范（agentskills.io/skill-creation/using-scripts） | 用**相对 skill 根目录的路径**引用脚本（`python3 scripts/x.py`），agent 自动解析；在 SKILL.md 里**列出可用脚本**；前置条件写进 SKILL.md，运行环境要求用 `compatibility` 前置字段（≤500 字符） |
-| OpenCode 官方文档 | "Paths written inside the skill are relative to the directory containing `SKILL.md`" |
-| Codex / Copilot CLI / pi / VS Code | 均实现 Agent Skills 规范，相对路径；pi 区分"可直接执行（shebang+可执行位）"与"需经解释器"的脚本 |
-| Gemini CLI 官方文档 | 直接支持 `SKILL.md`（`~/.gemini/skills/` 或 `.gemini/skills/`）；激活后模型可访问整个 skill 目录。**不需要 `GEMINI.md`** |
-| 仓库 `superpowers/writing-skills` | **经解释器调用脚本，绝不裸跑**——某些 harness 打包器会抹掉可执行位 |
-| 仓库 `diagram/diagram-image` | `SKILL_ROOT="${CLAUDE_SKILL_DIR:-<Codex skill 元数据里的绝对路径>}"; python3 "$SKILL_ROOT/scripts/…"`；"不要假设 cwd 或上一条命令的 shell 变量还在" |
-| 仓库 INSTALL.md | 各平台 skill 目录表；但 Gemini 行写"参考 `GEMINI.md`"——仓库 0 个 skill 有该文件，属过时约定 |
+| Agent Skills official spec (agentskills.io/skill-creation/using-scripts) | Reference scripts by **path relative to the skill root** (`python3 scripts/x.py`), agents resolve automatically; **list available scripts** in SKILL.md; put prerequisites in SKILL.md, put runtime environment requirements in the `compatibility` frontmatter field (≤500 characters) |
+| OpenCode official docs | "Paths written inside the skill are relative to the directory containing `SKILL.md`" |
+| Codex / Copilot CLI / pi / VS Code | All implement Agent Skills spec, relative paths; pi distinguishes "directly executable (shebang + executable bit)" from "run via interpreter" scripts |
+| Gemini CLI official docs | Directly support `SKILL.md` (`~/.gemini/skills/` or `.gemini/skills/`); after activation the model can access the whole skill directory. **No `GEMINI.md` needed** |
+| Repo `superpowers/writing-skills` | **Invoke scripts via interpreter, never run directly** — some harness packagers strip the executable bit |
+| Repo `diagram/diagram-image` | `SKILL_ROOT="${CLAUDE_SKILL_DIR:-<absolute path from Codex skill metadata>}"; python3 "$SKILL_ROOT/scripts/…"`; "do not assume cwd or the previous command's shell variables still exist" |
+| Repo INSTALL.md | Per-platform skill directory table; however the Gemini row says "see `GEMINI.md`" — none of the 0 skills in the repo has that file; outdated convention |
 
-**结论**：当前 SKILL.md 的 `python3 <skill目录>/scripts/hao` 方向对，但缺三样——规范要求的"可用脚本"清单、per-harness 的路径解析说明（`SKILL_ROOT` 惯用法）、经解释器调用的明确约束；frontmatter 缺 `license`/`compatibility`。此外 peer 侧仍依赖长绝对路径命令——装到 PATH 是对任何 agent 都最短最稳的形态。
+**Conclusion**: current SKILL.md's `python3 <skill directory>/scripts/hao` direction is right, but misses three things — the spec-required "available scripts" list, per-harness path resolution notes (`SKILL_ROOT` idiom), and the explicit interpreter invocation constraint; frontmatter lacks `license`/`compatibility`. Also the peer side still depends on a long absolute-path command — installing into PATH is the shortest and most stable form for any agent.
 
-## 修复项
+## Fixes
 
-### H1（P1）SKILL.md 对齐官方规范与仓库惯例
-- 调用形式统一为 `python3 scripts/hao …`（相对 SKILL.md 所在目录）。
-- 加「定位脚本」小节（借 diagram-image 写法）：各平台按 SKILL.md 所在目录解析；Claude Code 为 `${CLAUDE_SKILL_DIR}`；shell 的 cwd 不在 skill 目录时用一行 `SKILL_ROOT="${CLAUDE_SKILL_DIR:-<本 SKILL.md 所在目录>}"; python3 "$SKILL_ROOT/scripts/hao" …`；写明不要假设 cwd 或上一条 shell 变量还在。
-- 加「可用脚本」清单：`scripts/hao`。
-- 前置条件写进正文：herdr ≥ 0.9.5、`HERDR_ENV=1`、python3 ≥ 3.9、POSIX。
-- 明确"一律经解释器调用，不裸跑"；alias/包装器同样经 `python3`。
-- frontmatter 加 `license: MIT` 与 `compatibility: "Requires herdr >= 0.9.5 with HERDR_ENV=1, python3 >= 3.9, POSIX (macOS/Linux)."`。
+### H1 (P1) SKILL.md aligns with official spec and repository conventions
+- Unify invocation form as `python3 scripts/hao …` (relative to the SKILL.md directory).
+- Add a "locate the script" subsection (borrowing diagram-image style): resolve per platform from the SKILL.md directory; Claude Code uses `${CLAUDE_SKILL_DIR}`; when shell cwd is not the skill directory, use `SKILL_ROOT="${CLAUDE_SKILL_DIR:-<directory containing this SKILL.md>}"; python3 "$SKILL_ROOT/scripts/hao" …`; state not to assume cwd or previous shell variables persist.
+- Add an "available scripts" list: `scripts/hao`.
+- Put prerequisites into the body: herdr ≥ 0.9.5, `HERDR_ENV=1`, python3 ≥ 3.9, POSIX.
+- State clearly "always invoke via interpreter, never run directly"; alias/wrappers also use `python3`.
+- Add `license: MIT` and `compatibility: "Requires herdr >= 0.9.5 with HERDR_ENV=1, python3 >= 3.9, POSIX (macOS/Linux)."` to frontmatter.
 
-### H2 ~~`hao install`~~ —— 已取消（用户硬约束）
-**用户要求：hao 位于 skill 内，禁止安装到 skill 之外。** 本项原计划往 PATH 目录写包装器，已整体取消并回退：
-- 不提供 `install` / `uninstall` / `--print-alias`，不创建包装器或软链，不向 skill 目录以外写任何文件。
-- `hao_command()` **始终**输出 skill 内脚本的绝对路径调用（`"<python>" "<skill目录>/scripts/hao"`），不信任 PATH 上的同名程序（skill 外的同名 `hao` 来源不可信）。
-- 文档不推荐 alias/PATH 安装；入口写明"`hao` 始终位于 skill 内，不复制、链接或安装到其他位置"。
-- 约束已记入 SKILL.md 与 README。
+### H2 ~~`hao install`~~ — cancelled (user hard constraint)
+**User requirement: hao lives inside the skill; installing outside the skill is forbidden.** This item originally planned to write a wrapper into a PATH directory and has been cancelled and reverted entirely:
+- Do not provide `install` / `uninstall` / `--print-alias`, create wrappers or symlinks, or write any file outside the skill directory.
+- `hao_command()` **always** outputs an absolute path invocation of the in-skill script (`"<python>" "<skill directory>/scripts/hao"`), and does not trust a same-named program on PATH (a same-named `hao` outside the skill has an untrusted source).
+- Docs do not recommend alias/PATH installation; the entry states "`hao` always lives inside the skill; never copy, link, or install elsewhere".
+- Constraints recorded in SKILL.md and README.
 
-### H3（P2）README
-- 30 秒上手第 0 步改为 `python3 <skill目录>/scripts/hao doctor`；删除 alias 建议；命令面表里的 `hao` 明确标注为该命令的简写；一句话写明相对路径约定并指向 INSTALL.md。
+### H3 (P2) README
+- Change the 30-second quick-start step 0 to `python3 <skill directory>/scripts/hao doctor`; delete alias suggestions; in the command table, mark `hao` clearly as shorthand for that command; one sentence states the relative-path convention and points to INSTALL.md.
 
-### H4（P2）peer prompt 与唤醒通知
-- prompt 内嵌 `hao_command()` 的完整调用命令（经解释器、skill 内绝对路径）；唤醒通知同样内嵌完整命令，接收方原样执行即可。两种形态均不依赖 PATH。
+### H4 (P2) Peer prompt and wake notification
+- Prompt embeds the full invocation command from `hao_command()` (via interpreter, in-skill absolute path); wake notifications embed the full command too, so the receiver executes it verbatim. Neither form depends on PATH.
 
 
-### H5（P3）INSTALL.md Gemini 行修正
-- 改为：`~/.gemini/skills/` 或项目内 `.gemini/skills/`（官方支持 `SKILL.md`）。只改这一行。
+### H5 (P3) INSTALL.md Gemini row fix
+- Change to: `~/.gemini/skills/` or in-project `.gemini/skills/` (official support for `SKILL.md`). Only change this line.
 
-## 验收（Claude）
-- SKILL.md：无仅限 `${CLAUDE_SKILL_DIR}` 的调用形式；含相对路径形式、定位说明、可用脚本清单、前置条件。
-- 硬约束：代码无 install 类命令；`hao` 不在 PATH、skill 目录外无任何文件；`hao_command()` 始终输出 skill 内脚本绝对路径；文档无 alias/PATH 安装表述。
-- 跨 agent 复测：一次性 pi（cwd 在 /tmp、未装 skill、hao 不在 PATH）执行 prompt 内嵌的完整命令，任务经台账完成并带 summary。
+## Acceptance (Claude)
+- SKILL.md: no `${CLAUDE_SKILL_DIR}`-only invocation form; includes relative-path form, location notes, available scripts list, and prerequisites.
+- Hard constraints: code has no install-like command; `hao` is not on PATH and no files exist outside the skill directory; `hao_command()` always outputs the in-skill absolute script path; docs contain no alias/PATH installation wording.
+- Cross-agent retest: one-shot pi (cwd in /tmp, skill not installed, hao not on PATH) executes the full command embedded in the prompt, and the task completes via ledger with summary.

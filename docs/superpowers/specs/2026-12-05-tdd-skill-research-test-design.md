@@ -1,53 +1,53 @@
-# TDD skill 调研留档：测试用例设计（2026-12-05）
+# TDD skill research record: test-case design (2026-12-05)
 
-> 调研：quill 派出的子代理，用 `gh` 搜 GitHub 技能并用 tavily 查公开资料。
-> quill 抽查了表中标“已抽查”的两个来源（文件存在、行数与标题结构相符）。其余条目按调研报告原样保留，未逐条复核，存疑处见第 4 节。
-> 本文件只做留档，不是方案；吸收哪些由方案文档决定。
+> Research: a subagent dispatched by quill, searching GitHub skills with `gh` and public sources with tavily.
+> quill spot-checked the two sources marked "spot-checked" in the table (file exists, line count and heading structure match). Other entries are kept as in the research report without item-by-item re-verification; see section 4 for doubts.
+> This file is an archival record, not a proposal; what to absorb is decided by the proposal document.
 
-## 1. 来源对照
+## 1. Source comparison
 
-| 来源 | 讲的用例设计方法 | 质量与适用性一句话 | 吸收 |
+| Source | Test-case design methods covered | One-line quality and applicability | Absorb |
 |---|---|---|---|
-| [NeoLabHQ/context-engineering-kit · design-testing-strategy](https://github.com/NeoLabHQ/context-engineering-kit/blob/main/skills/design-testing-strategy/SKILL.md)（已抽查：758 行，仓库 1872 star） | ISTQB 等价类、边界值、判定表、状态迁移；表驱动；property-based 决策门 | 14 个来源、带决策算法与完整示例；概念语言无关（示例为 TS），这批里最接近可直接用的素材 | 是 |
-| [omkamal/pypict-claude-skill](https://github.com/omkamal/pypict-claude-skill/blob/main/SKILL.md) | 两两组合（PICT），先做等价类/边界值再生成组合模型 | 模型设计语言无关，但执行依赖 PICT/pypict 与约束语法；概念可借、工具不必绑 | 部分 |
-| [rainoftime/pl-skills · property-based-tester](https://github.com/rainoftime/pl-skills/blob/main/property-based-tester/SKILL.md) | 生成器、收缩、性质、分布覆盖 | 概念正确但很薄，还声明了 type-inference-engine 等疑似虚构依赖；只能当提纲 | 部分 |
-| [obra/superpowers · writing-good-tests](https://github.com/obra/superpowers/blob/main/skills/test-driven-development/writing-good-tests.md) | 测试命名断点、期望独立推导、拒绝变更探测器 | 测试诚实性很强，但用例设计只有边界一句；与已覆盖部分高度重叠 | 部分 |
-| [microsoft/testfx · code-testing](https://github.com/microsoft/testfx/blob/main/.agents/skills/code-testing/SKILL.md)（已抽查：383 行） | 需求矩阵；每个状态/边界/错误路径独立断言；禁止参数化 happy path 顶替 | 微软官方 agent 执行契约，语言/框架无关性较好；绑定其 test-engineer 流程，可借检查表 | 部分 |
-| [proffesor-for-testing/agentic-qe · 探索式测试清单](https://github.com/proffesor-for-testing/agentic-qe/blob/main/.claude/skills/exploratory-testing-advanced/references/heuristic-cheatsheet.md) | SFDIPOT（测什么）、FEW HICCUPPS（怎么判问题）、test tours、session charter | 清单完整，但面向人工探索式 QA 与自有 aqe CLI；同仓 qe-test-generation 的 durable-first/变异当 oracle 有参考价值 | 部分 |
-| [alirezarezvani/claude-code-skill-factory · tdd-guide](https://github.com/alirezarezvani/claude-code-skill-factory/blob/main/generated-skills/tdd-guide/SKILL.md) | 覆盖率报告解析、多框架适配、BVA 一句话 | 偏工具和报告生成，用例设计深度不足，且绑定具体框架/覆盖率格式 | 否 |
-| [Ngo-The-Dat/testing · Boundary Value Analysis](https://github.com/Ngo-The-Dat/testing/blob/main/.agents/skills/Boundary%20Value%20Analysis/SKILL.md) | 3 点边界值（MINM/MIN/MINP/MAXM/MAX/MAXP） | 单一技术、越南语、固定模板与输出目录，是项目内专用技能 | 否 |
-| [bmad-code-org/BMAD-METHOD V4 · test-design](https://github.com/bmad-code-org/BMAD-METHOD/blob/V4/bmad-core/tasks/test-design.md) | AC 拆场景、测试层级选择、P0-P3 优先级、风险缓解核对 | 流程清楚，但产出是 test-design 文档，不与红绿循环同步；仅存在于 V4 分支 | 部分 |
-| [nWave · nw-bdd-requirements](https://github.com/nWave-ai/nWave/blob/main/nWave/skills/nw-bdd-requirements/SKILL.md) | Example Mapping、Three Amigos、Given-When-Then、领域提问表 | Example Mapping 讲得细，但本质是人工协作/需求发现流程，且 disable-model-invocation | 部分 |
-| [Cucumber · Introducing Example Mapping](https://cucumber.io/blog/bdd/example-mapping-introduction) | 故事-规则-例子-问题四色卡，例子转验收测试 | 原始出处，权威且语言无关；是工作坊方法，不是自动化技术 | 是 |
-| [Hypothesis · What is Property-Based Testing](https://hypothesis.works/articles/what-is-property-based-testing/) | 性质测试 = 对测试做 fuzzing + 构造性质的库 | 权威定义，语言无关；只读开头定义段 | 是 |
-| [DevelopSense · FEW HICCUPPS](https://developsense.com/blog/2012/07/few-hiccupps) | 一致性 oracle：History/Image/Claims/Comparable/Users/Product/Purpose/Standards | 原始出处，但讲人工判断“是否为问题”，不是用例生成 | 部分 |
-| [Sundream · ISTQB 黑盒技术](https://blog.sundreamsoftware.pl/blog/istqb/2025-10-26-test-design-black-box) | EP、BVA、判定表、状态迁移、用例测试五技 | 清晰的 ISTQB 二手总结，适合做术语底稿；官方 syllabus 未读 | 是（概念） |
+| [NeoLabHQ/context-engineering-kit · design-testing-strategy](https://github.com/NeoLabHQ/context-engineering-kit/blob/main/skills/design-testing-strategy/SKILL.md) (spot-checked: 758 lines, repo 1872 stars) | ISTQB equivalence classes, boundary values, decision tables, state transitions; table-driven; property-based decision gate | 14 sources, with decision algorithms and complete examples; concepts are language-agnostic (examples in TS), the closest to ready-to-use material in this batch | Yes |
+| [omkamal/pypict-claude-skill](https://github.com/omkamal/pypict-claude-skill/blob/main/SKILL.md) | pairwise testing (PICT), first equivalence classes/boundary values, then generate the combination model | Model design is language-agnostic, but execution depends on PICT/pypict and constraint syntax; borrow concepts, no need to bind tools | Partial |
+| [rainoftime/pl-skills · property-based-tester](https://github.com/rainoftime/pl-skills/blob/main/property-based-tester/SKILL.md) | generators, shrinking, properties, distribution coverage | Concepts are correct but thin, and it declares suspicious fictional dependencies such as type-inference-engine; use only as an outline | Partial |
+| [obra/superpowers · writing-good-tests](https://github.com/obra/superpowers/blob/main/skills/test-driven-development/writing-good-tests.md) | test naming breakpoints, independent derivation of expectations, rejecting change detectors | Test honesty is strong, but case design is only one sentence on boundaries; heavily overlaps already covered material | Partial |
+| [microsoft/testfx · code-testing](https://github.com/microsoft/testfx/blob/main/.agents/skills/code-testing/SKILL.md) (spot-checked: 383 lines) | requirement matrix; independent assertions for each state/boundary/error path; no parameterized happy path substitution | Microsoft's official agent execution contract, fairly language/framework agnostic; tied to its test-engineer flow, checklist can be borrowed | Partial |
+| [proffesor-for-testing/agentic-qe · exploratory testing checklist](https://github.com/proffesor-for-testing/agentic-qe/blob/main/.claude/skills/exploratory-testing-advanced/references/heuristic-cheatsheet.md) | SFDIPOT (what to test), FEW HICCUPPS (how to judge a problem), test tours, session charter | Complete checklist, but aimed at human exploratory QA and its own aqe CLI; in the same repo, qe-test-generation's durable-first/mutation-as-oracle has reference value | Partial |
+| [alirezarezvani/claude-code-skill-factory · tdd-guide](https://github.com/alirezarezvani/claude-code-skill-factory/blob/main/generated-skills/tdd-guide/SKILL.md) | coverage report parsing, multi-framework adaptation, one line on BVA | Tool- and report-generation-oriented, insufficient test-case design depth, and tied to specific frameworks/coverage formats | No |
+| [Ngo-The-Dat/testing · Boundary Value Analysis](https://github.com/Ngo-The-Dat/testing/blob/main/.agents/skills/Boundary%20Value%20Analysis/SKILL.md) | 3-point boundary values (MINM/MIN/MINP/MAXM/MAX/MAXP) | A single technique, Vietnamese, fixed templates and output directory; a project-specific skill | No |
+| [bmad-code-org/BMAD-METHOD V4 · test-design](https://github.com/bmad-code-org/BMAD-METHOD/blob/V4/bmad-core/tasks/test-design.md) | decompose ACs into scenarios, choose test levels, P0-P3 priorities, risk-mitigation checks | Flow is clear, but output is a test-design document not synchronized with the red-green loop; exists only on the V4 branch | Partial |
+| [nWave · nw-bdd-requirements](https://github.com/nWave-ai/nWave/blob/main/nWave/skills/nw-bdd-requirements/SKILL.md) | Example Mapping, Three Amigos, Given-When-Then, domain question table | Example Mapping is detailed, but it is essentially a human collaboration/requirements-discovery process, and it sets disable-model-invocation | Partial |
+| [Cucumber · Introducing Example Mapping](https://cucumber.io/blog/bdd/example-mapping-introduction) | four-color story-rule-example-question cards, examples into acceptance tests | Original source, authoritative and language-agnostic; it is a workshop method, not an automation technique | Yes |
+| [Hypothesis · What is Property-Based Testing](https://hypothesis.works/articles/what-is-property-based-testing/) | property testing = fuzzing tests + a library for building properties | Authoritative definition, language-agnostic; read only the opening definition section | Yes |
+| [DevelopSense · FEW HICCUPPS](https://developsense.com/blog/2012/07/few-hiccupps) | consistency oracle: History/Image/Claims/Comparable/Users/Product/Purpose/Standards | Original source, but about human judgment of "is this a problem", not case generation | Partial |
+| [Sundream · ISTQB black-box techniques](https://blog.sundreamsoftware.pl/blog/istqb/2025-10-26-test-design-black-box) | EP, BVA, decision table, state transition, five use-case testing techniques | Clear secondary ISTQB summary, suitable as terminology source; official syllabus unread | Yes (concepts) |
 
-## 2. 值得吸收的用例设计方法
+## 2. Test-case design methods worth absorbing
 
-1. **等价类划分**：按行为把输入域分成若干区，每区取一个代表；在任务分解后、写第一个失败测试前列分区，保证一个行为只测一次。
-2. **边界值分析**：每个边界取 `B-1 / B / B+1`（浮点取相邻可表示值）；RED 阶段优先写边界用例，通常合并成参数化表。
-3. **判定表**：条件组合映射到动作，合并 don't care 列；需求含 2 个以上交织条件时，RED 前按规则逐条落测，防漏组合。
-4. **状态迁移**：列出状态×事件，覆盖每条合法迁移和至少一条禁止迁移；行为依赖历史时，在 RED 设计序列用例。
-5. **场景法（基本流/备选流/异常流）**：每条 AC 至少一条主成功流，再补备选与异常流；用于拆任务和验收测试设计。
-6. **基于性质的测试**：声明对所有合法输入成立的不变量（round-trip、幂等、单调、守恒），用生成器造输入、用收缩找最小反例；GREEN 后加固，或先写不变量失败测试。
-7. **两两组合**：参数多时只保证任意两参数的值对都被覆盖；RED 前选组合，替代笛卡尔积，控制用例数量。
-8. **Example Mapping**：故事下挂规则，每条规则配具体例子，未决问题单独记；例子直接变成测试名或 Given-When-Then，在澄清 AC 与拆任务时用。
+1. **Equivalence class partitioning**: split the input domain into behavior regions, pick one representative per region; partition after task decomposition and before writing the first failing test, ensuring each behavior is tested once.
+2. **Boundary value analysis**: use `B-1 / B / B+1` per boundary (adjacent representable values for floats); in RED, prefer boundary cases first, usually combined into a parameterized table.
+3. **Decision tables**: map condition combinations to actions and merge don't-care columns; when a requirement has 2+ intertwined conditions, turn each rule into a test before RED to avoid missing combinations.
+4. **State transition**: list state × event, cover every valid transition and at least one forbidden transition; when behavior depends on history, design sequence cases in RED.
+5. **Scenario method (basic/alternative/exception flows)**: each AC gets at least one main success flow, then alternative and exception flows; use for task decomposition and acceptance test design.
+6. **Property-based testing**: state invariants that hold for all valid inputs (round-trip, idempotence, monotonicity, conservation), build inputs with generators and shrink to a minimal counterexample; harden after GREEN, or write invariant failing tests first.
+7. **Pairwise combination**: with many parameters, guarantee coverage of every value pair of any two parameters; choose combinations before RED instead of the Cartesian product to control test count.
+8. **Example Mapping**: attach rules under a story, give each rule a concrete example, keep open questions separate; examples become test names or Given-When-Then directly; use when clarifying ACs and decomposing tasks.
 
-风险优先（criticality、P0-P3）不单列为技术，用作以上用例的排序与取舍；错误推测未找到可靠公开来源，暂不写入。
+Risk priority (criticality, P0-P3) is not listed separately as a technique; it is used to order and select the cases above. Error guessing has no reliable public source found, so it is not included for now.
 
-## 3. 不适合吸收的及原因
+## 3. What not to absorb and why
 
-- **FEW HICCUPPS / SFDIPOT / test tours**：人工探索式测试的 oracle 和会话框架，产出是缺陷报告而非可执行断言；最多做写用例前的提问清单，不进 TDD 核心。
-- **BMAD V4 test-design**：文档/流水线工作流，服务其 story 流程，与红绿循环不同步；且当前 main 与 V6.12 均无此文件。
-- **工具绑定类**：pypict 需 PICT 模型与 CLI；agentic-qe 绑 aqe CLI 与自有 schema；alirezarezvani tdd-guide 绑 LCOV 与框架适配器；Ngo-The-Dat BVA 绑固定模板和输出路径。概念可借，技能不能直接搬。
-- **无测试设计内容**：anthropics/skills 只有 webapp-testing（浏览器操作）；ComposioHQ/awesome-claude-skills 是链接目录（仅检索 README 的 testing 条目，未通读）。
+- **FEW HICCUPPS / SFDIPOT / test tours**: oracles and session frameworks for human exploratory testing; output is defect reports, not executable assertions; at most a question checklist before writing cases, not part of the TDD core.
+- **BMAD V4 test-design**: a document/pipeline workflow serving its story flow, not synchronized with the red-green loop; the file is also absent from current main and V6.12.
+- **Tool-bound entries**: pypict requires PICT models and CLI; agentic-qe binds its aqe CLI and custom schema; alirezarezvani tdd-guide binds LCOV and framework adapters; Ngo-The-Dat BVA binds fixed templates and output paths. Concepts can be borrowed, but the skill cannot be copied directly.
+- **No test-design content**: anthropics/skills has only webapp-testing (browser operations); ComposioHQ/awesome-claude-skills is a link directory (only README testing entries were searched, not read through).
 
-## 4. 存疑与未查清
+## 4. Doubts and unresolved items
 
-- ISTQB 官方 syllabus 未打开，技术分类来自二手博客与 context-engineering-kit 的引用，术语边界待核。
-- BMAD 的 “testarch” 在 main、V6.12、V4 都未找到，只在 V4 找到 `bmad-core/tasks/test-design.md`；是否改名或移除不确定。
-- Hypothesis 只读了定义段；生成器/收缩的细节转引自 pl-skills 的二手总结，未读 Hypothesis 文档正文。
-- 覆盖率/变异得分作为反馈：只确认 agentic-qe 提到“测试要能杀死种子变异体”，未打开 mutation-testing 技能核对实现与语言支持。
-- 错误推测（error guessing）在已打开来源中无系统讲法，未验证。
-- Example Mapping 只读了 Cucumber 介绍页；Specification by Example 原书未读。
+- The official ISTQB syllabus was not opened; the technique taxonomy comes from secondary blogs and citations in context-engineering-kit, and terminology boundaries still need checking.
+- BMAD's "testarch" was not found on main, V6.12, or V4; only `bmad-core/tasks/test-design.md` was found on V4; whether it was renamed or removed is uncertain.
+- Only the definition section of Hypothesis was read; generator/shrinking details are paraphrased from pl-skills' secondary summary, not Hypothesis documentation itself.
+- On coverage/mutation score as feedback: confirmed only that agentic-qe mentions "tests must kill seed mutants"; the mutation-testing skill was not opened to check implementation and language support.
+- Error guessing has no systematic treatment in the opened sources and is unverified.
+- Only the Cucumber introduction page was read for Example Mapping; the Specification by Example book was not read.
