@@ -17,7 +17,7 @@
 | 平台 | 安装目录 | 判断依据 |
 |------|----------|----------|
 | Claude Code | `~/.claude/skills/` | 环境有 `claude` 命令 |
-| Codex CLI | `~/.codex/skills/` | 环境有 `codex` 命令 |
+| Codex CLI | `~/.agents/skills/` 或项目内 `.agents/skills/` | 环境有 `codex` 命令 |
 | Copilot CLI | `~/.agents/skills/` | 环境有 `copilot` 命令 |
 | OpenCode | `~/.opencode/skills/` | 环境有 `opencode` 命令 |
 | Gemini CLI | 支持 `SKILL.md`；`~/.gemini/skills/` 或项目内 `.gemini/skills/` | 环境有 `gemini` 命令 |
