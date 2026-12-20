@@ -90,7 +90,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 |------|------|
 | [semble](./semble) | 代码语义检索，替代 grep+read，省 ~98% token |
 | [tavily](./tavily) | 网页搜索/提取/爬取/研究，带引用 |
-| [gh](./gh) | GitHub CLI 调用模式：结构化输出、分页、`gh api` 兜底 |
+| [gh](./gh) | GitHub CLI 工作流：issue/PR、JSON 输出、分页、搜索、`gh api`、附件、discussion、issue artifact、读远程文件、事件流、认证、worktree |
 | [obsidian/obsidian-cli](./obsidian/obsidian-cli) | 通过 Obsidian CLI 读/建/搜 vault |
 | [agentsview-cli](./agentsview-cli) | 本地 AI 会话历史：同步/搜索/成本报告 |
 
@@ -140,13 +140,13 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 
 | # | 不变式 | 原因 | 影响范围 |
 |---|--------|------|----------|
-| I1 | `description` ≤ 1024 字符，超长时存裁剪版 | pi harness 硬限制，超出报 `description exceeds 1024 characters` | `diagram/diagram-{html,mermaid,plantuml}`（上游 1219/1159/1452 字符，本地为合规裁剪版） |
-| I2 | `description` 含 `:` / 引号等 YAML 特殊字符时必须加引号 | 否则 YAML 解析报 `Nested mappings are not allowed in compact mappings` | `semble/SKILL.md`（上游未加引号，本地加了） |
+| I1 | `description` ≤ 1024 字符，超长时存裁剪版 | pi harness 硬限制，超出报 `description exceeds 1024 characters` | `diagram/diagram-{html,mermaid,plantuml}`：`diagram-html` v3.4.0 上游 588 字符（未超限，无需裁剪）；`diagram-mermaid` 与 `diagram-plantuml` 由 1159/1452 字符本地裁剪至 850/837 字符 |
+| I2 | `description` 含 `:` / 引号等 YAML 特殊字符时必须加引号 | 否则 YAML 解析报 `Nested mappings are not allowed in compact mappings` | `semble/SKILL.md`（本地自建，已加引号），`gh/SKILL.md` 与 `worktrunk/SKILL.md`（上游未加引号，本地加了） |
 | I3 | ~~引用仓库内相对路径扁平化~~ **已由上游修复** | 上游 2026-10 起改用扁平路径，本地无需再打补丁 | —（原 `superpowers/brainstorming/SKILL.md`） |
 | I4 | opencli 结构不同：上游 `OpenCLI/skills/` 下 5 个子技能（opencli-usage / opencli-browser / opencli-adapter-author / opencli-autofix / smart-search）合并为单个 `opencli/SKILL.md` + `opencli/references/` | 统一入口，按任务类型路由，避免 5 个 skill 全部进上下文 | `opencli/` 全目录：去掉子技能 frontmatter，`references/` 路径前缀重写为本地布局（`adapter/`、`search/`） |
 | I5 | opencli 的 strategy 术语有两套（references 的上游文档层大写术语 vs 运行时的小写 tag），`SKILL.md` 需维护映射表 | 上游文档与自家 CLI 输出脱节；本地需要让 agent 能把 references 术语和 `list -f json` 实际输出对上 | `opencli/SKILL.md`「术语对照」表 |
-| I6 | `diagram/` 家族跨两个上游集合：`arch-diagram/diagram/` 的 4 个 `diagram-*` + `arch-diagram/skills/`（即 markdown-viewer/skills）的 3 个改名为 `diagram-*` 的目录（`diagram-graphviz` / `diagram-infocard` / `diagram-infographic`，上游裸名 graphviz / infocard / infographic） | 同属绘图技能集中放置便于路由与发现 | `diagram/diagram-{graphviz,infocard,infographic}/` |
-| I7 | diagram 家族统一用 `diagram-*` 前缀命名，与上游 `markdown-viewer/skills` 的裸名（graphviz/infocard/infographic）不同 | 家族内命名一致性优先于上游保真；便于按名字定位 | `diagram/diagram-{graphviz,infocard,infographic}/`；下次同步这 3 个时需重做改名 + 改 `name` 字段补丁 |
+| I6 | `diagram/` 家族汇集多个来源：`diagram-mermaid` 为自建；`diagram-plantuml` 合并自 `markdown-viewer/skills` 的 9 个 PlantUML 子技能；`diagram-html` 来自 `archify`；`diagram-image` 来自 `fireworks-tech-graph`；`diagram-graphviz` / `diagram-infocard` / `diagram-infographic`（上游裸名 graphviz / infocard / infographic）来自 `markdown-viewer/skills` | 同属绘图技能集中放置便于路由与发现 | `diagram/diagram-{plantuml,graphviz,infocard,infographic}/` |
+| I7 | diagram 家族统一用 `diagram-*` 前缀命名，不沿用上游名：`diagram-html`（上游 `archify`）、`diagram-image`（上游 `fireworks-tech-graph`），以及 `diagram-graphviz` / `diagram-infocard` / `diagram-infographic`（上游 `markdown-viewer/skills` 的裸名 graphviz / infocard / infographic） | 家族内命名一致性优先于上游保真；便于按名字定位 | `diagram/diagram-{html,image,graphviz,infocard,infographic}/`；同步这些上游时需重做改名 + 改 `name` 字段补丁 |
 | I8 | `worktrunk/reference/claude-code.md` 中关于 `wt-switch-create` 的描述保留上游原文，但加了「本仓库未收录」标注 | 该 skill 已删除（用户不需要），上游文本仍提及它；标注避免 agent 误以为可用 | `worktrunk/reference/claude-code.md` |
 | I9 | `diagram-{graphviz,infocard,infographic}` 冻结在 markdown-viewer/skills 合并前的版本 | 上游 2026-10 已把这 3 个（及同仓库其他子技能）合并为单个 `documd-visuals`，原目录删除且新包要求 Node 18+ 与 Chrome；本地保留无需构建的旧版 | `diagram/diagram-{graphviz,infocard,infographic}/`；下次同步跳过这 3 个 |
 
