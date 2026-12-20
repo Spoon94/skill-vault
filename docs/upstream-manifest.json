@@ -76,12 +76,22 @@
       "upstream_repo": "https://github.com/modem-dev/hunk",
       "local_root": "hunk-review",
       "excluded_paths": []
+    },
+    "knowsuchagency/mcp2cli": {
+      "upstream_repo": "https://github.com/knowsuchagency/mcp2cli",
+      "local_root": "mcp2cli",
+      "excluded_paths": []
+    },
+    "herdrdev/herdr": {
+      "upstream_repo": "https://github.com/herdrdev/herdr",
+      "local_root": "herdr",
+      "excluded_paths": []
     }
   },
   "skills": [
     {
       "path": "agentsview-cli",
-      "origin": "upstream_unknown",
+      "origin": "self",
       "source": null,
       "upstream_repo": null,
       "upstream_path": null,
@@ -89,10 +99,10 @@
       "pinned_commit": null,
       "upstream_head_at_review": null,
       "synced_at": null,
-      "license": null,
+      "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21 source research: origin self, merge_strategy skip. No upstream skill file exists/matched in kenn-io/agentsview (best chars_ratio 0.031-0.060 vs docs at 225d3393; no agentsview-cli skill upstream); local SKILL.md and 6 references were self-written as condensed references from the MIT topic tool docs, not vendored files."
     },
     {
       "path": "anthropics/skills/doc-coauthoring",
@@ -244,7 +254,7 @@
       "local_adaptations": [
         "renamed to clarify"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: known upstream repository per implementation card: https://github.com/kv0906/cc-skills, path bundles/explanation-skills/skills/asd-ste100; origin derived, merge_strategy diff_only, local rename to clarify. The 2026-12-21 source research did not verify a first-join byte match or recent upstream HEAD; recent upstream diff not verified; no sync performed."
     },
     {
       "path": "deslop-bi",
@@ -259,7 +269,7 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "diagram/diagram-graphviz",
@@ -367,7 +377,7 @@
       "local_adaptations": [
         "I1"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally created skill (no upstream repository or upstream file); I1 description limit retained."
     },
     {
       "path": "diagram/diagram-plantuml",
@@ -396,7 +406,7 @@
         "I6",
         "merged from 9 PlantUML sub-skills"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin derived, merge_strategy diff_only; merged locally from 9 markdown-viewer/skills PlantUML sub-skills at baseline commit a3afd455b3ad37c0e71c05fa9407c4ec377226e3; upstream reorganized into documd-visuals (HEAD 2672b69 per implementation card) so no sync was performed; local I1/I6 adaptations retained."
     },
     {
       "path": "eli5",
@@ -411,7 +421,7 @@
       "license": "Apache-2.0",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: known upstream repository per implementation card: https://github.com/anthropics/claude-plugins-community, path eli5, license Apache-2.0. The 2026-12-21 source research did not verify a first-join byte match or recent upstream HEAD; recent upstream diff not verified; no sync performed."
     },
     {
       "path": "engram-mem",
@@ -426,7 +436,7 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "falsify",
@@ -441,7 +451,7 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "gh",
@@ -475,7 +485,7 @@
       "local_adaptations": [
         "merged from renamed upstream skills"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin derived, merge_strategy diff_only; merged locally from renamed upstream skills. No single upstream repository URL or commit baseline was verified in the 2026-12-21 source research (no guessing); recent upstream diff not verified; no sync performed."
     },
     {
       "path": "hao",
@@ -490,7 +500,7 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "hao-team",
@@ -505,22 +515,22 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "herdr",
-      "origin": "upstream_unknown",
-      "source": null,
-      "upstream_repo": null,
-      "upstream_path": null,
-      "release_tag": null,
-      "pinned_commit": null,
-      "upstream_head_at_review": null,
-      "synced_at": null,
-      "license": null,
-      "merge_strategy": "skip",
+      "origin": "vendored",
+      "source": "herdrdev/herdr",
+      "upstream_repo": "https://github.com/herdrdev/herdr",
+      "upstream_path": "skills/herdr/SKILL.md",
+      "release_tag": "v0.9.5",
+      "pinned_commit": "2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01",
+      "upstream_head_at_review": "fc0f99a5c54e40e60270c4f91c20ebaef03bb924",
+      "synced_at": "2026-11-22",
+      "license": "Apache-2.0",
+      "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: source research and pin refresh only (no file sync). Local herdr/SKILL.md is byte-identical to herdrdev/herdr skills/herdr/SKILL.md at tag v0.9.5 (annotated tag; commit 2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01) and upstream HEAD at review fc0f99a5c54e40e60270c4f91c20ebaef03bb924 (2026-12-05; 214 lines; sha256 fbd9d502767f7dff29c211505a0bd9ba34e980ed4cc456247e2adc1642883984); tag v0.9.5 is the latest release tag; license Apache-2.0; first matching upstream commit 346411fa21afd297f5ed3b3fa56f9e3fbf7654b7 (tag v0.8.0); existing local sync commit 85f840a (2026-11-22)."
     },
     {
       "path": "hunk-review",
@@ -539,18 +549,18 @@
     },
     {
       "path": "mcp2cli",
-      "origin": "upstream_unknown",
-      "source": null,
-      "upstream_repo": null,
-      "upstream_path": null,
+      "origin": "vendored",
+      "source": "knowsuchagency/mcp2cli",
+      "upstream_repo": "https://github.com/knowsuchagency/mcp2cli",
+      "upstream_path": "skills/mcp2cli/SKILL.md",
       "release_tag": null,
-      "pinned_commit": null,
-      "upstream_head_at_review": null,
-      "synced_at": null,
-      "license": null,
-      "merge_strategy": "skip",
+      "pinned_commit": "249b09aafb8a81d96a917573ef8c127c12620566",
+      "upstream_head_at_review": "6e625cfd33f13709a59073cedb422fcf083a89e0",
+      "synced_at": "2026-11-22",
+      "license": "MIT",
+      "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: source research and pin refresh only (no file sync). Local mcp2cli/SKILL.md is byte-identical to knowsuchagency/mcp2cli skills/mcp2cli/SKILL.md at pinned commit 249b09aafb8a81d96a917573ef8c127c12620566 (448 lines; upstream HEAD at review 6e625cfd33f13709a59073cedb422fcf083a89e0, 2026-12-20, same file sha256 7c4272cfe208a306443c8a7c82d7cfe51a988e0edb3b6b8e58b3a39e61575390); no upstream release tags exist (release_tag null); license MIT; first matching upstream commit 731e225a0ae0c81539b9ee7ec7786f2b97d4b5a6; existing local sync commit 85f840a (2026-11-22)."
     },
     {
       "path": "obsidian/defuddle",
@@ -659,7 +669,7 @@
         "I5",
         "merged from 5 sub-skills"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin derived, merge_strategy diff_only; merged locally from 5 upstream sub-skills (usage, browser, adapter-author, autofix, smart-search); local I4/I5 adaptations retained. No single upstream repository URL or commit baseline was verified in the 2026-12-21 source research (no guessing); recent upstream diff not verified; no sync performed."
     },
     {
       "path": "rule-diet",
@@ -674,11 +684,11 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "semble",
-      "origin": "upstream_unknown",
+      "origin": "self",
       "source": null,
       "upstream_repo": null,
       "upstream_path": null,
@@ -686,10 +696,10 @@
       "pinned_commit": null,
       "upstream_head_at_review": null,
       "synced_at": null,
-      "license": null,
+      "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21 source research: origin self, merge_strategy skip. No upstream skill file matched (MinishLab/semble docs reached at most chars_ratio 0.113 vs src/semble/agents/claude.md@eacbe43; below the 80% vendored threshold); local text is self-written with partial topical reference to the MIT tool MinishLab/semble, not a vendored file."
     },
     {
       "path": "show-me",
@@ -704,7 +714,7 @@
       "license": "MIT",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: known upstream repository per implementation card: https://github.com/humanlayer/skills, path plugins/show-me, recorded release_tag 1.0.1, license MIT. The 2026-12-21 source research did not verify a first-join byte match or recent upstream HEAD; recent upstream diff not verified; no sync performed."
     },
     {
       "path": "superpowers/brainstorming",
@@ -887,7 +897,7 @@
         "merged from 7 sub-skills",
         "keyless-first guidance"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin derived, merge_strategy diff_only; merged locally from 7 upstream sub-skills; keyless-first guidance retained. No single upstream repository URL or commit baseline was verified in the 2026-12-21 source research (no guessing); recent upstream diff not verified; no sync performed."
     },
     {
       "path": "tdd-playbook",
@@ -902,7 +912,7 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "tmux",
@@ -917,7 +927,7 @@
       "license": "MIT",
       "merge_strategy": "skip",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: origin self, merge_strategy skip; locally authored skill (implementation card section 5.3 self-built list); no upstream repository or vendored file; not synced."
     },
     {
       "path": "worktrunk",
