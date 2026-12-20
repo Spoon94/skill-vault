@@ -95,7 +95,7 @@
       "license": null,
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/doc-coauthoring; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/docx",
@@ -110,7 +110,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/docx; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/frontend-design",
@@ -125,7 +125,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/frontend-design; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/mcp-builder",
@@ -140,7 +140,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/mcp-builder; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/pdf",
@@ -155,7 +155,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/pdf; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/pptx",
@@ -170,7 +170,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/pptx; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/skill-creator",
@@ -185,7 +185,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/skill-creator; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/theme-factory",
@@ -200,7 +200,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/theme-factory; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "anthropics/skills/xlsx",
@@ -215,7 +215,7 @@
       "license": "see LICENSE.txt",
       "merge_strategy": "overwrite",
       "local_adaptations": [],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: diff -rq against anthropics/skills c82f95b (no upstream release tag) clean for skills/xlsx; LICENSE/NOTICE unchanged; 8 excluded paths absent."
     },
     {
       "path": "clarify",
@@ -266,7 +266,7 @@
         "I7",
         "I9"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: frozen I9 item; git diff origin/main...HEAD for this path is empty."
     },
     {
       "path": "diagram/diagram-html",
@@ -300,7 +300,7 @@
       "local_adaptations": [
         "I7"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: reviewed against yizhiyanhua-ai/fireworks-tech-graph; local subset matches upstream commit 1ca1ff9 (2026-10-21) with I7 name diagram-image, which postdates tag v1.2.0 (ea534c2); upstream HEAD 8a6972b; no file changes."
     },
     {
       "path": "diagram/diagram-infocard",
@@ -319,7 +319,7 @@
         "I7",
         "I9"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: frozen I9 item; git diff origin/main...HEAD for this path is empty."
     },
     {
       "path": "diagram/diagram-infographic",
@@ -338,7 +338,7 @@
         "I7",
         "I9"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: frozen I9 item; git diff origin/main...HEAD for this path is empty."
     },
     {
       "path": "diagram/diagram-mermaid",
