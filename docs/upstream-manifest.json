@@ -276,16 +276,16 @@
       "source": "tt-a1i/archify",
       "upstream_repo": "https://github.com/tt-a1i/archify",
       "upstream_path": "archify",
-      "release_tag": "v3.2.0",
-      "pinned_commit": "208acba8d412335185b2056fedf54b3405df43fb",
+      "release_tag": "v3.4.0",
+      "pinned_commit": "50e924bcff4a9c89feb831b3ba94539e9cd84f72",
       "upstream_head_at_review": "fdca69ddb12499a0f1c9264f1857a8410bf3df49",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "Apache-2.0",
       "merge_strategy": "diff_only",
       "local_adaptations": [
         "I1"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pre-sync v3.2 -> v3.4.0 assessment: files 203 -> 789 (+603/-17, 123 modified), size 17M -> 28M; bin/archify.mjs, references/, schemas/, examples/ retained; Node >=18 unchanged; SKILL.md relative links 23/23 resolve; license compatible (Apache-2.0 + MIT parts; added permissive MIT/Apache-2.0/BSD/OFL notices plus OASIS SARIF schema terms; no copyleft); pre-rendered-HTML pruning remains clean because upstream removed the 15 HTML files. Pure sync from tt-a1i/archify v3.4.0 (50e924b) diff -rq clean for archify; local LICENSE and LICENSE-MIT unchanged byte-for-byte; NOTICE pre-transition hash updated; THIRD_PARTY_NOTICES.md adds Excalifont/Story parser/Code Analysis notices."
     },
     {
       "path": "diagram/diagram-image",

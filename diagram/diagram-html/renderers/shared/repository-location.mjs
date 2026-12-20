@@ -29,7 +29,8 @@ export function parseRepositoryRemote(value, { authored = false, provider: provi
   if (authored && protocol !== 'ssh:' && (url.username || url.password)) return null;
   const hostname = url.hostname.toLowerCase();
   if (!hostname) return null;
-  const provider = Object.hasOwn(PROVIDER_HOSTS, hostname) ? PROVIDER_HOSTS[hostname] : providerHint === 'gitlab' ? 'gitlab' : null;
+  const publicForge = Object.hasOwn(PROVIDER_HOSTS, hostname);
+  const provider = publicForge ? PROVIDER_HOSTS[hostname] : providerHint === 'gitlab' ? 'gitlab' : null;
   const last = segments.length - 1;
   if (provider) segments[last] = segments[last].replace(provider === 'github' ? /\.git$/i : /\.git$/, '');
   if (!segments[last] || segments[last] === '.' || segments[last] === '..') return null;
@@ -45,7 +46,9 @@ export function parseRepositoryRemote(value, { authored = false, provider: provi
   const encodedPath = segments.map(encodeURIComponent).join('/');
   const canonicalUrl = scp ? `git@${hostname}:${scpAbsolute ? '/' : ''}${repositoryPath}`
     : `${protocol}//${protocol === 'ssh:' ? 'git@' : ''}${url.host}/${encodedPath}`;
-  return { identity: JSON.stringify([hostname, endpoint, pathKind, identityPath]), url: canonicalUrl, provider, protocol, path: repositoryPath, endpoint };
+  const webUrl = provider && endpoint === 'standard' && (protocol === 'https:' || publicForge)
+    ? `https://${hostname}/${encodedPath}` : null;
+  return { identity: JSON.stringify([hostname, endpoint, pathKind, identityPath]), url: canonicalUrl, webUrl, provider, protocol, path: repositoryPath, endpoint };
 }
 
 export function redactRepositoryRemote(value) {
@@ -56,13 +59,14 @@ export function redactRepositoryRemote(value) {
 
 export function repositorySourceHref(provider, url, revision, source) {
   const encodedPath = source.path.split('/').map(encodeURIComponent).join('/');
+  if (source.kind === 'directory') return repositoryTreeHref(provider, url, revision) + (source.path === '.' ? '' : `/${encodedPath}`);
   const end = source.endLine && source.endLine !== source.line
     ? `-${provider === 'github' ? 'L' : ''}${source.endLine}` : '';
   const fragment = source.line ? `#L${source.line}${end}` : '';
-  if (provider !== 'gitlab') return `${url}/blob/${revision}/${encodedPath}${fragment}`;
-  // GitLab renders Markdown blobs, where line anchors select nothing; the
+  // GitHub and GitLab render Markdown blobs, where line anchors select nothing; the
   // plain view keeps the cited lines highlighted.
-  const plain = source.line && /\.(?:md|markdown)$/i.test(source.path) ? '?plain=1' : '';
+  const plain = ['github', 'gitlab'].includes(provider) && source.line && /\.(?:md|markdown)$/i.test(source.path) ? '?plain=1' : '';
+  if (provider !== 'gitlab') return `${url}/blob/${revision}/${encodedPath}${plain}${fragment}`;
   return `${url}/-/blob/${revision}/${encodedPath}${plain}${fragment}`;
 }
 

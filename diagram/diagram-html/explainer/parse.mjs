@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { chartSeriesPlan } from './chart-series.mjs';
 import { compileExplainerDiagram } from './diagrams.mjs';
+import { parseInline } from './inline.mjs';
 
 const TYPES = new Set(['architecture','workflow','sequence','dataflow','lifecycle','erd','class','tree','timeline','waterfall']);
 const ID = /^[A-Za-z][A-Za-z0-9_-]*$/;
@@ -10,6 +12,17 @@ const rowLabel = value => {
   const match = value.match(/^(.*?)\s+\{#([^}\s]+)\}$/u);
   return match ? {label:match[1].trim(),id:match[2]} : {label:value};
 };
+// Label text with each code span and link destination masked as one opaque character.
+// Masking keeps the span's boundary, so text on either side cannot join into a tag,
+// while a code span inside a tag's verdict still counts as verdict content.
+const OPAQUE = '\uFFFC';
+const badgeScanText = tokens => tokens.map(token => {
+  if (token.type === 'text') return token.value;
+  if (token.type === 'code') return OPAQUE;
+  if (token.type === 'link') return `[${token.label}]${OPAQUE}`;
+  const marker = token.type === 'strong' ? '**' : '*';
+  return marker + badgeScanText(token.children) + marker;
+}).join('');
 
 /** Restricted author syntax; canonical JSON uses the same model and source locations.
  * Failures return document:null and repairable diagnostics; no partial document is delivered.
@@ -24,7 +37,6 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
   const format = sourceText.trimStart().startsWith('{') || sourceText.trimStart().startsWith('[') ? 'json' : 'markdown';
   const starts = [0];
   for (let i = 0; i < sourceText.length; i++) if (sourceText[i] === '\n') starts.push(i + 1);
-  const lines = sourceText.split('\n').map(line => line.replace(/\r$/, ''));
   function locate(start, end = start) {
     let lo = 0, hi = starts.length;
     while (lo + 1 < hi) { const mid = (lo + hi) >> 1; if (starts[mid] <= start) lo = mid; else hi = mid; }
@@ -51,13 +63,25 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
       // duplicate keys, which JSON.parse silently overwrites. No eval or JSON rewriting.
       let pos = 0;
       const skip = () => { while (/\s/u.test(sourceText[pos] || '') && pos < sourceText.length) pos++; };
-      const stringEnd = () => { const start = pos++; while (pos < sourceText.length) { const c = sourceText[pos++]; if (c === '\\') pos++; else if (c === '"') break; } return JSON.parse(sourceText.slice(start,pos)); };
+      const skipString = () => {
+        pos++;
+        while (pos < sourceText.length) {
+          const c = sourceText[pos++];
+          if (c === '\\') pos++;
+          else if (c === '"') break;
+        }
+      };
+      const stringKey = () => {
+        const start = pos;
+        skipString();
+        return JSON.parse(sourceText.slice(start, pos));
+      };
       function scan(pointer) {
         skip(); const start = pos;
         if (sourceText[pos] === '{') {
           pos++; skip(); const keys = new Set();
           while (sourceText[pos] !== '}') {
-            skip(); const keyStart = pos; const key = stringEnd();
+            skip(); const keyStart = pos; const key = stringKey();
             if (keys.has(key)) fail(locate(keyStart).line,'json','Duplicate JSON keys would discard authored content.','Use each object key once.',`${pointer}/${pointerKey(key)}`);
             keys.add(key); skip(); pos++; scan(`${pointer}/${pointerKey(key)}`); skip(); if (sourceText[pos] === ',') pos++; else break;
           }
@@ -66,7 +90,7 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
           pos++; skip(); let index = 0;
           while (sourceText[pos] !== ']') { scan(`${pointer}/${index++}`); skip(); if (sourceText[pos] === ',') pos++; else break; }
           pos++;
-        } else if (sourceText[pos] === '"') stringEnd();
+        } else if (sourceText[pos] === '"') skipString();
         else { while (pos < sourceText.length && !/[\s,\]}]/u.test(sourceText[pos])) pos++; }
         sourceMap[pointer] = locate(start,pos);
       }
@@ -75,17 +99,24 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
         if (document.meta && typeof document.meta === 'object' && output) document.meta.output = output;
       }
     } catch (error) {
-      const match = String(error.message).match(/position (\d+)/u);
-      const lineMatch = String(error.message).match(/line (\d+)/u);
-      fail(match ? locate(Number(match[1])).line : Number(lineMatch?.[1] || 1),'json','Input is not valid JSON.','{"schema_version":1,"diagram_type":"explainer",...}');
+      const message = String(error.message);
+      const match = message.match(/position (\d+)/u);
+      const lineMatch = message.match(/line (\d+)/u);
+      let line = 1;
+      if (match) line = locate(Number(match[1])).line;
+      else if (lineMatch) line = Number(lineMatch[1]);
+      else if (/^Unexpected end of JSON input$/iu.test(message)) line = locate(sourceText.length).line;
+      fail(line,'json','Input is not valid JSON.','{"schema_version":1,"diagram_type":"explainer",...}');
     }
   } else {
+    const lines = sourceText.split('\n').map(line => line.replace(/\r$/, ''));
     document = {schema_version:1,diagram_type:'explainer',meta:{},answer:{summary:''},panels:[],sources:[]};
     let panel = null, panelIndex = -1, titleSeen = false, answerSeen = false, reasonsAllowed = false, cursor = 0;
+    const workflowLocales = [];
     const descriptor = (line, endLine = line + 1) => locate(starts[line] ?? sourceText.length, starts[endLine] ?? sourceText.length);
     const closePanel = end => { if (panelIndex >= 0) sourceMap[`/panels/${panelIndex}`].end = end; };
     function heading(line, prefix) {
-      const match = line.slice(prefix.length).trim().match(/^(.*?)(?:\s+\{(?:#([^}\s]+))?(?:\s*span=(\d+))?\})?$/u);
+      const match = line.slice(prefix.length).trim().match(/^(.*?)(?:\s+\{(?:#([^}\s]+))?(?:\s*span=(\d+))?\})?$/su);
       return {title:match[1].trim(),id:match[2],...(match[3]?{span:Number(match[3])}:{})};
     }
     function addBlock(block, at, until, rows = []) {
@@ -94,7 +125,18 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
       // Diagrams keep their ID because node and route links name it.
       if (block.id && block.id === panel.id && block.type !== 'diagram') block.id = `${panel.id}-${block.type}`;
       block.id ||= stable(block.type,`${panel.id}\0${JSON.stringify(block)}`);
-      if (block.type === 'comparison') for (const row of block.rows) row.id ||= stable('row', `${block.id}\0${row.label}`);
+      if (block.type === 'comparison') {
+        const occurrences = new Map();
+        for (const row of block.rows) {
+          if (row.id) continue;
+          const occurrence = occurrences.get(row.label) || 0;
+          occurrences.set(row.label, occurrence + 1);
+          // Repeated labels still represent separate rows. Keep the first automatic ID
+          // unchanged so existing row links and delivered source bindings remain valid.
+          const key = `${block.id}\0${row.label}`;
+          row.id = stable('row', occurrence ? `${key}\0${occurrence}` : key);
+        }
+      }
       const pointer = `/panels/${panelIndex}/blocks/${panel.blocks.length}`;
       panel.blocks.push(block); map(pointer,block,descriptor(at,until));
       const property = {facts:'entries',comparison:'rows',steps:'items',list:'items'}[block.type];
@@ -173,8 +215,8 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
         }
       }
       const allowed = {
-        source:['title','url','path','lines','revision'],meta:['locale','quality_profile','style','repo_url','repo_revision','repo_provider','repo_link_mode'],answer:['scope'],
-        prose:['id','text'],list:['id','ordered'],callout:['id','level','title','text'],facts:['id'],metric:['id','label','value','limit','unit','note','typical'],steps:['id'],diagram:['id','source','spec','title','changes'],code:['id','source','language'],diff:['id','caption'],image:['id','path','alt','caption'],comparison:['id','columns','label'],chart:['id','title','type','data','x','y','unit']
+        source:['title','url','path','lines','revision'],meta:['locale','quality_profile','style','feedback_links','repo_url','repo_revision','repo_provider','repo_link_mode'],answer:['scope','span'],
+        prose:['id','text'],list:['id','ordered'],callout:['id','level','title','text'],facts:['id'],metric:['id','label','value','limit','unit','note','typical'],steps:['id'],diagram:['id','source','spec','title','changes'],code:['id','source','language'],diff:['id','caption'],image:['id','path','alt','caption'],comparison:['id','columns','label'],chart:['id','title','type','data','x','y','unit','orientation','series']
       }[type];
       if (!allowed) { fail(at+1,'directive',`Unsupported component @${type}.`,'@facts\n| key | value |'); return; }
       for (const key of Object.keys(a)) if (!allowed.includes(key)) fail(at+1,type,`Unsupported argument ${key}.`,`@${type} ${allowed.map(key=>`${key}=...`).join(' ')}`);
@@ -187,8 +229,31 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
         if(rows.length) fail(at+1,type,'Source declarations do not accept rows.','@source demo title="Timing model"');
         const pointer=`/sources/${document.sources.length}`;document.sources.push(source);map(pointer,source,descriptor(at,cursor));return;
       }
-      if (type==='meta') { Object.assign(document.meta,select(a,['locale','quality_profile','style'])); if(a.repo_url || a.repo_revision) document.meta.repository={url:a.repo_url,revision:a.repo_revision,...(a.repo_provider?{provider:a.repo_provider}:{}),...(a.repo_link_mode?{link_mode:a.repo_link_mode}:{})}; for(const key of ['locale','quality_profile','style','repository'])if(document.meta[key]!==undefined)map(`/meta/${key}`,document.meta[key],descriptor(at,cursor));return; }
-      if (type==='answer') { if(a.scope!==undefined){document.answer.scope=a.scope;sourceMap['/answer/scope']=descriptor(at,cursor);}return; }
+      if (type==='meta') {
+        const location = descriptor(at, cursor);
+        for (const key of ['locale', 'quality_profile', 'style']) {
+          if (a[key] === undefined) continue;
+          document.meta[key] = a[key];
+          map(`/meta/${key}`, a[key], location);
+        }
+        if (a.feedback_links !== undefined) {
+          if (a.feedback_links !== 'false' && a.feedback_links !== 'true') {
+            fail(at+1,type,'feedback_links must be true or false.','@meta feedback_links=false');
+          }
+          document.meta.feedback_links = a.feedback_links === 'true';
+          map('/meta/feedback_links', document.meta.feedback_links, location);
+        }
+        if (a.repo_url || a.repo_revision) {
+          document.meta.repository = {
+            url: a.repo_url, revision: a.repo_revision,
+            ...(a.repo_provider ? { provider: a.repo_provider } : {}),
+            ...(a.repo_link_mode ? { link_mode: a.repo_link_mode } : {}),
+          };
+          map('/meta/repository', document.meta.repository, location);
+        }
+        return;
+      }
+      if (type==='answer') { for(const key of ['scope','span'])if(a[key]!==undefined){document.answer[key]=key==='span'?number(a[key],at,type):a[key];sourceMap[`/answer/${key}`]=descriptor(at,cursor);}return; }
       let block={type,...(a.id?{id:a.id}:{})};
       switch(type) {
         case 'prose': rowWidth(rows,1,1,type);block.text=a.text??rows.map(r=>r.cells[0]).join('\n');break;
@@ -203,24 +268,63 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
           if(a.source!==undefined)block.source=a.source;
           if(a.spec!==undefined) { try{block.spec=JSON.parse(a.spec);}catch{fail(at+1,type,'Inline diagram spec must be valid JSON.','@diagram sequence spec=\'{"schema_version":1,...}\'');} }
           if(rows.length&&(a.spec!==undefined||a.source!==undefined))fail(at+1,type,'Choose shorthand rows, spec or source, not several.','@diagram sequence source=cache.sequence.json');
-          // A "source:<id>" cell ties that row's node to a declared source; the reader shows it on hover.
-          for(const r of rows){const index=r.cells.findIndex(cell=>/^source:[A-Za-z][\w-]*$/u.test(cell));if(index<0)continue;const node=r.cells[0].replace(/^(?:actor|entity)\s+/u,'').trim();if(index>0&&!r.cells[0].includes('>'))(block.nodeSources||={})[node]=r.cells[index].slice(7);r.cells=r.cells.filter((_,i)=>i!==index);}
-          if(rows.length&&a.spec===undefined&&a.source===undefined)try{block.spec=compileExplainerDiagram(block.diagramType,rows.map(r=>({cells:r.cells,line:r.line+1})),{id:a.id||stable('diagram',`${panel?.id}\0${JSON.stringify(rows.map(r=>r.cells))}`),title:a.title||panel?.title||document.meta.title,line:at+1,quality:document.meta.quality_profile});}catch(error){const found=error.archifyDiagnostics||error.diagnostics;if(found?.length)diagnostics.push(...found);else fail(at+1,type,'The diagram shorthand could not compile.','@diagram sequence source=cache.sequence.json');}
+          // Reference cells belong to the page, not to the native diagram spec.
+          for (const r of rows) {
+            for (let index=r.cells.length-1;index>=1;index--) {
+              const ref=r.cells[index].match(/^(source|block):([A-Za-z][\w-]*)$/u);
+              if(!ref)continue;
+              const node = r.cells[0].replace(/^(?:actor|entity)\s+/u, '').trim();
+              const key = ref[1] === 'source' ? 'nodeSources' : 'nodeBlocks';
+              const declaration = block.diagramType==='sequence' ? r.cells[0].startsWith('actor ') : block.diagramType==='erd' ? r.cells[0].startsWith('entity ') : true;
+              if (!ID.test(node) || !declaration) { fail(r.line+1,type,'A content reference belongs to a node, actor or entity row.','| api | API | backend | block:api-notes |'); continue; }
+              if (Object.hasOwn(block[key] || {}, node)) { fail(r.line+1,type,'A node accepts one reference of each kind.','| api | API | backend | block:api-notes |'); continue; }
+              (block[key] ||= {})[node] = ref[2];
+              (r.references ||= []).push({ key, node });
+              r.cells.splice(index,1);
+            }
+          }
+          if(rows.length&&a.spec===undefined&&a.source===undefined)try{
+            const input=rows.map(r=>({cells:r.cells,line:r.line+1}));
+            const options={id:a.id||stable('diagram',`${panel?.id}\0${JSON.stringify(rows.map(r=>r.cells))}`),title:a.title||panel?.title||document.meta.title,line:at+1,quality:document.meta.quality_profile,
+              sourcePath:inputPath,panelId:panel?.id,pointer:panel ? `/panels/${panelIndex}/blocks/${panel.blocks.length}` : '/'};
+            block.spec=compileExplainerDiagram(block.diagramType,input,options);
+            if(block.diagramType==='workflow')workflowLocales.push({block,input,options});
+          }catch(error){const found=error.archifyDiagnostics||error.diagnostics;if(found?.length)diagnostics.push(...found);else fail(at+1,type,'The diagram shorthand could not compile.','@diagram sequence source=cache.sequence.json');}
           if(a.changes!==undefined)block.changes=csv(a.changes).map(value=>{const [target,change]=value.split(':');return{target,change};});break;
         }
         case 'code':Object.assign(block,select(a,['source','language']));break;
         case 'diff':block.text=literal??rows.map(r=>r.cells.join(' | ')).join('\n');Object.assign(block,select(a,['caption']));break;
         case 'image':Object.assign(block,select(a,['path','alt','caption']));break;
-        case 'chart':{if(!a.data||!a.x||!a.y)fail(at+1,type,'A data chart names its file, label column and value columns.','@chart type=bar data=latency.csv x=day y=p50,p99');if(a.type!==undefined&&!['bar','line','pie'].includes(a.type))fail(at+1,type,'A data chart is a bar, line or pie chart.','@chart type=line data=latency.csv x=day y=p99');Object.assign(block,select(a,['title']),{data:{path:a.data,kind:a.type||'bar',x:a.x,y:csv(a.y),...(a.unit?{unit:a.unit}:{})}});break;}
-        case 'comparison':rowWidth(rows,2,500,type);if(a.label)block.labelColumn=a.label;block.columns=csv(a.columns);block.rows=rows.map(r=>({...rowLabel(r.cells[0]),cells:r.cells.slice(1).map(assessment)}));break;
+        case 'chart': {
+          if(!a.data||!a.x||!a.y)fail(at+1,type,'A data chart names its file, label column and value columns.','@chart type=bar data=latency.csv x=day y=p50,p99');
+          if(a.type!==undefined&&!['bar','line','pie'].includes(a.type))fail(at+1,type,'A data chart is a bar, line or pie chart.','@chart type=line data=latency.csv x=day y=p99');
+          const kind=a.type||'bar';
+          const y=csv(a.y);
+          // Keep blank items. csv() would drop them and hide series=bar,,line.
+          const series=a.series===undefined?undefined:a.series.split(',').map(part=>part.trim());
+          const ready=a.data&&a.x&&a.y&&(a.type===undefined||['bar','line','pie'].includes(a.type));
+          const plan=ready?chartSeriesPlan({kind,y,orientation:a.orientation,series}):null;
+          if(plan&&!plan.ok)fail(at+1,type,plan.message,plan.example);
+          else Object.assign(block,select(a,['title']),{data:{path:a.data,kind,x:a.x,y,...(a.unit?{unit:a.unit}:{}),...(plan?.horizontal?{orientation:'horizontal'}:{}),...(plan?.ok&&series!==undefined?{series}:{})}});
+          break;
+        }
+        case 'comparison':rowWidth(rows,2,500,type);if(a.label)block.labelColumn=a.label;block.columns=csv(a.columns);block.rows=rows.map(comparisonRow);break;
       }
       if (['metric','code','image','chart'].includes(type)&&rows.length)fail(at+1,type,'This component accepts header arguments only.',`@${type} ${allowed.filter(k=>k!=='id').map(k=>`${k}=...`).join(' ')}`);
       if(type!=='diff')for(const row of rows)for(const text of row.cells)unsupported(text,row.line+1,type);
       addBlock(block,at,cursor,rows);
+      if(type==='diagram'&&panel)for(const r of rows)for(const ref of r.references||[])sourceMap[`/panels/${panelIndex}/blocks/${panel.blocks.length-1}/${ref.key}/${pointerKey(ref.node)}`]=descriptor(r.line,r.line+1);
       if(type==='diff'&&panel) {
         const pointer=`/panels/${panelIndex}/blocks/${panel.blocks.length-1}/text`;
         sourceMap[pointer]=literalStart!==undefined?locate(starts[literalStart]??sourceText.length,(starts[literalStart]??sourceText.length)+literal.length):descriptor(rows[0]?.line??at,cursor);
       }
+    }
+    function comparisonRow({cells,line}) {
+      const label = rowLabel(cells[0]);
+      if (/\{(?:good|caution|bad)(?::[^}]+)?\}/u.test(badgeScanText(parseInline(label.label).tokens))) {
+        fail(line+1,'comparison','Column 0 is the row label column; assessment tags belong in comparison columns 1+.','| Status | Ready {good:On time} |');
+      }
+      return {...label,cells:cells.slice(1).map(assessment)};
     }
     function assessment(text) {
       // Citations may follow the assessment; they stay with the cell text.
@@ -258,7 +362,7 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
         const rows=[];while(cursor<lines.length&&lines[cursor].trim().startsWith('|')){rows.push({cells:cells(lines[cursor],cursor),line:cursor});cursor++;}
         if(rows.length<3||!rows[1].cells.every(cell=>/^:?-{3,}:?$/u.test(cell)))fail(at+1,'comparison','A Markdown table needs a header, separator and data rows.','| Criterion | A | B |\n| --- | --- | --- |\n| Cost | Low {good} | High {bad} |');
         const columns=rows[0]?.cells.slice(1)||[];const data=rows.slice(2);for(const r of data)if(r.cells.length!==columns.length+1)fail(r.line+1,'comparison','All table rows must match the header width.','| Cost | Low {good} | High {bad} |');
-        addBlock({type:'comparison',...(rows[0]?.cells[0]?{labelColumn:rows[0].cells[0]}:{}),columns,rows:data.map(r=>({...rowLabel(r.cells[0]),cells:r.cells.slice(1).map(assessment)}))},at,cursor,data);continue;
+        addBlock({type:'comparison',...(rows[0]?.cells[0]?{labelColumn:rows[0].cells[0]}:{}),columns,rows:data.map(comparisonRow)},at,cursor,data);continue;
       }
       const list=trimmed.match(/^(?:([-*+])|(\d+)\.)\s+(.+)$/u);
       if(list) {
@@ -275,6 +379,19 @@ export function parseExplainer(sourceText, { inputPath, output } = {}) {
       } else addBlock({type:'prose',text},at,cursor);
     }
     closePanel(sourceText.length);
+    // Resolve workflow labels after metadata without changing the original compile
+    // options or the automatic block ID already bound to the authored rows.
+    for(const {block,input,options} of workflowLocales)if(typeof document.meta.locale==='string'&&!document.meta.locale.startsWith('zh')){
+      const pointer=`${options.pointer}/spec`;
+      try {
+        block.spec=compileExplainerDiagram('workflow',input,{...options,locale:document.meta.locale});
+        if(sourceMap[pointer])map(pointer,block.spec,sourceMap[pointer]);
+      } catch(error) {
+        if(!error.archifyDiagnostics?.length)throw error;
+        diagnostics.push(...error.archifyDiagnostics);
+      }
+    }
+
     if(!titleSeen)fail(1,'title','A document requires one # title.','# What should we choose?');
     if(!answerSeen)fail(1,'answer','A short answer is required before question panels.','# A title\n\nA direct answer.\n\n## Why?');
     if(!document.panels.length)fail(1,'panel','At least one question panel is required.','## Why does this happen?');

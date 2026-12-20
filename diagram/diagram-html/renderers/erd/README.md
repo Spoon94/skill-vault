@@ -33,8 +33,8 @@ ERD JSON files must set:
 }
 ```
 
-An entity carries the table name in `label`, its attributes in `attributes`, and a
-`row`/`col` cell in the banded grid. The box height follows the declared attribute
+An entity carries the table name in `label` and its columns in `attributes`.
+Positions can be automatic. The box height follows the declared attribute
 count, so the layout never needs hand-measured sizes. An attribute's `key` accepts
 `pk`, `fk`, or `uk`, or a list of them: a junction table's column is often part of
 the primary key and a foreign key to the same parent, and stating one role would
@@ -47,7 +47,10 @@ in `references`, and that target is checked against the declared entities and
 attributes.
 
 A relationship reads `from` -> `to` and is drawn with crow's foot notation at
-both ends. The foot opens toward the entity whose cardinality it describes: its
+both ends. Each end attaches to a table; its position beside a row does not
+identify a column. Use the attribute's `references` for the exact column target
+and a relationship label to distinguish parallel relationships. The foot opens
+toward the entity whose cardinality it describes: its
 toes stand on that table's edge and its apex sits one foot back along the line,
 so the glyph cannot be read as an arrowhead pointing at the table. Both ends
 declare their own maximum: `fromCardinality`/`toCardinality` take `one` or
@@ -61,11 +64,24 @@ variant still selects the accent for every identifying relationship.
 
 ## Layout and routing
 
-`layout.mode: "grid"` places each entity by `row`/`col`. Every raw attribute index
+For a first draft, omit `row`, `col` and `pos` on every table. Leave the canvas,
+routes, sides and label positions unpinned. The renderer measures every table,
+keeps each domain together and tries to put related tables near each other.
+`validate erd input.json --layout-json` reports the computed cells without
+changing your input.
+
+To pin a grid, give every table a `row` and `col`. Every column index
 owns the width of its widest entity and every raw row index owns the height of
 its tallest, so boxes in one band line up without hand measurement and an empty
 index leaves a routing channel. `pos` overrides the cell for a bounded
 exception.
+
+For automatic sizing, omit `layout.entityW` and `entities[].width`. The
+automatic grid starts at 240 units per table and widens individual tables to
+fit their field names, types, and key badges at the normal text size. A table's
+explicit `width` or an inherited `layout.entityW` stays fixed. A fixed view box,
+pinned table position, or authored route, waypoint, channel, or label point
+also prevents automatic sizing, because it can move table edges and corridors.
 
 Relationships route through the orthogonal router the other typed renderers use
 (`../architecture/routing.mjs`), so the same contracts apply: automatic port
@@ -114,6 +130,14 @@ The renderer also reports ER-specific diagnostics: unknown entities in
 `from`/`to`, unknown attribute names and unresolved `references`, duplicate attribute
 names, self-referencing relationships, overlapping entity boxes, and rows whose
 text cannot fit inside the declared entity width.
+
+The artifact check also reports an advisory when two relationship glyphs land
+at exactly the same table port, even though their inferred sides had room.
+The finalize receipt names each relationship and its `fromSide` or `toSide`.
+Give one relationship a clear alternate side, adjusting its other end if that
+keeps the route clear. If a side change tangles the routes, move the adjacent
+tables to open space. Keep the existing cardinalities and valid shared trunks,
+which already draw separate glyphs, and rerun finalize to check the new layout.
 
 ## Domain bands
 
@@ -207,7 +231,10 @@ field names, and a 10.5-unit type. The type keeps the same ink as the field name
 because it is data, not an aside: at the muted token it measured 3.98:1 against a
 table fill, under the 4.5:1 text floor, which is why it read as faint in review.
 A row whose text cannot fit is a diagnostic rather than a silently truncated
-cell, so a narrow table names the field it cannot show and asks for a wider box.
+cell. `erd/attribute-text-capacity` names the field and gives the minimum
+width for that row. Widen the table or remove the fixed grid width when the
+grid can size it automatically. Preserve the field name, physical type, and
+key roles.
 
 Field rows, their types, and the key glyph each carry `data-detail="context"` on
 the text itself, not only on the row group: the Viewer's reader sizes the diagram
@@ -231,16 +258,15 @@ visibility remains the priority; promote to `showcase` only after the grouped
 layout is genuinely readable. Include every physical column in
 `entities[].attributes`, keep its SQL type, and preserve the source comment in the
 type string as `SQL_TYPE｜中文备注` when the schema has no separate comment field.
+For example, a SQLite `TEXT` column stays `TEXT` when application code restricts
+its values. Record those values in a card when they help explain the domain.
 The renderer shows ERD attribute rows at the default `read` level, so fields do
 not depend on hover or focus. Use cards only for supplementary constraints,
 inferred relationships, and domain rules; never use them to hide the full table.
 
-Group tables by functional domain before assigning grid cells. Give members of one
-domain the same concise `tag` and keep them in one contiguous, non-interleaved run
-— a row with adjacent columns or a column with adjacent rows; that run is what the
-band is measured from. Give each domain a column of its own when the whole schema
-has to be visible at once: the domain then reads top to bottom, the relationships
-between neighbouring domains run left to right, and the canvas stays wide enough
-for the Reader to show it at full text size. A wide entity is a taller wall for
-the router to get around, and the projected text minimum still applies at
-1440x900, so prefer a compact grouped grid over shrinking or hiding fields.
+Give tables in one functional domain the same concise `tag` and leave placement
+automatic.
+On an authored grid, fill one rectangle with the members of each domain. Put
+related tables near each other and leave enough space to route between groups.
+At 1440×900 the projected text minimum still applies, so keep the grid compact
+and allow vertical scrolling to preserve field legibility.
