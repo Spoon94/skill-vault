@@ -41,7 +41,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 - `falsify` 的对象是论断/讲解/计划，不是纯渲染产物。`diagram-*` 只是按描述画图，没有可证伪的论断。
 - 单技能组合是在一个 agent 内串行打磨一份产物；多 agent 编队是把复杂任务按角色与门禁拆给多个 pane 协作。小活走轻量、不建队；建队后任一角色仍可用 show-me / diagram-\* / falsify / clarify 打磨自身产物。
 
-## 技能索引（66 个 · 按场景）
+## 技能索引（54 个 · 按场景）
 
 ### 讲解与绘图（核心 14 个）
 
@@ -62,7 +62,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [obsidian/defuddle](./obsidian/defuddle) | 从网页提取干净 Markdown，省 token |
 | [obsidian/knap](./obsidian/knap) | 用模板 + 结构化数据批渲染 Markdown 笔记 |
 
-### 开发流程（21 个）
+### 开发流程（17 个）
 
 | 技能 | 用途 |
 |------|------|
@@ -71,7 +71,6 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [superpowers/executing-plans](./superpowers/executing-plans) | 执行实施计划 |
 | [superpowers/subagent-driven-development](./superpowers/subagent-driven-development) | 用子代理并行执行独立任务 |
 | [superpowers/dispatching-parallel-agents](./superpowers/dispatching-parallel-agents) | 分发 2+ 个独立任务给并行代理 |
-| [superpowers/test-driven-development](./superpowers/test-driven-development) | 写实现前：先写测试 |
 | [tdd-playbook](./tdd-playbook) | 独立、语言无关的 TDD 技能：公共边界、用例设计、测试诚实性、双学派与两层重构 |
 | [rule-diet](./rule-diet) | 审计代理规则与技能：能转检查的转检查，拿不准的做消融，默认只输出报告 |
 | [superpowers/systematic-debugging](./superpowers/systematic-debugging) | 遇 bug/测试失败：系统化调试 |
@@ -79,10 +78,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [superpowers/requesting-code-review](./superpowers/requesting-code-review) | 合并前：请求代码审查 |
 | [superpowers/receiving-code-review](./superpowers/receiving-code-review) | 收到审查意见后：先评估再改 |
 | [superpowers/finishing-a-development-branch](./superpowers/finishing-a-development-branch) | 实现完成：收尾开发分支 |
-| [superpowers/using-git-worktrees](./superpowers/using-git-worktrees) | 要隔离工作区时：用 git worktree |
 | [superpowers/using-superpowers](./superpowers/using-superpowers) | 会话开始：如何发现和使用 skills |
-| [superpowers/writing-skills](./superpowers/writing-skills) | 新建/编辑/校验 skill |
-| [superpowers/diagnosing-superpowers](./superpowers/diagnosing-superpowers) | 复盘出问题的 superpowers 会话，生成 bug report |
 | [git-commit](./git-commit) | 规范提交信息（Conventional Commits） |
 | [worktrunk](./worktrunk) | Worktrunk（`wt`）worktree 管理、hooks、配置 |
 | [hunk-review](./hunk-review) | 与 Hunk 交互式 diff 审阅会话协作 |
@@ -98,7 +94,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [obsidian/obsidian-cli](./obsidian/obsidian-cli) | 通过 Obsidian CLI 读/建/搜 vault |
 | [agentsview-cli](./agentsview-cli) | 本地 AI 会话历史：同步/搜索/成本报告 |
 
-### 笔记与记忆（6 个）
+### 笔记与记忆（5 个）
 
 | 技能 | 用途 |
 |------|------|
@@ -107,9 +103,8 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [obsidian/obsidian-bases](./obsidian/obsidian-bases) | Obsidian Bases（`.base`）：视图/过滤器/公式/汇总 |
 | [obsidian/json-canvas](./obsidian/json-canvas) | JSON Canvas（`.canvas`）：节点/连线/分组 |
 | [anthropics/skills/doc-coauthoring](./anthropics/skills/doc-coauthoring) | 结构化协同写作 |
-| [anthropics/skills/internal-comms](./anthropics/skills/internal-comms) | 写各类内部沟通（周报/公告/FAQ） |
 
-### 操作与集成（8 个）
+### 操作与集成（7 个）
 
 | 技能 | 用途 |
 |------|------|
@@ -120,9 +115,8 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [opencli](./opencli) | 把网站/Electron 应用/外部 CLI 变成统一操作面 |
 | [mcp2cli](./mcp2cli) | 把 MCP/OpenAPI/GraphQL 变成 CLI |
 | [anthropics/skills/mcp-builder](./anthropics/skills/mcp-builder) | 构建高质量 MCP 服务器 |
-| [anthropics/skills/claude-api](./anthropics/skills/claude-api) | 构建/调试/优化 Claude API 与 Anthropic SDK 应用 |
 
-### 文档与设计（12 个）
+### 文档与设计（6 个）
 
 | 技能 | 用途 |
 |------|------|
@@ -131,13 +125,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [anthropics/skills/pptx](./anthropics/skills/pptx) | PowerPoint 创建/编辑 |
 | [anthropics/skills/xlsx](./anthropics/skills/xlsx) | Excel 表格创建/编辑 |
 | [anthropics/skills/frontend-design](./anthropics/skills/frontend-design) | 前端视觉设计指引 |
-| [anthropics/skills/web-artifacts-builder](./anthropics/skills/web-artifacts-builder) | 构建多组件 claude.ai HTML artifact |
-| [anthropics/skills/webapp-testing](./anthropics/skills/webapp-testing) | 用 Playwright 测试本地 Web 应用 |
-| [anthropics/skills/algorithmic-art](./anthropics/skills/algorithmic-art) | p5.js 算法艺术（种子随机） |
-| [anthropics/skills/canvas-design](./anthropics/skills/canvas-design) | PNG/PDF 视觉艺术设计 |
-| [anthropics/skills/brand-guidelines](./anthropics/skills/brand-guidelines) | 应用 Anthropic 官方品牌色与字体 |
 | [anthropics/skills/theme-factory](./anthropics/skills/theme-factory) | 给 artifact（幻灯片/文档/网页）套主题 |
-| [anthropics/skills/slack-gif-creator](./anthropics/skills/slack-gif-creator) | 制作适配 Slack 的动图 GIF |
 
 > `anthropics/template`（脚手架模板）未列入索引 —— 它是新建 skill 的起点，不是可用技能。
 

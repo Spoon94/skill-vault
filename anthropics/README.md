@@ -1,3 +1,5 @@
+> **Local collection note (2026-12-21):** This repository keeps 9 of the upstream `anthropics/skills` skills. The following 8 skills are omitted here: `brand-guidelines`, `internal-comms`, `web-artifacts-builder`, `slack-gif-creator`, `canvas-design`, `algorithmic-art`, `claude-api`, `webapp-testing`. Fetch them from the official [`anthropics/skills`](https://github.com/anthropics/skills) repository if needed.
+
 > **Note:** This repository contains Anthropic's implementation of skills for Claude. For information about the Agent Skills standard, see [agentskills.io](http://agentskills.io).
 
 [![skills.sh](https://skills.sh/b/anthropics/skills)](https://skills.sh/anthropics/skills)

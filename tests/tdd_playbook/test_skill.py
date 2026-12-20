@@ -258,7 +258,7 @@ class TestTDD4Glossary(unittest.TestCase):
             text, r"全量[\s\S]{0,6}?(?:回归|套件)",
             "TDD-4: '全量…回归/套件' must be within 6 characters")
 
-    def test_description_declares_standalone_and_relationship(self):
+    def test_description_declares_standalone_and_self_contained(self):
         fm = frontmatter(self, "TDD-4")
         m = re.search(r'(?m)^description:\s*"(.*)"\s*$', fm)
         self.assertIsNotNone(
@@ -268,9 +268,12 @@ class TestTDD4Glossary(unittest.TestCase):
         self.assertTrue(
             "standalone" in low or "self-contained" in low,
             "TDD-4: description must say standalone or self-contained")
-        self.assertIn(
-            "superpowers/test-driven-development", desc,
-            "TDD-4: description must name superpowers/test-driven-development")
+        self.assertTrue(
+            "language-agnostic" in low or "no specific language" in low,
+            "TDD-4: description must say it is language-agnostic")
+        self.assertNotIn(
+            "superpowers/", desc,
+            "TDD-4: description must not name a removed skill")
 
 
 class TestTDD5RootDocs(unittest.TestCase):

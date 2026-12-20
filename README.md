@@ -41,7 +41,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 - `falsify` targets claims / explanations / plans, not pure rendering output. `diagram-*` only draws from a description and makes no falsifiable claims.
 - Single-skill combination polishes one deliverable inside one agent, serially. A multi-agent formation splits a complex task across panes by role and gate. Small jobs stay lightweight with no formation; once formed, any role can still use show-me / diagram-\* / falsify / clarify to polish its own output.
 
-## Skill index (66 · by scenario)
+## Skill index (54 · by scenario)
 
 ### Explaining and drawing (14 core skills)
 
@@ -62,7 +62,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [obsidian/defuddle](./obsidian/defuddle) | Extracts clean Markdown from web pages, saves tokens |
 | [obsidian/knap](./obsidian/knap) | Batch-renders Markdown notes from templates + structured data |
 
-### Development workflow (21)
+### Development workflow (17)
 
 | Skill | Purpose |
 |------|------|
@@ -71,7 +71,6 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [superpowers/executing-plans](./superpowers/executing-plans) | Execute implementation plans |
 | [superpowers/subagent-driven-development](./superpowers/subagent-driven-development) | Run independent tasks in parallel with subagents |
 | [superpowers/dispatching-parallel-agents](./superpowers/dispatching-parallel-agents) | Dispatch 2+ independent tasks to parallel agents |
-| [superpowers/test-driven-development](./superpowers/test-driven-development) | Before writing the implementation: write the tests first |
 | [tdd-playbook](./tdd-playbook) | Standalone language-agnostic TDD playbook: boundaries, test design, honesty, schools and two-layer refactoring |
 | [rule-diet](./rule-diet) | Audit agent-facing rules and skills: convert enforceable rules into checks, test uncertain rules by ablation, output a report only by default |
 | [superpowers/systematic-debugging](./superpowers/systematic-debugging) | On a bug / test failure: systematic debugging |
@@ -79,10 +78,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [superpowers/requesting-code-review](./superpowers/requesting-code-review) | Before merging: request a code review |
 | [superpowers/receiving-code-review](./superpowers/receiving-code-review) | After receiving review comments: evaluate first, then change |
 | [superpowers/finishing-a-development-branch](./superpowers/finishing-a-development-branch) | Implementation done: finish up the development branch |
-| [superpowers/using-git-worktrees](./superpowers/using-git-worktrees) | When you need an isolated working tree: use git worktree |
 | [superpowers/using-superpowers](./superpowers/using-superpowers) | At the start of a session: how to discover and use skills |
-| [superpowers/writing-skills](./superpowers/writing-skills) | Create / edit / validate skills |
-| [superpowers/diagnosing-superpowers](./superpowers/diagnosing-superpowers) | Review a superpowers session that went wrong and generate a bug report |
 | [git-commit](./git-commit) | Standardized commit messages (Conventional Commits) |
 | [worktrunk](./worktrunk) | Worktrunk (`wt`) worktree management, hooks, configuration |
 | [hunk-review](./hunk-review) | Work with Hunk's interactive diff review sessions |
@@ -98,7 +94,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [obsidian/obsidian-cli](./obsidian/obsidian-cli) | Read / create / search vaults through the Obsidian CLI |
 | [agentsview-cli](./agentsview-cli) | Local AI session history: sync / search / cost reports |
 
-### Notes and memory (6)
+### Notes and memory (5)
 
 | Skill | Purpose |
 |------|------|
@@ -107,9 +103,8 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [obsidian/obsidian-bases](./obsidian/obsidian-bases) | Obsidian Bases (`.base`): views / filters / formulas / summaries |
 | [obsidian/json-canvas](./obsidian/json-canvas) | JSON Canvas (`.canvas`): nodes / edges / groups |
 | [anthropics/skills/doc-coauthoring](./anthropics/skills/doc-coauthoring) | Structured co-writing |
-| [anthropics/skills/internal-comms](./anthropics/skills/internal-comms) | Write all kinds of internal communications (weekly reports / announcements / FAQ) |
 
-### Operations and integrations (8)
+### Operations and integrations (7)
 
 | Skill | Purpose |
 |------|------|
@@ -120,9 +115,8 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [opencli](./opencli) | Turns websites / Electron apps / external CLIs into a unified operating surface |
 | [mcp2cli](./mcp2cli) | Turns MCP / OpenAPI / GraphQL into CLIs |
 | [anthropics/skills/mcp-builder](./anthropics/skills/mcp-builder) | Build high-quality MCP servers |
-| [anthropics/skills/claude-api](./anthropics/skills/claude-api) | Build / debug / optimize Claude API and Anthropic SDK applications |
 
-### Documents and design (12)
+### Documents and design (6)
 
 | Skill | Purpose |
 |------|------|
@@ -131,13 +125,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [anthropics/skills/pptx](./anthropics/skills/pptx) | PowerPoint creation / editing |
 | [anthropics/skills/xlsx](./anthropics/skills/xlsx) | Excel spreadsheet creation / editing |
 | [anthropics/skills/frontend-design](./anthropics/skills/frontend-design) | Frontend visual design guidelines |
-| [anthropics/skills/web-artifacts-builder](./anthropics/skills/web-artifacts-builder) | Build multi-component claude.ai HTML artifacts |
-| [anthropics/skills/webapp-testing](./anthropics/skills/webapp-testing) | Test local web apps with Playwright |
-| [anthropics/skills/algorithmic-art](./anthropics/skills/algorithmic-art) | p5.js algorithmic art (seeded randomness) |
-| [anthropics/skills/canvas-design](./anthropics/skills/canvas-design) | PNG / PDF visual art design |
-| [anthropics/skills/brand-guidelines](./anthropics/skills/brand-guidelines) | Apply Anthropic's official brand colors and fonts |
 | [anthropics/skills/theme-factory](./anthropics/skills/theme-factory) | Apply themes to artifacts (slides / documents / web pages) |
-| [anthropics/skills/slack-gif-creator](./anthropics/skills/slack-gif-creator) | Create animated GIFs that fit Slack |
 
 > `anthropics/template` (a scaffold template) is not listed in the index — it is the starting point for a new skill, not a usable skill.
 
