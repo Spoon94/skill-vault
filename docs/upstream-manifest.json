@@ -913,17 +913,17 @@
       "source": "max-sixty/worktrunk",
       "upstream_repo": "https://github.com/max-sixty/worktrunk",
       "upstream_path": "skills/worktrunk",
-      "release_tag": "v0.83.0",
-      "pinned_commit": "da19a7ac8fc58b33e49ae840e5bb24f4de0661cc",
+      "release_tag": "v0.85.1",
+      "pinned_commit": "d275e5624e9d987f75f9f070cbc7e4ecda4bf561",
       "upstream_head_at_review": "cd2e7612361fdb5b2ef342ba166362d106700adb",
-      "synced_at": "2026-11-22",
+      "synced_at": "2026-12-21",
       "license": "MIT OR Apache-2.0",
       "merge_strategy": "overwrite",
       "local_adaptations": [
         "I2",
         "I8"
       ],
-      "verification_evidence": null
+      "verification_evidence": "2026-12-21: pure sync from max-sixty/worktrunk v0.85.1 (d275e56); diff -rq clean for skills/worktrunk (17 files: SKILL.md + 16 reference/*); excluded_paths empty; no LICENSE/NOTICE files in skill subtree or changed."
     }
   ]
 }

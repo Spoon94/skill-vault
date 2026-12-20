@@ -2,17 +2,15 @@
 
 Worktrunk ships a plugin for each supported agent CLI. What a plugin provides depends on the hooks that CLI exposes:
 
-| Capability | Claude Code | Codex | OpenCode | Pi | oh-my-pi | Gemini CLI |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|
-| Configuration skill | ✓ | ✓ |  |  |  | ✓ |
-| Activity tracking (🤖/💬 in `wt list`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Worktree isolation | ✓ |  | ✓ |  |  |  |
-| `/wt-switch-create` skill | ✓ |  |  |  |  |  |
-| `/wt-diff` pane | ✓ |  |  |  |  |  |
+| Capability | Claude Code | Codex | Copilot CLI | OpenCode | Pi | oh-my-pi | Antigravity |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Configuration skill | ✓ | ✓ |  |  |  |  | ✓ |
+| Activity tracking (🤖/💬 in `wt list`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Worktree isolation | ✓ |  |  | ✓ |  |  |  |
+| `/wt-switch-create` skill | ✓ |  |  |  |  |  |  |
+| `/wt-diff` pane | ✓ |  |  |  |  |  |  |
 
-> **本仓库未收录此 skill**：`wt-switch-create` 不在 skill-vault 中，上文及下文关于它的描述仅说明上游 worktrunk 的能力。
-
-The configuration skill is documentation the agent reads to help set up LLM commits, hooks, and troubleshooting. Activity tracking shows which worktrees have running sessions. Worktree isolation needs worktree-lifecycle hooks, which only Claude Code and OpenCode 2 expose, so Codex, Pi, oh-my-pi, and Gemini users invoke `wt switch --create` and `wt remove` directly.
+The configuration skill is documentation the agent reads to help set up LLM commits, hooks, and troubleshooting. Activity tracking shows which worktrees have running sessions. Worktree isolation needs worktree-lifecycle hooks, which only Claude Code and OpenCode 2 expose, so Codex, Copilot CLI, Pi, oh-my-pi, and Antigravity users invoke `wt switch --create` and `wt remove` directly.
 
 ## Installation
 
@@ -48,6 +46,14 @@ codex plugin add worktrunk-markers@worktrunk
 
 `wt config plugins codex uninstall` removes both plugins and their marketplace entry.
 
+### Copilot CLI
+
+```bash
+wt config plugins copilot install
+```
+
+This writes the activity-tracking hooks file to `~/.copilot/hooks/worktrunk.json` (honoring `$COPILOT_HOME`). `wt config plugins copilot uninstall` removes it.
+
 ### OpenCode
 
 ```bash
@@ -72,13 +78,19 @@ wt config plugins omp install
 
 oh-my-pi (`omp`) is a Pi-derived agent with its own config root and hook API, so it takes a separate command. This writes the activity hook to `~/.omp/agent/hooks/pre/worktrunk.ts`. Named `$OMP_PROFILE` or `$PI_PROFILE` profiles use `~/.omp/profiles/<profile>/agent`, `$PI_CONFIG_DIR` changes the `.omp` config root, and `$PI_CODING_AGENT_DIR` overrides the agent directory for the default profile. `wt config plugins omp uninstall` removes the hook.
 
-### Gemini CLI
+### Antigravity
 
 ```bash
-gemini extensions install https://github.com/max-sixty/worktrunk
+wt config plugins antigravity install
 ```
 
-Gemini loads the extension natively from the repository, so there is no `wt` wrapper. `gemini extensions uninstall worktrunk` removes it.
+Manual equivalent:
+
+```bash
+agy plugin install https://github.com/max-sixty/worktrunk
+```
+
+Installing once makes the plugin available across Antigravity App, Antigravity CLI, and Antigravity IDE. `wt config plugins antigravity uninstall` (or `agy plugin uninstall worktrunk`) removes it.
 
 ## Configuration skill
 
@@ -103,13 +115,13 @@ $ wt list
 + review-ui      ? ↑ 💬    +1        ↑1        +1                a585d6e    1d  Add dashboard comp…
 + wip-docs       ? –       +1                                    33323bc    1d  Initial commit
 
-○ Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path
+○ Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path  (^ primary worktree)
 ```
 
 - 🤖 — agent is working
 - 💬 — agent is waiting or idle
 
-Every plugin clears the marker when a session ends. A stale marker can remain if the agent process is killed before its session-end hook runs. In every case, `wt config state marker clear` removes a marker manually.
+Claude Code, Codex, Copilot CLI, OpenCode, Pi, and oh-my-pi clear the marker when a session ends. Antigravity has no session-end hook, so its marker stays at 💬 after a session closes until another session runs in that worktree. A stale marker can also remain if an agent process is killed before its session-end hook runs. In every case, `wt config state marker clear` removes a marker manually.
 
 ### Manual status markers
 
@@ -140,8 +152,6 @@ The Claude desktop app creates worktree sessions itself and doesn't run plugin `
 Under OpenCode 2, the plugin registers a `worktrunk` worktree strategy, so worktrees OpenCode creates and removes go through the same commands. Each gets a branch named after the worktree name OpenCode chooses, at the path from `worktree-path`; OpenCode's `worktree.directory` setting is ignored. New branches start from the default branch (or the starting ref OpenCode passes), not the current checkout's HEAD. A dirty worktree fails removal with worktrunk's message rather than an offer to force.
 
 ## `/wt-switch-create` skill (Claude Code only)
-
-> **本仓库未收录此 skill**：以下为上游 worktrunk 原文，仅作能力说明。
 
 `/wt-switch-create [<branch>] [<repo>] [-- <task>]` starts a task in a fresh worktree without leaving the session: it creates the worktree, switches into it, and runs the task (all arguments optional). The worktree shows up in `wt list`; merge or remove it with `wt merge` / `wt remove`.
 
