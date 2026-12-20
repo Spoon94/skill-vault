@@ -1,87 +1,86 @@
-# 协作方式选型：单代理、子代理、编队
+# Collaboration mode selection: single agent, subagents, team
 
-> 本页只回答一个问题：这个任务该不该建队。建队以后的规模和形态，看 `../hao/references/workflow.md` 顶部的场景决策表。
+> This page answers one question only: should this task form a team? For team size and shape after deciding to form one, use the scenario decision table at the top of the installed hao skill's `references/workflow.md` (locate the hao skill directory first; default sibling `../hao`).
 >
-> 三种方式的定义：
+> Definitions of the three modes:
 >
-> - **单代理**：一个会话、一份上下文，从头做到尾。
-> - **子代理**：主代理在自己的会话里派生的临时代理。它从空上下文起步，只知道任务说明里写的内容，做完交回一份摘要就结束，没有自己的 pane。
-> - **编队**：几个各自常驻的代理会话，各有角色和 pane，靠 `hao` 派发和等待，靠门禁验收。
+> - **Single agent**: one session, one context, from start to finish.
+> - **Subagents**: temporary agents spawned by the main agent inside its own session. Each starts with an empty context, knows only what the task description says, returns one summary when done, and has no pane of its own.
+> - **Team**: several resident agent sessions, each with a role and a pane, dispatching and waiting via `hao`, and accepted through gates.
 >
-> 子代理在各 CLI 里的叫法和能力不一样：能否指定模型、能否后台运行、并发上限、工具权限、能否中途查看。用到时先看当前 CLI 的实际说明，本页不写死任何一家。
+> Subagents have different names and capabilities in each CLI: whether a model can be chosen, whether they can run in the background, concurrency limits, tool permissions, whether they can be inspected midway. When using them, read the current CLI's live documentation; this page does not hard-code any vendor.
 
-## 结论
+## Conclusion
 
-**从最轻的一档开始，只在收益明显盖过协调成本时才升档。** 单代理打底。子代理替主窗口扛大阅读和短期并行。编队留给需要跨模型复核、需要人盯着每个环节，或者要跨天跨机器的活。
+**Start from the lightest mode and upgrade only when the benefit clearly outweighs coordination cost.** Use a single agent as the baseline. Subagents carry heavy reading and short-term parallelism off the main window. Reserve teams for work that needs cross-model review, a human watching every step, or multi-day/multi-machine operation.
 
-## 判断顺序
+## Decision order
 
-按顺序问，停在第一个“是”：
+Ask in order and stop at the first "yes":
 
-1. **一个窗口装得下，步骤不多，有机械检查兜底？** 用单代理。
-2. **只是要卸载大阅读、并行做只读探索，或者做一次轻量复核？并且不需要跨 CLI、跨机器、跨天，也不需要人盯着过程？** 用单代理加子代理。
-3. **需要下面任何一条吗：不同模型的独立复核；写和审分开并且可审计；人要能看见每个 pane 并随时接手；跨天或跨机器？** 用编队，然后按 `hao` 的场景决策表选规模。
+1. **Does one window fit it, with few steps and mechanical checks as a backstop?** Use a single agent.
+2. **Do you only need to offload heavy reading, run parallel read-only exploration, or do one lightweight review? And no cross-CLI, cross-machine, multi-day, or human process monitoring?** Use a single agent with subagents.
+3. **Do you need any of: independent review from different models; writing and review separated and auditable; a human able to see every pane and take over at any time; multi-day or multi-machine?** Use a team, then choose scale from `hao`'s scenario decision table.
 
-两个升档信号：主窗口的上下文接近 60%；同一类问题返工两次。
+Two upgrade signals: the main window's context nears 60%; the same class of problem needs rework twice.
 
-## 逐维度对比
+## Comparison by dimension
 
-| 维度 | 单代理 | 单代理加子代理 | 编队 |
+| Dimension | Single agent | Single agent + subagents | Team |
 |---|---|---|---|
-| 质量与正确率 | 确定性的活稳；判断重的活有盲区 | 主窗口更干净，但摘要会丢细节 | 判断重的活最稳；机械的活不占优 |
-| 速度 | 中小任务最快 | 独立任务并行时快；卡住时白等 | 串行过门禁最慢 |
-| 上下文与成本 | 总量最低，但大阅读会撑满窗口 | 主窗口省下来，总量略升 | 总量最高 |
-| 协调开销 | 几乎没有 | 低：写一次任务说明，收一份摘要 | 高：任务卡、门禁、核对每次交回的稿子 |
-| 独立复核 | 弱，自己审自己 | 中等：空窗口没有成见，但任务说明是主代理写的 | 最强：不同模型、不同角色，加门禁 |
-| 人的可见与干预 | 高 | 弱，没有独立 pane，卡住多半只能停掉 | 高，每个角色一个 pane |
-| 持久性 | 限于本会话 | 最弱，随主会话结束 | 强，可跨天、跨机器 |
-| 模型多样性 | 一种 | 受限，因 CLI 而异 | 最强，每个角色可以不同 |
-| 并行度 | 没有 | 独立任务可以真并行 | 过门禁时有效并行接近一 |
-| 可审计性 | 都在同一段对话里 | 只留摘要，原始过程因 CLI 而异 | 任务卡、diff、初审、终审分开留痕 |
+| Quality and correctness | Solid for deterministic work; blind spots on judgment-heavy work | Cleaner main window, but summaries lose detail | Best for judgment-heavy work; no advantage on mechanical work |
+| Speed | Fastest for small and medium tasks | Fast when independent tasks run in parallel; idle wait when stuck | Slowest when serial through gates |
+| Context and cost | Lowest total, but heavy reading fills the window | Main window saved, total slightly higher | Highest total |
+| Coordination overhead | Almost none | Low: write a task description once, receive one summary | High: task cards, gates, checking every returned draft |
+| Independent review | Weak; reviewing itself | Medium: an empty window has no assumptions, but the task description came from the main agent | Strongest: different models, different roles, plus gates |
+| Human visibility and intervention | High | Weak; no separate pane, stuck usually means kill it | High; one pane per role |
+| Persistence | Ends with this session | Weakest; ends with the main session | Strong; spans days and machines |
+| Model diversity | One model | Limited, varies by CLI | Strongest; each role can differ |
+| Parallelism | None | Independent tasks truly parallel | Effective parallelism near one when passing gates |
+| Auditability | All in the same conversation | Only summaries kept; raw process varies by CLI | Task cards, diffs, first review, final review leave separate traces |
 
-## 这一轮的实测
+## Measured in this round
 
-| 对象 | 数值 |
+| Subject | Numbers |
 |---|---|
-| 编队：派发的任务 | 15 个，等待合计约 68 分钟。架构师 12 个共 39 分钟，中位 3 分钟；开发者 3 个共 29 分钟，中位 9 分钟 |
-| 编队：协调方的用量 | 263 次调用，约 37.6 万输出 token，直接产出内容的约 38% |
-| 编队：开发者的用量 | 104 次调用，约 9.2 万输出 token |
-| 子代理：启动次数 | 8 次。4 个同时搭仓库骨架，各用 10 到 14 分钟完成，墙钟约 14 分钟，串行约 49 分钟；1 次调研约 6 分钟完成；2 次被停掉，分别在第 1 分钟和第 20 分钟，后一次已有的部分结果够用 |
+| Team: dispatched tasks | 15 tasks, total wait about 68 minutes. Architect: 12 tasks totaling 39 minutes, median 3 minutes; developers: 3 tasks totaling 29 minutes, median 9 minutes |
+| Team: coordinator usage | 263 calls, about 376k output tokens, about 38% directly producing content |
+| Team: developer usage | 104 calls, about 92k output tokens |
+| Subagents: starts | 8 starts. 4 built repository skeletons concurrently, each taking 10 to 14 minutes, wall clock about 14 minutes, serial about 49 minutes; 1 research task finished in about 6 minutes; 2 were stopped at minute 1 and minute 20, and the latter's partial results were already enough |
 
-独立复核在这一轮的战果：一份技能文档初审通过后，终审又拦下 4 项必改；三方各自证伪，另外两方各有 4 到 5 条是别人没发现的；两份改写稿的自检都说“无变义”，对照原文复核找出 8 处。
+Independent review results this round: after one skill document passed first review, final review caught 4 more required changes; three parties each falsified the work, and each of the other two found 4 to 5 items the others missed; two rewrites both self-reported "no meaning change", and comparison with the original found 8 changes.
 
-## 各档的失效模式与防范
+## Failure modes and prevention by mode
 
-**单代理**
+**Single agent**
 
-- 作者盲区，自己看不出自己写的矛盾。防范：要紧的稿子交给一个没参与的人看。
-- 长会话退化，压缩后丢细节。防范：把状态落成文件。
+- Author blind spots: cannot see contradictions in its own writing. Prevention: have someone not involved read important drafts.
+- Long-session degradation: details lost after compaction. Prevention: write state to files.
 
-**子代理**
+**Subagents**
 
-- 卡住，看不见进度。防范：任务说明里写明范围和停下条件，到点就停，用已有的结果。
-- 摘要丢细节。防范：让它把路径、行号、原始清单写进指定文件，主窗口只收短摘要，关键处按指针抽查。
-- 假独立：任务说明里带了主代理的结论，它就顺着说对。防范：只给被检文件和验收标准，不给推导过程。
-- 并行写冲突。防范：子代理默认只读；要改就各用各的工作区，或者只交草案，由主代理落地。
-- 大材小用。防范：读两三个文件就能解决的不派。
+- Stuck with no visibility. Prevention: state scope and stop conditions in the task description; stop at the deadline and use existing results.
+- Summaries lose detail. Prevention: have them write paths, line numbers, and raw lists into a named file; the main window receives only a short summary and spot-checks by pointer.
+- False independence: if the task description carries the main agent's conclusion, the subagent agrees with it. Prevention: give only the checked files and acceptance criteria, not the reasoning.
+- Parallel write conflicts. Prevention: subagents are read-only by default; for edits each uses its own workspace or returns only a draft for the main agent to apply.
 
-**编队**
+**Team**
 
-- 常驻窗口过载后违纪。防范：上下文到 60% 提醒，75% 强制落盘并换窗口。
-- 交接失真，通道解码转义、手抄掉字符。防范：字面量落盘，接收方直接读文件；共享文档按 diff 合入。
-- 对付门禁，改测试参数让测试变绿。防范：单独审测试文件的改动。
-- 把串行的活拆成流水线。防范：一轮里把修复和后续改写合成一张卡。
+- Resident windows go off-spec when overloaded. Prevention: remind at 60% context; at 75% require saving to disk and switching windows.
+- Handoff distortion: channel decoding escapes or drops hand-copied characters. Prevention: write literals to disk and have receivers read the file; merge shared documents by diff.
+- Gaming gates by changing test parameters to make tests pass. Prevention: review changes to test files separately.
+- Turning serial work into a pipeline. Prevention: put the fix and its follow-up rewrite in one task card per round.
 
-## 组合用法
+## Combined use
 
-三种方式不互斥：
+The three modes are not mutually exclusive:
 
-- **单代理执行，子代理打下手。** 主代理写稿或改码，大阅读和搜索交给只读子代理，提交前再派一个只看 diff 的子代理挑毛病。
-- **编队里的角色用子代理。** 门禁照走，常驻角色在自己的 pane 里用只读子代理省上下文。
-- **最小编队。** 执行、清理、打包交给单代理，只在方案定稿、独立证伪、终审三个节点拉起编队。
+- **Single agent executes, subagents assist.** The main agent writes drafts or edits code; heavy reading and search go to read-only subagents; before commit, dispatch a subagent that sees only the diff to find defects.
+- **Team roles use subagents.** Gates still run; resident roles use read-only subagents inside their own pane to save context.
+- **Minimal team.** Execution, cleanup, and packaging go to a single agent; spin up the team only for design sign-off, independent falsification, and final review.
 
-## 局限
+## Limitations
 
-- 没有对照实验，同一个任务没有用三种方式各跑一遍。
-- 子代理的直接证据只有 8 次启动，其余是结构分析。
-- 样本来自同一个仓库的一批任务。
+- No controlled experiment: the same task was not run once in each of the three modes.
+- Direct evidence for subagents covers only 8 starts; the rest is structural analysis.
+- Samples come from one batch of tasks in the same repository.

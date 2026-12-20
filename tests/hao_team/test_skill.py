@@ -16,9 +16,22 @@ LAYOUTS = TEAM / "references" / "layouts.md"
 TEARDOWN = TEAM / "references" / "teardown.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
 ALLOWED_HAO = {
-    "hao/scripts/hao", "hao/references/protocol.md",
-    "hao/references/workflow.md", "hao/references/remote.md",
-    "hao/README.md", "hao/SKILL.md", "hao/CHANGELOG.md",
+    "hao/SKILL.md",
+    "hao/README.md",
+    "hao/CHANGELOG.md",
+    "hao/scripts/hao",
+    "hao/scripts/names.py",
+    "hao/scripts/waiting.py",
+    "hao/references/architect-principles.md",
+    "hao/references/decision-log.md",
+    "hao/references/evidence-review.md",
+    "hao/references/handoff-brief.md",
+    "hao/references/names.md",
+    "hao/references/protocol.md",
+    "hao/references/remote.md",
+    "hao/references/restore.md",
+    "hao/references/roles.md",
+    "hao/references/workflow.md",
 }
 
 sys.path.insert(0, str(HAO.parent))
@@ -86,7 +99,7 @@ class TestSkillDocs(unittest.TestCase):
         self.assertIn("references/mode-selection.md", self.skill)
         self.assertIn("references/layouts.md", self.skill)
         self.assertIn("references/teardown.md", self.skill)
-        self.assertIn("先判：该不该建队", self.skill)
+        self.assertIn("Decide first: should this be a team?", self.skill)
 
     def test_frontmatter(self):
         m = re.match(r"\A---\n(.*?)\n---\n", self.skill, re.S)
@@ -101,8 +114,10 @@ class TestSkillDocs(unittest.TestCase):
         self.assertIn("HERDR_ENV=1", fm)
 
     def test_required_boundary_phrases(self):
-        for phrase in ("用户确认后再创建资源", "用户确认后再关闭资源",
-                       "人做 SSH 认证", "不自动装/启远端 server"):
+        for phrase in ("create resources only after user confirmation",
+                       "close resources only after user confirmation",
+                       "humans handle SSH authentication",
+                       "never install or start the remote server automatically"):
             self.assertIn(phrase, self.skill)
 
     def test_all_machines_inventory_and_true_removal(self):
@@ -111,9 +126,17 @@ class TestSkillDocs(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertIn("--all-machines", text)
                 self.assertIn("unreachable", text)
-        self.assertIn("禁只做 stop + clear", self.teardown)
-        self.assertIn("两者相加也不是移除", self.teardown)
-        self.assertIn("禁止只做 `hao stop <pane>` + `hao clear <pane>`", self.skill)
+        self.assertIn("Never do only `hao stop <pane>` + `hao clear <pane>`",
+                      self.teardown)
+        self.assertIn("together they are not removal either", self.teardown)
+        self.assertIn("Never do only `hao stop <pane>` + `hao clear <pane>`",
+                      self.skill)
+
+    def test_hao_skill_directory_is_located_dynamically(self):
+        self.assertIn("locate the installed hao skill directory", self.skill)
+        self.assertIn("default sibling `../hao`", self.skill)
+        self.assertNotIn("../hao/references/", self.skill)
+        self.assertNotIn("../hao/references/", self.modes)
 
     def test_probe_and_passthrough_are_documented(self):
         self.assertIn("--help", self.all)

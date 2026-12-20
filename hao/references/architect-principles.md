@@ -1,14 +1,14 @@
-# 架构师设计原则
+# Architect design principles
 
-架构师动手前先追一遍改动会碰到的系统。非平凡的设计，画两版不同形状（类型、签名、模块边界）再择优；形状已定的机械改动不画两版。每份状态只有一个主人、每类任务只有一条受支持路径、调用方需要知道的尽量少。同一个 workaround 反复出现时，重新设计，不要继续打补丁。这些原则只用于本次范围内的设计。范围外的问题写进上报，不顺手改。
+Before changing anything, the architect traces the systems the change will touch. For a non-trivial design, sketch two different shapes (types, signatures, module boundaries) and pick the better one; for a mechanical change whose shape is already fixed, skip the two sketches. Each piece of state has one owner, each kind of task has one supported path, and callers need to know as little as possible. When the same workaround keeps appearing, redesign instead of adding another patch. Apply these principles only to the design within the current scope. Report out-of-scope problems instead of fixing them in passing.
 
-## 六条按需原则
+## Six on-demand principles
 
-1. **边界纪律**：在 CLI、配置、网络、外部 API 等系统边界处，校验并解析一次，再转成领域类型。内部信类型，不重复校验。业务逻辑放纯函数，外层壳保持薄。
-2. **操作幂等**：本地文件与数据库操作，从现状算差量。临时文件放在目标的同一目录，再原子 `rename`（跨文件系统 rename 不是原子的）。对外部系统的副作用（支付、发消息、第三方 API），靠幂等键、发件箱或补偿核对；`rename` 管不到。两类都按“跑两次、每个崩溃点”自问。
-3. **先隔离再加锁**：并发写同一文件、分支、键或状态对象时，先给每个执行者独立的文件、分支或目录，读时再合并。只有共享写目标本身是硬不变量时，才用锁、单写者、串行阶段或 compare-and-swap。指令不是并发控制。
-4. **领域建模**：用数据结构、状态机或判别联合替代散落的条件分支，让非法状态不可表示。简单、局部、不会增长的形状保持平实，不要为抽象而抽象。
-5. **类型约束**：给含义不同的原始类型建立品牌类型，并在创建时校验一次。外部数据在边界解析成类型。能从权威 schema 派生的类型，不要手写平行版本。变体要穷尽处理。
-6. **降读负荷**：折叠只有一个调用方的转发包装与无第二实现的适配器。缩小可变状态作用域：返回优先于修改，局部优先于字段，字段优先于模块状态。不变量在边界命名一次。目标是新读者 30 秒内答出“从哪来、谁能改”。
+1. **Boundary discipline**: Validate and parse once at system boundaries such as CLI, config, network, and external APIs, then convert to domain types. Trust types inside; do not validate repeatedly. Keep business logic in pure functions and shells thin.
+2. **Idempotent operations**: For local files and databases, compute the delta from the current state. Put temporary files in the target's directory, then `rename` atomically (`rename` across filesystems is not atomic). For side effects on external systems (payments, messages, third-party APIs), use idempotency keys, an outbox, or compensation checks; `rename` does not cover them. Ask of both kinds: "run it twice, at every crash point."
+3. **Separate before locking**: When concurrent writers share a file, branch, key, or state object, give each executor its own file, branch, or directory first, then merge when reading. Use locks, a single writer, serial phases, or compare-and-swap only when the shared write target itself is a hard invariant. Instructions are not concurrency control.
+4. **Model the domain**: Replace scattered conditionals with data structures, state machines, or discriminated unions so invalid states cannot be represented. Keep simple, local shapes that will not grow plain; do not abstract for abstraction's sake.
+5. **Type-system discipline**: Create branded types for primitive types with different meanings, and validate once at creation. Parse external data into types at boundaries. Do not hand-write a parallel version of a type that can be derived from a canonical schema. Handle every variant exhaustively.
+6. **Minimize reader load**: Fold forwarding wrappers with one caller and adapters with no second implementation. Narrow the scope of mutable state: return over mutate, local over field, field over module state. Name each invariant once at its boundary. The goal is for a new reader to answer "where does it come from, who can change it" within 30 seconds.
 
-参考来源：backnotprop/pstack（MIT）— architect、principle-boundary-discipline、principle-make-operations-idempotent、principle-separate-before-serializing-shared-state、principle-model-the-domain、principle-type-system-discipline、principle-minimize-reader-load
+Sources: backnotprop/pstack (MIT) - architect, principle-boundary-discipline, principle-make-operations-idempotent, principle-separate-before-serializing-shared-state, principle-model-the-domain, principle-type-system-discipline, principle-minimize-reader-load

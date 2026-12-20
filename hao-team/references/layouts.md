@@ -1,20 +1,20 @@
-# 布局预设与测宽
+# Layout presets and width measurement
 
-本页只回答“pane 怎么切、每格多大”。所有命令里的 `<dir>` 由确认表给出；每个 pane 的切分都带 `--cwd <dir>`，让新 pane 一开就在工作目录。
+This page only answers "how to split panes and how large each cell is". Every `<dir>` in the commands comes from the confirmation table; every pane split passes `--cwd <dir>` so new panes start in the working directory.
 
-## 比例原则
+## Ratio principle
 
-- 默认等分，不偏向哪一格。
-- 只有用户明确要求某一格更大时，才用非等分。
-- `--ratio R` 是**原 pane 保留的比例**：向右切留左边，向下切留上边。`0.5` 表示原 pane 保留一半。
+- Split equally by default; favor no cell.
+- Use unequal ratios only when the user explicitly asks for a larger cell.
+- `--ratio R` is the **fraction kept by the original pane**: splitting right keeps the left side, splitting down keeps the top side. `0.5` means the original pane keeps half.
 
-## 三套预设
+## Three presets
 
-### 1. 主从左右（3 pane，推荐 `compact`）
+### 1. Primary with two right panes (3 panes, recommended for `compact`)
 
 ```text
-| 协调/设计 w1:p1 | 实施 A w1:p2 |
-|                  | 实施 B w1:p3 |
+| Coordinator/design w1:p1 | Implementation A w1:p2 |
+|                          | Implementation B w1:p3 |
 ```
 
 ```bash
@@ -22,9 +22,9 @@ herdr pane split w1:p1 --direction right --ratio 0.5 --cwd <dir> --no-focus
 herdr pane split w1:p2 --direction down --ratio 0.5 --cwd <dir> --no-focus
 ```
 
-角色落位：`w1:p1` 协调/设计，`w1:p2` 实施 A，`w1:p3` 实施 B。左右 50/50，右侧上下 50/50。
+Role placement: `w1:p1` coordinator/design, `w1:p2` implementation A, `w1:p3` implementation B. Left/right 50/50, right column top/bottom 50/50.
 
-### 2. 田字四格（4 pane，推荐 `standard`）
+### 2. Four-cell grid (4 panes, recommended for `standard`)
 
 ```text
 | A w1:p1 | B w1:p2 |
@@ -37,16 +37,16 @@ herdr pane split w1:p1 --direction down --ratio 0.5 --cwd <dir> --no-focus
 herdr pane split w1:p2 --direction down --ratio 0.5 --cwd <dir> --no-focus
 ```
 
-角色落位：协调/设计放 A，实施与专项评审放 B、C、D。2×2 各 50/50。
+Role placement: coordinator/design in A, implementation and special review in B, C, D. 2x2 cells are each 50/50.
 
-### 3. 一主多工（4–5 pane）
+### 3. One lead, many workers (4-5 panes)
 
-4 pane：左 1 右 3。
+4 panes: 1 left, 3 right.
 
 ```text
-| 协调/设计 w1:p1 | 实施 A w1:p2 |
-|                  | B w1:p3     |
-|                  | 评审 w1:p4  |
+| Coordinator/design w1:p1 | Implementation A w1:p2 |
+|                          | B w1:p3                |
+|                          | Review w1:p4           |
 ```
 
 ```bash
@@ -55,11 +55,11 @@ herdr pane split w1:p2 --direction down --ratio 0.33 --cwd <dir> --no-focus
 herdr pane split w1:p3 --direction down --ratio 0.5 --cwd <dir> --no-focus
 ```
 
-5 pane：左 2 右 3。
+5 panes: 2 left, 3 right.
 
 ```text
-| 协调 w1:p1 | 实施 A w1:p2 |
-| 设计 w1:p3 | B / 评审 w1:p4/p5 |
+| Coordinator w1:p1 | Implementation A w1:p2 |
+| Design w1:p3      | B / Review w1:p4/p5    |
 ```
 
 ```bash
@@ -69,18 +69,18 @@ herdr pane split w1:p2 --direction down --ratio 0.33 --cwd <dir> --no-focus
 herdr pane split w1:p4 --direction down --ratio 0.5 --cwd <dir> --no-focus
 ```
 
-5 pane 时，左列放核心协调与设计/把关角色，右列放实施与专项评审角色。
+With 5 panes, put core coordination and design/gate roles in the left column, implementation and special review roles in the right column.
 
-## 不预设与复用
+## No preset and reuse
 
-- 不预设 pane 数量或固定角色落位；按本次人数和角色选预设。
-- 已有空 shell pane 可以复用：跳过对应的 `split`，直接记下它的 pane id。
-- tab 名不唯一；创建后记 `tab_id` 与 `root_pane.pane_id`，不靠名字反查。
+- Do not preset pane count or fixed role placement; pick a preset by this run's headcount and roles.
+- Existing empty shell panes can be reused: skip the matching `split` and record its pane id directly.
+- Tab names are not unique; after creation record `tab_id` and `root_pane.pane_id`, do not look them up by name.
 
-## 超人数与小终端
+## Over headcount and small terminals
 
-- `>5` pane：先提示拆双 tab，等用户同意；不强制。
-- tab 宽度 `<160` 列：提示换布局；绝不连续切 3 个竖列。
-- 建队后运行 `herdr pane layout --pane w1:p1`，读每格 `rect.width` 与 `rect.height`。
-- 任一格 `<40` 列或 `<20` 行：提示换布局或拆 tab。
-- 微调宽窄与 zoom 留给人做；agent 不猜用户偏好。
+- `>5` panes: first propose splitting into two tabs and wait for user consent; not mandatory.
+- Tab width `<160` columns: suggest another layout; never split 3 vertical columns in a row.
+- After forming the team run `herdr pane layout --pane w1:p1` and read each cell's `rect.width` and `rect.height`.
+- Any cell `<40` columns or `<20` rows: suggest another layout or tab split.
+- Fine width adjustments and zoom are left to the human; agents do not guess user preferences.

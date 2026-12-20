@@ -1,204 +1,204 @@
 # hao
 
-`hao` 是在 herdr 上做**分档多 agent 协作**的 CLI——herdr 只是通道。它提供三件事：28 个带档位（top/mid/low）的角色目录（含默认编队）、按档位派活（简报长度与默认输出上限随档位收紧，贵模型只在最难处花钱）、任务级等待（等的是“这个任务完成”，不是“对方空闲”）。协作流程带门禁：需求确认、方案门禁、交付门禁、终审、验收。名字与角色的持久化、重启后的恢复是附带能力。角色定义见 `references/roles.md`，完整协作流程见 `references/workflow.md`。
+`hao` is a CLI for **tiered multi-agent collaboration** on herdr - herdr is only the transport. It provides three things: a catalog of 28 roles with tiers (top/mid/low) including default formations, tiered dispatch (brief length and default output cap tighten by tier, so expensive models are spent only where it is hardest), and task-level waiting (waiting for "this task to finish", not "the peer to be idle"). The collaboration process has gates: requirements confirmation, design gate, delivery gate, final review, acceptance. Persisting and restoring names and roles across restarts is an accompanying capability. Role definitions are in `references/roles.md`; the full collaboration process is in `references/workflow.md`.
 
-## 前置条件
+## Prerequisites
 
-- POSIX（macOS/Linux；台账依赖 `fcntl`，Windows 原生不适用）
-- herdr ≥ 0.9.5，且在 `HERDR_ENV=1` 的 pane 内运行
-- python3 ≥ 3.9（仅标准库，无第三方依赖）
-- 适用任何 herdr 支持的 CLI agent（`herdr agent start --help` 列出种类）
-- `hao` 始终位于 skill 内，不复制、链接或安装到其他位置；用 `python3 <skill目录>/scripts/hao` 调用。下文 `hao` 均是该命令的简写。
+- POSIX (macOS/Linux; the ledger relies on `fcntl`, native Windows is not supported)
+- herdr >= 0.9.5, running inside a pane with `HERDR_ENV=1`
+- python3 >= 3.9 (standard library only, no third-party dependencies)
+- Works with any CLI agent herdr supports (`herdr agent start --help` lists kinds)
+- `hao` always lives inside the skill: do not copy, link, or install it elsewhere; invoke it as `python3 <skill-dir>/scripts/hao`. Below, `hao` is shorthand for that command.
 
-## 30 秒上手：按角色派活
-
-```bash
-hao doctor                              # 自检
-hao name w2:p9 hawk --role reviewer     # → agent hawk + label hao-hawk-reviewer；role=reviewer, tier=mid
-hao ask w2:p9 "用三句话说明怎样做好代码评审" --wait --timeout 120   # JSON 带回 status/summary/role/tier/max_lines
-```
-
-长任务不要在前台等：派发后把 `hao wait` 放后台（agent 里前台命令受工具超时约束），返回里带 `shortid` 和一条可直接执行的 `next` 命令。`--wake` 也能用，但它依赖对方调用 `hao done`：
+## 30-second start: dispatch by role
 
 ```bash
-hao ask w2:p9 "跑完整测试并汇报" --mode file --timeout 600      # → {"shortid": "...", "next": "<python> <skill目录>/scripts/hao wait w2:p9 --token ... --mode file --timeout 600 --json", ...}
-hao wait w2:p9 --token <shortid> --mode file --timeout 600      # 放后台执行
+hao doctor                              # self-check
+hao name w2:p9 hawk --role reviewer     # -> agent hawk + label hao-hawk-reviewer; role=reviewer, tier=mid
+hao ask w2:p9 "Explain in three sentences how to do code review well" --wait --timeout 120   # JSON brings back status/summary/role/tier/max_lines
 ```
 
-重启后从 label 恢复名字与角色：
+Do not wait in the foreground for long tasks: after dispatch, run `hao wait` in the background (foreground commands inside an agent are subject to tool timeouts); the return includes `shortid` and a directly executable `next` command. `--wake` also works, but depends on the peer calling `hao done`:
+
+```bash
+hao ask w2:p9 "Run the full tests and report" --mode file --timeout 600      # -> {"shortid": "...", "next": "<python> <skill-dir>/scripts/hao wait w2:p9 --token ... --mode file --timeout 600 --json", ...}
+hao wait w2:p9 --token <shortid> --mode file --timeout 600      # run in background
+```
+
+After a restart, recover names and roles from labels:
 
 ```bash
 hao restore --dry-run
 hao restore
 ```
 
-标准编队（细节见 `references/workflow.md`；把那里的协调者启动简报发给协调者即可开始）：
+Standard formation (details in `references/workflow.md`; send the coordinator startup brief from there to begin):
 
 ```bash
 hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker=w2:p12 --names heron,falcon,osprey,wren
 ```
 
-## 命令面
+## Command surface
 
-| 命令 | 作用（`hao <cmd> --help` 有完整说明） |
+| Command | Purpose (`hao <cmd> --help` has full details) |
 |---|---|
-| `hao name <target> <name> [--role ROLE] [--force] [--dry-run] [--machine MACHINE] [--json]` | 改 agent 名并把 label 设为 `hao-<name>[-role]`；省略 `--role` 沿用现有角色，`--role ""` 清除角色 |
-| `hao clear <target> [--force] [--dry-run] [--machine MACHINE] [--json]` | 清除 hao- label 与 agent name |
-| `hao formation [NAME] [PAIRS: POSITION=TARGET ...] [--names NAMES] [--force] [--dry-run] [--machine MACHINE] [--json]` | 一次给一组 pane 挂好编队；省略 NAME 列出可用编队；3 块 pane 用 `compact`（`hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names a,b,c`） |
-| `hao suggest <task> [--json] [--live-names NAME] [--live-labels LABEL] [--custom NAME] [--machine MACHINE]` | 按任务关键词选名；`--custom` 校验自定义名 |
-| `hao restore [WORKSPACE] [--workspace WORKSPACE] [--all] [--adopt] [--no-adopt] [--dry-run] [--pick PANE] [--machine MACHINE] [--json]` | 从 label 恢复名字与角色 |
-| `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | 派任务；`--mode` 为 sentinel/lifecycle/file；不传时窄 pane（<40 列）自动用 file，否则 sentinel；`--wake` 完成后唤醒；`--text-only` 不给对方 `hao done` 命令；派发前取消目标 pane 上仍在 running 的旧任务（一个 pane 同时只有一个在途任务） |
-| `hao wait <target> [TOKEN] [--token TOKEN] [--timeout SECONDS] [--mode MODE] [--machine MACHINE] [--no-agent] [--accept-unknown] [--json]` | 等任务完成；不传 `--mode` 时用台账记录的 mode，缺省 sentinel；`--json` 恒输出 JSON |
-| `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | 写台账 done 并打印哨兵；省略 TOKEN 时按调用者 pane（`HERDR_PANE_ID`）上最新的 running 任务；JSON 走 stderr |
-| `hao cancel <shortid> [--json]` | 只取消等待，不停止对方 |
-| `hao abort <shortid> [--interrupt] [--json]` | 作废任务；`--interrupt` 另停对方 |
-| `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | 只停当前这一轮；它启动的后台命令不会停，`hao status <pane>` 看残留，`hao stop <pane> --waits` / `--orphans` 结束 |
-| `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--all-machines] [--project NAME] [--tab TAB] [--tabs] [--status] [--json]` | 列出 hao- pane（含 role、tier）；`--status` 补 presence/agent_status/agent_name；`--all-machines` 按 workspace 名跨机聚合（与 `--machine` 互斥，可选 `--project`，默认当前项目）；`--tab` 按 tab id 过滤，`--tab`/`--tabs` 补 tab_label（与 `--all-machines` 互斥），详见 `references/remote.md` |
-| `hao status [TARGET] [--text] [--machine MACHINE] [--json]` | pane/agent/任务概览（role、tier、group、`presence`、`machine`；running 任务带 `suspected_missing_done`；`processes`/`waiters` 列出残留进程与等待方），默认当前 pane；`--machine` 查远端 pane（不报远端进程） |
-| `hao say TEXT... [--strict] [--machine MACHINE] [--json]` | 发普通 prompt，不建任务；跨机器加 `--machine`；带 `--machine` 时必须给 target（否则 exit 2） |
-| `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | 读取结果或显式允许的文件 |
-| `hao doctor [--machine MACHINE] [--json]` | 环境/机器自检 |
-| `hao clean [--all] [--ttl SECONDS] [--dry-run] [--json]` | 清理终态/孤儿台账与结果目录 |
+| `hao name <target> <name> [--role ROLE] [--force] [--dry-run] [--machine MACHINE] [--json]` | Rename the agent and set its label to `hao-<name>[-role]`; omitting `--role` keeps the existing role, `--role ""` clears it |
+| `hao clear <target> [--force] [--dry-run] [--machine MACHINE] [--json]` | Clear the hao- label and agent name |
+| `hao formation [NAME] [PAIRS: POSITION=TARGET ...] [--names NAMES] [--force] [--dry-run] [--machine MACHINE] [--json]` | Attach a formation to a set of panes at once; omit NAME to list available formations; use `compact` for 3 panes (`hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names a,b,c`) |
+| `hao suggest <task> [--json] [--live-names NAME] [--live-labels LABEL] [--custom NAME] [--machine MACHINE]` | Pick a name by task keywords; `--custom` validates a custom name |
+| `hao restore [WORKSPACE] [--workspace WORKSPACE] [--all] [--adopt] [--no-adopt] [--dry-run] [--pick PANE] [--machine MACHINE] [--json]` | Recover names and roles from labels |
+| `hao ask <target> <text> [--wait] [--mode MODE] [--wake TARGET] [--timeout SECONDS] [--machine MACHINE] [--strict-ledger] [--text-only] [--max-lines N] [--json]` | Dispatch a task; `--mode` is sentinel/lifecycle/file; when omitted, a narrow pane (<40 columns) automatically uses file, otherwise sentinel; `--wake` wakes on completion; `--text-only` omits the `hao done` command for the peer; before dispatch, cancels old running tasks on the target pane (one in-flight task per pane at a time) |
+| `hao wait <target> [TOKEN] [--token TOKEN] [--timeout SECONDS] [--mode MODE] [--machine MACHINE] [--no-agent] [--accept-unknown] [--json]` | Wait for task completion; when `--mode` is omitted, use the mode recorded in the ledger, default sentinel; `--json` always outputs JSON |
+| `hao done [TOKEN] [--token TOKEN] [--summary TEXT] [--final] [--json]` | Write done to the ledger and print the sentinel; when TOKEN is omitted, use the newest running task on the caller pane (`HERDR_PANE_ID`); JSON goes to stderr |
+| `hao cancel <shortid> [--json]` | Cancel only the wait; does not stop the peer |
+| `hao abort <shortid> [--interrupt] [--json]` | Invalidate the task; `--interrupt` also stops the peer |
+| `hao stop <target> [--dry-run] [--waits] [--orphans] [--machine MACHINE] [--json]` | Stop only the current turn; background commands it started are not stopped; `hao status <pane>` shows leftovers, `hao stop <pane> --waits` / `--orphans` end them |
+| `hao list [WORKSPACE] [--workspace WORKSPACE] [--machine MACHINE] [--all-machines] [--project NAME] [--tab TAB] [--tabs] [--status] [--json]` | List hao- panes (including role, tier); `--status` adds presence/agent_status/agent_name; `--all-machines` aggregates across machines by workspace name (mutually exclusive with `--machine`; optional `--project`, defaults to current project); `--tab` filters by tab id, `--tab`/`--tabs` add tab_label (mutually exclusive with `--all-machines`), see `references/remote.md` |
+| `hao status [TARGET] [--text] [--machine MACHINE] [--json]` | Pane/agent/task overview (role, tier, group, `presence`, `machine`; running tasks carry `suspected_missing_done`; `processes`/`waiters` list leftover processes and waiters), defaults to the current pane; `--machine` queries a remote pane (does not report remote processes) |
+| `hao say TEXT... [--strict] [--machine MACHINE] [--json]` | Send a plain prompt without creating a task; add `--machine` for cross-machine; with `--machine` a target is required (otherwise exit 2) |
+| `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | Read the result or an explicitly allowed file |
+| `hao doctor [--machine MACHINE] [--json]` | Environment/machine self-check |
+| `hao clean [--all] [--ttl SECONDS] [--dry-run] [--json]` | Clean terminal/orphan ledger records and result directories |
 
-短别名：`n` name · `c` clear · `r` restore · `a` ask · `w` wait · `d` done · `l` list · `s` suggest · `st` status · `sy` say · `rs` result · `fm` formation。所有命令支持 `--json`；`ask`/`wait` 恒 JSON，该 flag 为 no-op。
+Short aliases: `n` name, `c` clear, `r` restore, `a` ask, `w` wait, `d` done, `l` list, `s` suggest, `st` status, `sy` say, `rs` result, `fm` formation. All commands accept `--json`; `ask`/`wait` are always JSON and the flag is a no-op.
 
-`--machine` 放在位置参数前或后：`hao say --machine m1 w2:p9 "hi"`、`hao say w2:p9 "hi" --machine m1`；不能夹在中间（`hao say w2:p9 --machine m1 "hi"` 会被 argparse 拒绝）。
+`--machine` goes before or after positional arguments: `hao say --machine m1 w2:p9 "hi"`, `hao say w2:p9 "hi" --machine m1`; it cannot be in the middle (`hao say w2:p9 --machine m1 "hi"` is rejected by argparse).
 
-## 角色目录
+## Role catalog
 
-28 个角色分五组；角色说明“做什么”，档位决定“怎么派活”。完整职责见 `references/roles.md`。
+28 roles in five groups; a role says what it does, and the tier decides how work is dispatched. Full duties are in `references/roles.md`.
 
-| 组 | 档位 | 角色 |
+| Group | Tier | Roles |
 |---|---|---|
-| 决策 | top | strategist · prodmanager · planner · architect · arbiter |
-| 协调 | mid | projectmanager · orchestrator · techlead · synthesizer |
-| 设计评审 | mid | designer · uxdesigner · reviewer · evaluator · analyst · auditor |
-| 实施 | low | developer · frontenddeveloper · backenddeveloper · debugger · refactorer · testengineer |
-| 支撑 | low | explorer · researcher · docwriter · devopsengineer · dataengineer · promptengineer · memorycurator |
+| Decision | top | strategist · prodmanager · planner · architect · arbiter |
+| Coordination | mid | projectmanager · orchestrator · techlead · synthesizer |
+| Design Review | mid | designer · uxdesigner · reviewer · evaluator · analyst · auditor |
+| Implementation | low | developer · frontenddeveloper · backenddeveloper · debugger · refactorer · testengineer |
+| Support | low | explorer · researcher · docwriter · devopsengineer · dataengineer · promptengineer · memorycurator |
 
-角色名 7–20 个小写字母，不含连字符（`-` 是 label 分隔符）。命名与角色解耦：`suggest` 只选名字；新增角色只需在 `references/roles.md` 对应表加一行。每张表还有一列「禁区」（一条硬红线）；`ask` 把 `职责：…；禁区：…` 作为一行 `[ROLE …]` 锚点注入简报。
+Role names are 7-20 lowercase letters and contain no hyphen (`-` is the label separator). Naming is decoupled from roles: `suggest` only picks names; to add a role, add one row to the matching table in `references/roles.md`. Each table also has a "Forbid" column (one hard red line); `ask` injects `duty: ...; forbid: ...` into the brief as one `[ROLE ...]` anchor line.
 
-## 按档位派活
+## Dispatch by tier
 
-| 档位 | 简报 | 默认输出上限 |
+| Tier | Brief | Default output cap |
 |---|---|---|
-| `top` | 精简简报 | 15 行 |
-| `mid` | 与 `low` 共用的完整简报 | 40 行 |
-| `low` / 无角色 | 完整简报 | 不限 |
+| `top` | Compact brief | 15 lines |
+| `mid` | Full brief shared with `low` | 40 lines |
+| `low` / no role | Full brief | Unlimited |
 
-`ask --max-lines N` 覆盖默认值：`0` 不限，负数 exit 2。返回 JSON 的 `role`、`tier`、`max_lines` 反映实际生效值。
+`ask --max-lines N` overrides the default: `0` unlimited, negative exit 2. The returned JSON `role`, `tier`, `max_lines` reflect the effective values.
 
-## 等待与结果
+## Waiting and results
 
-完成必须有任务级证据：台账 `status=done`、对方屏幕上的哨兵 `HAO_DONE <token>`，或 file 模式的结果文件稳定；生命周期状态只作活动门槛，不是完成信号。答复载荷按优先级取：`summary`（对方调了 `hao done --summary`）→ 结果文件（file 模式读进 `tail`，文件随即删除）→ `tail`（从屏幕提取）。
+Completion requires task-level evidence: ledger `status=done`, the sentinel `HAO_DONE <token>` on the peer screen, or the file-mode result file being stable; lifecycle state is only an activity gate, not a completion signal. Reply payload priority: `summary` (peer called `hao done --summary`) -> result file (file mode reads it into `tail`, then deletes the file) -> `tail` (extracted from the screen).
 
-`wait` 常用字段：`status`、`via`、`summary`、`tail`、`file`（台账 `summary` 与结果文件同时存在时的文件正文）、`last_line`、`tail_note`、`matched_line`、`result_path`、`result_consumed`。`ask --wait` 的返回还带 `role`、`tier`、`max_lines`、`mode`，能取到布局时另带 `target_cols`。`tail` 可能包含对方界面的思考过程，`last_line` 是最后一条非 UI 行；屏幕被审批框遮挡时 `tail` 可能为 null 并带 `tail_note`。
+Common `wait` fields: `status`, `via`, `summary`, `tail`, `file` (file body when both ledger `summary` and a result file exist), `last_line`, `tail_note`, `matched_line`, `result_path`, `result_consumed`. An `ask --wait` return also carries `role`, `tier`, `max_lines`, `mode`, plus `target_cols` when the layout can be read. `tail` may include thinking from the peer's UI; `last_line` is the last non-UI line; when the screen is covered by an approval box, `tail` may be null with `tail_note`.
 
-任务台账是运行时缓存：默认位于系统临时目录的 `hao-<uid>/tasks`（Linux 有 `XDG_RUNTIME_DIR` 则用其下 `hao/tasks`），file 模式的结果文件在同级的 `results/` 里按 pane 命名；`HAO_STATE_DIR` 可覆盖。任务被 `wait`/`result` 取走即删，不使用用户主目录或 XDG 状态目录。
+The task ledger is a runtime cache: by default at `hao-<uid>/tasks` under the system temp directory (on Linux, under `hao/tasks` inside `XDG_RUNTIME_DIR` when present); file-mode result files live in the sibling `results/` named by pane; `HAO_STATE_DIR` can override. Task records are deleted as soon as `wait`/`result` consumes them; the user home directory and XDG state directory are not used.
 
-| 模式 | 适用场景 |
+| Mode | When to use |
 |---|---|
-| `sentinel`（宽 pane 默认，或显式指定） | 文本哨兵 + 台账；只在对方收尾且界面静止时读屏，~30 秒快路径后切 agent wait 兜底与大窗口重扫 |
-| `lifecycle` | 以对方 `submit_seq` 为活动门槛；派发前若对方仍在 working，最多等 10 秒收尾；必须配 `--wait` |
-| `file` | 对方把结果写进按 pane 命名的结果文件（`results/<pane>.md`，不含任务 id）；结果文件、台账 `done`、屏幕哨兵三者任一即完成，`via` 标明来源；文件读进 `tail` 后删除，`result_consumed` 标记已消费 |
+| `sentinel` (default on wide panes, or explicit) | Text sentinel + ledger; reads the screen only when the peer has settled and the UI is static; after the ~30s fast path, switches to agent wait fallback and large-window rescan |
+| `lifecycle` | Uses the peer's `submit_seq` as the activity gate; before dispatch, if the peer is still working, waits at most 10 seconds for it to settle; must be paired with `--wait` |
+| `file` | Peer writes the result to a pane-named result file (`results/<pane>.md`, no task id); result file, ledger `done`, or screen sentinel - any one completes the task, `via` names the source; the file is read into `tail` then deleted, `result_consumed` marks consumption |
 
-`--timeout` 默认 1800 秒；超时 exit 4，错误信息带 `agent_status` 与下一步提示。
+`--timeout` defaults to 1800 seconds; timeout exits 4, and the error message carries `agent_status` and next-step hints.
 
-## 派活前要知道的几件事
+## Things to know before dispatching
 
-- agent 内不要在前台运行 `hao ask --wait`：等待放后台并带 `--timeout`；不再需要时用 `hao cancel`。
-- 长命令加 `timeout`；后台命令在任务结束前清理。
-- 任务卡必须写明工作目录与分支的绝对路径，不让对端落到默认的主检出。
-- **任务文本要自包含、有边界，并带上 `--timeout`。** 对端只能看到你发出的这段文字和它自己的工作目录。实测把一句“审查 PR 7”发给工作目录是 `/tmp` 的 pi，它花了几分钟去找是哪个仓库、哪个 PR，最后真的审了一个已合并的 PR，还在仓库里建了 worktree。
-- 对方输入框必须为空；未提交的文字会被一起提交或丢失。
-- 编队内一律 `--mode file`：结果文件、台账 `done`、屏幕哨兵三者任一即完成（`via` 标明来源），不依赖对方复述任务 id、不受 pane 宽度影响。
-- 一个 pane 同时只跑一个任务：向同一个 pane 再派发会取消它上面还在 running 的旧任务，旧的等待方得到 exit 10（提示里写明被哪个任务顶替）；要并行就用多个 pane。
-- 窄 pane（<40 列）不传 `--mode` 时自动用 file 模式，stderr 给一行提示；显式 sentinel/lifecycle 才会收到旧的文本哨兵警告，能取到布局时返回里带 `target_cols`。
-- agent 里的等待放后台（前台命令受工具超时约束，默认 120 秒）；`--wake` 只在对方会调用 `hao done` 时作为补充。
-- 对方干完活却不发完成信号时，`hao status` 会在该任务上标 `suspected_missing_done` 并给出 `next`；wait 则在超时返回（exit 4）。先读对方屏幕再决定重派还是上报，不要盲目重试。给 `low` 档角色设短的 `--timeout`。
-- 弱模型不一定调用 `hao done`，`summary` 可能为空；这时看 `tail` / `last_line`。file 模式下 `hao done` 只是备份：等待方取走结果文件后它返回 exit 3，对端不必排查。
-- 需要审批、或访问不到 hao 的对方用 `ask --text-only`，结果只走文本通道。
-- `ask --wait` 返回时对方可能还在 working 一两秒；紧接着派下一个默认模式任务通常没问题。
-- `agent_status=unknown` 加 `--accept-unknown`；无 agent 的 shell pane 用 `--no-agent` 或 `--mode file`。
-- 跨机器加 `--machine`（含 `say`，带 `--machine` 时必须给 target）：未知 machine exit 7，herdr 不可达 exit 8。这条路径只用桩验证过，没有做过端到端的真机验证。
-- 不要省略 `--timeout` 做长时间轮询。
+- Do not run `hao ask --wait` in the foreground inside an agent: put the wait in the background with `--timeout`; use `hao cancel` when it is no longer needed.
+- Add `timeout` to long commands; clean up background commands before the task ends.
+- Task cards must state the absolute paths of the working directory and branch, so the peer does not land in the default main checkout.
+- **Task text must be self-contained, bounded, and carry `--timeout`.** The peer sees only the text you send and its own working directory. Observed: sending "review PR 7" to pi whose working directory was `/tmp` made it spend minutes finding which repo and which PR, then actually review a merged PR and even create a worktree in the repo.
+- The peer's input box must be empty; unsubmitted text gets submitted together with the prompt or lost.
+- Inside a team, always use `--mode file`: result file, ledger `done`, or screen sentinel - any one completes the task (`via` names the source); it does not depend on the peer retelling the task id and is unaffected by pane width.
+- One pane runs one task at a time: dispatching again to the same pane cancels the old running task on it, and the old waiter gets exit 10 (the message names which task replaced it); use multiple panes for parallelism.
+- On a narrow pane (<40 columns), omitting `--mode` automatically uses file mode and prints a one-line hint to stderr; only explicit sentinel/lifecycle gets the old text sentinel warning; when the layout can be read, the return carries `target_cols`.
+- Put waits in an agent in the background (foreground commands are subject to tool timeouts, default 120 seconds); `--wake` is only a supplement when the peer calls `hao done`.
+- When the peer finishes work without sending a completion signal, `hao status` marks the task `suspected_missing_done` and gives `next`; wait returns at timeout (exit 4). Read the peer screen first, then decide whether to redispatch or report; do not retry blindly. Give `low`-tier roles a short `--timeout`.
+- Weak models may not call `hao done`, and `summary` may be empty; then look at `tail` / `last_line`. In file mode `hao done` is only a backup: after the waiter consumes the result file it returns exit 3, and the peer need not investigate.
+- Peers that need approval or cannot access hao use `ask --text-only`; results use the text channel only.
+- When `ask --wait` returns, the peer may still be working for a second or two; dispatching the next default-mode task right away is usually fine.
+- `agent_status=unknown` add `--accept-unknown`; a shell pane with no agent uses `--no-agent` or `--mode file`.
+- Cross-machine adds `--machine` (including `say`; with `--machine` a target is required): unknown machine exit 7, herdr unreachable exit 8. This path is stub-verified only, with no end-to-end real-machine validation.
+- Do not omit `--timeout` for long polling.
 
-## 命名与恢复
+## Naming and restore
 
-名字匹配 `^[a-z]{4,6}$`，per-machine 唯一；label 形如 `hao-<name>-<role>`，是名字与角色的唯一持久载体（零注册表）。旧 label 的非角色段原样保留（tier 为 null）。`restore` 从 label 恢复名字与角色，支持 `--workspace` / `--all` / `--pick` / `--dry-run` / `--adopt`，算法见 `references/restore.md`。
+Names match `^[a-z]{4,6}$`, unique per machine; the label has the form `hao-<name>-<role>` and is the only persistent carrier for name and role (zero registry). A non-role segment in an old label is preserved as-is (tier is null). `restore` recovers names and roles from labels and supports `--workspace` / `--all` / `--pick` / `--dry-run` / `--adopt`; see `references/restore.md` for the algorithm.
 
-## 控制命令
+## Control commands
 
-- `cancel` / `abort`（不带 `--interrupt`）：只作废等待，不停止对方；目标 working 时输出 `peer_running:true`、`next`。
-- `abort --interrupt`：先作废任务再停对方；blocked 需要 TTY 或 0600 授权。
-- `stop <target>`：只停当前这一轮，不依赖任务记录；blocked 同样需要授权。
-- 过期的 running 记录在 `clean`/`doctor` 中先查 target：目标已不存在才删，仍 working/blocked/unknown 或状态不可读则保留。
-- 取消记录何时回收、审批文件格式等细节见 `references/protocol.md`。
+- `cancel` / `abort` (without `--interrupt`): invalidate only the wait; does not stop the peer; when the target is working, output `peer_running:true` and `next`.
+- `abort --interrupt`: invalidate the task first, then stop the peer; blocked requires TTY or 0600 authorization.
+- `stop <target>`: stops only the current turn, independent of task records; blocked likewise requires authorization.
+- Expired running records are checked against the target in `clean`/`doctor`: delete only if the target no longer exists; keep if still working/blocked/unknown or the state is unreadable.
+- Details such as when cancel records are collected and approval file formats are in `references/protocol.md`.
 
-## 输出契约与退出码
+## Output contract and exit codes
 
-结果走 stdout（JSON 或单行文本）；失败原因走 stderr 一行；先看退出码再读 stderr。
+Results go to stdout (JSON or a single text line); failure reasons go to one stderr line; read the exit code first, then stderr.
 
 ```text
 hao name: name 'forge' already taken by agent on w2:p9 (exit 6)
 ```
 
-| 码 | 含义 |
+| Code | Meaning |
 |---|---|
-| 0 | 成功 |
-| 2 | 用法/参数错误 |
-| 3 | target/task/result 不存在 |
-| 4 | 超时 |
-| 5 | blocked 或缺少授权 |
-| 6 | 冲突、歧义、name taken |
-| 7 | machine/profile 不可用 |
-| 8 | herdr/server 错误 |
-| 9 | 协议错误 |
+| 0 | Success |
+| 2 | Usage/argument error |
+| 3 | target/task/result missing |
+| 4 | Timeout |
+| 5 | blocked or missing authorization |
+| 6 | Conflict, ambiguity, name taken |
+| 7 | machine/profile unavailable |
+| 8 | herdr/server error |
+| 9 | Protocol error |
 | 10 | cancelled |
 
-完整错误码与 JSON schema 见 `references/protocol.md`。
+Full error codes and JSON schema are in `references/protocol.md`.
 
-## 目录
+## Directory
 
 ```
 hao/
-├── SKILL.md                    # skill 入口与约束
-├── README.md                   # 本文件
+├── SKILL.md                    # skill entry and constraints
+├── README.md                   # this file
 ├── scripts/
-│   ├── hao                     # CLI 主文件
-│   ├── waiting.py              # 等待内核；加载时 exec 合并进 hao 命名空间，不是独立模块
-│   ├── ledger.py               # 任务台账（per-shortid 锁 + 字段 merge）
-│   └── names.py                # 词表与角色目录解析
+│   ├── hao                     # main CLI file
+│   ├── waiting.py              # wait kernel; exec-merged into the hao namespace on load, not a standalone module
+│   ├── ledger.py               # task ledger (per-shortid lock + field merge)
+│   └── names.py                # word list and role catalog parser
 └── references/
-    ├── names.md                # 40 组 × 40 个名字及中英关键词
-    ├── roles.md                # 28 个角色、档位与默认编队
-    ├── protocol.md             # 等待协议、错误码、JSON schema
-    ├── restore.md              # label 解析、pre-flight、adopt、清理
-    ├── evidence-review.md      # G3 复核：证明阶梯与对抗缺陷门槛
-    ├── decision-log.md         # 自主模式：追加式决策台账与交差核验
-    ├── handoff-brief.md        # G4 汇报：待拍板简报与恢复胶囊
-    ├── architect-principles.md # 架构师：边界、幂等、隔离与领域设计
-    └── workflow.md             # 编队流程、门禁、交接格式与启动简报
+    ├── names.md                # 40 groups x 40 names with English/Chinese keywords
+    ├── roles.md                # 28 roles, tiers, and default formations
+    ├── protocol.md             # wait protocol, error codes, JSON schema
+    ├── restore.md              # label parsing, pre-flight, adopt, cleanup
+    ├── evidence-review.md      # G3 review: proof ladder and adversarial defect threshold
+    ├── decision-log.md         # autonomous mode: append-only decision ledger and handoff checks
+    ├── handoff-brief.md        # G4 report: decision brief and recovery brief
+    ├── architect-principles.md # architect: boundaries, idempotence, isolation, domain design
+    └── workflow.md             # team process, gates, handoff formats, startup brief
 ```
 
-## 测试
+## Tests
 
 ```bash
 cd tests/hao
-python3 -m unittest discover -s . -p 'test_*.py'       # 单元（589 个）
-python3 integration/test_integration.py                  # 集成冒烟（需 HERDR_ENV=1）
-python3 live/run_live.py --list                          # 可选真机场景，48 个（需 HERDR_ENV=1 + HERDR_WORKSPACE_ID；--quick 约 4 分钟，完整约 10 分钟；Claude Code 场景需 --kinds pi,claude）
+python3 -m unittest discover -s . -p 'test_*.py'       # unit (589)
+python3 integration/test_integration.py                  # integration smoke (needs HERDR_ENV=1)
+python3 live/run_live.py --list                          # optional live scenarios, 48 (needs HERDR_ENV=1 + HERDR_WORKSPACE_ID; --quick about 4 minutes, full about 10 minutes; Claude Code scenarios need --kinds pi,claude)
 ```
 
-## 从旧版本升级
+## Upgrading from older versions
 
-旧版本（PR #9 之前）的台账在 `~/.local/state/hao/tasks/`；升级时若有未取走的任务，用 `HAO_STATE_DIR=~/.local/state/hao/tasks python3 <skill目录>/scripts/hao wait <target> --token <token>` 读取。只读旧目录，不迁移、不覆盖新台账。
+Ledgers from older versions (before PR #9) live at `~/.local/state/hao/tasks/`; if unfinished tasks remain when upgrading, read them with `HAO_STATE_DIR=~/.local/state/hao/tasks python3 <skill-dir>/scripts/hao wait <target> --token <token>`. The old directory is read-only: do not migrate or overwrite the new ledger.
 
-旧 label 里的连字符角色不再被识别为已知角色（tier 为 null）；请用新角色名重新执行 `hao name … --role techlead` 或 `hao formation`。
+Hyphenated roles in old labels are no longer recognized as known roles (tier is null); rename with a new role using `hao name ... --role techlead` or `hao formation`.
 
-## 设计文档与来源
+## Design documents and sources
 
-- 当前设计：[docs/superpowers/specs/2026-11-26-hao-skill-design.md](../docs/superpowers/specs/2026-11-26-hao-skill-design.md)
-- 历史设计：[docs/superpowers/specs/2026-11-22-herdr-agent-ops-design.md](../docs/superpowers/specs/2026-11-22-herdr-agent-ops-design.md)
+- Current design: [docs/superpowers/specs/2026-11-26-hao-skill-design.md](../docs/superpowers/specs/2026-11-26-hao-skill-design.md)
+- Historical design: [docs/superpowers/specs/2026-11-22-herdr-agent-ops-design.md](../docs/superpowers/specs/2026-11-22-herdr-agent-ops-design.md)
 
-全新创建（非 vendored）；名字词表由脚本生成并经保留字 + 敏感词校验。MIT。
+Built from scratch (not vendored); the name word list is generated by script and checked for reserved and sensitive words. MIT.

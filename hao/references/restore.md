@@ -1,36 +1,36 @@
-# restore 算法
+# restore algorithm
 
-## label 解析
+## Label parsing
 
-受管 label 形如 `hao-<name>[-<role>]`，正则 `^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$`。`name` 是 agent 名（4–6 个小写字母）；`role` 是 `references/roles.md` 中的角色，最长 20 个字符。`hao-` 前缀是持久化载体；herdr `session.json` 会保存 label。`hao restore` 只处理该正则匹配的 label，其它 label（如 `yaml`、`atcl`）不碰。旧 label 的非角色段原样保留，按 `role` 报告，tier 为 `null`。
+Managed labels have the form `hao-<name>[-<role>]`, regex `^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$`. `name` is the agent name (4-6 lowercase letters); `role` is a role from `references/roles.md`, at most 20 characters. The `hao-` prefix is the persistence carrier; herdr `session.json` stores the label. `hao restore` handles only labels matching this regex and leaves other labels (such as `yaml`, `atcl`) untouched. A non-role segment in an old label is preserved as-is, reported as `role`, with tier `null`.
 
-## 持久化口径
+## Persistence semantics
 
-- herdr `session.json` 同时保存 `label` 与 `agent_name`；`[session] resume_agents_on_restore=true` 会在 server restart 后恢复受支持 agent（如 Claude）的会话。所以「重启必丢名」不准确——label 是我们控制的、与 agent 生命周期解耦的名称槽位；herdr 的 agent_name/resume 是 best-effort，不作契约。
-- 真正需要 label 兜底：agent 退出/被替换、unsupported kind、`resume_agents_on_restore=false`、resume 失败。
+- herdr `session.json` stores both `label` and `agent_name`; `[session] resume_agents_on_restore=true` resumes sessions for supported agents (such as Claude) after a server restart. So "names are always lost on restart" is inaccurate: the label is the name slot we control, decoupled from the agent lifecycle; herdr's agent_name/resume is best effort and not a contract.
+- Real fallback to the label is needed when an agent exits or is replaced, for unsupported kinds, when `resume_agents_on_restore=false`, or when resume fails.
 
 ## pre-flight
 
-1. **workspace 范围只决定恢复哪些 label**：默认当前 `HERDR_WORKSPACE_ID`；`--workspace W` / `--all` 扩大。绝不默认全局（本机 8 个 workspace，防误伤）。
-2. **name 占用检查扫整台 machine**：所有 live agents + 所有 workspace 的 label name 段（per-machine 唯一）。跨 workspace 同名 → exit 6。
-3. 解析 label→name/role→pane→当前 agent；检测 name 冲突（多 pane 同 name）、live name 已被占、startup pending、stale label（无 agent）、非法 label。
+1. **Workspace scope only decides which labels to restore**: default is the current `HERDR_WORKSPACE_ID`; `--workspace W` / `--all` widen it. Never default to global (this machine has 8 workspaces; avoid collateral damage).
+2. **Name occupancy check scans the whole machine**: all live agents + the label name segment in all workspaces (unique per machine). Same name across workspaces -> exit 6.
+3. Resolve label -> name/role -> pane -> current agent; detect name conflicts (multiple panes with the same name), live name already occupied, pending startup, stale label (no agent), and invalid labels.
 
-## 不自动选 winner
+## No automatic winner
 
-同 name 多 pane 全部报歧义 exit 6 + 候选列表，要求 `--pick <pane>` 或换 name/workspace 范围。workspace/tab/pane 自然序仅用于展示，不用于决定身份（pane_id 是 opaque，字符串排序不可靠）。
+Multiple panes with the same name all report ambiguity exit 6 plus a candidate list, requiring `--pick <pane>` or a different name/workspace scope. Natural ordering of workspace/tab/pane is used for display only, never to decide identity (`pane_id` is opaque; string sorting is unreliable).
 
-## 默认 adopt
+## Default adopt
 
-对 workspace 范围内 `hao-` pane，把非空但不等价的 agent name 改为 label 的 name 段（解决「agent start NAME 必填、用别名启动后 restore 跳过」的矛盾）；`--no-adopt` 回到只填无名（注：agent start 必有名，实际只覆盖手动启动的无名 agent）。`--dry-run` 预览。role 不参与 rename，只随 label 保留。
+For `hao-` panes in the workspace scope, rename a non-empty, non-equivalent agent name to the label's name segment (resolves the conflict between "agent start requires NAME" and "restore skips agents started under an alias"); `--no-adopt` goes back to filling only nameless agents (note: agent start always has a name, so in practice this only covers manually started nameless agents). `--dry-run` previews. Role does not participate in rename; it stays with the label.
 
-## 幂等与部分失败
+## Idempotence and partial failures
 
-列出成功/失败/跳过，不留静默半恢复态。处理 `agent name cannot change while startup is pending`：等待/重试/报告。`--dry-run` 只输出将执行的 rename。
+List success/failure/skip; never leave a silent half-restored state. Handle `agent name cannot change while startup is pending` by waiting/retrying/reporting. `--dry-run` prints only the renames it would perform.
 
-## orphan / TTL 清理
+## orphan / TTL cleanup
 
-- **活跃 waiter**：`hao wait` 短循环每轮刷新 `updated`（heartbeat），running 存活按 updated 新鲜度判定（非 waiter_pid，避免 PID 复用/陈旧）。
-- **orphan running**：无活跃 waiter 且 updated 超 TTL（如 async ask 无 waiter + peer 无 hao）→ doctor/TTL 清；活跃 running（有 waiter 心跳）不清。
-- **terminal/stale**：status=done/cancelled 且 updated 超 TTL → doctor/TTL 清。
-- **写失败降级**：done/heartbeat 写失败（不可写/锁竞争）→ 下轮重试 + warning；台账持续不可写时 doctor 保守跳过 orphan 清理（避免误判活跃 wait）。
-- **台账不可读**：result 须 `--target/--pane` 或 `--file` 才能 pane 派生（无 shortid→target 映射），否则 exit3 + warning；status/wait 经 target 解析可 pane 派生。
+- **Live waiter**: `hao wait`'s short loop refreshes `updated` every round (heartbeat); running liveness is judged by updated freshness (not waiter_pid, avoiding PID reuse/staleness).
+- **Orphan running**: no live waiter and updated past TTL (for example async ask with no waiter + peer without hao) -> cleaned by doctor/TTL; active running (with waiter heartbeat) is not cleaned.
+- **terminal/stale**: status=done/cancelled and updated past TTL -> cleaned by doctor/TTL.
+- **Write failure degradation**: done/heartbeat write failure (unwritable/lock contention) -> retry next round + warning; while the ledger stays unwritable, doctor conservatively skips orphan cleanup (avoid misjudging active waits).
+- **Unreadable ledger**: `result` requires `--target/--pane` or `--file` to derive the pane (no shortid->target mapping), otherwise exit 3 + warning; `status`/`wait` can derive the pane through target resolution.

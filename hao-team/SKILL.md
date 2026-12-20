@@ -7,131 +7,133 @@ compatibility: "Requires herdr >= 0.9.5 with HERDR_ENV=1, python3 >= 3.9, POSIX 
 
 # hao-team
 
-**`hao` 是基础能力，`hao-team` 是基于 `hao` 的 agent 团队编排层。** 一句话：`hao` 提供“能做什么”，`hao-team` 决定“这次该做什么、怎么做”，`herdr` 负责“真的去做”。
+**`hao` is the base capability; `hao-team` is the agent team orchestration layer on top of `hao`.** In one sentence: `hao` provides "what can be done", `hao-team` decides "what should be done this time and how", and `herdr` does "actually do it".
 
-本技能只有文档：不写 Python 流水线脚本，不保存团队配置或模型偏好，不复制 `hao` 的编队与角色数据。
+This skill is documentation only: it writes no Python pipeline scripts, stores no team configuration or model preferences, and does not copy `hao`'s formation or role data.
 
-## 触发条件
+## Triggers
 
-- 用户说“组建团队 / 建队 / 招几个 agent / 分配角色 / 给每个角色选 CLI 或模型”。
-- 用户要把现有团队扩成多 pane、多机器，或问“这个任务该用轻量还是编队”。
-- 用户已经有任务目标，但还没有 pane、角色、名字或模型方案。
-- 用户要解散团队 / 收队 / 给单个成员换窗 / 扩编或缩编。
+- The user says "form a team / build a team / hire several agents / assign roles / choose a CLI or model for each role".
+- The user wants to expand an existing team to multiple panes or machines, or asks "should this task use lightweight or a team?"
+- The user already has a task goal but no pane, role, name, or model plan yet.
+- The user wants to dissolve a team / wrap up / move one member to a new pane / expand or shrink.
 
-## 先判：该不该建队
+## Decide first: should this be a team?
 
-不要默认建队。跑 `hao doctor` 和走 4 问向导之前，先从轻到重过一遍：
+Do not form a team by default. Before running `hao doctor` or the 4-question wizard, go from lightest to heaviest:
 
-1. **单代理**：一个窗口装得下、步骤不多、有机械检查兜底。直接在当前会话做，不建队。
-2. **单代理加子代理**：只需要卸载大阅读、并行做只读探索，或者做一次轻量复核，而且不需要跨 CLI、跨机器、跨天，也不需要人盯着过程。留在当前会话用子代理，不建队。
-3. **编队**：需要不同模型的独立复核、写和审分开且可审计、人能看见每个 pane 并随时接手，或者要跨天跨机器。继续往下走；建队后的规模和形态按 `../hao/references/workflow.md` 选。
+1. **Single agent**: fits one window, few steps, backed by mechanical checks. Do it directly in the current session; no team.
+2. **Single agent + subagents**: only need to offload heavy reading, run parallel read-only exploration, or do one lightweight review, and do not need cross-CLI, cross-machine, multi-day, or human monitoring of the process. Stay in the current session with subagents; no team.
+3. **Team**: needs independent review from different models, separate writing and review with an audit trail, human visibility into every pane and ability to take over at any time, or multi-day/multi-machine work. Continue; choose team size and shape from `<hao-skill-dir>/references/workflow.md` (locate the installed hao skill directory first; default sibling `../hao`).
 
-逐维对比、实测数字和避坑清单见 `references/mode-selection.md`。
+See `references/mode-selection.md` for dimension-by-dimension comparison, measured numbers, and pitfalls.
 
-## 开始前
+## Before starting
 
-`hao` 必须已安装且可用。下文 `hao` 指 `python3 <hao技能目录>/scripts/hao`（与本技能同级，例如 `../hao`）。先确认基础能力：
+**Locating the hao skill**: first locate the installed hao skill directory; default to the sibling `../hao` (relative to this skill directory). Below, `<hao-skill-dir>` means that directory.
+
+`hao` must be installed and available. Below, `hao` means `python3 <hao-skill-dir>/scripts/hao`. Confirm the base capability first:
 
 ```bash
 hao doctor
 ```
 
-探测不到 `hao` 时停手：先装好 `hao`，不要在本技能里重建角色或编队数据。
+If `hao` cannot be probed, stop: install `hao` first; do not rebuild role or formation data inside this skill.
 
-再跑全机盘点，确认没有可复用的现有成员：
+Then run a full-machine inventory to confirm there are no reusable existing members:
 
 ```bash
 herdr machine list --json
 hao list --all-machines --project <project> --status --json
 ```
 
-`unreachable` 非空时停手报人；同角色 `online` 成员直接复用，不新建。盘点结果写进确认表。
+If `unreachable` is non-empty, stop and report to the human; reuse same-role `online` members directly instead of creating new ones. Write the inventory result into the confirmation table.
 
-## 4 问向导
+## 4-question wizard
 
-按顺序问，一次问一个；用户答完再进入下一问。**问完并确认方案前，不创建任何资源。**
+Ask in order, one at a time; proceed to the next question only after the user answers. **Do not create any resources before the questions are finished and the plan is confirmed.**
 
-1. **项目与范围**：项目名（即跨机 workspace name，默认当前 workspace 名）；只在本机，还是包含远端机器（哪些 `<m>`）。先跑全机盘点：同项目已有同角色 `online` 成员时复用，`unreachable` 非空时停手报人。再问两个子项：**放哪里**：默认留在当前 tab 切兄弟 pane，不改用户 tab 名；编队 ≥4 个 pane，或按布局算任一格 <80 列时，提示是否新开专用语义 tab（用户决定，不自动开；可复用已有空 tab）。**工作目录与分支**：写码成员默认推荐独立 worktree（不强制，确认表可改同目录；只读角色可留主检出）。
-2. **问题与规模**：当前要解决什么问题？是一步能完成的小活、要拆多张卡走门禁，还是涉及安全、交互、性能等专项领域？
-3. **编队形态**：先跑 `hao formation --json` 读现行编队，再按 `../hao/references/workflow.md` 顶部的场景决策表推荐：轻量（不建队）、`compact`（3 pane）、`standard`（4 pane）、扩展（`projectmanager` + `reviewer`）、按需叠加专项门。名字用 `hao suggest "<任务>" --json` 选。选定人数后，按 `references/layouts.md` 给三套等分预设供选（默认等分；`>5` pane 先问再拆双 tab）。不要在本技能里复制编队或角色表。
-4. **各槽 CLI 与模型**：每个位置问 CLI 类型（从 `herdr agent start --help` 的 `--kind` 选）与模型参数（按 `references/cli-launch.md` 现场探测；用户可以选择“启动后在界面里切换”）。
+1. **Project and scope**: project name (the cross-machine workspace name, default current workspace name); local only or including remote machines (which `<m>`). Run full-machine inventory first: reuse existing same-role `online` members in the same project; if `unreachable` is non-empty, stop and report. Then ask two sub-items: **Where**: default to splitting sibling panes in the current tab without renaming the user's tab; for a team >=4 panes, or when any cell under the chosen layout is <80 columns, ask whether to open a new dedicated semantic tab (user decides; do not open automatically; may reuse an existing empty tab). **Working directory and branch**: for coding members recommend a separate worktree by default (not mandatory; the confirmation table may change to the same directory; read-only roles may stay in the main checkout).
+2. **Problem and scale**: What problem are we solving now? A small job done in one step, work to split into multiple cards and gates, or does it touch specialized areas like security, interaction, or performance?
+3. **Team shape**: first run `hao formation --json` to read current formations, then recommend from the scenario decision table at the top of `<hao-skill-dir>/references/workflow.md`: lightweight (no team), `compact` (3 panes), `standard` (4 panes), extended (`projectmanager` + `reviewer`), stacking special gates as needed. Use `hao suggest "<task>" --json` to pick names. After choosing the headcount, offer the three equal-split presets from `references/layouts.md` (default equal; for `>5` panes ask before splitting into two tabs). Do not copy formation or role tables inside this skill.
+4. **CLI and model per slot**: ask CLI kind for each position (from the `--kind` list of `herdr agent start --help`) and model parameters (probe on the spot per `references/cli-launch.md`; the user may choose "switch in the UI after startup").
 
-把推荐理由和备选一并说清；用户改主意时回到对应问题，不要偷偷改方案。
+State the recommendation rationale and alternatives together; if the user changes their mind, return to the corresponding question and do not silently change the plan.
 
-## 确认闸门：先出表，后落地
+## Confirmation gate: present a table first, then apply
 
-把方案整理成一张表，请用户确认；**用户确认后再创建资源**，**用户确认后再关闭资源**。表里至少有：
+Put the plan into one table and ask the user to confirm it; **create resources only after user confirmation**, and **close resources only after user confirmation**. The table must include at least:
 
-| 项目 | 机器 | workspace | tab（当前/新建+名） | 布局 | pane（复用/新建） | 角色 | 名字 | CLI kind | 模型参数/切换方式 | 工作目录/分支 |
+| Item | Machine | workspace | tab (current/new+name) | Layout | pane (reuse/new) | Role | Name | CLI kind | Model parameters/switch method | Working directory/branch |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `<project>` | `local` / `<m>` | 复用/新建 | 当前 / 新建 `<name>` | `<preset>` | `<p1>` 新建 | `<role>` | `<name>` | `<kind>` | `--model <value>` 或启动后手切 | `<dir>` / `<branch>` |
+| `<project>` | `local` / `<m>` | reuse/new | current / new `<name>` | `<preset>` | `<p1>` new | `<role>` | `<name>` | `<kind>` | `--model <value>` or switch manually after start | `<dir>` / `<branch>` |
 
-确认前的动作只能是只读：`hao formation --json`、`hao suggest "<任务>" --json`、`hao doctor`、`herdr ... list`、`command -v`、`--help`。确认后才允许 `workspace create`、`pane split`、`agent start`。用户没说“确认/开始/可以”就继续等，不要用沉默当同意。
+Actions before confirmation may only be read-only: `hao formation --json`, `hao suggest "<task>" --json`, `hao doctor`, `herdr ... list`, `command -v`, `--help`. Only after confirmation may `workspace create`, `pane split`, `agent start` run. If the user has not said "confirm / start / go ahead", keep waiting; do not treat silence as consent.
 
-## 本地落地序列
+## Local apply sequence
 
 ```bash
-# 1. 需要新 tab 时先建；记 tab_id 与 root pane id
+# 1. Create a new tab when needed; record tab_id and root pane id
 herdr tab create --workspace <ws> --cwd <dir> --label <name> --no-focus
 
-# 2. 按 references/layouts.md 切 pane；每步传 --cwd
+# 2. Split panes per references/layouts.md; pass --cwd on every step
 herdr pane split <root> --direction right --ratio 0.5 --cwd <dir> --no-focus
 
-# 3. 启动 agent；-- 之后是现场探测到的原生参数，原样透传
+# 3. Start the agent; after -- come runtime-probed native args, passed through verbatim
 herdr agent start <name> --kind <kind> --pane <pane> -- <native-args>
 
-# 4. 挂编队（compact 3 pane；standard 换成四个位置）
+# 4. Attach formation (compact 3 panes; use four positions for standard)
 hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names <a>,<b>,<c>
 
-# 5. 需要微调角色或名字
+# 5. Adjust role or name when needed
 hao name <pane> <name> --role <role>
 
-# 6. 验活：tab 字段 + 宽高自检
+# 6. Verify alive: tab fields + width/height self-check
 hao list --tabs --json
 herdr pane layout --pane <p1>
 ```
 
-任一格 <40 列或 <20 行时，提示换布局或拆 tab。
+If any cell is <40 columns or <20 rows, suggest a layout change or a tab split.
 
-**失败止损**：任一步非零就停，不盲目重试。汇报已经创建了哪些 pane/agent、停在哪一步、下一步需要用户决定什么。`agent start` 因登录/信任框阻塞时按 `references/cli-launch.md` 停手请人处理。
+**Fail and stop**: on any non-zero step, stop and do not retry blindly. Report which panes/agents have been created, where it stopped, and what the user must decide next. If `agent start` is blocked by a login/trust dialog, stop and hand it to the human per `references/cli-launch.md`.
 
-## 远端落地
+## Remote apply
 
-硬红线：**人做 SSH 认证**；agent 不代跑 `herdr machine add` / `reconnect`，**不自动装/启远端 server**。需要这些动作时停手，把命令和原因告诉用户，由人执行。
+Hard red line: **humans handle SSH authentication**; agents never run `herdr machine add` / `reconnect` on their behalf, and **never install or start the remote server automatically**. When such actions are needed, stop and tell the user the command and reason; the human runs them.
 
-1. **只读预检**：`herdr machine list --json`（确认 profile `enabled: true`）；`hao doctor --machine <m>`。
-2. **只读盘点**：`herdr --machine <m> workspace list`；`herdr --machine <m> pane list --workspace <ws>`。确认同名项目 workspace 是否存在、有没有可复用的空 shell pane。
-3. **再出表**：列出将在远端 `<m>` 创建的资源，等用户明确确认后再执行：
-   - `herdr --machine <m> workspace create --label <project> --no-focus`（缺 workspace 时）
+1. **Read-only pre-check**: `herdr machine list --json` (confirm profile `enabled: true`); `hao doctor --machine <m>`.
+2. **Read-only inventory**: `herdr --machine <m> workspace list`; `herdr --machine <m> pane list --workspace <ws>`. Confirm whether a same-named project workspace exists and whether there is a reusable empty shell pane.
+3. **Table again**: list resources to be created on remote `<m>`; wait for explicit user confirmation before running:
+   - `herdr --machine <m> workspace create --label <project> --no-focus` (when workspace is missing)
    - `herdr --machine <m> tab create --workspace <ws> --cwd <dir> --label <name> --no-focus`
    - `herdr --machine <m> pane split <root> --direction right --ratio 0.5 --cwd <dir> --no-focus`
    - `herdr --machine <m> agent start <name> --kind <kind> --pane <pane> -- <native-args>`
-   - `hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names <a>,<b>,<c> --machine <m>`，或用 `hao name <pane> <name> --role <role> --machine <m>` 微调。
-4. **验活**：`hao list --all-machines --project <project> --status --json`。
-5. **限制**：跨机 `ask`/`wait` 只走 `--text-only`；`status --machine` 不报远端进程；本机没有远程 profile 时这条路径**只用桩验证过**，首次真机操作要人盯。
+   - `hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names <a>,<b>,<c> --machine <m>`, or `hao name <pane> <name> --role <role> --machine <m>` for adjustments.
+4. **Verify alive**: `hao list --all-machines --project <project> --status --json`.
+5. **Limitations**: cross-machine `ask`/`wait` use `--text-only` only; `status --machine` does not report remote processes; without a remote profile on this machine this path is **stub-verified only**, first real-machine operation needs a human watching.
 
-远端完成通道不成立（远端没有调用方的 `hao` 与台账），跨机协作按 `../hao/references/remote.md` 的文本通道约定执行。
+Remote completion channel does not exist (no caller hao or ledger remotely); cross-machine collaboration follows the text-channel contract in `<hao-skill-dir>/references/remote.md`.
 
-## 解散与调整（换窗 / 扩缩 / worktree）
+## Dissolve and adjust (move pane / expand / shrink / worktree)
 
-- **用户确认后再关闭资源**；没有明确同意，只出清单。
-- **禁止只做 `hao stop <pane>` + `hao clear <pane>`**：那只是逻辑摘牌，进程和 pane 还在；单成员移除按 `references/teardown.md` 的真清理走完并全机复验。
-- 活跃 agent 优先交人在界面里优雅退出；不猜退出键。
-- 永不关调用者自身 pane；永不自动加 `workspace close --group`。
-- 7 步解散（盘点 → 清单同意 → 停在途 → agent 退出 → `hao clear <pane>` → pane/tab/workspace 复查 → 终态复验）见 `references/teardown.md`。
-- 单成员换窗（上下文 ≥75%）、扩编、缩编与 worktree 清理也见 `references/teardown.md`；worktree 永不自动清。
+- **Close resources only after user confirmation**; without explicit consent, only produce a list.
+- **Never do only `hao stop <pane>` + `hao clear <pane>`**: that only unregisters logically; processes and panes remain; removing a single member goes through the real cleanup in `references/teardown.md` with full-machine re-verification.
+- Active agents should preferably exit gracefully by the human in the UI; do not guess exit keys.
+- Never close the caller's own pane; never automatically add `workspace close --group`.
+- The 7-step teardown (inventory -> list and consent -> stop in-flight -> agent exit -> `hao clear <pane>` -> re-check pane/tab/workspace -> final re-verify) is in `references/teardown.md`.
+- Single-member move pane (context >=75%), expand, shrink, and worktree cleanup are also in `references/teardown.md`; worktrees are never auto-cleaned.
 
-## 与 hao / herdr 的边界（四条防耦合约束）
+## Boundaries with hao / herdr (four anti-coupling constraints)
 
-1. **不改 `hao/`**：只读它的命令与数据，不改其代码或文档。
-2. **不复制数据**：编队、角色、名字都现场调 `hao formation --json` / `hao suggest "<任务>" --json` 读真值，不在本技能重复定义。
-3. **不越权代劳**：不替 `herdr` 建 pane/启进程（确认后的编排调用除外），不替 `hao` 做 `ask`/`wait` 等任务协作。
-4. **只做编排**：交互选型、现场探测 CLI/模型参数、出方案表请用户审批、串调 `herdr` + `hao` 落地与纳管。
+1. **Do not modify `hao/`**: read only its commands and data; do not change its code or docs.
+2. **Do not copy data**: formations, roles, and names are read live via `hao formation --json` / `hao suggest "<task>" --json`; do not redefine them in this skill.
+3. **Do not overstep**: do not create panes/start processes for `herdr` (except orchestration calls after confirmation), and do not do `ask`/`wait` task collaboration for `hao`.
+4. **Orchestrate only**: interactive selection, live CLI/model probing, producing the plan table for user approval, and chaining `herdr` + `hao` calls to apply and manage.
 
-## 不做
+## Do not
 
-- 不硬编码 CLI/模型参数表；不猜某 CLI 的模型 flag。
-- 不自动装、启、重启远端 `herdr server`；不代做 SSH 认证。
-- 不保存团队配置、模型偏好或快照文件；每次按现场真值重新计算。
-- 不替 `hao` 做任务等待与完成确认；那属于 `hao`。
-- 不自动新开或拆 tab；不自动清 worktree；不自动传 `workspace close --group`；不关调用者自身 pane。
+- No hard-coded CLI/model parameter table; do not guess a CLI's model flag.
+- Do not auto-install, start, or restart a remote `herdr server`; do not handle SSH auth.
+- Do not save team config, model preferences, or snapshot files; recompute from live truth each time.
+- Do not do task waiting or completion confirmation for `hao`; that belongs to `hao`.
+- Do not automatically open/split tabs; do not automatically clean worktrees; do not automatically pass `workspace close --group`; do not close the caller's own pane.
