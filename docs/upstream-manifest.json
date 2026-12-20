@@ -923,7 +923,7 @@
         "I2",
         "I8"
       ],
-      "verification_evidence": "2026-12-21: pure sync from max-sixty/worktrunk v0.85.1 (d275e56); diff -rq clean for skills/worktrunk (17 files: SKILL.md + 16 reference/*); excluded_paths empty; no LICENSE/NOTICE files in skill subtree or changed."
+      "verification_evidence": "2026-12-21: pure sync from max-sixty/worktrunk v0.85.1 (d275e56); diff -rq clean for skills/worktrunk (17 files: SKILL.md + 16 reference/*); excluded_paths empty; no LICENSE/NOTICE files in skill subtree or changed. C10 re-check: tests/test_repo_skills.py 10 tests OK; I8 note restored for wt-switch-create in reference/claude-code.md (2 hits); I2 description quoted; no other local adaptations required."
     }
   ]
 }

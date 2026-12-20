@@ -10,6 +10,8 @@ Worktrunk ships a plugin for each supported agent CLI. What a plugin provides de
 | `/wt-switch-create` skill | ✓ |  |  |  |  |  |  |
 | `/wt-diff` pane | ✓ |  |  |  |  |  |  |
 
+> **本仓库未收录此 skill**：`wt-switch-create` 不在 skill-vault 中，上文及下文关于它的描述仅说明上游 worktrunk 的能力。
+
 The configuration skill is documentation the agent reads to help set up LLM commits, hooks, and troubleshooting. Activity tracking shows which worktrees have running sessions. Worktree isolation needs worktree-lifecycle hooks, which only Claude Code and OpenCode 2 expose, so Codex, Copilot CLI, Pi, oh-my-pi, and Antigravity users invoke `wt switch --create` and `wt remove` directly.
 
 ## Installation
@@ -152,6 +154,8 @@ The Claude desktop app creates worktree sessions itself and doesn't run plugin `
 Under OpenCode 2, the plugin registers a `worktrunk` worktree strategy, so worktrees OpenCode creates and removes go through the same commands. Each gets a branch named after the worktree name OpenCode chooses, at the path from `worktree-path`; OpenCode's `worktree.directory` setting is ignored. New branches start from the default branch (or the starting ref OpenCode passes), not the current checkout's HEAD. A dirty worktree fails removal with worktrunk's message rather than an offer to force.
 
 ## `/wt-switch-create` skill (Claude Code only)
+
+> **本仓库未收录此 skill**：以下为上游 worktrunk 原文，仅作能力说明。
 
 `/wt-switch-create [<branch>] [<repo>] [-- <task>]` starts a task in a fresh worktree without leaving the session: it creates the worktree, switches into it, and runs the task (all arguments optional). The worktree shows up in `wt list`; merge or remove it with `wt merge` / `wt remove`.
 
