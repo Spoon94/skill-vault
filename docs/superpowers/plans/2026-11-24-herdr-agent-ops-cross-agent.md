@@ -1,14 +1,14 @@
 # herdr-agent-ops cross-agent generalization proposal
 
-> Background: this skill is not only for Claude Code, but also for other CLI agents (25 kinds supported by herdr: pi/codex/gemini/cursor/opencode/copilot…).
-> Roles: Claude reviews/designs + cross-agent live testing; forge implements. Branch `docs/herdr-agent-team-design` (PR #8).
+> Background: this skill is not only for Claude Code, but also for other CLI agents (25 kinds supported by herdr: pi, Codex, and other CLI agents…).
+> Roles: Claude reviews/designs + cross-agent live testing; forge implements. Branch: the feature branch (PR #8).
 
 ## Evidence: current code's behavior with generic agents (baseline failure)
 
-Live-tested with a one-shot pi instance (pane `w2:p2E`, cwd `/private/tmp/hao-xagent` — outside this repo, skill not installed, `hao` not on PATH):
+Live-tested with a one-shot pi instance (pane `<pane>`, cwd `<tmp>/hao-xagent` — outside this repo, skill not installed, `hao` not on PATH):
 
 ```
-hao ask w2:p2E "answer only pi-ok" --wait --timeout 180   → rc=4 (timeout)
+hao ask <pane> "answer only pi-ok" --wait --timeout 180   → rc=4 (timeout)
 pi's exact words: "Let me just answer "pi-ok" and print the backup signal."
 ```
 
@@ -21,7 +21,7 @@ pi's exact words: "Let me just answer "pi-ok" and print the backup signal."
 | 5 | No guidance for unknown-status agents | herdr cannot detect agent status → `agent_status=unknown` → wait defaults to exit 9 | Generic agents fail on first use without knowing to add `--accept-unknown` |
 | 6 | Platform limits undocumented | Ledger uses `fcntl` (POSIX) | Native Windows unsupported; docs do not mention it |
 
-Real pi glyphs (sampled from wG:p1): `│ ┃ ─ └` (borders), `● ·` (bullets), `✓ ↺ █ …` (status).
+Real pi glyphs (sampled from <pane>): `│ ┃ ─ └` (borders), `● ·` (bullets), `✓ ↺ █ …` (status).
 
 ## Fixes
 
@@ -64,12 +64,12 @@ Real pi glyphs (sampled from wG:p1): `│ ┃ ─ └` (borders), `● ·` (bull
 | Source | Convention |
 |---|---|
 | Agent Skills official spec (agentskills.io/skill-creation/using-scripts) | Reference scripts by **path relative to the skill root** (`python3 scripts/x.py`), agents resolve automatically; **list available scripts** in SKILL.md; put prerequisites in SKILL.md, put runtime environment requirements in the `compatibility` frontmatter field (≤500 characters) |
-| OpenCode official docs | "Paths written inside the skill are relative to the directory containing `SKILL.md`" |
-| Codex / Copilot CLI / pi / VS Code | All implement Agent Skills spec, relative paths; pi distinguishes "directly executable (shebang + executable bit)" from "run via interpreter" scripts |
-| Gemini CLI official docs | Directly support `SKILL.md` (`~/.gemini/skills/` or `.gemini/skills/`); after activation the model can access the whole skill directory. **No `GEMINI.md` needed** |
+| Another CLI agent's official docs | "Paths written inside the skill are relative to the directory containing `SKILL.md`" |
+| Codex / pi / VS Code / other CLI agents | All implement Agent Skills spec, relative paths; pi distinguishes "directly executable (shebang + executable bit)" from "run via interpreter" scripts |
+| Another CLI agent's official docs | Directly support `SKILL.md` (`~/.<cli>/skills/` or `.<cli>/skills/`); after activation the model can access the whole skill directory. **No `<CLI>.md` needed** |
 | Repo `superpowers/writing-skills` | **Invoke scripts via interpreter, never run directly** — some harness packagers strip the executable bit |
 | Repo `diagram/diagram-image` | `SKILL_ROOT="${CLAUDE_SKILL_DIR:-<absolute path from Codex skill metadata>}"; python3 "$SKILL_ROOT/scripts/…"`; "do not assume cwd or the previous command's shell variables still exist" |
-| Repo INSTALL.md | Per-platform skill directory table; however the Gemini row says "see `GEMINI.md`" — none of the 0 skills in the repo has that file; outdated convention |
+| Repo INSTALL.md | Per-platform skill directory table; however the third-party CLI row says "see its CLI-specific instruction file" — none of the 0 skills in the repo has that file; outdated convention |
 
 **Conclusion**: current SKILL.md's `python3 <skill directory>/scripts/hao` direction is right, but misses three things — the spec-required "available scripts" list, per-harness path resolution notes (`SKILL_ROOT` idiom), and the explicit interpreter invocation constraint; frontmatter lacks `license`/`compatibility`. Also the peer side still depends on a long absolute-path command — installing into PATH is the shortest and most stable form for any agent.
 
@@ -97,8 +97,8 @@ Real pi glyphs (sampled from wG:p1): `│ ┃ ─ └` (borders), `● ·` (bull
 - Prompt embeds the full invocation command from `hao_command()` (via interpreter, in-skill absolute path); wake notifications embed the full command too, so the receiver executes it verbatim. Neither form depends on PATH.
 
 
-### H5 (P3) INSTALL.md Gemini row fix
-- Change to: `~/.gemini/skills/` or in-project `.gemini/skills/` (official support for `SKILL.md`). Only change this line.
+### H5 (P3) INSTALL.md third-party CLI row fix
+- Change to: `~/.<cli>/skills/` or in-project `.<cli>/skills/` (official support for `SKILL.md`). Only change this line.
 
 ## Acceptance (Claude)
 - SKILL.md: no `${CLAUDE_SKILL_DIR}`-only invocation form; includes relative-path form, location notes, available scripts list, and prerequisites.

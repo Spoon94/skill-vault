@@ -1,6 +1,6 @@
 # hao say cross-machine support (2026-12-04)
 
-> Branch `feat/hao-say-cross-machine` (cut from main `363ee58`), worktree `/Users/spoon/Code/.worktrees/skill-vault-say`. Do not push to main or merge PRs; a human decides merges.
+> Branch: the feature branch (cut from main `363ee58`), worktree `<worktree>`. Do not push to main or merge PRs; a human decides merges.
 
 ## Requirements
 
@@ -10,24 +10,24 @@
 - **Constraints**: stdlib only; behavior byte-identical without `--machine`; reuse existing error codes (unknown machine exit 7, herdr unreachable exit 8); remote machine does not need hao installed.
 - **Decided items**: user's three requirements for the proposal — simple, strong compatibility, good performance. Existing mechanisms: `run_herdr(args, machine)` prepends `--machine` to herdr commands; `_resolve_target_ex(target, machine)` already resolves label or agent name from remote pane and agent lists.
 - **Verification conditions**: this machine stores no remote machine (`herdr machine list --json` is empty), so live cross-machine verification is impossible; only stubs; state this honestly in docs.
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-say`, branch `feat/hao-say-cross-machine`. Use absolute paths for all reads/writes. **Never touch main checkout `/Users/spoon/Code/skill-vault`, do not push, do not merge.**
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes. **Never touch main checkout `<repo>`, do not push, do not merge.**
 
 ## Collaboration rules
 
 (Do not change after kickoff)
 
-hao invocation: `python3 /Users/spoon/.claude/skills/hao/scripts/hao <command>`. Usage in `/Users/spoon/.claude/skills/hao/SKILL.md`, workflow in `references/workflow.md` in the same directory. Tech lead also coordinator, communicates directly with human.
+hao invocation: `python3 ~/.claude/skills/hao/scripts/hao <command>`. Usage in `~/.claude/skills/hao/SKILL.md`, workflow in `references/workflow.md` in the same directory. Tech lead also coordinator, communicates directly with human.
 
 | Position | Name | pane |
 |---|---|---|
-| Architect | orion | `w2:pFC` |
-| Tech lead and coordinator | quill | `w2:p1` |
-| Developer | verse | `w2:p9` |
+| Architect | the architect | `<pane>` |
+| Tech lead and coordinator | the tech lead | `<pane>` |
+| Developer | the developer | `<pane>` |
 
 **Waiting (applies to all roles that wait on others)**
 
-1. Dispatch: `python3 /Users/spoon/.claude/skills/hao/scripts/hao ask <peer pane> "<task>" --mode file --max-lines <N> --timeout <T> --json`, record the returned `shortid`.
-2. Immediately use Bash tool **background execution** (`run_in_background: true`) to run: `python3 /Users/spoon/.claude/skills/hao/scripts/hao wait <peer pane> --token <shortid> --mode file --timeout <T> --json`, then end this turn; continue when the background command returns.
+1. Dispatch: `python3 ~/.claude/skills/hao/scripts/hao ask <peer pane> "<task>" --mode file --max-lines <N> --timeout <T> --json`, record the returned `shortid`.
+2. Immediately use Bash tool **background execution** (`run_in_background: true`) to run: `python3 ~/.claude/skills/hao/scripts/hao wait <peer pane> --token <shortid> --mode file --timeout <T> --json`, then end this turn; continue when the background command returns.
 3. When returned `status` is `done`, the peer's reply is in `tail` (or `summary`). `exit 4` is timeout: read peer screen with `herdr pane read <peer pane>`, then decide the next step; **do not immediately redispatch**.
 4. Do not wait in the foreground more than 100 seconds. Do not use `--wake`.
 
@@ -53,7 +53,7 @@ Of the existing 17 subcommands: 10 pane-facing commands already have `--machine`
 1. **Simple and focused**: `say` is pure remote forwarding; directly reuse `main()`'s `_machine_preflight`, `run_herdr`, `_resolve_target_ex`, and `current_state`; changes concentrated in `cmd_say` and `say` parser (~10 lines).
 2. **Strongest compatibility**: byte-identical without `--machine`; keeps unified preflight, avoiding approach C breaking exit 7/8 contract and existing tests.
 3. **Performance at contract lower bound**: adds no `pane get`/`pane layout` probe; pane id only 2 round trips; caller can use pane id to avoid list query.
-4. **About the `status` gap**: `status` indeed lacks `--machine`, but `cmd_status` mixes local `ps` and unfiltered `_status_tasks` (not filtered by `machine`) (even though `ask` writes `machine` into ledger, `_status_tasks` does not filter), so direct pass-through would mix remote `w1:p1` with local `w1:p1`; should be a separate task for cross-machine isolation, not bundled with `say`.
+4. **About the `status` gap**: `status` indeed lacks `--machine`, but `cmd_status` mixes local `ps` and unfiltered `_status_tasks` (not filtered by `machine`) (even though `ask` writes `machine` into ledger, `_status_tasks` does not filter), so direct pass-through would mix remote `<pane>` with local `<pane>`; should be a separate task for cross-machine isolation, not bundled with `say`.
 
 **Specific changes**:
 - Parser (`build_parser` around line 2243): add `--machine` to `say` (same `metavar="MACHINE"` as other commands); `_say` passes `a.machine` to `cmd_say`.
@@ -62,18 +62,18 @@ Of the existing 17 subcommands: 10 pane-facing commands already have `--machine`
 
 ### Acceptance criteria
 
-1. **CLI parsing, pass-through, and round trips (machine-checked)**: `hao say w2:p9 "hi" --machine m1` and `hao sy --machine m1 w2:p9 "hi"` both parse successfully and pass `machine="m1"` to `run_herdr`, round-trip order and counts match table A (pane id 2, label 3, agent name 4, `--strict` 3/4/5, `working` rejects dispatch exit 6 with one fewer call).
-   Command: `python3 -m unittest discover -s /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao -p "test_say_machine.py"` (new stub tests cover above paths and `--json`).
+1. **CLI parsing, pass-through, and round trips (machine-checked)**: `hao say <pane> "hi" --machine m1` and `hao sy --machine m1 <pane> "hi"` both parse successfully and pass `machine="m1"` to `run_herdr`, round-trip order and counts match table A (pane id 2, label 3, agent name 4, `--strict` 3/4/5, `working` rejects dispatch exit 6 with one fewer call).
+   Command: `python3 -m unittest discover -s <worktree>/tests/hao -p "test_say_machine.py"` (new stub tests cover above paths and `--json`).
 2. **Error codes and anti-mis-send (machine-checked)**: unknown machine returns exit 7, herdr unreachable returns exit 8 (intercepted by `_machine_preflight`, no `agent prompt`); with `--machine` and omitted target (single argument and `HERDR_PANE_ID` set) returns exit 2 and does not call `agent prompt`; all in `test_say_machine.py`.
 3. **No regression and doc consistency (machine-checked)**: behavior byte-identical without `--machine`, and all commands in docs parse with `build_parser()`.
-   Command: `python3 -m unittest discover -s /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao` (full suite including `test_misc.py`, `test_phase_m.py`, `test_doc_commands.py` all green).
+   Command: `python3 -m unittest discover -s <worktree>/tests/hao` (full suite including `test_misc.py`, `test_phase_m.py`, `test_doc_commands.py` all green).
 4. **Doc check (manual)**: `README.md`, `SKILL.md`, `references/protocol.md` updated with `say [--machine MACHINE]`, and state that this machine has no remote profile and the path is stub-verified only.
 
 ### Risks
 
 1. **Stub-verified only, no live regression**: local `herdr machine list --json` is empty, so real remote `herdr --machine <m> agent prompt` error shape and network latency cannot be measured; add smoke tests later in an environment with a remote profile.
 2. **`--strict` weak consistency**: `current_state(pane, machine)` swallows `agent get` exceptions and returns `"unknown"`; on intermittent cross-machine jitter `--strict` may pass through to `agent prompt` (or error there); also TOCTOU window between `agent get` and `agent prompt`.
-3. **`nargs="+"` arg mixing limit**: `hao say w2:p9 --machine m1 "hi"` is rejected by `argparse` as `unrecognized arguments` (same as existing `--strict`/`--json`); doc examples must put `--machine` before or after positional arguments.
+3. **`nargs="+"` arg mixing limit**: `hao say <pane> --machine m1 "hi"` is rejected by `argparse` as `unrecognized arguments` (same as existing `--strict`/`--json`); doc examples must put `--machine` before or after positional arguments.
 
 ### Non-goals
 
@@ -89,7 +89,7 @@ User's words: "Besides the above issues, README/INSTALL/CHANGELOG and the like a
 - **`INSTALL.md` / `INSTALL.zh.md`**: generic install guide has no hao content. Add hao prerequisites (herdr ≥ 0.9.5, must run inside a `HERDR_ENV=1` pane, python ≥ 3.9 stdlib only, POSIX) and post-install self-check (`python3 <skill dir>/scripts/hao doctor`). Leave other sections of generic guide unchanged.
 - **CHANGELOG**: does not exist; create one. Place at `hao/CHANGELOG.md` (this is hao skill changelog, not repo-wide — repo has no releases, only hao has this series of changes). Record hao changes merged this round by PR; do not invent version numbers or retroactively trace unrelated history.
 - **Constraints**: doc-only, no code/test changes; all command examples must parse with `build_parser()`; use new role names (no hyphens); do not invent unverified capabilities (cross-machine still stub-verified only, state clearly).
-- **Ownership**: merge into `feat/hao-say-cross-machine` (PR #20), no separate branch.
+- **Ownership**: merge into the feature branch (PR #20), no separate branch.
 
 ## Doc sync proposal
 
@@ -124,11 +124,11 @@ Keep all existing level-1/2 section structure unchanged; only add a compact leve
 ### 4. Acceptance criteria
 
 1. **D1 change boundary (machine-checked)**: doc sync commit changes only root `README.md`, `README.zh.md`, `INSTALL.md`, `INSTALL.zh.md` and new `hao/CHANGELOG.md` (do not change `hao/scripts/`, `tests/`, and `hao/README.md` stays ≤200 lines).
-   Command: `git -C /Users/spoon/Code/.worktrees/skill-vault-say show --name-only <docs-sync-commit>` and `wc -l /Users/spoon/Code/.worktrees/skill-vault-say/hao/README.md`.
+   Command: `git -C <worktree> show --name-only <docs-sync-commit>` and `wc -l <worktree>/hao/README.md`.
 2. **D2 commands parse (machine-checked)**: existing doc guards pass, and `hao` commands in new docs accepted by `build_parser()`.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` and `python3 -c 'import types; from importlib.machinery import SourceFileLoader; m=types.ModuleType("hao"); SourceFileLoader("hao","/Users/spoon/Code/.worktrees/skill-vault-say/hao/scripts/hao").exec_module(m); m.build_parser().parse_args(["doctor"])'`.
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` and `python3 -c 'import types; from importlib.machinery import SourceFileLoader; m=types.ModuleType("hao"); SourceFileLoader("hao","<worktree>/hao/scripts/hao").exec_module(m); m.build_parser().parse_args(["doctor"])'`.
 3. **D3 changelog completeness and bans (machine-checked)**: `hao/CHANGELOG.md` covers `#10`–`#14`, `#17`, `#18`, `#20`, excludes `#19`, `#15`, `#16`, invented versions and 12 old hyphenated role names, and states cross-machine stub-verified only.
-   Command: `python3 -c 'import pathlib,re; cl=pathlib.Path("/Users/spoon/Code/.worktrees/skill-vault-say/hao/CHANGELOG.md").read_text(); assert all(f"#{n}" in cl for n in (10,11,12,13,14,17,18,20)); assert not any(f"#{n}" in cl for n in (15,16,19)); assert "stub" in cl and not re.search(r"\bv\d+\.\d+|\b(product-manager|project-manager|tech-lead|ux-designer|frontend-developer|backend-developer|test-engineer|doc-writer|devops-engineer|data-engineer|prompt-engineer|memory-curator)\b", cl)'`.
+   Command: `python3 -c 'import pathlib,re; cl=pathlib.Path("<worktree>/hao/CHANGELOG.md").read_text(); assert all(f"#{n}" in cl for n in (10,11,12,13,14,17,18,20)); assert not any(f"#{n}" in cl for n in (15,16,19)); assert "stub" in cl and not re.search(r"\bv\d+\.\d+|\b(product-manager|project-manager|tech-lead|ux-designer|frontend-developer|backend-developer|test-engineer|doc-writer|devops-engineer|data-engineer|prompt-engineer|memory-curator)\b", cl)'`.
 4. **D4 bilingual alignment and structure (manual)**: root `README*.md` line 113 and `INSTALL*.md` English/Chinese match semantically; generic install guide section order and other content undistorted.
 
 ## Overall optimization space review
@@ -169,26 +169,26 @@ Two cards executed in order (T2 depends on flag semantics set by T1). Execution 
 
 | ID | Goal | Scope | Acceptance reference | Status | Branch | Rejections |
 |---|---|---|---|---|---|---|
-| T1 | `say` supports `--machine` (code + tests, test first) | `cmd_say` and `say` parser in `hao/scripts/hao`; new `tests/hao/test_say_machine.py` | 1, 2, 3 | done | feat/hao-say-cross-machine | 0 |
-| T2 | Docs add `say --machine` | `hao/README.md`, `hao/SKILL.md`, `hao/references/protocol.md` | 3, 4 | done | feat/hao-say-cross-machine | 0 |
-| T3 | Root doc sync + new CHANGELOG | root README*.md, INSTALL*.md, new hao/CHANGELOG.md | D1–D4 | done | feat/hao-say-cross-machine | 0 |
-| T4 | Fix role-name doc drift | three descriptions in hao/SKILL.md, hao/README.md, roles.md | guard+grep+line count | done | feat/hao-say-cross-machine | 0 |
+| T1 | `say` supports `--machine` (code + tests, test first) | `cmd_say` and `say` parser in `hao/scripts/hao`; new `tests/hao/test_say_machine.py` | 1, 2, 3 | done | the feature branch | 0 |
+| T2 | Docs add `say --machine` | `hao/README.md`, `hao/SKILL.md`, `hao/references/protocol.md` | 3, 4 | done | the feature branch | 0 |
+| T3 | Root doc sync + new CHANGELOG | root README*.md, INSTALL*.md, new hao/CHANGELOG.md | D1–D4 | done | the feature branch | 0 |
+| T4 | Fix role-name doc drift | three descriptions in hao/SKILL.md, hao/README.md, roles.md | guard+grep+line count | done | the feature branch | 0 |
 
 ### Task card T1 — `say` supports `--machine`
 
 - **Goal**: `hao say <target> "<text>" [--machine MACHINE]` works. `cmd_say` signature becomes `cmd_say(target, text, strict=False, machine=None)`; pass `machine` to `_resolve_target_ex(target, machine)`, `current_state(pane, machine)`, and `run_herdr(["agent", "prompt", pane, text], machine)`; when `machine` is non-empty and `target` empty, `fail(2, "target required when --machine is set")`, no fallback to local `HERDR_PANE_ID`. Parser: add `--machine` to `say` (`metavar="MACHINE"`, same as other commands); `_say` passes `a.machine` to `cmd_say`.
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-say`, branch `feat/hao-say-cross-machine`. Your cwd is the main checkout; use absolute paths for all reads/writes, change only files below, run tests in that directory too.
+- **Work directory and branch**: `<worktree>`, the feature branch. Your cwd is the main checkout; use absolute paths for all reads/writes, change only files below, run tests in that directory too.
 - **Change scope**: `hao/scripts/hao` (only `cmd_say` and `say` parser entry); new `tests/hao/test_say_machine.py`. Do not change `cmd_status`, `_machine_preflight`, `_resolve_target_ex`, or docs.
 - **Steps (test first)**: ① write `tests/hao/test_say_machine.py` first, stub `run_herdr` (record each call's args, including second arg `machine`), call through `hao.main([...])` to pass through `main()` preflight; run once confirm FAIL. ② change code. ③ rerun confirm PASS.
 - **Paths tests must cover** (acceptance criteria 1, 2):
-  1. `say w2:p9 "hi" --machine m1 --json` and `sy --machine m1 w2:p9 "hi" --json` both rc 0; call sequence is `["machine","status","m1"]` → `["agent","prompt","w2:p9","hi"]` (full pane id 2 round trips).
+  1. `say <pane> "hi" --machine m1 --json` and `sy --machine m1 <pane> "hi" --json` both rc 0; call sequence is `["machine","status","m1"]` → `["agent","prompt","<pane>","hi"]` (full pane id 2 round trips).
   2. Label target: `machine status` → `pane list` → `agent prompt` (3); agent name target: `machine status` → `pane list` → `agent list` → `agent prompt` (4).
   3. `--strict` and peer idle: one more `agent get` (3 / 4 / 5); `--strict` and peer working: rc 6, no `agent prompt` (2 / 3 / 4).
   4. Preflight: unknown machine → rc 7, no `agent prompt`; herdr unavailable during preflight → rc 8.
-  5. `--machine` with omitted target (environment has `HERDR_PANE_ID=w2:p1`) → rc 2, no `agent prompt`.
+  5. `--machine` with omitted target (environment has `HERDR_PANE_ID=<pane>`) → rc 2, no `agent prompt`.
   6. Without `--machine`: no `machine status` in call sequence, rest same as before.
-- **Acceptance (tech lead reruns verbatim at G2)**: acceptance criteria 1, 2 — `cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_say_machine -v`; acceptance criterion 3 — in same directory `python3 -m unittest discover -s . -p 'test_*.py'` and `PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'` all pass; under `/Users/spoon/Code/.worktrees/skill-vault-say` `python3 tests/hao/tools/coverage.py --fail-under 93` passes.
-- **Prohibitions**: do not touch main checkout `/Users/spoon/Code/skill-vault`; do not push or merge; do not relax existing assertions; do not change files outside scope.
+- **Acceptance (tech lead reruns verbatim at G2)**: acceptance criteria 1, 2 — `cd <worktree>/tests/hao && python3 -m unittest test_say_machine -v`; acceptance criterion 3 — in same directory `python3 -m unittest discover -s . -p 'test_*.py'` and `PATH=/usr/bin:/bin /usr/local/bin/python3 -m unittest discover -s . -p 'test_*.py'` all pass; under `<worktree>` `python3 tests/hao/tools/coverage.py --fail-under 93` passes.
+- **Prohibitions**: do not touch main checkout `<repo>`; do not push or merge; do not relax existing assertions; do not change files outside scope.
 - **Commit**: one commit, first line `feat(hao): say accepts --machine`, last line `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
 - **Timeout**: 900 seconds. **Delivery sheet** (≤20 lines): what changed; each acceptance command and output summary (test counts); commit hash; unfinished; uncertainties.
 
@@ -197,7 +197,7 @@ Two cards executed in order (T2 depends on flag semantics set by T1). Execution 
 - **Goal**: three docs align with T1 implementation. `hao/README.md`: change `say` row in command table to `hao say TEXT... [--strict] [--machine MACHINE] [--json]` and state "add `--machine` for cross-machine; with `--machine` a target is required"; add `say` to the cross-machine item in "things to know before dispatch"; use an example to show flags go before or after positional args, not in the middle. `hao/SKILL.md`: add `[--machine M]` to `say` in the "Other" workflow item. `hao/references/protocol.md`: add `--machine` to `say` semantics (preflight, exit 7/8, with `--machine` target required else exit 2, round-trip counts), and state honestly this machine has no remote profile and this path was stub-verified only.
 - **Work directory and branch**: same as T1.
 - **Change scope**: only `hao/README.md`, `hao/SKILL.md`, `hao/references/protocol.md`. Do not change code or tests.
-- **Acceptance (criteria 3, 4)**: `cd /Users/spoon/Code/.worktrees/skill-vault-say/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` passes; `wc -l /Users/spoon/Code/.worktrees/skill-vault-say/hao/README.md` ≤ 200; round-trip counts and flag rules in docs match T1 implementation and the table in "Proposal and acceptance criteria".
+- **Acceptance (criteria 3, 4)**: `cd <worktree>/tests/hao && python3 -m unittest test_doc_commands test_phase_d9` passes; `wc -l <worktree>/hao/README.md` ≤ 200; round-trip counts and flag rules in docs match T1 implementation and the table in "Proposal and acceptance criteria".
 - **Prohibitions**: same as T1.
 - **Commit**: one commit, first line `docs(hao): document say --machine`, ending as in T1.
 - **Timeout**: 600 seconds. **Delivery sheet** (≤20 lines): which sentences changed in each doc; acceptance commands and output; commit hash; unfinished; uncertainties.
@@ -205,10 +205,10 @@ Two cards executed in order (T2 depends on flag semantics set by T1). Execution 
 ### Task card T3 — root doc sync + new CHANGELOG (per "Doc sync proposal")
 
 - **Goal**: update root `README.md`, `README.zh.md` (only replace line 113 hao index), `INSTALL.md`, `INSTALL.zh.md` (add a level-3 subsection at end of "Verify the installation" with hao prerequisites and `hao doctor` self-check), and create `hao/CHANGELOG.md` (merge date + PR descending, covering #10, #11–#14, #17, #18, #20, not #15/#16/#19, no invented version numbers, state cross-machine stub-verified only).
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-say`, branch `feat/hao-say-cross-machine`. Use absolute paths for all reads/writes.
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes.
 - **Change scope**: only root `README.md`, `README.zh.md`, `INSTALL.md`, `INSTALL.zh.md`, plus new `hao/CHANGELOG.md`. Do not change `hao/README.md` (keep ≤200 lines), code, or tests.
 - **Acceptance (tech lead reruns verbatim at G2)**:
-  - D1: `git -C /Users/spoon/Code/.worktrees/skill-vault-say show --name-only <commit>` contains only the 5 files above; `wc -l hao/README.md` ≤ 200.
+  - D1: `git -C <worktree> show --name-only <commit>` contains only the 5 files above; `wc -l hao/README.md` ≤ 200.
   - D2: `cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` passes; hao commands in new docs accepted by `build_parser()`.
   - D3: `hao/CHANGELOG.md` contains #10, #11, #12, #13, #14, #17, #18, #20, excludes #15, #16, #19, excludes old hyphenated role names, contains "stub".
   - D4 (manual): English and Chinese align semantically; generic INSTALL guide structure undistorted.
@@ -219,7 +219,7 @@ Two cards executed in order (T2 depends on flag semantics set by T1). Execution 
 ### Task card T4 — fix role-name doc drift (closure of authorized decision)
 
 - **Goal**: change three old descriptions still saying "role names contain hyphens" to match `names.py` `^[a-z]{7,20}$`: `hao/SKILL.md` (end of "Role catalog" section), `hao/README.md` (end of "Role catalog" section), `hao/references/roles.md` (intro). Change to "role names are 7–20 lowercase letters, no hyphens (`-` is the label separator)". Keep the statement that formation names and position names also contain no hyphens.
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-say`, branch `feat/hao-say-cross-machine`.
+- **Work directory and branch**: `<worktree>`, the feature branch.
 - **Change scope**: only those three descriptions in `hao/SKILL.md`, `hao/README.md`, `hao/references/roles.md`; no other content; `hao/README.md` stays ≤200 lines.
 - **Acceptance**: `cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` passes; `grep -n "lowercase letters and hyphens" hao/SKILL.md hao/README.md hao/references/roles.md` has no output; `wc -l hao/README.md` ≤ 200.
 - **Commit**: one commit, first line `docs(hao): role names carry no hyphen in the docs too`, ending with `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
@@ -230,22 +230,22 @@ Two cards executed in order (T2 depends on flag semantics set by T1). Execution 
 | Time | Gate | Conclusion | Reason |
 |---|---|---|---|
 | 2026-12-04 | G0 requirements confirmation | Confirmed | User directly gave: say does not support cross-machine; architect should propose, requiring simple, strong compatibility, good performance. Coordinator organized per original words and recorded verified current state in requirements (say and status lack --machine; this machine has no saved remote machine, only stubs) |
-| 2026-12-04 | Step 1 proposal (1st dispatch) | Failed, redispatched | orion (hosted CLI with top-tier model) immediately reported `FAILED_PRECONDITION (code 400): User location is not supported for the API use` after receiving the task, no output; file-mode wait could not recognize this failure and waited full 900 seconds. Retried with one-line "answer only: ready" succeeded in 15s, judged intermittent. On redispatch timeout lowered to 480s and watched screen errors during first 60s |
-| 2026-12-04 | Step 1 proposal (2nd dispatch) | Done | orion read code, ran tests, wrote proposal into "Proposal and acceptance criteria" (recommends approach A: add --machine only to say; status gap separate task); then API error lost the summary. Summary-recovery task retried 3 times failed, changed to retry every 90s, first succeeded (23:08), summary matches file, proposal section 45 lines untruncated |
-| 2026-12-04 | Step 2 breakdown | Done | quill split into two cards T1 (code + tests, test first), T2 (docs), quoting acceptance criteria A1–A4 one by one; sent to plan gate |
-| 2026-12-04 | G1 plan gate | Pass | orion: acceptance criteria 1–4 fully covered by T1, T2; bidirectionally traceable; completion conditions machine-checkable; T1 → T2 order satisfies dependencies; strictly follows approach A, does not touch cmd_status, _machine_preflight or out-of-scope files |
-| 2026-12-04 | G2 delivery gate T1 | Pass | quill reran verbatim (did not trust delivery sheet): `test_say_machine` 10 pass; full 587 in both modes OK; coverage 93.6% (twice); doc guards pass. Commit 25d99b0 changes only cmd_say, say parser, adds tests; call sequences with machine parameter all asserted. verse-reported "coverage first-run inner intermittent failure" not reproduced in two runs, rerun once more before final review |
-| 2026-12-04 | G2 delivery gate T2 | Pass | quill checked: README command table and examples, SKILL, protocol say section match T1 implementation — tested build_parser(): flag before/after parse, in the middle rejected; round-trip counts 2 / 3 / 4, --strict +1, working reject one fewer, match tests; doc guards pass; README 200 lines (at cap). Commit b19f7e1 changes only three docs |
-| 2026-12-04 | Existing test instability found at G2 (fixed, tests only) | Fixed | verse reported "coverage first-run inner intermittent failure"; quill reproduced on 3rd coverage run and caught specific case: `TestR13HerdrTimeout` in `test_phase_r13r14`. Root cause: test set all herdr call timeouts to 0.5s; when machine busy even calls that should not hang (`pane get`, shim startup+output) timed out, so expected error branch never arrived; `test_wait_all_modes…` also depended on shim writing pid file before being killed. Fix (only `tests/hao/test_phase_r13r14.py`): per-command timeouts (only the class intended to hang uses 0.5s, others 10s); count herdr calls in-process, no longer read child-process pid file. After fix that file passed 15 consecutive runs, coverage tool ran 6 times (see next record). Unrelated to say change, suite defect |
+| 2026-12-04 | Step 1 proposal (1st dispatch) | Failed, redispatched | the architect (hosted CLI with top-tier model) immediately reported `FAILED_PRECONDITION (code 400): User location is not supported for the API use` after receiving the task, no output; file-mode wait could not recognize this failure and waited full 900 seconds. Retried with one-line "answer only: ready" succeeded in 15s, judged intermittent. On redispatch timeout lowered to 480s and watched screen errors during first 60s |
+| 2026-12-04 | Step 1 proposal (2nd dispatch) | Done | the architect read code, ran tests, wrote proposal into "Proposal and acceptance criteria" (recommends approach A: add --machine only to say; status gap separate task); then API error lost the summary. Summary-recovery task retried 3 times failed, changed to retry every 90s, first succeeded (23:08), summary matches file, proposal section 45 lines untruncated |
+| 2026-12-04 | Step 2 breakdown | Done | the tech lead split into two cards T1 (code + tests, test first), T2 (docs), quoting acceptance criteria A1–A4 one by one; sent to plan gate |
+| 2026-12-04 | G1 plan gate | Pass | the architect: acceptance criteria 1–4 fully covered by T1, T2; bidirectionally traceable; completion conditions machine-checkable; T1 → T2 order satisfies dependencies; strictly follows approach A, does not touch cmd_status, _machine_preflight or out-of-scope files |
+| 2026-12-04 | G2 delivery gate T1 | Pass | the tech lead reran verbatim (did not trust delivery sheet): `test_say_machine` 10 pass; full 587 in both modes OK; coverage 93.6% (twice); doc guards pass. Commit 25d99b0 changes only cmd_say, say parser, adds tests; call sequences with machine parameter all asserted. the developer-reported "coverage first-run inner intermittent failure" not reproduced in two runs, rerun once more before final review |
+| 2026-12-04 | G2 delivery gate T2 | Pass | the tech lead checked: README command table and examples, SKILL, protocol say section match T1 implementation — tested build_parser(): flag before/after parse, in the middle rejected; round-trip counts 2 / 3 / 4, --strict +1, working reject one fewer, match tests; doc guards pass; README 200 lines (at cap). Commit b19f7e1 changes only three docs |
+| 2026-12-04 | Existing test instability found at G2 (fixed, tests only) | Fixed | the developer reported "coverage first-run inner intermittent failure"; the tech lead reproduced on 3rd coverage run and caught specific case: `TestR13HerdrTimeout` in `test_phase_r13r14`. Root cause: test set all herdr call timeouts to 0.5s; when machine busy even calls that should not hang (`pane get`, shim startup+output) timed out, so expected error branch never arrived; `test_wait_all_modes…` also depended on shim writing pid file before being killed. Fix (only `tests/hao/test_phase_r13r14.py`): per-command timeouts (only the class intended to hang uses 0.5s, others 10s); count herdr calls in-process, no longer read child-process pid file. After fix that file passed 15 consecutive runs, coverage tool ran 6 times (see next record). Unrelated to say change, suite defect |
 | 2026-12-05 | Pre-final-review recheck | Pass | 587 unit tests pass both modes; coverage tool 6 consecutive runs all pass (93.5–93.6%); `test_phase_r13r14` 15 consecutive runs all pass; integration smoke INTEGRATION OK; doc guards pass. Sent to G3 |
-| 2026-12-05 | G3 final review | Pass | orion: implementation strictly follows approach A (only cmd_say and say parser; unchanged without --machine); 10 tests pass and assert call sequence and machine parameter item by item; docs match implementation and honestly note stub-only; cfb8c50 changes only tests, root cause valid, no assertions relaxed |
-| 2026-12-05 | G4 acceptance | Waiting for human | quill pushes branch and opens PR, waiting for user merge; user directed early morning to enter unattended state and review in the morning |
+| 2026-12-05 | G3 final review | Pass | the architect: implementation strictly follows approach A (only cmd_say and say parser; unchanged without --machine); 10 tests pass and assert call sequence and machine parameter item by item; docs match implementation and honestly note stub-only; cfb8c50 changes only tests, root cause valid, no assertions relaxed |
+| 2026-12-05 | G4 acceptance | Waiting for human | the tech lead pushes branch and opens PR, waiting for user merge; user directed early morning to enter unattended state and review in the morning |
 
 ## Additional target: overall optimization space review (user addendum 2026-12-05, confirmed at G0)
 
 User's words: "Besides the issues mentioned above, have the architect also look at whether hao skill has more room for optimization."
 
-- Form: architect orion does a full review after the doc sync proposal, producing a "worth doing / could do / not recommended" list ordered by benefit and cost, each with rationale and rough effort; no code.
+- Form: architect the architect does a full review after the doc sync proposal, producing a "worth doing / could do / not recommended" list ordered by benefit and cost, each with rationale and rough effort; no code.
 - Suggested directions to look at (not limited): usability (formation cannot express "coordinator also tech lead", status lacks --machine, ask arg complexity, whether error hints are actionable); reliability (file-mode wait cannot recognize peer's round error, retry/timeout strategy, whether dependence on peer retelling id is fully removed); performance (CLI startup ~140ms composition, herdr call count, read gate); extensibility (role catalog and formation data evolution, doc guards, test guards); docs (README at 200-line cap, root doc drift).
 - Explicit boundaries (following established "non-goals"): no pipeline commands, no automatic context stitching by task id, no recording which model an agent uses, no summary-length tiering, no third-party dependencies, stay inside skill directory, keep zero runtime residue.
 - Use: for the user to pick what to do next round; do not auto-create a project or auto-implement.
@@ -268,7 +268,7 @@ Evaluation requirements: each gives ownership recommendation, dependency (whethe
 
 | Direction | Ownership recommendation and rationale | `herdr` dependency and gap | Cost and risk | Boundary change needed? |
 |---|---|---|---|---|
-| **1. Auto-form team for a specified workspace (including CLI/model)** | Q&A selection belongs to **calling agent (per docs)**; creating panes/starting agents belongs to **`herdr`**; `hao` only attaches formation (`formation`). 24 CLIs have different model args; hard-coding into `hao` rots easily | Has `workspace/tab/pane split` and `agent start --kind <24 kinds> -- <args>`; **lacks** unified `--model` abstraction (some such as `agy` select model not via CLI args) | Doc guidance + `compact` formation: **0.5 day**; auto model selection team formation: **2–3 days**, high maintenance | Doc guidance **no change**; if `hao` manages model/team formation, need loosen "no model recording" and "no pipeline" |
+| **1. Auto-form team for a specified workspace (including CLI/model)** | Q&A selection belongs to **calling agent (per docs)**; creating panes/starting agents belongs to **`herdr`**; `hao` only attaches formation (`formation`). 24 CLIs have different model args; hard-coding into `hao` rots easily | Has `workspace/tab/pane split` and `agent start --kind <24 kinds> -- <args>`; **lacks** unified `--model` abstraction (some select the model in their UI, not via CLI args) | Doc guidance + `compact` formation: **0.5 day**; auto model selection team formation: **2–3 days**, high maintenance | Doc guidance **no change**; if `hao` manages model/team formation, need loosen "no model recording" and "no pipeline" |
 | **2. Perceive member dynamic status (offline/online)** | **Real-time push belongs to `herdr`** (server owns process events); **on-demand snapshot belongs to `hao`** (extend `list`/`status` by comparing `pane list` + `agent list` to mark `online/offline/unadopted`) | Has `pane/agent list`, `agent wait`, `api snapshot`; **lacks** CLI event stream / online-offline subscription | `hao` on-demand snapshot: **0.5 day** (2 hops, no residue); resident listener leaves process and adds failure surface | Snapshot **no change**; if resident listener push, need loosen "zero residue" or wait for `herdr` event stream |
 | **3. Ask scenario and problem, recommend team shape** | Belongs to **calling agent per `hao` doc guidance** (`SKILL.md` + `workflow.md`); not in `hao` CLI, no new skill. Semantic understanding and follow-up are LLM strengths, not deterministic script duty | No new dependency; existing `roles.md` (28 roles) + `workflow.md` (three scales + 4 special gate classes) already have 80% of material | **0.25–0.5 day** (add a "scenario→shape/role" decision table and 3-question wizard), zero code risk | **No** |
 | **4. Persistent context (against forgetting/hallucination/role confusion)** | **Brief anchoring and handoff spec belong to `hao`**; context compression/reset belongs to each **agent harness** (`hao` cannot reach internal context); see special review below | No new dependency; `cmd_ask` (`hao:778`) already gets target `role`, can read `roles.md` duty directly | Lightweight anchoring: **0.5 day**; auto stitching history would enlarge window and worsen hallucination | Static role anchor **no change**; auto history stitching violates "no context stitching by id" |
@@ -290,16 +290,16 @@ Evaluation requirements: each gives ownership recommendation, dependency (whethe
 - **Need user decision first**:
   3. **P3 (direction 1 including automatic model team formation & direction 5 fully automatic remote provisioning)**: first ask user whether to loosen "no pipeline" and "no model recording" boundaries, and whether a real remote machine is ready; if loosened, recommend a separate thin orchestration skill (not polluting `hao` core CLI).
   4. **P4 (direction 2 real-time online/offline push)**: if on-demand snapshot is insufficient, first confirm whether to request event subscription from `herdr` (no resident process in `hao`).
-| 2026-12-05 | G1 plan gate (doc sync T3) | Pass | orion: proposal fully covered, machine-checkable, no scope expansion (limited to 5 doc files, excludes #19/#15/#16), CHANGELOG organization valid |
-| 2026-12-05 | G2 delivery gate T3 | Pass | quill reran D1–D4: commit only 5 doc files, README ≤200 lines, doc guards pass, CHANGELOG coverage/exclusion assertions all pass (all 8 PRs included, no #15/#16/#19, no old role names, contains "stub"), INSTALL structure undistorted, English/Chinese line 113 aligned. Commit 7cd43dd |
+| 2026-12-05 | G1 plan gate (doc sync T3) | Pass | the architect: proposal fully covered, machine-checkable, no scope expansion (limited to 5 doc files, excludes #19/#15/#16), CHANGELOG organization valid |
+| 2026-12-05 | G2 delivery gate T3 | Pass | the tech lead reran D1–D4: commit only 5 doc files, README ≤200 lines, doc guards pass, CHANGELOG coverage/exclusion assertions all pass (all 8 PRs included, no #15/#16/#19, no old role names, contains "stub"), INSTALL structure undistorted, English/Chinese line 113 aligned. Commit 7cd43dd |
 
 ## User decisions on P1–P4 (2026-12-05)
 
 - **P1 (role anchor injection)**: user asked "is it automatic injection, every round?". Clarified: automatic, but precisely **injected once per `hao ask` dispatch by `build_prompt`**, not every agent dialogue round — hao cannot reach agent's later autonomous rounds. Mitigates long-session role forgetting, not a cure; per-round anchoring needs harness system prompt, outside hao scope.
 - **P2 (online/offline snapshot)**: user asked "where is the snapshot stored?". Clarified: **not stored**, computed live when calling `hao list`/`status` by comparing herdr's `pane list`+`agent list`, zero residue; only historical trajectory would need storage, but that adds state and resident process, not doing.
-- **P3 (automatic model selection team formation + fully automatic remote provisioning)**: user agreed per orion's suggestion to **make it a standalone thin skill**, not pollute hao core, scheduled as a separate item after #20.
+- **P3 (automatic model selection team formation + fully automatic remote provisioning)**: user agreed per the architect's suggestion to **make it a standalone thin skill**, not pollute hao core, scheduled as a separate item after #20.
 - **P4 (real-time event subscription)**: user decided **not to do**.
-| 2026-12-05 | G2 delivery gate T4 | Pass | quill reran: "lowercase letters and hyphens" cleared in three docs, new descriptions in place, doc guards pass, README ≤200 lines. Commit 5746705. Not adding "formation name/position name" sentence to roles.md is correct — that sentence belongs to unmerged #19, not this branch |
-| 2026-12-05 | G3 final review (1st) | Must-fix items (only two in hao/CHANGELOG.md) | orion: ① line 7 "prevent mis-sending to local same-named pane" direction reversed; should be "prevent falling back to local HERDR_PANE_ID and mis-sending to remote same-named pane"; ② #14 title wrongly says "root README command surface and doc guard", actually only changed hao/README.md, and doc guard was introduced by #17, title contradicts body. All other commits verified pass. Re-review after rework |
-| 2026-12-05 | G3 final review (final) | Pass | orion: three factual errors in CHANGELOG all corrected, other entries accurate, no invented version numbers, no old role names, cross-machine stub-verified only; entire PR (13 files) deliverable. Also noted #19 merged, CHANGELOG can add an entry — added (formation name/position name forbid hyphens) |
-| 2026-12-05 | G4 acceptance | Waiting for human | quill force pushes and updates PR description, waiting for user merge |
+| 2026-12-05 | G2 delivery gate T4 | Pass | the tech lead reran: "lowercase letters and hyphens" cleared in three docs, new descriptions in place, doc guards pass, README ≤200 lines. Commit 5746705. Not adding "formation name/position name" sentence to roles.md is correct — that sentence belongs to unmerged #19, not this branch |
+| 2026-12-05 | G3 final review (1st) | Must-fix items (only two in hao/CHANGELOG.md) | the architect: ① line 7 "prevent mis-sending to local same-named pane" direction reversed; should be "prevent falling back to local HERDR_PANE_ID and mis-sending to remote same-named pane"; ② #14 title wrongly says "root README command surface and doc guard", actually only changed hao/README.md, and doc guard was introduced by #17, title contradicts body. All other commits verified pass. Re-review after rework |
+| 2026-12-05 | G3 final review (final) | Pass | the architect: three factual errors in CHANGELOG all corrected, other entries accurate, no invented version numbers, no old role names, cross-machine stub-verified only; entire PR (13 files) deliverable. Also noted #19 merged, CHANGELOG can add an entry — added (formation name/position name forbid hyphens) |
+| 2026-12-05 | G4 acceptance | Waiting for human | the tech lead force pushes and updates PR description, waiting for user merge |

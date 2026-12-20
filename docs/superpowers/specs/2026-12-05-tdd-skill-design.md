@@ -28,7 +28,7 @@
 
 ### 3. Absorption scope and attribution rules
 
-- **Absorption list**: the 17 core methods in section B of `2026-12-05-tdd-skill-review-round2.md`, plus 6 additions from the plan's "quill review comments" (independent assertion per path, 3 test-honesty items, glossary/ADR alignment, bug fixes/exceptions/flaky tests, positioning tweaks, fixed terminology).
+- **Absorption list**: the 17 core methods in section B of `2026-12-05-tdd-skill-review-round2.md`, plus 6 additions from the plan's "the tech lead review comments" (independent assertion per path, 3 test-honesty items, glossary/ADR alignment, bug fixes/exceptions/flaky tests, positioning tweaks, fixed terminology).
 - **Explicitly not absorbed**: human exploratory testing frameworks (FEW HICCUPPS/SFDIPOT/test tours), BMAD document pipelines, tool/format-bound skills (pypict CLI/LCOV/aqe/fixed templates), multi-agent plugin scaffolding, unread or unverified rules (TDD as if you meant it, TPP, stagentic same-type failing stubs), "error guessing" without a systematic source, and practices that remove in-loop refactoring entirely.
 - **Attribution rules**: consulted open-source projects **must be listed by name in `references/sources.md`** (repo name + borrowed content); public books and industry methods (Kent Beck, GOOS, AAA, Test Doubles, ISTQB, Example Mapping, Property-Based Testing, Tidy First, Refactoring to Patterns) may cite their source in the body and sources page; `SKILL.md` mentions `superpowers/test-driven-development` only when explaining its positioning relative to it.
 
@@ -53,7 +53,7 @@
    - Schools and refactoring: `classic school`, `London school`, `triangulation`, `Dummy`, `Stub`, `Fake`, `Spy`, `Mock`, `fake clock`, `in-loop micro-refactoring`, `cross-slice structural refactoring`, `behavior-preservation boundary`, `extract method`, `inline method`, `introduce parameter`, `introduce field`, `refactor to pattern`, `split large-grained test`;
    - Trigger split: `SKILL.md` English `description` states self-contained (`standalone` or `self-contained`) and its relationship to `superpowers/test-driven-development`.
 5. **TDD-5 root doc sync (machine-checked)**: add a `tdd-playbook` row under the `Development workflow` / localized `Development workflow` headings in root `README.md` / `README.zh.md`, keeping category and total counts (64 → 65) consistent between English and Chinese; update `CHANGELOG.md` per `AGENTS.md` (no external runtime prerequisite, do not touch `INSTALL.md`).
-   - Unified machine check command: `cd /Users/spoon/Code/.worktrees/skill-vault-tdd && python3 -m unittest tests/tdd_playbook/test_skill.py -v` (covers TDD-1 through TDD-5).
+   - Unified machine check command: `cd <worktree> && python3 -m unittest tests/tdd_playbook/test_skill.py -v` (covers TDD-1 through TDD-5).
 6. **TDD-6 desensitization, attribution, and readability final review (manual)**: read all 9 docs; confirm no hidden rewritten course examples, all open-source references are attributed in `sources.md`, two-layer refactoring wording is consistent, no language binding, and routing is clear enough to guide real projects directly.
 
 ### Risks and non-goals

@@ -1,6 +1,6 @@
-# Root README overview/combining sections and image update plan (orion, 2026-12-05)
+# Root README overview/combining sections and image update plan (the architect, 2026-12-05)
 
-> Status: review version of the plan before the user approved implementation. Branch docs/agents-md (merged into #25).
+> Status: review version of the plan before the user approved implementation. Branch: the feature branch (merged into #25).
 
 ## 1. Skill overview (README.md:27 / README.zh.md:27)
 

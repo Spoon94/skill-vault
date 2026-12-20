@@ -1,6 +1,6 @@
 # hao wait optimization: merge wait loops + response payload chain + delete-on-consume for file mode
 
-> Division: quill designs and verifies; verse implements. Branch `refactor/hao-waiting-module` (contains the PR #12 split; waiting.py is already separate).
+> Division: the tech lead designs and verifies; the developer implements. The feature branch (contains the PR #12 split; waiting.py is already separate).
 > The user has approved the proposal. Prerequisite: the PR #12 split is already on this branch.
 
 ## Goals
@@ -48,8 +48,8 @@ Keep existing implementations of `_tail_from_pane_text`, `_normalize_for_match`,
 ## Acceptance
 
 - **Tests**: all 372 unit tests pass in both normal and herdr-unreachable modes (update file/payload tests if needed to reflect the new behavior; core completion judgment, sentinel matching, and tail extraction logic are unchanged); integration smoke test passes.
-- **Live functional regression (quill)**: default-mode short task, long task (sleep 75), two text-only tasks, tier levels, and file-mode dispatch all work normally.
-- **File cleanup verification (quill)**: after file mode returns, result files, records, locks, and result directories under `$TMPDIR/hao-<uid>/tasks` are all deleted, with zero residue.
+- **Live functional regression (the tech lead)**: default-mode short task, long task (sleep 75), two text-only tasks, tier levels, and file-mode dispatch all work normally.
+- **File cleanup verification (the tech lead)**: after file mode returns, result files, records, locks, and result directories under `$TMPDIR/hao-<uid>/tasks` are all deleted, with zero residue.
 - **Performance**: no regression in load/wait behavior.
 
 ## Constraints
@@ -57,4 +57,4 @@ Keep existing implementations of `_tail_from_pane_text`, `_normalize_for_match`,
 - Do not change the sentinel matcher (`_token_matches`, `_join_wrapped_sentinels`, `SENTINEL_RE`, `_PREFIX_LINE_RE`, `_HEX_CONT_RE`).
 - Do not simplify tail extraction (keep current implementation as fallback).
 - Self-contained; entry point remains `python3 scripts/hao`; zero external dependencies.
-- `pkill -f`/`killall` are forbidden; tests do not start real agents (use stubs + a temporary `HAO_STATE_DIR`); quill runs live acceptance.
+- `pkill -f`/`killall` are forbidden; tests do not start real agents (use stubs + a temporary `HAO_STATE_DIR`); the tech lead runs live acceptance.

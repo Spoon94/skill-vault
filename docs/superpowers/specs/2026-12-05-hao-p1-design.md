@@ -1,6 +1,6 @@
 # hao P1 design: scenario guidance and role anchoring
 
-> Status: **proposal under review, not implemented** (2026-12-05). This file contains only orion's proposal and acceptance criteria for user review; after approval, split into cards for implementation.
+> Status: **proposal under review, not implemented** (2026-12-05). This file contains only the architect's proposal and acceptance criteria for user review; after approval, split into cards for implementation.
 > Goal: scenario → formation decision table, role forbidden areas, role anchor injection, and the compact 3-pane formation.
 
 ## Proposal and acceptance criteria
@@ -41,11 +41,11 @@
 ### Acceptance criteria
 
 1. **P1-1 role catalog and `compact` loading (machine-checked)**: all 28 roles in `names.ROLES` have non-empty `duty` and `forbid`; `names.FORMATIONS["compact"]` is `[("coordinator","techlead"),("architect","architect"),("worker","developer")]`; `hao formation compact ...` runs normally as a 3-pane formation without relaxing the duplicate-pane check.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest test_roles test_formation_cmd -v`
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_roles test_formation_cmd -v`
 2. **P1-2 role anchor injection and byte-identical no-role output (machine-checked)**: a known `role` (including `top`/`mid`/`low`) injects 1 `[ROLE ...]` line after `[TASK ...]` in both `build_prompt` and `cmd_ask`, without affecting echo protection (`token not in prompt`) or `tail` extraction; `role=None`/unknown roles produce byte-identical output to `prompt_*.golden`.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest test_phase_roles_ask -v`
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_phase_roles_ask -v`
 3. **P1-3 full regression and doc guards (machine-checked)**: full unit tests, offline `PATH` unit tests, doc command guards, and `hao/README.md` ≤ 200 lines all pass.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && wc -l /Users/spoon/Code/.worktrees/skill-vault-p1/hao/README.md`
+   Command: `cd <worktree>/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && wc -l <worktree>/hao/README.md`
 4. **P1-4 doc readability and consistency (manual)**: `workflow.md` contains the 3-question wizard, scenario → formation decision table, and G2 forbidden-area check item; `SKILL.md` has a concise entry; the 28 forbidden lines are concise and non-contradictory, without old hyphenated role names.
 
 ### Risks

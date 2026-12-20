@@ -1,6 +1,6 @@
 # hao test hardening: lifecycle dispatch gate + close unit-test gaps + live scenario suite
 
-> Division: quill designs and verifies; verse implements. Branch `refactor/hao-waiting-module` (PR #12, not yet merged).
+> Division: the tech lead designs and verifies; the developer implements. The feature branch (PR #12, not yet merged).
 > User requested all three. Dispatched in two rounds: **round 1 = A + B** (done and accepted: A = 3bc8054, live 6/6; B = 849f9b9, 485 tests, coverage 93.8%), **round 2 = C** (spec in section 3).
 
 ## Background (live test 2026-11-27)
@@ -92,7 +92,7 @@ Key points: after settling, **take a fresh snapshot** (`submit_seq` must use the
 - Each test asserts behavior (return code, JSON, herdr call sequence, filesystem result), not "runs without error".
 - Pass in both normal and herdr-unreachable modes; integration smoke test passes.
 - **Mutation self-check** (5 key behaviors: gate exit codes, restore partial failures, `run_herdr` timeout, abort authorization, `safe_read` path traversal): temporarily break the implementation (e.g. flip a condition), confirm the corresponding test fails, then restore; list the mutations tried in the brief.
-- Do not change implementation code (B is tests only); if a real implementation bug is found, stop and report to quill; do not fix it on the spot.
+- Do not change implementation code (B is tests only); if a real implementation bug is found, stop and report to the tech lead; do not fix it on the spot.
 - Update the unit-test count in `hao/README.md`.
 - Note: `tests/hao/tools/coverage.py` now excludes the docstring from statements (it is compiled as a constant and never produces execution events); the "Current" column below is the old convention, acceptance uses the new convention: overall 93.8%, all 18 functions meet their floors.
 
@@ -195,7 +195,7 @@ Goal: freeze the scenarios verified in this session on real herdr + real agents 
 
 `--quick` skips scenarios marked slow (17, 19, 24).
 
-### Acceptance (quill on real machine)
+### Acceptance (the tech lead on real machine)
 
 - `python3 tests/hao/live/run_live.py --list` lists all scenarios.
 - `--quick` all pass (~3 minutes); full run all pass (~7 minutes); state directory does not exist afterward, no leftover tabs.
@@ -208,4 +208,4 @@ Goal: freeze the scenarios verified in this session on real herdr + real agents 
 
 - Do not change sentinel matcher or tail extraction logic.
 - Self-contained; entry remains `python3 scripts/hao`; zero external dependencies.
-- `pkill -f` / `killall` forbidden; tests do not start real agents (unit tests); quill runs live acceptance.
+- `pkill -f` / `killall` forbidden; tests do not start real agents (unit tests); the tech lead runs live acceptance.

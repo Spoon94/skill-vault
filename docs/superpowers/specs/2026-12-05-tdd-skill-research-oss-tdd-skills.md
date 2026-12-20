@@ -52,7 +52,7 @@
 - BMAD's TDD-related workflows and cc-sdd's implementer/reviewer prompt bodies were not read; the table assesses them based only on the SKILL/testing.md that was read.
 - Tidy First / TPP: only summaries and secondary notes were read; TPP transformation priorities are not included in the recommendation until the original is read.
 
-## 5. quill spot-check record (2026-12-05)
+## 5. the tech lead spot-check record (2026-12-05)
 
 - **Star counts and paths**: all 18 repos in the table were re-checked with `gh api`, and star counts match the table (a few differ by 1-2 due to fetch time); all 14 skill paths exist (`wshobson/agents`'s `plugins/tdd-workflows/` is a directory).
 - **Body spot-checks for 3 sources, matching the summaries in the table**:

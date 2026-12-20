@@ -1,13 +1,13 @@
 # hao wait causes the commanded agent's UI to scroll: fix plan
 
-> Division: quill designs and verifies; verse implements. Branch `fix/hao-wait-scroll` (based on main 00da06b, after PR #10 merged).
+> Division: the tech lead designs and verifies; the developer implements. The feature branch (based on main 00da06b, after PR #10 merged).
 > Requirement (user's words): **keep all existing functionality working while fixing this pi bug.**
 
 ## Problem
 
 After dispatching work with hao, the commanded agent's herdr pane (pi and other TUI agents) keeps scrolling up and down until `hao wait` ends. User captured the scene: a `hao wait` that forgot `--timeout` (default 1800s) polls and reads the peer pane every second, making the peer's UI jump continuously.
 
-## Reproduction evidence (quill, live test, 2026-11-27)
+## Reproduction evidence (the tech lead, live test, 2026-11-27)
 
 One-shot pi instance: first finish a short task (leaving an old `HAO_DONE` on screen), then asynchronously dispatch `sleep 120` to keep it working, followed by `hao wait <pane> --token <B>` (without `--timeout`):
 
@@ -48,12 +48,12 @@ Principle: **while the peer is working (actively outputting), reduce pane conten
 ## Acceptance
 
 1. **Unit tests**: pass in both normal and herdr-unreachable modes (a herdr stub on PATH that does `exit 1`); integration smoke test passes. Added/adjusted tests: while working, fast path does not call `pane wait-output` (stub counting), fallback scan triggers per `WORKING_SCAN_INTERVAL`; non-working branch behavior unchanged. All test modules keep the offline guard.
-2. **Live (quill)**: one-shot pi, first complete a short task leaving an old sentinel, then dispatch `sleep 120` to make it working, run `hao wait` without `--timeout`; viewport scroll changes in 45s sampling **< 5** (89 before the fix).
-3. **Functional regression (quill)**: on a live machine dispatch one ordinary task (short) and one long task (sleep 75), both complete normally and return results (sentinel or ledger); with two consecutive `--text-only` tasks, the second still returns promptly.
-4. After acceptance, quill opens the PR and **does not merge** (the user merges).
+2. **Live (the tech lead)**: one-shot pi, first complete a short task leaving an old sentinel, then dispatch `sleep 120` to make it working, run `hao wait` without `--timeout`; viewport scroll changes in 45s sampling **< 5** (89 before the fix).
+3. **Functional regression (the tech lead)**: on a live machine dispatch one ordinary task (short) and one long task (sleep 75), both complete normally and return results (sentinel or ledger); with two consecutive `--text-only` tasks, the second still returns promptly.
+4. After acceptance, the tech lead opens the PR and **does not merge** (the user merges).
 
 ## Constraints
 
 - Do not change `_token_matches`, `_join_wrapped_sentinels`, `_confirm_sentinel`, `SENTINEL_RE`, `_PREFIX_LINE_RE`, `_HEX_CONT_RE`.
-- Tests do not start real agents or send keystrokes (use stubs and a temporary `HAO_STATE_DIR`); quill runs live acceptance with one-shot instances.
+- Tests do not start real agents or send keystrokes (use stubs and a temporary `HAO_STATE_DIR`); the tech lead runs live acceptance with one-shot instances.
 - `pkill -f` / `killall` are forbidden; hao stays inside the skill directory; do not change other projects.

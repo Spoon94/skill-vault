@@ -1,6 +1,6 @@
 # hao: formation collaboration design (v4) — roles + gates + model tiers
 
-> Status: **authorized by the user for implementation** (2026-11-30: "need you to cut a new branch and complete this hao optimization"; "the four roles are just examples, build on them to enrich and optimize"). Branch `feat/hao-formation`, cut from main.
+> Status: **authorized by the user for implementation** (2026-11-30: "need you to cut a new branch and complete this hao optimization"; "the four roles are just examples, build on them to enrich and optimize"). The feature branch, cut from main.
 > First draft reviewed by the architect (top-tier model): 7 must-fix items; researcher (top-tier model) implementer check raised 3 must-answer questions; dispositions in §11.
 > This document replaces §3.2 role catalog and §5 workflow of `2026-11-26-hao-skill-design.md` (v3); the rest of v3 (naming decoupled from role, tier-based brief, wait protocol, §6 non-goals) remains in force.
 
@@ -142,7 +142,7 @@ Each role writes only its own handoff artifact; the execution record is the only
 | Tech lead | One task list | For very long lists clear in batches by task group; state lives in task table |
 | Worker | One task | Slows after several consecutive tasks; swap to new instance when tasks are many |
 
-Evidence: verse's 99-hour session slowed markedly; after `/clear`, the same work dropped from 25–50 minutes to 8 minutes; longer context makes each round more expensive too.
+Evidence: the developer's 99-hour session slowed markedly; after `/clear`, the same work dropped from 25–50 minutes to 8 minutes; longer context makes each round more expensive too.
 
 ## 7. Liveness and waiting
 
@@ -189,7 +189,7 @@ Mostly documentation; wait kernel unchanged. This branch is cut from main and in
 7. **Usability**: `hao ask` `next` and wait commands in wake notifications carry `--token <shortid> --mode … --timeout … --json`, executable by copy (currently `next` uses a 16-char full token, no mode/timeout; weak models copying the full token drop characters).
 8. **Extensibility**: formation becomes a data table in `roles.md` (`names.FORMATIONS`), the new command `hao formation` attaches a formation to a set of panes at once; doc command guard tests ensure every command in README, SKILL, workflow parses.
 
-Implementation plan: `docs/superpowers/plans/2026-11-30-hao-formation.md`. Division: quill writes the plan, reviews, runs live validation rounds; verse implements.
+Implementation plan: `docs/superpowers/plans/2026-11-30-hao-formation.md`. Division: the tech lead writes the plan, reviews, runs live validation rounds; the developer implements.
 
 ## 10. Non-goals
 
@@ -199,14 +199,14 @@ Also: hao does not store gate state or provide gate commands; does not auto-clea
 
 ## 11. Validation record
 
-Validated with four real models in `w2:t64`, roles and models per §3 examples:
+Validated with four real models in `<tab>`, roles and models per §3 examples:
 
 | pane | name | role | model |
 |---|---|---|---|
-| `w2:pCC` | heron | coordinator `orchestrator` | low-tier model |
-| `w2:pCF` | falcon | architect `architect` | top-tier model |
-| `w2:pCD` | osprey | tech lead (temporarily `project-manager`; installed copy does not yet have `tech-lead`) | top-tier model |
-| `w2:pCE` | wren | worker `developer` | low-tier model |
+| `<pane>` | heron | coordinator `orchestrator` | low-tier model |
+| `<pane>` | falcon | architect `architect` | top-tier model |
+| `<pane>` | osprey | tech lead (temporarily `project-manager`; installed copy does not yet have `tech-lead`) | top-tier model |
+| `<pane>` | wren | worker `developer` | low-tier model |
 
 Four panes in one tab; width varied between 16–141 columns; the table notes the width when each probe was sent.
 

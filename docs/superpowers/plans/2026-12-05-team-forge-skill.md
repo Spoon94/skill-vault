@@ -1,36 +1,36 @@
 # P3: standalone thin skill — automatic team formation and remote management (2026-12-05)
 
-> Branch `feat/team-forge-skill` (cut from main `8b9bdfb`), worktree `/Users/spoon/Code/.worktrees/skill-vault-p3`. Never push to main, never merge PRs; a human decides merges.
-> **Process**: orion writes proposal → submits to user for review → after approval, split into cards for implementation → acceptance → final review → open PR.
+> Branch: the feature branch (cut from main `8b9bdfb`), worktree `<worktree>`. Never push to main, never merge PRs; a human decides merges.
+> **Process**: the architect writes proposal → submits to user for review → after approval, split into cards for implementation → acceptance → final review → open PR.
 > **This is a thin skill independent of hao**, without polluting the hao core CLI.
 
 ## Requirements
 
-- **Goal**: per orion's suggestion, make "automatic model selection for team formation + fully automatic remote provisioning" a **standalone thin skill** that helps users automatically form teams by scenario (including agent CLI kinds and model types) and, when needed, helps users create workspaces/agents on remote machines and bring them under team management.
-- **In scope**: create a new skill directory in skill-vault (name chosen by orion) with `SKILL.md` and necessary scripts/reference docs; do not change `hao/`.
+- **Goal**: per the architect's suggestion, make "automatic model selection for team formation + fully automatic remote provisioning" a **standalone thin skill** that helps users automatically form teams by scenario (including agent CLI kinds and model types) and, when needed, helps users create workspaces/agents on remote machines and bring them under team management.
+- **In scope**: create a new skill directory in skill-vault (name chosen by the architect) with `SKILL.md` and necessary scripts/reference docs; do not change `hao/`.
 - **Out of scope**: P4 (event subscription, rejected); changes to the hao core CLI; remote resource creation without user confirmation.
 - **Constraints**: stdlib only; **do not hard-code model arguments for 24 CLIs** (model selection must be extensible); remote provisioning creates resources on the user's remote machine, so it must **get user confirmation first**, and **a human does SSH authentication** (agents never run `machine add`/`reconnect`); do not auto-install/start a remote herdr server; keep zero residue.
 - **Decided items**:
   - Project = workspace name (cross-machine); members = all agents under a same-named workspace.
   - Reuse hao's formation data for team shapes (lightweight / compact / standard / extended / special gates); do not build another copy.
   - Boundary with hao: creating panes/starting agents belongs to herdr, attaching formations belongs to hao `formation`, and this skill handles **guidance and orchestration** (ask the user, recommend by scenario, call herdr/hao to land).
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-p3`, branch `feat/team-forge-skill`. Use absolute paths for all reads/writes. **Never touch the main checkout, do not push, do not merge.**
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes. **Never touch the main checkout, do not push, do not merge.**
 
 ## Collaboration rules
 
 (Do not change after kickoff)
 
-hao invocation: `python3 /Users/spoon/.claude/skills/hao/scripts/hao <command>`. The tech lead also acts as coordinator and communicates directly with the human.
+hao invocation: `python3 ~/.claude/skills/hao/scripts/hao <command>`. The tech lead also acts as coordinator and communicates directly with the human.
 
 | Position | Name | Pane |
 |---|---|---|
-| Architect | orion | `w2:pFC` |
-| Tech lead and coordinator | quill | `w2:p1` |
-| Developer | verse | `w2:p9` |
+| Architect | the architect | `<pane>` |
+| Tech lead and coordinator | the tech lead | `<pane>` |
+| Developer | the developer | `<pane>` |
 
 **Waiting (applies to roles that wait on others)**
 
-1. Dispatch: `python3 /Users/spoon/.claude/skills/hao/scripts/hao ask <peer pane> "<task>" --mode file --max-lines <N> --timeout <T> --json`, record the returned `shortid`.
+1. Dispatch: `python3 ~/.claude/skills/hao/scripts/hao ask <peer pane> "<task>" --mode file --max-lines <N> --timeout <T> --json`, record the returned `shortid`.
 2. Immediately use Bash tool **background execution** (`run_in_background: true`) to run `hao wait <peer pane> --token <shortid> --mode file --timeout <T> --json`, end this turn, and continue after it returns.
 3. When `status` is `done`, the reply is in `tail` (or `summary`). `exit 4` is timeout: run `herdr pane read <peer pane>` to check the screen and decide; **do not immediately redispatch**.
 4. Do not wait in the foreground for more than 100 seconds. Do not use `--wake`.
@@ -57,7 +57,7 @@ hao invocation: `python3 /Users/spoon/.claude/skills/hao/scripts/hao <command>`.
 2. **Anti-rot model/CLI abstraction (do not hard-code 24 CLIs)**: a three-layer separation of **"tier capability profile × runtime probing × native pass-through"**:
    - At runtime run `herdr agent start --help` to see supported `--kind` values and `command -v <kind>` to verify the target machine has it installed;
    - Describe only capability requirements by `top`/`mid`/`low`; the user selects the CLI and model;
-   - At runtime run `<kind> --help` to confirm that CLI's model argument syntax (`cli-launch.md` lists only 3 generic patterns: CLI flag such as `--model`, environment variable `pane split --env`, UI/config switch such as `agy` where a human switches after launch), passed through verbatim via `herdr agent start <name> --kind <kind> --pane <pane> -- <native-args>`.
+   - At runtime run `<kind> --help` to confirm that CLI's model argument syntax (`cli-launch.md` lists only 3 generic patterns: CLI flag such as `--model`, environment variable `pane split --env`, UI/config switch where a human switches after launch), passed through verbatim via `herdr agent start <name> --kind <kind> --pane <pane> -- <native-args>`.
 3. **Plan-then-Apply landing**: first output the full team plan table (project, machine, workspace, pane reuse/create, role/name/CLI/args), and **only after user confirmation** run in order `herdr pane split --no-focus` → `herdr agent start` → `hao formation` (optionally `hao name --role` tweak) → `hao list --status --json` liveness check; stop on any failure and report resources already created.
 
 ### 3. Remote management (strong confirmation gate)
@@ -84,7 +84,7 @@ Positioning: **`hao` is the base capability; `hao-team` is agent-team orchestrat
 ### Acceptance criteria
 
 1. **P3-1 structure and repo invariants (machine-checked)**: `hao-team/SKILL.md` and `references/cli-launch.md` exist; valid frontmatter, `name == "hao-team"`, double-quoted `description` ≤ 1024 characters (I1/I2), declared `HERDR_ENV=1`; none of the 12 old hyphenated role names.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p3 && python3 -m unittest tests/hao_team/test_skill.py -v` (covers P3-1 through P3-3).
+   Command: `cd <worktree> && python3 -m unittest tests/hao_team/test_skill.py -v` (covers P3-1 through P3-3).
 2. **P3-2 command consistency and red-line guard (machine-checked)**: all `hao` commands in `hao-team/` parse with `hao.build_parser().parse_args(...)`; docs explicitly require "create resources only after user confirmation", "a human does SSH authentication", and "never install/start remote server automatically", without writing `machine add`/`reconnect`/`server` as automatic commands; included in `test_skill.py`.
 3. **P3-3 no touching `hao/` and no static model table (machine-checked)**: `git diff --name-only origin/main..HEAD -- hao/` is empty; `hao-team/` contains no hard-coded 24-CLI model argument table, and states `--help` runtime probing + `-- <args>` pass-through; included in `test_skill.py`.
 4. **P3-4 root index sync (machine/auto check)**: add a `hao-team` row under "Operations and integrations" in root `README.md` and `README.zh.md`, keeping counts consistent (7 → 8).
@@ -93,7 +93,7 @@ Positioning: **`hao` is the base capability; `hao-team` is agent-team orchestrat
 ### Risks
 
 1. **Remote paths not verified on a real machine**: this machine has no remote profile; the remote `workspace create`/`pane split`/`agent start` combination sequence and error messages can only be checked with `herdr --help` and docs; real-machine smoke tests are needed later in an environment with configured remote machines.
-2. **Differences in CLI model arguments and non-CLI switches**: some agents (such as `agy`) do not select a model on the command line, and some CLIs show a login/trust prompt on first launch that blocks `agent start` (returns `agent_not_ready`); `cli-launch.md` must say to stop and ask a human when blocked.
+2. **Differences in CLI model arguments and non-CLI switches**: some agents do not select a model on the command line, and some CLIs show a login/trust prompt on first launch that blocks `agent start` (returns `agent_not_ready`); `cli-launch.md` must say to stop and ask a human when blocked.
 
 ### Non-goals
 
@@ -106,15 +106,15 @@ By dependency T1 (skill docs) → T2 (machine checks and index) → final review
 
 | ID | Goal | Scope | Acceptance reference | Status | Branch | Rejections |
 |---|---|---|---|---|---|---|
-| T1 | Create hao-team skill docs | `hao-team/SKILL.md`, `hao-team/references/cli-launch.md` | P3-1, P3-2, P3-5 | done | feat/team-forge-skill | 0 |
-| T2 | Machine-check tests and root index | `tests/hao_team/test_skill.py`, root `README.md`, `README.zh.md` | P3-1–P3-4 | done | feat/team-forge-skill | 0 |
+| T1 | Create hao-team skill docs | `hao-team/SKILL.md`, `hao-team/references/cli-launch.md` | P3-1, P3-2, P3-5 | done | the feature branch | 0 |
+| T2 | Machine-check tests and root index | `tests/hao_team/test_skill.py`, root `README.md`, `README.zh.md` | P3-1–P3-4 | done | the feature branch | 0 |
 
 ### Task card T1 — create hao-team skill docs
 
-- **Goal**: create `hao-team/SKILL.md` (≤150 lines) and `hao-team/references/cli-launch.md` (≤60 lines), following orion's proposal:
+- **Goal**: create `hao-team/SKILL.md` (≤150 lines) and `hao-team/references/cli-launch.md` (≤60 lines), following the architect's proposal:
   - SKILL.md: frontmatter (`name: hao-team`, `description` ≤1024 chars quoted, declares `HERDR_ENV=1`); trigger conditions; **4-question wizard** (project name and whether remotes are included → problem and scale → formation shape (reusing hao formation data) → CLI and model for each slot); **Plan-then-Apply confirmation gate** (present team plan table for user confirmation before landing); local/remote landing sequence and stop-on-failure; boundaries with hao/herdr (hao is base capability, hao-team is orchestration layer, four anti-coupling constraints).
   - cli-launch.md: runtime probing of CLI/model arguments (`herdr agent start --help`, `<kind> --help`, `command -v <kind>`) and native `-- <args>` pass-through modes (3 generic forms: CLI flag, environment variable, UI/config switch); **do not hard-code a 24-CLI model argument table**; stop and ask a human when first-launch login/trust prompts block.
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-p3`, branch `feat/team-forge-skill`. Use absolute paths for all reads/writes.
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes.
 - **Change scope**: create only `hao-team/SKILL.md` and `hao-team/references/cli-launch.md`. Do not change `hao/` or the root README (that is T2).
 - **Acceptance (P3-1, P3-2, P3-5)**: valid frontmatter, `name == "hao-team"`; hao commands in docs accepted by `hao.build_parser().parse_args()`; explicitly say "create resources only after user confirmation", "a human does SSH authentication", "never auto-install/start remote server"; no 12 old hyphenated role names; 4-question wizard clear, reuses hao formation data without duplicate definitions, remote paths note stub-verification only and `--text-only` limits.
 - **Commit**: one commit, first line `feat(hao-team): add the thin team-orchestration skill docs`, ending with `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
@@ -125,7 +125,7 @@ By dependency T1 (skill docs) → T2 (machine checks and index) → final review
 - **Goal**: ① create `tests/hao_team/test_skill.py` machine-checking P3-1–P3-3: valid frontmatter (`name == "hao-team"`, description ≤1024 quoted, declares HERDR_ENV=1); all hao commands in `hao-team/` accepted by `hao.build_parser().parse_args()`; docs contain "create resources only after user confirmation", "a human does SSH authentication", "never auto-install/start remote server"; `git diff --name-only origin/main..HEAD -- hao/` is empty; `hao-team/` has no hard-coded 24-CLI model argument table and states `--help` runtime probing + `-- <args>` pass-through; no 12 old hyphenated role names. ② add a `hao-team` row under "Operations and integrations" in root `README.md` and `README.zh.md`, keeping counts synchronised (7 → 8).
 - **Work directory and branch**: same as T1.
 - **Change scope**: `tests/hao_team/test_skill.py`, root `README.md`, `README.zh.md`. Do not change `hao/`.
-- **Acceptance (P3-1–P3-4)**: `cd /Users/spoon/Code/.worktrees/skill-vault-p3 && python3 -m unittest tests/hao_team/test_skill.py -v` passes; root index counts consistent.
+- **Acceptance (P3-1–P3-4)**: `cd <worktree> && python3 -m unittest tests/hao_team/test_skill.py -v` passes; root index counts consistent.
 - **Commit**: one commit, first line `test(hao-team): skill invariants and root index`, ending as in T1.
 - **Timeout**: 600 seconds. **Delivery sheet** (≤20 lines): which invariants tests cover, root index changes, acceptance output, commit hash, uncertainties.
 
@@ -133,7 +133,7 @@ By dependency T1 (skill docs) → T2 (machine checks and index) → final review
 
 | Time | Gate | Conclusion | Reason |
 |---|---|---|---|
-| 2026-12-05 | G0 requirements confirmation | Confirmed | User decided to proceed with P3 (P1, P2 done pending merge; P3 per orion's suggestion as a standalone thin skill) |
-| 2026-12-05 | G1 proposal gate (hao-team) | Pass | orion: proposal fully covered, machine-checkable, reasonable order, no scope expansion. Note: examples use generic placeholder myproject, no skill-vault; T2 machine checks also assert no auto-executed machine add/reconnect/server commands in code blocks |
-| 2026-12-05 | G2 delivery gate T1 | Pass | quill rerun: valid frontmatter (name=hao-team, description quoted, declares HERDR_ENV=1); required phrases complete (user confirmation before resource creation / human SSH auth / no auto install-start remote server); no old hyphenated role names, no skill-vault; all hao commands in code blocks accepted by build_parser(); line counts 100/32 ≤ 150/60. Commit 8566a56 |
-| 2026-12-05 | G2 delivery gate T2 | Pass | quill rerun: all 10 test_skill.py tests pass (frontmatter, commands parse, required phrases, code blocks have no red-line commands, does not touch hao/, no static model table, no old role names, root index count 7→8 synced). Commit f231791 |
+| 2026-12-05 | G0 requirements confirmation | Confirmed | User decided to proceed with P3 (P1, P2 done pending merge; P3 per the architect's suggestion as a standalone thin skill) |
+| 2026-12-05 | G1 proposal gate (hao-team) | Pass | the architect: proposal fully covered, machine-checkable, reasonable order, no scope expansion. Note: examples use generic placeholder myproject, no skill-vault; T2 machine checks also assert no auto-executed machine add/reconnect/server commands in code blocks |
+| 2026-12-05 | G2 delivery gate T1 | Pass | the tech lead rerun: valid frontmatter (name=hao-team, description quoted, declares HERDR_ENV=1); required phrases complete (user confirmation before resource creation / human SSH auth / no auto install-start remote server); no old hyphenated role names, no skill-vault; all hao commands in code blocks accepted by build_parser(); line counts 100/32 ≤ 150/60. Commit 8566a56 |
+| 2026-12-05 | G2 delivery gate T2 | Pass | the tech lead rerun: all 10 test_skill.py tests pass (frontmatter, commands parse, required phrases, code blocks have no red-line commands, does not touch hao/, no static model table, no old role names, root index count 7→8 synced). Commit f231791 |

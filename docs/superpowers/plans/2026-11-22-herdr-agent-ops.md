@@ -50,9 +50,9 @@ from hao import run_herdr, resolve_target, HAO_LABEL_RE
 
 class TestScaffold(unittest.TestCase):
     def test_resolve_pane_id(self):
-        self.assertEqual(resolve_target("w2:p9"), "w2:p9")
+        self.assertEqual(resolve_target("<pane>"), "<pane>")
     def test_resolve_workspace_tab_pane(self):
-        self.assertEqual(resolve_target("w2:t1:p9"), "w2:p9")
+        self.assertEqual(resolve_target("<tab>:<pane>"), "<pane>")
     def test_label_regex(self):
         m = HAO_LABEL_RE.match("hao-hawk-api")
         self.assertEqual(m.group(1), "hawk")
@@ -177,13 +177,13 @@ git commit -m "feat(hao): name/clear with hao- label model"
 ```python
 class TestRestore(unittest.TestCase):
     def test_per_machine_conflict(self):
-        agents = [{"name":"hawk","pane_id":"w9:p1"}]
-        panes = [{"pane_id":"w2:p9","label":"hao-hawk","agent":"claude"}]
+        agents = [{"name":"hawk","pane_id":"<pane>"}]
+        panes = [{"pane_id":"<pane>","label":"hao-hawk","agent":"claude"}]
         plan = preflight(panes, agents, workspace="w2")
         self.assertEqual(plan["conflicts"], ["hawk"])
     def test_no_auto_winner(self):
-        panes = [{"pane_id":"w2:p9","label":"hao-hawk","agent":"claude"},
-                 {"pane_id":"w2:p10","label":"hao-hawk","agent":"claude"}]
+        panes = [{"pane_id":"<pane>","label":"hao-hawk","agent":"claude"},
+                 {"pane_id":"<pane>","label":"hao-hawk","agent":"claude"}]
         plan = preflight(panes, [], workspace="w2")
         self.assertTrue(plan["ambiguous"])
 ```
@@ -642,7 +642,7 @@ git commit -m "feat(hao): lifecycle and file wait modes with activity gate and s
 from hao import cmd_status, cmd_result, cmd_say
 class TestMisc(unittest.TestCase):
     def test_status_no_agent(self):
-        self.assertEqual(cmd_status("w2:pX"), 0)  # shell-only pane -> shell info exit0
+        self.assertEqual(cmd_status("<pane>"), 0)  # shell-only pane -> shell info exit0
     def test_result_no_path(self):
         self.assertEqual(cmd_result("nonexistent"), 3)
     def test_say_no_env(self):

@@ -1,6 +1,6 @@
 # hao: tiered-role collaboration skill design (v3)
 
-> Status: v3 authorized by the user, implementation starts 2026-11-26 (branch `feat/hao-skill`). Earlier design is `2026-11-22-herdr-agent-ops-design.md` (v33, implemented and merged).
+> Status: v3 authorized by the user, implementation starts 2026-11-26 (the feature branch). Earlier design is `2026-11-22-herdr-agent-ops-design.md` (v33, implemented and merged).
 > v2: roles changed to a tiered catalog, naming decoupled from role. v3: role catalog expanded from 11 to 27 (selected after online research into industry divisions).
 
 ## 1. Goal
@@ -35,7 +35,7 @@ Pane label format is **`hao-<name>-<role>`**:
 - `role` is an independent field from the role catalog. `hao name <target> <name> --role <role>`; the value must be a catalog role, otherwise returns 2 and lists available roles.
 - After restart, `hao restore` restores the role too; rerunning `hao name` without `--role` preserves the existing role.
 - `hao list` / `hao status` show role and tier.
-- Existing non-role scopes (such as `hao-verse-ops`) still parse, treated as "no role".
+- Existing non-role scopes (such as `hao-legacy-ops`) still parse, treated as "no role".
 - Role segment length limit in labels widened from 12 characters to 20 (to fit role names such as `frontend-developer`).
 
 ### 3.2 Role catalog (initial 27, extensible)
@@ -147,7 +147,7 @@ Orchestration is done by the caller (usually project-manager); top roles appear 
 ## 7. Acceptance criteria
 
 1. After rename, no live reference to `herdr-agent-ops` remains in the repo (historical docs excepted); root README index and doc guard tests all pass.
-2. `hao name w2:p9 moth --role frontend-developer` yields label `hao-moth-frontend-developer`; `--role foo` returns 2 and lists available roles; role persists after `hao restore`; rerun without `--role` preserves role.
+2. `hao name <pane> moth --role frontend-developer` yields label `hao-moth-frontend-developer`; `--role foo` returns 2 and lists available roles; role persists after `hao restore`; rerun without `--role` preserves role.
 3. All 27 roles usable via `--role`, each choosing brief by tier; adding a custom role row to `roles.md` makes it usable immediately.
 4. Dispatch the same task to `top` / `mid` / `low` roles respectively; prompt length and output limit match the section 4 table; `--max-lines` overrides defaults.
 5. `hao list` / `hao status` correctly show role, function group, and tier.

@@ -8,7 +8,7 @@
 
 - **Methodology core**: unstructured text aimed at agents is a **liability** that pays ongoing context rent and can degrade quality. Governance order: **① code/types are self-evident → ② push machine-checkable rules into lint/types/tests/hooks, then delete the prose → ③ for judgment calls that cannot become checks, sharpen the rule and attach 1 real failure counterexample → ④ for remaining text, prove net benefit through blind-evaluation ablation; delete below threshold**.
 - **Three-source positioning and ownership**: lines 1–64 and L84 of the user's `~/.claude/CLAUDE.md` (3283B) come from `andrej-karpathy-skills` (MIT; body frozen since January, upstream mostly inactive); section 5 MCP (1119B) was added by the user. Upstream inactivity means **zero sync burden: the user fully owns this file and can freely tailor and evolve it for their personal workflow**.
-- **Core constraints**: no prose piling (do not stuff long audit streams or `poteto-mode` into global instructions); uphold the user's "review the proposal first, human merges the PR" workflow; audits default to dry-run, are reversible, and must never delete symlink-shared skills.
+- **Core constraints**: no prose piling (do not stuff long audit streams or external anti-planning modes into global instructions); uphold the user's "review the proposal first, human merges the PR" workflow; audits default to dry-run, are reversible, and must never delete symlink-shared skills.
 
 ## B. Form split, skill selection, and three-source trade-offs
 
@@ -21,14 +21,14 @@
 ### 2. Audit skill route (reuse vs adapt vs build)
 | Dimension | Install pstack `no-prose` directly | Adapt into `skill-vault` as `rule-diet` (recommended) | Build from scratch |
 |---|---|---|---|
-| Dependencies and adaptation | Heavy dependency on `poteto-mode`/`eval.md`/`arena` and Cursor mapping; lacks dry-run and symlink guardrails | **Zero external dependencies**, native Claude Code/generic style, adds 5 safety guardrails | Zero dependencies, but misses `eval.md`'s blind-evaluation bias-prevention details |
+| Dependencies and adaptation | Heavy dependency on external anti-planning modes/`eval.md`/`arena` and editor-specific mapping; lacks dry-run and symlink guardrails | **Zero external dependencies**, native Claude Code/generic style, adds 5 safety guardrails | Zero dependencies, but misses `eval.md`'s blind-evaluation bias-prevention details |
 | License and maintenance | MIT, affected by upstream rolling updates | MIT with attribution `backnotprop/pstack` in `sources.md`, maintained with `skill-vault` | Same as left |
 
 ### 3. Three-source philosophical conflict rulings and remaining pstack component trade-offs
 - **Conflict ① (Karpathy section 1 "stop and ask when unclear" vs pstack `never-block-on-the-human` "do reversible steps directly")**: draw by phase — **requirements and design phase** follows Karpathy (stop and confirm ambiguity and proposal trade-offs first); **execution phase after direction is settled or explicitly authorized** adopts pstack's restrained core (complete reversible steps directly and report; resolve irreversible actions and new design ambiguity still pause). **Put this sentence at the end of section 1, not section 6**, keeping title and content consistent.
 - **Conflict ② (Karpathy section 4 "plan first for multi-step" vs pstack "don't trust planning")**: uphold the user's "review the proposal first" workflow and reject pstack's anti-planning claim; but Karpathy section 4's 3 introductory examples and plan template overlap modern model defaults and `tdd-playbook`/`writing-plans`, so **list it as the first candidate for pilot ablation** to test deleting vs keeping.
 - **24 pstack `principle-*` items**: 8 high-increment ones can serve as reference or 2–3 installed individually on demand (`encode-lessons-in-structure`, `attack-the-premise`, `explain-the-number`, `model-the-domain`, `boundary-discipline`, `type-system-discipline`, `make-operations-idempotent`, `separate-before-serializing-shared-state`); 11 overlap `CLAUDE.md`/`tdd-playbook`/`superpowers`/`hao` and are not installed; 5 conflict and are not installed (`outcome-oriented-execution`, `migrate-callers-then-delete-legacy-apis`, `redesign-from-first-principles`, `exhaust-the-design-space`, `build-the-lever`).
-- **`poteto-mode` / `automate-me`**: neither installed (the former is anti-planning and collides across the ecosystem; the latter routes back to `pstack` by default and adds another `-mode`, violating the no-prose-piling rule).
+- **Two external mode skills**: neither installed (the former is anti-planning and collides across the ecosystem; the latter routes back to `pstack` by default and adds another `-mode`, violating the no-prose-piling rule).
 - **Installation and `~/.claude/rules/` verification**: `npx skills add backnotprop/pstack` only interactively installs selected skills into `.claude/skills/` (`-g` means `~/.claude/skills/`), **does not touch `CLAUDE.md`**; but `setup-pstack` writes `~/.claude/rules/pstack-models.md` without `paths:` — confirmed via official `code.claude.com` that rules without `paths:` frontmatter load automatically in every session, so do not use `setup-pstack` either.
 
 ## C. Draft verbatim changes to `~/.claude/CLAUDE.md`
@@ -82,7 +82,7 @@
 ## G. Risks, method limits, and non-goals
 
 - **Limits**: small samples are noisy and easily delete wrongly; low-frequency high-risk red lines do not trigger in normal tasks and need dedicated probes; single-repo conclusions are hard to extrapolate globally; static checks cannot replace semantic restraint.
-- **Non-goals**: do not change any file under `~/.claude/`; do not move sections 1–4 into an on-demand skill; do not reference `EXAMPLES.md`; do not install `poteto-mode`/`setup-pstack`/`automate-me`; do not delete skills automatically.
+- **Non-goals**: do not change any file under `~/.claude/`; do not move sections 1–4 into an on-demand skill; do not reference `EXAMPLES.md`; do not install external anti-planning modes/`setup-pstack`/`automate-me`; do not delete skills automatically.
 
 ## H. Items awaiting user decision (by importance)
 

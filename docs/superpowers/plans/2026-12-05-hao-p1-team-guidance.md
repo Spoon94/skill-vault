@@ -1,6 +1,6 @@
 # hao P1: scenario guidance and role anchoring (2026-12-05)
 
-> Branch `feat/hao-p1-team-guidance` (cut from main `e8271af`, already includes #20), worktree `/Users/spoon/Code/.worktrees/skill-vault-p1`. Never push to main, never merge PRs; a human decides merges.
+> Branch: the feature branch (cut from main `e8271af`, already includes #20), worktree `<worktree>`. Never push to main, never merge PRs; a human decides merges.
 
 ## Requirements
 
@@ -12,24 +12,24 @@
   - The role anchor is **injected once per `hao ask` dispatch by `build_prompt`** (~30 tokens), not per dialogue turn; mitigates role forgetting in long sessions, not a cure.
   - compact formation has 3 slots: `coordinator` (coordinator also tech lead, role `techlead`), `architect` (role `architect`), `worker` (role `developer`), solving the "`hao formation` rejects duplicate panes when coordinator and tech lead share a pane" problem.
   - Role forbidden areas are written into `roles.md` for each role ("what it never does"), used by anchor injection and the delivery gate.
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-p1`, branch `feat/hao-p1-team-guidance`. Use absolute paths for all reads/writes. **Never touch the main checkout, do not push, do not merge.**
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes. **Never touch the main checkout, do not push, do not merge.**
 
 ## Collaboration rules
 
 (Do not change after kickoff)
 
-hao invocation: `python3 /Users/spoon/.claude/skills/hao/scripts/hao <command>`. Usage in `/Users/spoon/.claude/skills/hao/SKILL.md`, workflow in `references/workflow.md` in the same directory. Tech lead also coordinator, communicates directly with human.
+hao invocation: `python3 ~/.claude/skills/hao/scripts/hao <command>`. Usage in `~/.claude/skills/hao/SKILL.md`, workflow in `references/workflow.md` in the same directory. Tech lead also coordinator, communicates directly with human.
 
 | Position | Name | Pane |
 |---|---|---|
-| Architect | orion | `w2:pFC` |
-| Tech lead and coordinator | quill | `w2:p1` |
-| Developer | verse | `w2:p9` |
+| Architect | the architect | `<pane>` |
+| Tech lead and coordinator | the tech lead | `<pane>` |
+| Developer | the developer | `<pane>` |
 
 **Waiting (applies to roles that wait on others)**
 
-1. Dispatch: `python3 /Users/spoon/.claude/skills/hao/scripts/hao ask <peer pane> "<task>" --mode file --max-lines <N> --timeout <T> --json`, record the returned `shortid`.
-2. Immediately use Bash tool **background execution** (`run_in_background: true`) to run: `python3 /Users/spoon/.claude/skills/hao/scripts/hao wait <peer pane> --token <shortid> --mode file --timeout <T> --json`, then end this turn; continue when the background command returns.
+1. Dispatch: `python3 ~/.claude/skills/hao/scripts/hao ask <peer pane> "<task>" --mode file --max-lines <N> --timeout <T> --json`, record the returned `shortid`.
+2. Immediately use Bash tool **background execution** (`run_in_background: true`) to run: `python3 ~/.claude/skills/hao/scripts/hao wait <peer pane> --token <shortid> --mode file --timeout <T> --json`, then end this turn; continue when the background command returns.
 3. When the returned `status` is `done`, the peer's reply is in `tail` (or `summary`). `exit 4` is timeout: use `herdr pane read <peer pane>` to inspect the peer screen, then decide the next step; **do not immediately redispatch**.
 4. Do not wait in the foreground for more than 100 seconds. Do not use `--wake`.
 
@@ -75,11 +75,11 @@ hao invocation: `python3 /Users/spoon/.claude/skills/hao/scripts/hao <command>`.
 ### Acceptance criteria
 
 1. **P1-1 role catalog and `compact` loading (machine-checked)**: all 28 roles in `names.ROLES` have non-empty `duty` and `forbid`; `names.FORMATIONS["compact"]` is `[("coordinator","techlead"),("architect","architect"),("worker","developer")]`; `hao formation compact ...` runs normally as a 3-pane formation without relaxing the duplicate-pane check.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest test_roles test_formation_cmd -v`
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_roles test_formation_cmd -v`
 2. **P1-2 role anchor injection and byte-identical no-role output (machine-checked)**: a known `role` (including `top`/`mid`/`low`) injects 1 `[ROLE ...]` line after `[TASK ...]` in both `build_prompt` and `cmd_ask`, without affecting echo protection (`token not in prompt`) or `tail` extraction; `role=None`/unknown roles produce byte-identical output to `prompt_*.golden`.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest test_phase_roles_ask -v`
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_phase_roles_ask -v`
 3. **P1-3 full regression and doc guards (machine-checked)**: full unit tests, offline `PATH` unit tests, doc command guards, and `hao/README.md` ≤ 200 lines all pass.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && wc -l /Users/spoon/Code/.worktrees/skill-vault-p1/hao/README.md`
+   Command: `cd <worktree>/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && wc -l <worktree>/hao/README.md`
 4. **P1-4 doc readability and consistency (manual)**: `workflow.md` contains the 3-question wizard, scenario → formation decision table, and G2 forbidden-area check item; `SKILL.md` has a concise entry; the 28 forbidden lines are concise and non-contradictory, without old hyphenated role names.
 
 ### Risks
@@ -99,14 +99,14 @@ By dependency order T1 → T2 → T3 (the anchor depends on the forbidden-area f
 
 | ID | Goal | Scope | Acceptance reference | Status | Branch | Rejections |
 |---|---|---|---|---|---|---|
-| T1 | Role forbidden areas + compact formation (data + parsing) | `roles.md`, `names.py`, `tests/hao/test_roles.py`, `test_formation_cmd.py` | P1-1 | done | feat/hao-p1-team-guidance | 0 |
-| T2 | Role anchor injection | `hao/scripts/hao`'s `build_prompt`, `cmd_ask`, `tests/hao/test_phase_roles_ask.py` | P1-2 | done | feat/hao-p1-team-guidance | 0 |
-| T3 | Scenario decision table and docs | `workflow.md`, `SKILL.md`, `roles.md` forbidden-area wording notes, `hao/README.md` (≤200 lines) | P1-3, P1-4 | done | feat/hao-p1-team-guidance | 0 |
+| T1 | Role forbidden areas + compact formation (data + parsing) | `roles.md`, `names.py`, `tests/hao/test_roles.py`, `test_formation_cmd.py` | P1-1 | done | the feature branch | 0 |
+| T2 | Role anchor injection | `hao/scripts/hao`'s `build_prompt`, `cmd_ask`, `tests/hao/test_phase_roles_ask.py` | P1-2 | done | the feature branch | 0 |
+| T3 | Scenario decision table and docs | `workflow.md`, `SKILL.md`, `roles.md` forbidden-area wording notes, `hao/README.md` (≤200 lines) | P1-3, P1-4 | done | the feature branch | 0 |
 
 ### Task card T1 — role forbidden areas + compact formation
 
-- **Goal**: ① add the 5th column `Forbid` to all five role tables in `roles.md`; each of the 28 roles gets 1 hard red line ≤16 characters (orion's proposal gave four examples for architect/developer/techlead/orchestrator; fill the other 24 by duty); extend `names.py`'s `_ROLE_ROW` to accept an optional 5th column, writing into `ROLES[role]["forbid"]` (default `""`). ② add compact's three rows to the `roles.md` formation table (coordinator=techlead, architect, worker); loaded automatically.
-- **Work directory and branch**: `/Users/spoon/Code/.worktrees/skill-vault-p1`, branch `feat/hao-p1-team-guidance`. Use absolute paths for all reads/writes.
+- **Goal**: ① add the 5th column `Forbid` to all five role tables in `roles.md`; each of the 28 roles gets 1 hard red line ≤16 characters (the architect's proposal gave four examples for architect/developer/techlead/orchestrator; fill the other 24 by duty); extend `names.py`'s `_ROLE_ROW` to accept an optional 5th column, writing into `ROLES[role]["forbid"]` (default `""`). ② add compact's three rows to the `roles.md` formation table (coordinator=techlead, architect, worker); loaded automatically.
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes.
 - **Change scope**: `hao/references/roles.md`, `hao/scripts/names.py`, `tests/hao/test_roles.py`, `tests/hao/test_formation_cmd.py`. Do not change `build_prompt`.
 - **Steps (test first)**: ① write tests first: `test_roles` asserts non-empty `forbid` for 28 roles and compatibility with old 4-column tables (`forbid` is `""`); `names.FORMATIONS["compact"]` is `[("coordinator","techlead"),("architect","architect"),("worker","developer")]`; `test_formation_cmd` adds compact 3-pane dry-run works and standard with two same-pane slots still exits 2. ② run FAIL. ③ change roles.md and names.py. ④ run PASS.
 - **Acceptance (P1-1)**: `cd tests/hao && python3 -m unittest test_roles test_formation_cmd -v` passes; `python3 -c '...names.FORMATIONS["compact"]...'` structure is correct.
@@ -125,7 +125,7 @@ By dependency order T1 → T2 → T3 (the anchor depends on the forbidden-area f
 
 ### Task card T3 — scenario decision table and docs
 
-- **Goal**: ① add "3 questions before forming + scenario → formation decision table" (orion's 5-level table) to the top of `workflow.md`, and add "check diff and behavior against the target role's forbidden area in `roles.md`" to the G2 delivery gate checklist. ② add a 2-line entry pointer to `SKILL.md`'s formation workflow. ③ add the meaning and wording of the "Forbid column" to the `roles.md` intro. ④ mention compact and the anchor in `hao/README.md` (compress elsewhere first to stay ≤200 lines).
+- **Goal**: ① add "3 questions before forming + scenario → formation decision table" (the architect's 5-level table) to the top of `workflow.md`, and add "check diff and behavior against the target role's forbidden area in `roles.md`" to the G2 delivery gate checklist. ② add a 2-line entry pointer to `SKILL.md`'s formation workflow. ③ add the meaning and wording of the "Forbid column" to the `roles.md` intro. ④ mention compact and the anchor in `hao/README.md` (compress elsewhere first to stay ≤200 lines).
 - **Work directory and branch**: same as T1.
 - **Change scope**: `hao/references/workflow.md`, `hao/SKILL.md`, `hao/references/roles.md`, `hao/README.md`. Do not change code.
 - **Acceptance (P1-3, P1-4)**: `cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` passes; `wc -l hao/README.md` ≤ 200; full unit tests pass in both modes; decision table has 3 questions and 5 levels, 28 forbidden lines have no old hyphenated role names.
@@ -137,9 +137,9 @@ By dependency order T1 → T2 → T3 (the anchor depends on the forbidden-area f
 | Time | Gate | Conclusion | Reason |
 |---|---|---|---|
 | 2026-12-05 | G0 requirements confirmation | Confirmed | User decided to proceed with P1; #20 already merged |
-| 2026-12-05 | G1 proposal gate (P1) | Pass | orion: proposal fully covered, machine-checkable, reasonable dependency order, no scope expansion. Also note T2 acceptance adds two assertions: the prompt actually sent by cmd_ask contains the anchor, and tail extraction does not include the anchor |
-| 2026-12-05 | G2 delivery gate T1 | Pass | quill rerun: all 28 role forbid values non-empty and ≤16 characters; 4-column old tables compatible (forbid is `""`); compact's three tuples correct; compact dry-run works, standard with two same-pane slots still exits 2; all 595 tests pass in both modes. Commit deac20a. verse corrected the card's typo that FORMATIONS should be a dict not a list; correct |
-| 2026-12-05 | G2 delivery gate T2 | Pass | quill rerun: anchor is exactly 1 line after [TASK] and before --- TASK START ---; all three tiers consistent; role=None/unknown/old tech-lead byte-identical, golden untouched; all 600 tests pass in both modes; coverage 93.6%. Commit c5e69bb. The two assertions orion requested (actual sent prompt contains anchor, tail does not contain anchor) were added by verse and pass |
-| 2026-12-05 | G2 delivery gate T3 | Pass | quill rerun: workflow.md contains 3 questions before forming and 5-level decision table, G2 forbidden-area check item; SKILL.md entry 2 lines; README exactly 200 lines; doc guards pass; all 600 tests pass in both modes; no old hyphenated role names. Commit a65d9e6 |
-| 2026-12-05 | G3 final review (P1) | Pass | orion: 28 forbidden lines complete and reasonable, _ROLE_ROW 5th-column compatibility holds, anchor position and no-role byte-identical behavior hold, compact does not relax duplicate-pane check, docs consistent and README exactly 200 lines, no scope expansion. The whole PR (11 files) is deliverable |
-| 2026-12-05 | G4 acceptance | Waiting for human | quill pushes and converts #21 to a regular PR, waiting for the user to merge; then start the P2 proposal |
+| 2026-12-05 | G1 proposal gate (P1) | Pass | the architect: proposal fully covered, machine-checkable, reasonable dependency order, no scope expansion. Also note T2 acceptance adds two assertions: the prompt actually sent by cmd_ask contains the anchor, and tail extraction does not include the anchor |
+| 2026-12-05 | G2 delivery gate T1 | Pass | the tech lead rerun: all 28 role forbid values non-empty and ≤16 characters; 4-column old tables compatible (forbid is `""`); compact's three tuples correct; compact dry-run works, standard with two same-pane slots still exits 2; all 595 tests pass in both modes. Commit deac20a. the developer corrected the card's typo that FORMATIONS should be a dict not a list; correct |
+| 2026-12-05 | G2 delivery gate T2 | Pass | the tech lead rerun: anchor is exactly 1 line after [TASK] and before --- TASK START ---; all three tiers consistent; role=None/unknown/old tech-lead byte-identical, golden untouched; all 600 tests pass in both modes; coverage 93.6%. Commit c5e69bb. The two assertions the architect requested (actual sent prompt contains anchor, tail does not contain anchor) were added by the developer and pass |
+| 2026-12-05 | G2 delivery gate T3 | Pass | the tech lead rerun: workflow.md contains 3 questions before forming and 5-level decision table, G2 forbidden-area check item; SKILL.md entry 2 lines; README exactly 200 lines; doc guards pass; all 600 tests pass in both modes; no old hyphenated role names. Commit a65d9e6 |
+| 2026-12-05 | G3 final review (P1) | Pass | the architect: 28 forbidden lines complete and reasonable, _ROLE_ROW 5th-column compatibility holds, anchor position and no-role byte-identical behavior hold, compact does not relax duplicate-pane check, docs consistent and README exactly 200 lines, no scope expansion. The whole PR (11 files) is deliverable |
+| 2026-12-05 | G4 acceptance | Waiting for human | the tech lead pushes and converts #21 to a regular PR, waiting for the user to merge; then start the P2 proposal |

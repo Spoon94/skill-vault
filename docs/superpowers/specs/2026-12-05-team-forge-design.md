@@ -1,6 +1,6 @@
 # hao-team design: automatic team formation and remote management (standalone thin skill)
 
-> Status: **proposal under review, not implemented** (2026-12-05). This file contains only orion's proposal and acceptance criteria for user review; after approval, split into cards for implementation.
+> Status: **proposal under review, not implemented** (2026-12-05). This file contains only the architect's proposal and acceptance criteria for user review; after approval, split into cards for implementation.
 > This is a thin skill independent of hao: no changes to hao/, documentation only, zero code, zero residue.
 
 ## Proposal and acceptance criteria
@@ -21,7 +21,7 @@
 2. **Anti-rot model/CLI abstraction (do not hard-code 24 CLIs)**: a three-layer separation of **"tier capability profile × runtime probing × native pass-through"**:
    - At runtime run `herdr agent start --help` to see supported `--kind` values and `command -v <kind>` to verify the target machine has it installed;
    - Describe only capability requirements by `top`/`mid`/`low`; the user selects the CLI and model;
-   - At runtime run `<kind> --help` to confirm that CLI's model argument syntax (`cli-launch.md` lists only 3 generic patterns: CLI flag such as `--model`, environment variable `pane split --env`, UI/config switch such as `agy` where a human switches after launch), passed through verbatim via `herdr agent start <name> --kind <kind> --pane <pane> -- <native-args>`.
+   - At runtime run `<kind> --help` to confirm that CLI's model argument syntax (`cli-launch.md` lists only 3 generic patterns: CLI flag such as `--model`, environment variable `pane split --env`, UI/config switch where a human switches after launch), passed through verbatim via `herdr agent start <name> --kind <kind> --pane <pane> -- <native-args>`.
 3. **Plan-then-Apply landing**: first output the full team plan table (project, machine, workspace, pane reuse/create, role/name/CLI/args), and **only after user confirmation** run in order `herdr pane split --no-focus` → `herdr agent start` → `hao formation` (optionally `hao name --role` tweak) → `hao list --status --json` liveness check; stop on any failure and report resources already created.
 
 ### 3. Remote management (strong confirmation gate)
@@ -48,7 +48,7 @@ Positioning: **`hao` is the base capability; `hao-team` is agent-team orchestrat
 ### Acceptance criteria
 
 1. **P3-1 structure and repo invariants (machine-checked)**: `hao-team/SKILL.md` and `references/cli-launch.md` exist; valid frontmatter, `name == "hao-team"`, double-quoted `description` ≤ 1024 characters (I1/I2), declared `HERDR_ENV=1`; none of the 12 old hyphenated role names.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p3 && python3 -m unittest tests/hao_team/test_skill.py -v` (covers P3-1 through P3-3).
+   Command: `cd <worktree> && python3 -m unittest tests/hao_team/test_skill.py -v` (covers P3-1 through P3-3).
 2. **P3-2 command consistency and red-line guard (machine-checked)**: all `hao` commands in `hao-team/` parse with `hao.build_parser().parse_args(...)`; docs explicitly require "create resources only after user confirmation", "a human does SSH authentication", and "never install/start remote server automatically", without writing `machine add`/`reconnect`/`server` as automatic commands; included in `test_skill.py`.
 3. **P3-3 no touching `hao/` and no static model table (machine-checked)**: `git diff --name-only origin/main..HEAD -- hao/` is empty; `hao-team/` contains no hard-coded 24-CLI model argument table, and states `--help` runtime probing + `-- <args>` pass-through; included in `test_skill.py`.
 4. **P3-4 root index sync (machine/auto check)**: add a `hao-team` row under "Operations and integrations" in root `README.md` and `README.zh.md`, keeping counts consistent (7 → 8).
@@ -57,7 +57,7 @@ Positioning: **`hao` is the base capability; `hao-team` is agent-team orchestrat
 ### Risks
 
 1. **Remote paths not verified on a real machine**: this machine has no remote profile; the remote `workspace create`/`pane split`/`agent start` combination sequence and error messages can only be checked with `herdr --help` and docs; real-machine smoke tests are needed later in an environment with configured remote machines.
-2. **Differences in CLI model arguments and non-CLI switches**: some agents (such as `agy`) do not select a model on the command line, and some CLIs show a login/trust prompt on first launch that blocks `agent start` (returns `agent_not_ready`); `cli-launch.md` must say to stop and ask a human when blocked.
+2. **Differences in CLI model arguments and non-CLI switches**: some agents do not select a model on the command line, and some CLIs show a login/trust prompt on first launch that blocks `agent start` (returns `agent_not_ready`); `cli-launch.md` must say to stop and ask a human when blocked.
 
 ### Non-goals
 

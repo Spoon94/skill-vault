@@ -10,16 +10,16 @@
 
 **Spec:** reproduction records and trade-offs in "Background" below; role formation design in `2026-11-30-hao-formation-design.md`.
 
-**Division:** quill reproduces, writes the plan, verifies with a counting shim; verse implements Round F–H. Branch `fix/hao-pane-reads-residue-roles`, cut from `feat/hao-formation`, worktree `/Users/spoon/Code/.worktrees/skill-vault-fixes`.
+**Division:** the tech lead reproduces, writes the plan, verifies with a counting shim; the developer implements Round F–H. Branch: the feature branch (cut from the feature branch), worktree `<worktree>`.
 
 ## Global Constraints
 
 - Same constraints as the previous plan: stdlib only; hao stays inside the skill; zero runtime residue; no pipeline commands.
 - Every `hao wait` must pass `--timeout`; foreground wait must not exceed the tool timeout.
 - All changes start with a failing test, then code; one commit per Task.
-- Live suite run by quill; verse only adds scenarios and does not run them (other agents are using this herdr).
+- Live suite run by the tech lead; the developer only adds scenarios and does not run them (other agents are using this herdr).
 
-## Background: reproduction record (quill, 2026-12-02)
+## Background: reproduction record (the tech lead, 2026-12-02)
 
 Using a herdr counting shim (a `herdr` on PATH that logs args then forwards) to measure a sentinel-mode waiter reading a worker pane:
 
@@ -41,7 +41,7 @@ No matter how many times a static pane is read it does not jump (sampling an idl
 
 ---
 
-## Round F — Read gate (verse)
+## Round F — Read gate (the developer)
 
 ### Task F1: Wait kernel reads screen only when "peer settled and UI static"
 
@@ -81,7 +81,7 @@ No matter how many times a static pane is read it does not jump (sampling an idl
 
 ---
 
-## Round G — Role names forbid hyphens (verse)
+## Round G — Role names forbid hyphens (the developer)
 
 ### Task G1: Regex and renaming
 
@@ -104,7 +104,7 @@ No matter how many times a static pane is read it does not jump (sampling an idl
 
 ---
 
-## Round H — Leftover processes visible and stoppable (verse)
+## Round H — Leftover processes visible and stoppable (the developer)
 
 ### Task H1: Find processes by pane
 
@@ -113,7 +113,7 @@ No matter how many times a static pane is read it does not jump (sampling an idl
 - Test: `tests/hao/test_pane_processes.py` (new)
 
 **Interfaces:**
-- Produces: `pane_processes(pane) -> list[dict]`, each `{"pid", "ppid", "pgid", "elapsed_s", "command"}`, two steps (quill measured: macOS full `ps -E` omits Claude Code tool process environments, so environment ownership alone misses child processes started by the agent):
+- Produces: `pane_processes(pane) -> list[dict]`, each `{"pid", "ppid", "pgid", "elapsed_s", "command"}`, two steps (the tech lead measured: macOS full `ps -E` omits Claude Code tool process environments, so environment ownership alone misses child processes started by the agent):
   1. Seed: from full `ps -axwwE -o pid=,command=` output, processes whose environment section contains full token `HERDR_PANE_ID=<pane>` (usually the pane's root shell and the agent process itself); Linux reads `/proc/<pid>/environ`.
   2. Expand: use `ps -axww -o pid=,ppid=,pgid=,etime=,command=` without `-E` to get the whole process table, expand all descendants of seeds by `ppid`, obtaining that pane's process set.
   Exclude the current process and its direct children (`ps` itself). `command` is the part before environment variables, truncated to 160 chars; environment section values must never appear in any output.
@@ -150,15 +150,15 @@ No matter how many times a static pane is read it does not jump (sampling an idl
 
 ---
 
-## Acceptance (quill)
+## Acceptance (the tech lead)
 
 1. Counting shim reproduces the same scenario: during peer working `pane read` and `wait-output` are 0; within 10s after settle read ≤5 times.
 2. `hao name … --role tech-lead` exit 2; `hao formation standard coordinator=… architect=… techlead=… worker=… --dry-run` works; the user's four example panes reattached with new role names.
 3. Live: in a Claude Code pane let agent run `sleep 300` in background; `hao status <pane>` sees it, `hao stop <pane> --orphans --dry-run` lists it, `--orphans` ends it, agent remains.
 4. Unit tests both modes, coverage, integration smoke, full live suite (including `--kinds pi,claude`) all pass.
-5. Update PR: new branch stacked on `feat/hao-formation`, open PR noting merge #17 first.
+5. Update PR: new branch stacked on the feature branch, open PR noting merge #17 first.
 
-## Acceptance record (quill, 2026-12-02)
+## Acceptance record (the tech lead, 2026-12-02)
 
 ### Read gate (Task F1)
 
@@ -173,16 +173,16 @@ A static pane never jumps no matter how many reads: sampling an idle pane 60s an
 
 ### Role names (Task G1)
 
-`hao name … --role tech-lead` → exit 2, error lists available roles and states "role names contain no hyphens"; `hao formation standard coordinator=w2:pCC architect=w2:pCF techlead=w2:pCD worker=w2:pCE` dry-run and real run both work; four example pane labels are now `hao-osprey-techlead`; old label `hao-osprey-tech-lead` still parses role segment, tier null; none of the 28 roles has a hyphen.
+`hao name … --role tech-lead` → exit 2, error lists available roles and states "role names contain no hyphens"; `hao formation standard coordinator=<pane> architect=<pane> techlead=<pane> worker=<pane>` dry-run and real run both work; four example pane labels are now `hao-osprey-techlead`; old label `hao-osprey-tech-lead` still parses role segment, tier null; none of the 28 roles has a hyphen.
 
 ### Leftover processes (Task H1/H2)
 
 All done on worker wren's real pane:
 
-- `hao status w2:pCE` lists `caffeinate` (Claude Code helper process, `other`), background `/bin/zsh -c …` (`shell`) and its `sleep 3000` (`other`); `hao stop --dry-run --orphans` marks the two shell-kind entries and sleep for termination, `caffeinate` kept; after actually running, zsh and sleep disappear, `caffeinate` and agent remain.
-- Let wren start `hao wait` in background (waiting for a task on another pane): `hao status w2:pCE` lists it as `hao_wait`, `hao status w2:pCF` `waiters` includes it; `hao stop w2:pCE --waits` ends it, its `herdr pane wait-output` child process and zsh wrapper, and marks the record it was waiting on as cancelled; agent remains.
+- `hao status <pane>` lists `caffeinate` (Claude Code helper process, `other`), background `/bin/zsh -c …` (`shell`) and its `sleep 3000` (`other`); `hao stop --dry-run --orphans` marks the two shell-kind entries and sleep for termination, `caffeinate` kept; after actually running, zsh and sleep disappear, `caffeinate` and agent remain.
+- Let wren start `hao wait` in background (waiting for a task on another pane): `hao status <pane>` lists it as `hao_wait`, `hao status <pane>` `waiters` includes it; `hao stop <pane> --waits` ends it, its `herdr pane wait-output` child process and zsh wrapper, and marks the record it was waiting on as cancelled; agent remains.
 
-Live tests caught and fixed four problems (all fixed by quill):
+Live tests caught and fixed four problems (all fixed by the tech lead):
 
 1. Command line was truncated to 160 chars at parse time, so the python interpreter path pushed `wait <pane>` past the truncation point and the wait process could not be identified. Changed to match on full text, truncate only for output.
 2. The wait-process rule on a pane only recognized waits "targeting that pane", while a waiting process left on the pane was polling a different pane. Changed to count any `hao wait` / `ask --wait` among agent descendants.
@@ -202,4 +202,4 @@ Two more output improvements: `stop` now explicitly distinguishes processes "wil
 - 577 unit tests, pass in normal and offline modes; statement coverage 93.6%; integration smoke INTEGRATION OK; doc command and flag guards pass.
 - Live suite `--kinds pi,claude` complete run **48 PASS / 0 FAIL / 0 SKIP**, zero residue; the new `claude_code_leftover_process_visible_and_stoppable` ran "start background command → status lists → dry-run no action → --orphans ends → agent remains" on a fresh Claude Code instance.
 - `custom_role_from_roles_md` once SKIP: the custom role name in the scenario, `reliability-engineer`, had a hyphen, so the whole catalog failed to parse under the new regex, appearing as "all candidate names taken". Changed to `reliability` and brought the real error into the assertion.
-- verse's initial leftover scenario used `pane run` to type a shell command into the pi TUI, so the process never started; changed to let real Claude Code start a background command.
+- the developer's initial leftover scenario used `pane run` to type a shell command into the pi TUI, so the process never started; changed to let real Claude Code start a background command.

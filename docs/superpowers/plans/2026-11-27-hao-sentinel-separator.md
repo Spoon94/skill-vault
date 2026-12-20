@@ -1,6 +1,6 @@
 # hao sentinel: tolerate token corruption of a "hyphen inserted between the two halves"
 
-> Division: quill designs and verifies; verse implements. Branch `fix/hao-sentinel-separator` (based on main 8303415, PR #12 merged). User has agreed to change the matcher.
+> Division: the tech lead designs and verifies; the developer implements. The feature branch (based on main 8303415, PR #12 merged). User has agreed to change the matcher.
 
 ## Background (live test 2026-11-27)
 
@@ -64,7 +64,7 @@ Behavior notes:
 - Another task's "hyphen sentinel" hits in the fast path → after normalization `_token_matches` fails → `stale=True`, taking the existing same-round rescan (W2).
 - With ledger degradation when the full token is unavailable: 16-digit sentinels (including normalized ones) still do not match (existing rule: "when full token unavailable, anything of 13+ hex does not match").
 
-## Verification already done for the design (quill)
+## Verification already done for the design (the tech lead)
 
 - Prototyped in-process with the code below: hyphen form (with various prefix/suffix decorations) is accepted; spaces, underscores, `–`, `—`, `..`, `--`, three segments, 7- or 9-digit halves all rejected; identity checks (wrong second half, wrong first half, belongs to another task) unchanged; wide mode and `SENTINEL_RE` agree on 14 samples, the only extra match is the hyphen form; wide mode has no lookaround or backreferences; under ledger degradation 16-digit sentinels (including normalized) still do not match.
 - Verified server-side on real herdr: `pane wait-output --regex <wide pattern>` matches `HAO_DONE hao-5e1f0a2b-3c4d9a7b` (old pattern skips it), and still matches the normal form.
@@ -86,7 +86,7 @@ Tokens are always concatenated at runtime: `SID = "5e1f0a2b3c4d"`, `TOKEN = "hao
 
 Acceptance: pass in both normal and herdr-unreachable modes; integration smoke test passes; **mutation self-check**: run this new module against the unfixed code, items 2–4 must fail.
 
-## Live verification (quill)
+## Live verification (the tech lead)
 
 Add a **model-independent** deterministic scenario `sentinel_split_by_hyphen_is_accepted` (`tests/hao/live/run_live.py`) to the live suite:
 
@@ -108,4 +108,4 @@ In `hao/references/protocol.md`, add to the "matcher" item: accept a hyphen betw
 
 - Except the additions and four normalizations listed above, do not change any wait-kernel or matcher logic; do not change brief wording.
 - Self-contained; entry remains `python3 scripts/hao`; zero external dependencies.
-- Tests do not start real agents or send keystrokes (quill runs live scenarios); `pkill -f` / `killall` forbidden; hao stays inside the skill directory.
+- Tests do not start real agents or send keystrokes (the tech lead runs live scenarios); `pkill -f` / `killall` forbidden; hao stays inside the skill directory.

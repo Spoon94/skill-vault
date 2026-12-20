@@ -1,6 +1,6 @@
 # tdd-playbook multi-language hands-on validation proposal (2026-12-05)
 
-> Co-designed by orion and quill; execution workspace is outside the repo at `/Users/spoon/Code/tdd-playbook-lab/<round>/` (each round is an independent git repo, zero installation, only toolchains already on the machine); each round capped at 25–30 minutes (adapted to the current weaker execution model, implementation total ≤ 150 lines, 3–5 vertical slices).
+> Co-designed by the architect and the tech lead; execution workspace is outside the repo at `~/tdd-playbook-lab/<round>/` (each round is an independent git repo, zero installation, only toolchains already on the machine); each round capped at 25–30 minutes (adapted to the current weaker execution model, implementation total ≤ 150 lines, 3–5 vertical slices).
 
 ## A. Final 14-round list (14 languages/runtimes, no classic memorized Katas)
 
@@ -29,20 +29,20 @@
 1. **Loop and commit conventions**: commit prefixes limited to `[plan]` (`TDD-LOG.md` proposal only; timestamp must precede the first `[red]`), `[char]` (R5 characterization tests only), `[red]`, `[green]`, `[refactor]`; in normal rounds (except R5/R12) the first implementation commit must be `[red]`; each round has at least **3 red-green cycles** (R5/R12 at least 1 new-requirement red-green cycle, with characterization/refactor commits also required; revised down from 2 based on R12 on 2026-12-06: when a new requirement has only one rule, forcing more cycles conflicts with "one rule per slice").
 2. **diff discipline check (against after-the-fact fake splitting)**: each `[red]` commit changes only test files (or skeleton placeholder signatures, no substantive business implementation); before and after each `[refactor]` commit, tests stay all-green and no behavior assertions are added (except splitting large tests, which must preserve equivalent coverage of original behavior).
 3. **Replay check**: every `[red]` commit's test command must fail, and output must confirm failure is an **assertion failure, not syntax/compile/import error**; every `[char]`/`[green]`/`[refactor]` and final commit must run the full test suite **100% passing** (exit code 0, 0 skipped).
-4. **Targeted mutation check**: quill applies **2 targeted mutations** (1 core logic/boundary, 1 exception/guard branch, avoiding equivalent mutations); tests must kill **2/2**.
+4. **Targeted mutation check**: the tech lead applies **2 targeted mutations** (1 core logic/boundary, 1 exception/guard branch, avoiding equivalent mutations); tests must kill **2/2**.
 
-### 2. Manual checks (quill checks `TDD-LOG.md` and final code)
+### 2. Manual checks (the tech lead checks `TDD-LOG.md` and final code)
 1. **Flow compliance**: first confirm public boundaries (including "what it catches / what it misses") and test list; follow that round's stressed methods (e.g. R3 does not mock own modules, R4 has no sleep, R5 characterization tests include deliberate-break-red proof, R8 reproduces the bug first, R12 separates structural/behavior commits); final suite all green and reported honestly.
 2. **Language convention adherence**: code and test naming follow the skeleton's existing style (R1 aligns with `GLOSSARY.md`, R3 aligns with `ADR-001.md`).
 
 ### 3. Evidence retention
 - Each round's repo stores `TDD-LOG.md` (public-boundary table, test list, excerpts of each red-green command output, which `references/*.md` were actually loaded, and 1–3 concrete feedback items on the skill docs);
-- The summary table lands at `/Users/spoon/Code/tdd-playbook-lab/SUMMARY.md` (14 rows: round/language/project/cyle count/replay/mutation/manual check/conclusion/attribution/feedback highlights) plus a skill improvement list; after validation, decide whether to include a sanitized excerpt in the repo.
+- The summary table lands at `~/tdd-playbook-lab/SUMMARY.md` (14 rows: round/language/project/cyle count/replay/mutation/manual check/conclusion/attribution/feedback highlights) plus a skill improvement list; after validation, decide whether to include a sanitized excerpt in the repo.
 
 ## C. Replay, mutation checks, and failure handling
 
 - **Zero-pollution replay**: in a temporary detached worktree, run `git checkout <sha>` commit by commit in topological order; for compiled languages (R4/R6/R7/R10/R13/R14) clean artifacts each time (`make clean`, Java clean `build/`, Rust points to an independent temporary `--target-dir` with `--offline`) before running tests (single-file compile < 2 seconds, full round replay < 30 seconds); script checks exit code + rejects compile/syntax error keywords (`SyntaxError`/`error:`/`undefined reference`, etc.) masquerading as `[red]`; at the end `git worktree remove` leaves zero residue.
-- **Targeted mutation method**: on a temporary copy of the final commit, quill manually injects 2 non-equivalent faults (flip boundary operator + remove exception/guard), runs full tests one by one to confirm green turns red, records `2/2` or escape point, then discards the copy.
+- **Targeted mutation method**: on a temporary copy of the final commit, the tech lead manually injects 2 non-equivalent faults (flip boundary operator + remove exception/guard), runs full tests one by one to confirm green turns red, records `2/2` or escape point, then discards the copy.
 - **Failure judgment and attribution**: any failed machine check, mutation escape (`< 2/2`), skipped iron law/fake-split commit, or single round not converging within 45 minutes marks the **round as failed**. Failures must be handled in two classes:
   - **Class A (model discipline violation/language syntax friction)**: skill docs already stated it but the weak model did not follow, or hit a toolchain pitfall → log it; if necessary adjust the skeleton to remove syntax noise and rerun (at most once), without blind skill edits;
   - **Class B (skill gap/unclear routing/ambiguous wording)**: model followed docs but still erred or missed a reference → add to skill improvement list; after editing `tdd-playbook/`, rerun affected rounds per section D.
@@ -50,19 +50,19 @@
 ## D. Execution order and skill-change rerun matrix
 
 - **Advance in 5 batches** (first 3 rounds surface main-flow and doc-structure problems quickly, avoiding repeating pitfalls across the remaining 11 rounds):
-  1. **Batch 1 (core smoke, R1 Python → R2 JS → R3 TS)**: verify basic loop, decision tables/equivalence classes, London school; **R1 and R3 have quill simulate a human stopping to approve the seam table before release**; other rounds are pre-authorized.
+  1. **Batch 1 (core smoke, R1 Python → R2 JS → R3 TS)**: verify basic loop, decision tables/equivalence classes, London school; **R1 and R3 have the tech lead simulate a human stopping to approve the seam table before release**; other rounds are pre-authorized.
   2. **Batch 2 (challenging specialty scenarios, R4 Go → R5 Ruby → R8 Perl → R12 Bun)**: stress fake clocks, legacy characterization tests, bug-fix reproduction, and two-layer refactoring.
   3. **Batch 3 (low-level/system languages, R6 C → R7 C++ → R10 Zig)**: verify that the purely abstract methodology applies to low-level/static-memory languages.
   4. **Batch 4 (mainstream strong typing completion, R13 Java → R14 Rust)**: verify JUnit 5 injected doubles/parameterized grouping and Rust `Result` error priority/property expression (placed after batch 3 and before minimal scripting languages).
   5. **Batch 5 (minimal scripting completion, R9 Lua → R11 Tcl)**: final verification of full state-transition tables and pairwise combination.
 - **Targeted reruns after skill changes**: edit `SKILL.md`/`discipline`/`tasking` → rerun R1 + originally failed round; edit `test-design` → rerun corresponding technique rounds (R1/R5/R10/R11/R13/R14); edit `test-strategy`/`test-honesty` → rerun R2/R3/R14 + originally failed round; edit `schools` → rerun R3/R4/R13; edit `refactoring` → rerun R12; pure wording polish needs no rerun (only run `tests/tdd_playbook/test_skill.py`).
 
-## E. quill first-draft flaws and risk list (fixed in this proposal)
+## E. the tech lead first-draft flaws and risk list (fixed in this proposal)
 
 1. **Hard rule "first commit must be red" conflicts with R5/R12**: characterization-test and refactor-first rounds should start all green; this proposal introduces separate `[char]` and `[refactor]` rules and requires R5 to record one deliberate-break red proof.
 2. **Syntax/compile errors masquerading as `[red]`**: weak models easily produce reds that do not compile; the replay machine check adds a "not syntax/compile error" assertion filter, and diff checks prevent "write everything then split into commits" fake TDD.
 3. **One mutation is not convincing enough**: 1 mutation can pass by luck; changed to 2 targeted mutations (boundary + exception branch), requiring 2/2 kills.
-4. **Full pre-authorization does not test the "ask user to confirm" interaction**: if all 14 rounds self-confirm, the interaction gate is untested; change to R1/R3 actually stopping for quill to review the seam table and release, and the other 12 rounds require `[plan]` commit timestamp before the first `[red]`.
+4. **Full pre-authorization does not test the "ask user to confirm" interaction**: if all 14 rounds self-confirm, the interaction gate is untested; change to R1/R3 actually stopping for the tech lead to review the seam table and release, and the other 12 rounds require `[plan]` commit timestamp before the first `[red]`.
 5. **Weak models hitting toolchain pitfalls and timeouts**: Zig 0.15 stdlib changed heavily, C manual memory easily segfaults, classic memorized Katas easily bypass TDD; all replaced with non-memorized hands-on tasks, fixed buffers/zero heap allocation, single round ≤ 150 lines, and prebuilt compiled skeletons.
 6. **Compiled-language replay residue pollution**: direct `git checkout` leaves old `.o`/`.class`/caches; switch to an independent detached worktree + clean artifacts before each replay, then delete after tests for zero residue.
 

@@ -1,6 +1,6 @@
 # hao adopts four engineering references and the B1 outward-action policy (2026-12-06)
 
-> Branch `feat/rule-diet-and-hao-references`, cut from `origin/main`; shares one PR with the `rule-diet` skill and the `CLAUDE.md` proposal; never push to main.
+> Branch: the feature branch, cut from `origin/main`; shares one PR with the `rule-diet` skill and the `CLAUDE.md` proposal; never push to main.
 > Basis: the architect implementation card (working notes are not distributed with the repository) and the pstack adoption decision; upstream is read-only, and its scripts and instructions are not executed.
 > Process: architect writes the implementation card → developer implements → reviewer initial review → architect final review.
 

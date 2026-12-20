@@ -1,6 +1,6 @@
 # hao README rewrite
 
-> Division: quill writes the spec and accepts; verse implements. Branch `docs/hao-readme`, stacked on `fix/hao-sentinel-separator` (PR #13) — merge PR #13 first, then merge this branch. Only `hao/README.md` changes.
+> Division: the tech lead writes the spec and accepts; the developer implements. The feature branch, stacked on the feature branch (PR #13) — merge PR #13 first, then merge this branch. Only `hao/README.md` changes.
 
 ## Why rewrite
 
@@ -52,14 +52,14 @@ Now in "Key conventions", keep one conclusion each for ledger details (when canc
 
 ## Hard requirements
 
-- **Match the real CLI surface**: every public flag and optional positional argument of `build_parser()` must appear in the README **on the line for its command** (`tests/hao/test_phase_d9.py` doc guard checks all flags; quill also checks each command's own line during acceptance). Check every fact against code, not memory.
-- Every command in README code blocks must be accepted by the parser (quill checks each with `build_parser().parse_args()`).
+- **Match the real CLI surface**: every public flag and optional positional argument of `build_parser()` must appear in the README **on the line for its command** (`tests/hao/test_phase_d9.py` doc guard checks all flags; the tech lead also checks each command's own line during acceptance). Check every fact against code, not memory.
+- Every command in README code blocks must be accepted by the parser (the tech lead checks each with `build_parser().parse_args()`).
 - Do not repeat content already in `SKILL.md` and `references/`; link to it.
 - Change only `hao/README.md`; do not change code, tests, or other docs.
 - All-Chinese body; commands, flags, and field names stay verbatim; keep total length within 200 lines.
 - Commit message: `docs(hao): rewrite the README around tiered collaboration`.
 
-## Acceptance (quill)
+## Acceptance (the tech lead)
 
 - Documentation guard passes; check flags and optional positional arguments line by line per command; verify every code-block command with the parser.
 - Read through once against the 15 sections above; spot-check 10 facts against code.

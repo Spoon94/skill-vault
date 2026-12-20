@@ -1,7 +1,7 @@
 # TDD skill research record: test-case design (2026-12-05)
 
-> Research: a subagent dispatched by quill, searching GitHub skills with `gh` and public sources with tavily.
-> quill spot-checked the two sources marked "spot-checked" in the table (file exists, line count and heading structure match). Other entries are kept as in the research report without item-by-item re-verification; see section 4 for doubts.
+> Research: a subagent dispatched by the tech lead, searching GitHub skills with `gh` and public sources with tavily.
+> the tech lead spot-checked the two sources marked "spot-checked" in the table (file exists, line count and heading structure match). Other entries are kept as in the research report without item-by-item re-verification; see section 4 for doubts.
 > This file is an archival record, not a proposal; what to absorb is decided by the proposal document.
 
 ## 1. Source comparison
@@ -20,7 +20,7 @@
 | [nWave · nw-bdd-requirements](https://github.com/nWave-ai/nWave/blob/main/nWave/skills/nw-bdd-requirements/SKILL.md) | Example Mapping, Three Amigos, Given-When-Then, domain question table | Example Mapping is detailed, but it is essentially a human collaboration/requirements-discovery process, and it sets disable-model-invocation | Partial |
 | [Cucumber · Introducing Example Mapping](https://cucumber.io/blog/bdd/example-mapping-introduction) | four-color story-rule-example-question cards, examples into acceptance tests | Original source, authoritative and language-agnostic; it is a workshop method, not an automation technique | Yes |
 | [Hypothesis · What is Property-Based Testing](https://hypothesis.works/articles/what-is-property-based-testing/) | property testing = fuzzing tests + a library for building properties | Authoritative definition, language-agnostic; read only the opening definition section | Yes |
-| [DevelopSense · FEW HICCUPPS](https://developsense.com/blog/2012/07/few-hiccupps) | consistency oracle: History/Image/Claims/Comparable/Users/Product/Purpose/Standards | Original source, but about human judgment of "is this a problem", not case generation | Partial |
+| [DevelopSense · FEW HICCUPPS](https://developsense.com/blog/2012/07/few-hiccupps) | consistency oracle: History, Image, Claims, Comparable, Users, Product, Purpose, Standards | Original source, but about human judgment of "is this a problem", not case generation | Partial |
 | [Sundream · ISTQB black-box techniques](https://blog.sundreamsoftware.pl/blog/istqb/2025-10-26-test-design-black-box) | EP, BVA, decision table, state transition, five use-case testing techniques | Clear secondary ISTQB summary, suitable as terminology source; official syllabus unread | Yes (concepts) |
 
 ## 2. Test-case design methods worth absorbing

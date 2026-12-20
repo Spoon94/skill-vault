@@ -1,6 +1,6 @@
 # herdr-agent-ops six-dimension review and improvement plan
 
-> Roles: Claude reviews and designs; forge (w2:t1:p9) implements and fixes. Branch `docs/herdr-agent-team-design` (PR #8).
+> Roles: Claude reviews and designs; forge (<pane>) implements and fixes. Branch: the feature branch (PR #8).
 > Each phase: forge implements + adds tests + commits + briefs (≤40 lines) then `hao done`; Claude reviews diff + runs tests + probes live.
 
 ## Review conclusion
@@ -13,11 +13,11 @@ Core wait/ledger/naming correctness passed 15 review rounds; performance healthy
 hao --help                      → subcommand list with zero descriptions
 hao wait --help                 → no help for arguments; --token displays as TOKEN_OPT (dest leak)
 hao result zzzz99999999         → rc=3, stderr completely silent
-hao wait w2:p9 not-a-token      → rc=4 (wastes time until timeout) instead of rc=2
+hao wait <pane> not-a-token      → rc=4 (wastes time until timeout) instead of rc=2
 hao suggest "review PR"          → human-readable line + JSON line mixed (without --json)
 hao status                      → passes through raw herdr agent_info blob
 hao restore --workspace wZZZ    → rc=0 with no output (typo workspace silently succeeds)
-hao name w2:p9 forge (already has -ops scope) → scope silently dropped
+hao name <pane> forge (already has -ops scope) → scope silently dropped
 12/12 probed error paths have no stderr output
 ```
 
@@ -28,28 +28,28 @@ hao name w2:p9 forge (already has -ops scope) → scope silently dropped
 ### A1 Error paths must have a stderr reason line
 - **Current state**: all non-zero exits are silent; an agent only gets the exit code and cannot tell whether `result`'s 3 is "task missing / no result_path / TTL expired".
 - **Requirement**: every non-zero exit prints one stderr line `hao <cmd>: <human-readable reason> (exit N)`. Cover all cmd_* return branches (use an `EXIT_REASON` table or centralized `fail(rc, msg)` helper; avoid scattered bare returns).
-- **Acceptance**: `hao result deadbeef000000` → stderr `hao result: task not found (exit 3)`; `hao wait … --timeout 2` timeout → stderr contains `timeout after 2s`; `hao name w2:p9 BAD_NAME` → stderr states legal format `^[a-z]{4,6}$`. Success-path stdout contract unchanged.
+- **Acceptance**: `hao result deadbeef000000` → stderr `hao result: task not found (exit 3)`; `hao wait … --timeout 2` timeout → stderr contains `timeout after 2s`; `hao name <pane> BAD_NAME` → stderr states legal format `^[a-z]{4,6}$`. Success-path stdout contract unchanged.
 - **Tests**: each command has at least 1 error-path assertion for stderr content + rc.
 
 ### A2 `normalize_id` rejects non-hex fake shortids
 - **Current state**: bare id passes through `[a-z0-9_-]{1,64}`, so `not-a-token` is treated as shortid and waits until timeout.
 - **Requirement**: CLI boundary (`normalize_id`) bare id must be `^[0-9a-f]{12}$`; full token branch unchanged (`hao-` + 12–16 hex → take first 12). Ledger-layer `SHORTID_RE` stays lenient (test fixtures need it).
-- **Acceptance**: `hao wait w2:p9 not-a-token --timeout 2` → rc=2 + stderr reason; `hao cancel deadbeef000000` still rc=3 (valid id, absent). Update tests using non-hex fixtures (e.g. `run1`) on CLI paths.
+- **Acceptance**: `hao wait <pane> not-a-token --timeout 2` → rc=2 + stderr reason; `hao cancel deadbeef000000` still rc=3 (valid id, absent). Update tests using non-hex fixtures (e.g. `run1`) on CLI paths.
 
 ### A3 `suggest` output contract
 - **Current state**: text mode prints an extra JSON line; human-readable line has trailing spaces.
-- **Requirement**: default = single human-readable line (`Verification and review: hawk, lens, prism`); `--json` = JSON only. The two modes are mutually exclusive.
+- **Requirement**: default = single human-readable line (`Verification and review: hawk, lens, ward`); `--json` = JSON only. The two modes are mutually exclusive.
 - **Acceptance**: `hao suggest "review PR"` stdout is exactly 1 line with no JSON; `--json` stdout is `json.loads`-able.
 
 ### A4 `status` compact documented schema + outstanding tasks
 - **Current state**: passes through herdr `agent_info` (with terminal_id/agent_session/revision noise).
 - **Requirement**:
   ```json
-  {"pane_id":"w2:p9","label":"hao-forge-ops","agent":"claude","agent_status":"idle",
+  {"pane_id":"<pane>","label":"hao-forge-ops","agent":"claude","agent_status":"idle",
    "name":"forge","scope":"ops","tasks":{"running":[{"shortid":"…","age_s":12}],"done":n,"cancelled":n}}
   ```
   `tasks` scans ledger records where `target == pane` (running age computed from updated; no heartbeat >TTL marked `orphan: true`). Agent-less pane outputs shell info + `agent: null`, rc=0. Text mode prints compact lines.
-- **Acceptance**: `hao status w2:p9` output `json.loads`-able with fixed key set; protocol.md "JSON schema" synced.
+- **Acceptance**: `hao status <pane>` output `json.loads`-able with fixed key set; protocol.md "JSON schema" synced.
 
 ---
 
@@ -67,7 +67,7 @@ hao name w2:p9 forge (already has -ops scope) → scope silently dropped
 ### B3 `name` idempotently preserves scope
 - **Current state**: rerunning `hao name <pane> x` without `--scope` on a pane already labeled `hao-x-scope` drops the scope.
 - **Requirement**: when `--scope` omitted and current label has hao- scope → keep that scope; explicit clear uses `--scope ""`. dry-run output notes `scope=ops (kept)`.
-- **Acceptance**: `hao name w2:p9 forge` twice keeps label `hao-forge-ops`; `--scope ""` → `hao-forge`.
+- **Acceptance**: `hao name <pane> forge` twice keeps label `hao-forge-ops`; `--scope ""` → `hao-forge`.
 
 ### B4 `restore` feedback
 - **Current state**: empty/typo workspace silently rc=0.
@@ -249,7 +249,7 @@ One-shot instance goes in a **background tab**, no longer crowding the user's cu
 ## Addendum (R8–R9): two issues exposed in real use
 
 ### R8 Target given as agent name not resolved to pane id
-- Symptom: `hao ask verse …` can be delivered (herdr recognizes agent names), but `resolve_target("verse")` returns the name unchanged, so all pane-id-dependent features silently fail for name targets: narrow-pane warning does not trigger, `target_cols` is null, ledger record's `target` stores the name rather than the pane id (`status` tasks-by-pane does not match). Help explicitly says target can be an agent name.
+- Symptom: `hao ask the developer …` can be delivered (herdr recognizes agent names), but `resolve_target("the developer")` returns the name unchanged, so all pane-id-dependent features silently fail for name targets: narrow-pane warning does not trigger, `target_cols` is null, ledger record's `target` stores the name rather than the pane id (`status` tasks-by-pane does not match). Help explicitly says target can be an agent name.
 - Cause: `resolve_target` only matches pane label and agent type (claude/pi), not herdr agent name.
 - Fix: after normal matching fails, `resolve_target` resolves the pane id by `name == target` using `herdr agent list` (or `agent get`); only if unresolved does it return the original. Once resolved, all the above features work for name targets.
 - Tests: name → pane id; label / pane id / `w:t:p` behavior unchanged; nonexistent name returned unchanged.
@@ -278,23 +278,23 @@ Live-tested `--machine no-such-profile-xyz` (herdr's error is plain text `error:
 - Tests: stub `run_herdr` to simulate "unknown machine" and "herdr unreachable", walk all `--machine` commands plus `suggest` / `list` / `restore` / `name`, assert correct exit code, no exception, stdout exactly one JSON, and no dispatch or ledger write.
 
 ### R11 Early warning when the peer never responds
-- Symptom: when a just-started agent has not finished initializing, `herdr agent prompt` returns success but the TUI drops input (measured on qodercli). `wait` waits the full timeout before reporting "never observed working".
+- Symptom: when a just-started agent has not finished initializing, `herdr agent prompt` returns success but the TUI drops input (measured on another CLI agent). `wait` waits the full timeout before reporting "never observed working".
 - Fix: in the wait loop within ~15s after dispatch, if the peer status never leaves idle/done and there is no ledger or sentinel evidence, output one stderr warning: "peer still unresponsive 15s after dispatch; it may not have received the prompt (e.g. still starting); use herdr pane read <pane> to inspect". **Warn only, do not fail** (agents whose status cannot be detected may still be working). Do not emit this warning when status is unknown.
 - Tests: stub status always idle → warning appears around 15s and wait continues; status becomes working → no warning.
 
 ### R12 An agent requiring human approval for commands gets stuck by `hao done`
-- Symptom: under qodercli default permission mode, when the peer executes the `hao done …` command given in the prompt it gets an "Allow this command to run?" popup and becomes blocked, making the ledger main channel unusable (measured).
+- Symptom: under another CLI agent's default permission mode, when the peer executes the `hao done …` command given in the prompt it gets an "Allow this command to run?" popup and becomes blocked, making the ledger main channel unusable (measured).
 - Fix: change build_prompt's preferred reporting sentence to explicitly cover this: "If the command cannot be executed, or executing it requires asking the user for approval, **do not request approval**; just print the backup signal." The peer then completes via the text sentinel channel.
-- protocol.md records: agents needing approval default to the backup channel (no summary); the user can allow that command or use an approval-free mode to enable the ledger channel (measured: qodercli launched with `--permission-mode bypass_permissions` completed via ledger in 13s after initialization).
+- protocol.md records: agents needing approval default to the backup channel (no summary); the user can allow that command or use an approval-free mode to enable the ledger channel (measured: that CLI agent launched in an approval-free mode completed via ledger in 13s after initialization).
 
 ### Live records (2026-11-25)
-- pi, Claude Code, qodercli: end-to-end passed. agy: not logged in on this machine, cannot test.
+- pi, Claude Code, and one other CLI agent: end-to-end passed. A further CLI agent: not logged in on this machine, cannot test.
 - Cross-machine `--machine`: no SSH machine on this machine, cannot verify end-to-end; call-site propagation statically audited complete, error paths covered by R10.
 
 ## Addendum (R13–R14): herdr calls with no timeout hang hao indefinitely
 
 ### R13 `hao ask` hangs indefinitely when the herdr client hangs
-- Symptom (measured): dispatching to qodercli, child `herdr agent prompt` never returned; `hao ask … --wait --timeout 150` hung for **3 hours 50 minutes**, returning rc=8 only after manually ending the herdr client. `--timeout` only bounds the wait loop; the dispatch action itself had no cap.
+- Symptom (measured): dispatching to another CLI agent, child `herdr agent prompt` never returned; `hao ask … --wait --timeout 150` hung for **3 hours 50 minutes**, returning rc=8 only after manually ending the herdr client. `--timeout` only bounds the wait loop; the dispatch action itself had no cap.
 - Root cause: `run_herdr` called herdr via `subprocess.run(cmd, capture_output=True, text=True)` with no timeout. **All** herdr calls affected: any hung herdr client makes the corresponding hao command never return.
 - Fix: `run_herdr` caps every call; on timeout kills the child process and returns failure (rc treated as herdr error, exit code 8, message states which herdr command and how long it waited):
   | Call | Cap |
@@ -307,7 +307,7 @@ Live-tested `--machine no-such-profile-xyz` (herdr's error is plain text `error:
 - Tests: herdr shim on PATH that does `sleep 60`; verify one by one that commands using each kind of call return rc=8 within their cap, no exception, no residue (ledger, process).
 
 ### R14 `status` misreports herdr unreachable as "target not found"
-- Symptom (measured, herdr unreachable): `hao status w2:p9` → rc=3 "target not found". Actual cause was herdr unreachable.
+- Symptom (measured, herdr unreachable): `hao status <pane>` → rc=3 "target not found". Actual cause was herdr unreachable.
 - Fix: `status` distinguishes "query failed" from "truly absent"; former returns 8 with reason.
 - Tests: herdr shim returns non-0 → `status` rc=8; normal return but no match → rc=3.
 
@@ -332,7 +332,7 @@ Live-tested `--machine no-such-profile-xyz` (herdr's error is plain text `error:
 ## Addendum (R16): timeout error must not dump the entire prompt
 
 - Symptom (measured): when `herdr agent prompt` times out, error is "herdr command timed out after 30s: " plus full command line (all args joined by spaces), so the entire prompt (task body and protocol text, including newlines) is stuffed into stderr and `--json` `error` field: stderr floods a dozen lines, JSON error body over a thousand characters.
-- Fix: command summary in timeout message keeps only subcommand and target (e.g. `herdr agent prompt w2:p4E`), omitting other args; any argument over 60 characters truncated. Dispatch timeout error keeps "whether prompt delivered is unknown" guidance.
+- Fix: command summary in timeout message keeps only subcommand and target (e.g. `herdr agent prompt <pane>`), omitting other args; any argument over 60 characters truncated. Dispatch timeout error keeps "whether prompt delivered is unknown" guidance.
 - Tests: construct a herdr call timeout with overlong args, assert error message ≤120 characters and contains no prompt body.
 
 ## Addendum (R17): duplicate requests before dispatch, and continuing calls after herdr failure
@@ -431,7 +431,7 @@ Add a meta-test: scan `tests/herdr-agent-ops/test_*.py`; any module that loads `
 ### Symptom (R21 live validation, approval-type Claude Code, narrow pane, `--text-only` run 3 times)
 - All 3 rc=0, `matched_line` non-empty, no approval dialog, replies (42 / 44 / 46) at end of `tail` — deterministic path holds.
 - But `tail` still mixed protocol echo, e.g. "task requires reply only how many words or no other content… one half 2e04ca25, second half f20c3d25… last line print backup signal…".
-- Cause: R21 specified "start after the last '--- TASK END ---'". But prompt layout is task body → "--- TASK END ---" → protocol text, so protocol text is naturally after the separator; that separator separates task from protocol, not prompt echo from peer reply. **This is quill's proposal design error, not an implementation deviation.**
+- Cause: R21 specified "start after the last '--- TASK END ---'". But prompt layout is task body → "--- TASK END ---" → protocol text, so protocol text is naturally after the separator; that separator separates task from protocol, not prompt echo from peer reply. **This is the tech lead's proposal design error, not an implementation deviation.**
 
 ### Fix
 1. `tail` starts from **the end of the prompt echo**. The caller knows the prompt it sent (`build_prompt` return value); pass it to result extraction: locate the prompt's end in pane text, take content after it as the reply region.

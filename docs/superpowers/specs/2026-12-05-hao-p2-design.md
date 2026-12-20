@@ -1,6 +1,6 @@
 # hao P2 design: cross-machine status and member snapshots (aggregated by project name)
 
-> Status: **proposal under review, not implemented** (revised 2026-12-05). This file contains only orion's proposal and acceptance criteria for user review; after approval, split into cards for implementation.
+> Status: **proposal under review, not implemented** (revised 2026-12-05). This file contains only the architect's proposal and acceptance criteria for user review; after approval, split into cards for implementation.
 > Goal: online/offline member snapshots (aggregated across machines by workspace name), `status --machine`, and a cross-machine management guide.
 > Hard convention: on the local and remote machines, **the same workspace name means the same project group**; members are aggregated across machines by project name.
 
@@ -8,7 +8,7 @@
 
 ### 1. Online/offline member snapshots and cross-machine project aggregation (computed live, not stored)
 
-- **Two-dimensional keys**: **aggregation key = `workspace name` (project name)**, treating local and remote workspaces with the same name as one project group; **isolation key = `(machine, pane_id)`** (local is `None`/displayed as `"local"`, remote is the profile name), preventing same-named `w1:p1` on different machines from joining by mistake.
+- **Two-dimensional keys**: **aggregation key = `workspace name` (project name)**, treating local and remote workspaces with the same name as one project group; **isolation key = `(machine, pane_id)`** (local is `None`/displayed as `"local"`, remote is the profile name), preventing same-named `<pane>` on different machines from joining by mistake.
 - **Shared presence predicate `_member_presence(label, ag)`**: derive `expected` from `HAO_LABEL_RE`, compare against same-machine `ag` (`st = ag.get("agent_status")`): `ag is None` or `st in ("exited", "closed")` → `offline`; active and (`expected is None` or `ag.get("name") == expected`) → `online`; active and `expected` non-empty but `ag.get("name") != expected` → `unadopted`.
 - **CLI extension (backward-compatible)**:
   - `hao list [WORKSPACE] [--workspace W] [--machine M] [--status] [--all-machines] [--project NAME] [--json]`: with no new flags, keeps 1 hop and byte-identical output; `--machine` and `--all-machines` are mutually exclusive (exit 2).
@@ -30,12 +30,12 @@
 
 ### Acceptance criteria
 
-1. **P2-1 snapshots and cross-machine project aggregation (machine-checked)**: single-machine `list --status` (2 hops) and no new flags (1 hop, byte-identical) work; `list --all-machines --status` aggregates local + multiple remotes by `workspace name` (including same-named `w1:p1` on different machines) and marks `machine`/`presence` correctly; no same-named workspace short-circuits at 1 hop, no `hao-` panes at 2 hops; an unreachable remote degrades into `unreachable`; passing both `--machine` and `--all-machines` exits 2; zero disk writes; `status` returns `presence` (0 extra round trips).
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p2/tests/hao && python3 -m unittest test_presence_and_status_machine -v`
+1. **P2-1 snapshots and cross-machine project aggregation (machine-checked)**: single-machine `list --status` (2 hops) and no new flags (1 hop, byte-identical) work; `list --all-machines --status` aggregates local + multiple remotes by `workspace name` (including same-named `<pane>` on different machines) and marks `machine`/`presence` correctly; no same-named workspace short-circuits at 1 hop, no `hao-` panes at 2 hops; an unreachable remote degrades into `unreachable`; passing both `--machine` and `--all-machines` exits 2; zero disk writes; `status` returns `presence` (0 extra round trips).
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_presence_and_status_machine -v`
 2. **P2-2 `status --machine` (machine-checked)**: pass-through `machine` (3/4/5 hops), unknown exits 7, unreachable exits 8, omitted target (with `HERDR_PANE_ID` set) exits 2, `next` includes `--machine`; included in `test_presence_and_status_machine.py`.
-3. **P2-3 cross-machine `ps` skip and ledger isolation (machine-checked)**: `status`/`stop --machine` do not call local `pane_processes`/`pane_waiters`; `running_for`/`cancelled_for`/`_status_tasks`/`cmd_ask`/`cmd_stop` isolate local and remote `w1:p1` by `(machine, target)`; included in `test_presence_and_status_machine.py`.
+3. **P2-3 cross-machine `ps` skip and ledger isolation (machine-checked)**: `status`/`stop --machine` do not call local `pane_processes`/`pane_waiters`; `running_for`/`cancelled_for`/`_status_tasks`/`cmd_ask`/`cmd_stop` isolate local and remote `<pane>` by `(machine, target)`; included in `test_presence_and_status_machine.py`.
 4. **P2-4 full regression and doc guards (machine-checked)**: full unit tests, offline `PATH`, `test_doc_commands`, `test_phase_d9`, coverage ≥93%, and `hao/README.md` ≤200 lines all pass.
-   Command: `cd /Users/spoon/Code/.worktrees/skill-vault-p2/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && python3 -m unittest test_doc_commands test_phase_d9 && wc -l /Users/spoon/Code/.worktrees/skill-vault-p2/hao/README.md`
+   Command: `cd <worktree>/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && python3 -m unittest test_doc_commands test_phase_d9 && wc -l <worktree>/hao/README.md`
 5. **P2-5 cross-machine doc check (manual)**: `remote.md`/`protocol.md`/`README.md`/`SKILL.md` match the implementation and state the same-named workspace convention, `ask/wait` limits, and "stub-verified only".
 
 ### Risks
