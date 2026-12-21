@@ -2554,16 +2554,22 @@ def _tidy_cancelled(force=False):
 def _any_active_protected_records(active_only=True):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
-    if not os.path.isdir(base):
+    try:
+        names = os.listdir(base)
+    except FileNotFoundError:
         return False
-    for fn in os.listdir(base):
+    except Exception:
+        return True
+    for fn in names:
         if not fn.endswith(".json"):
             continue
         try:
             with open(os.path.join(base, fn)) as fh:
                 rec = json.load(fh)
         except Exception:
-            continue
+            return True
+        if not isinstance(rec, dict):
+            return True
         if not _is_protected_rec(rec):
             continue
         if not active_only or rec.get("status") not in ("done", "cancelled"):
@@ -3412,7 +3418,8 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         return fail(3, "target required (or HERDR_PANE_ID)")
     b = _boundary()
     label = label_hint
-    if label is None and isinstance(target, str) and target.startswith("hao-"):
+    if (label is None and not boundary_session
+            and isinstance(target, str) and target.startswith("hao-")):
         label = target
     if boundary_session and label is not None and not isinstance(label, str):
         return _policy_fail("E_TRUST_BINDING")

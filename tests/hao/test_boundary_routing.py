@@ -1593,6 +1593,103 @@ class TestRouteGuards(BoundaryCase):
                         self.assertEqual(w.prompt_calls(), [])
                         self.assertEqual(w.read_calls(), [])
 
+    def test_boundary_name_without_authoritative_label_zero_delivery(self):
+        def world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p9", "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p9", "name": "hao-ghost",
+                     "agent_status": "idle"},
+                ],
+                widths={"w1:p9": 120})
+        for activation in ("config", "protected"):
+            with self.subTest(activation=activation):
+                w = world()
+                env = {"HERDR_PANE_ID": None}
+                if activation == "protected":
+                    env["HAO_EGRESS_CONFIG"] = None
+                    self.led.write_running(
+                        "aaaaaaaaaaaa", token="hao-aaaaaaaaaaaabbbb",
+                        target="w1:p1", machine=None,
+                        boundary_version=1, classification="sensitive")
+                rc, out, err = self.run_world(
+                    w, ["say", "hao-ghost", "plain text", "--json"], env=env)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                self.assertNotIn("plain text", out + err)
+                self.assertEqual(w.prompt_calls(), [])
+                self.assertEqual(w.read_calls(), [])
+                self.assertEqual(w.calls_for(["pane", "get"]),
+                                 [("pane", "get", "w1:p9")])
+                if activation == "config":
+                    self.assertEqual(self.all_records(), [])
+                else:
+                    rec = self.led.get("aaaaaaaaaaaa")
+                    self.assertEqual(rec["status"], "running")
+                    self.assertEqual(len(self.all_records()), 1)
+                results = os.path.join(os.path.dirname(self.state), "results")
+                self.assertFalse(
+                    os.path.isdir(results) and os.listdir(results))
+
+    def test_corrupt_or_unreadable_record_activates_strict_branch(self):
+        def world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w2:p9",
+                     "label": "hao-raven-analyst-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w2:p9", "name": "raven",
+                     "agent_status": "idle"},
+                ],
+                widths={"w2:p9": 120})
+        for broken in ("malformed", "unreadable"):
+            with tempfile.TemporaryDirectory() as td:
+                state = os.path.join(td, "tasks")
+                os.makedirs(state, mode=0o700)
+                os.chmod(state, 0o700)
+                bad = os.path.join(state, "aaaaaaaaaaaa.json")
+                with open(bad, "w", encoding="utf-8") as fh:
+                    fh.write("not json" if broken == "malformed" else "{}")
+                if broken == "unreadable":
+                    os.chmod(bad, 0)
+                    try:
+                        with open(bad, encoding="utf-8") as fh:
+                            fh.read(1)
+                    except OSError:
+                        pass
+                    else:
+                        os.chmod(bad, 0o600)
+                        self.skipTest("chmod 000 is not enforced")
+                with self.subTest(broken=broken):
+                    w = world()
+                    try:
+                        rc, out, err = self.run_world(
+                            w, ["say", "w2:p9", "plain text", "--json"],
+                            env={"HAO_EGRESS_CONFIG": None,
+                                 "HERDR_PANE_ID": None,
+                                 "HAO_STATE_DIR": state})
+                        self.assertEqual(rc, 11, (out, err))
+                        self.assertEqual(self.policy(out)["error_code"],
+                                         "E_CALLER_UNKNOWN")
+                        self.assertNotIn("plain text", out + err)
+                        self.assertEqual(w.prompt_calls(), [])
+                        self.assertEqual(w.read_calls(), [])
+                        results = os.path.join(td, "results")
+                        self.assertFalse(
+                            os.path.isdir(results) and os.listdir(results))
+                    finally:
+                        if broken == "unreadable":
+                            os.chmod(bad, 0o600)
+
     def test_low_side_say_to_coordinator_ordinary_allowed(self):
         world = World(
             local_panes=[
