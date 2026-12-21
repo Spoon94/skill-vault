@@ -82,5 +82,5 @@ With 5 panes, put core coordination and design/gate roles in the left column, im
 - `>5` panes: first propose splitting into two tabs and wait for user consent; not mandatory.
 - Tab width `<160` columns: suggest another layout; never split 3 vertical columns in a row.
 - After forming the team run `herdr pane layout --pane w1:p1` and read each cell's `rect.width` and `rect.height`.
-- Any cell `<40` columns or `<20` rows: suggest another layout or tab split.
+- Any cell `<40` columns or `<20` rows: suggest another layout or tab split. A local or remote `#trusted` pane has a hard floor of `>=80` columns (narrower or unknown width is refused with exit 11); pane/tab layout only manages capacity and is never an isolation boundary.
 - Fine width adjustments and zoom are left to the human; agents do not guess user preferences.
