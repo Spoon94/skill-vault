@@ -22,7 +22,7 @@ class TestG1HaoCommand(unittest.TestCase):
         prompt = hao.build_prompt("task", token)
         cmd = hao.hao_command()
         self.assertIn(f"{cmd} done --summary", prompt)
-        self.assertIn("若无法执行该命令", prompt)
+        self.assertIn("if you cannot run the command", prompt)
         self.assertNotIn(token, prompt)
 
     def test_command_has_script_path(self):

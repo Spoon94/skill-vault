@@ -184,13 +184,13 @@ class TestPhaseAIds(unittest.TestCase):
 
 class TestPhaseASuggest(unittest.TestCase):
     def test_default_is_one_human_line(self):
-        rc, out, err = run_cli(["suggest", "审查 PR", "--live-names", "--live-labels"])
+        rc, out, err = run_cli(["suggest", "\u5ba1\u67e5 PR", "--live-names", "--live-labels"])
         self.assertEqual(rc, 0)
-        self.assertEqual(out, "验证审阅: hawk, lens, prism\n")
+        self.assertEqual(out, "Verification & Review: hawk, lens, prism\n")
         self.assertEqual(err, "")
 
     def test_json_is_json_only(self):
-        rc, out, err = run_cli(["suggest", "审查 PR", "--json",
+        rc, out, err = run_cli(["suggest", "\u5ba1\u67e5 PR", "--json",
                                 "--live-names", "--live-labels"])
         self.assertEqual(rc, 0)
         self.assertEqual(len(out.splitlines()), 1)
@@ -198,10 +198,10 @@ class TestPhaseASuggest(unittest.TestCase):
         self.assertEqual(err, "")
 
     def test_json_has_no_human_prefix(self):
-        rc, out, _ = run_cli(["suggest", "审查 PR", "--json",
+        rc, out, _ = run_cli(["suggest", "\u5ba1\u67e5 PR", "--json",
                               "--live-names", "--live-labels"])
         self.assertEqual(rc, 0)
-        self.assertFalse(out.startswith("验证审阅"))
+        self.assertFalse(out.startswith("Verification & Review"))
 
 
 class TestPhaseAStatus(unittest.TestCase):

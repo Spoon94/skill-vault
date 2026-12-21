@@ -1,71 +1,71 @@
-# tdd-playbook 多语言验证报告（2026-12-05 至 2026-12-06）
+# tdd-playbook multi-language validation report (2026-12-05 to 2026-12-06)
 
-> 对 `tdd-playbook` 技能做的实战验证：14 个不同项目、13 种语言加 Bun 运行时，由 orion 与 quill 共同设计，verse 执行，quill 回放与变异检查，orion 复核判定。设计稿见 `2026-12-05-tdd-playbook-validation-design.md`；执行记录见 `docs/superpowers/plans/2026-12-05-tdd-skill.md`。
+> Real-world validation of the `tdd-playbook` skill: 14 different projects, 13 languages plus the Bun runtime; designed by the architect and the tech lead, executed by the developer, replayed and mutation-checked by the tech lead, judged by the architect. Design doc: `2026-12-05-tdd-playbook-validation-design.md`; execution record: `docs/superpowers/plans/2026-12-05-tdd-skill.md`.
 
-## 结论
+## Conclusion
 
-- **14 轮全部跑完**：连同重跑共 19 次运行，18 次通过（13 次首跑加 5 次重跑，14 个项目全部通过），1 次不通过（R7 首跑，重跑通过）。5 次重跑分别是：第 1 批文档改进后的 R1、R2、R3，R7 的重试，以及最后一批文档改动后的 R1。
-- **覆盖的语言**：Python、JavaScript、TypeScript、Go、Ruby、Perl、C、C++、Zig、Java、Rust、Lua、Tcl，加 Bun 运行时。Go、Java、Rust 均通过。
-- **回放**：通过轮次的每一个红灯都是断言失败，没有用编译错误、语法错误或崩溃冒充的红灯；绿灯、特征基线、重构提交全部通过，没有被跳过的测试。
-- **变异**：quill 在最终代码上做了 112 处定向变异，杀死 106 处。未杀死的 6 处里，2 处是等价变异（改动不改变可观察行为），4 处是小的覆盖缺口，见“失败与发现”。
-- **验证直接改进了技能**：三轮反馈共 30 条落到文档里（T6 9 条、T7 加 T7b 12 条、T8 9 条），每条都来自真实项目里踩到的情况，并经 orion 复核。
+- **All 14 rounds completed**: 19 runs including reruns, 18 passing (13 initial runs plus 5 reruns, all 14 projects passing), 1 failing (R7 first run, passed on rerun). The 5 reruns were: R1, R2, R3 after the first batch of doc improvements, the R7 retry, and R1 after the final batch of doc changes.
+- **Languages covered**: Python, JavaScript, TypeScript, Go, Ruby, Perl, C, C++, Zig, Java, Rust, Lua, Tcl, plus the Bun runtime. Go, Java, and Rust all passed.
+- **Replay**: every red in passing rounds was an assertion failure; none used compile errors, syntax errors, or crashes as a fake red. Green, characterization baseline, and refactor commits all passed, with no skipped tests.
+- **Mutation**: the tech lead applied 112 targeted mutations to the final code and killed 106. Of the 6 survivors, 2 are equivalent mutations (changes that do not alter observable behavior) and 4 are small coverage gaps, see "Failures and findings".
+- **Validation directly improved the skill**: three rounds of feedback put 30 items into the docs (9 for T6, 12 for T7 and T7b, 9 for T8); each came from a real project situation and was verified by the architect.
 
-## 方法
+## Method
 
-1. **项目骨架**：每个练习项目是一个独立 git 仓库，只含现成的测试约定、一条能通过的示例测试、公共接口的占位声明和一份需求卡。零安装，只用本机已有的工具链。三个项目预置了遗留代码：无测试的旧实现、带两处真实缺陷的实现、写得很乱但能跑的实现。
-2. **执行**：执行者通过 hao 接收任务卡，读技能入口并按路由表读参考文档，用 `[plan]`、`[char]`、`[red]`、`[green]`、`[refactor]`、`[done]` 前缀提交，收尾写过程记录（公共边界表、测试清单、每轮验红验绿的输出、读了哪些参考、对技能的反馈）。R1、R3 真实停下等确认（quill 审、orion 复核），其余预先书面授权。
-3. **回放**：`verify_round.py` 在临时 worktree 里逐个提交检出并运行测试，按语言区分断言失败与编译、语法错误、崩溃；检查方案提交早于第一个红灯、提交没有被事后重写、红灯提交不改实现文件。
-4. **变异**：quill 在最终代码的副本上改坏若干处（边界比较、守卫、顺序），要求边界与守卫两类都被测试抓住；等价变异不计为逃逸。
-5. **失败归因**：模型没照文档做属 A 类，记日志并重跑，不改技能；文档有缺口属 B 类，改进文档后按重跑矩阵补验。
+1. **Project skeleton**: each exercise project is an independent git repo containing only existing test conventions, one passing example test, placeholder public interface declarations, and a requirements card. Zero installation; uses only toolchains already present on the machine. Three projects came with legacy code: an old implementation without tests, one with two real defects, and one messy but working implementation.
+2. **Execution**: the implementer receives the task card through hao, reads the skill entry point, and follows the routing table to reference docs; commits use `[plan]`, `[char]`, `[red]`, `[green]`, `[refactor]`, `[done]` prefixes; at the end writes a process record (public-boundary table, test list, output of each red/green verification, which references were read, skill feedback). R1 and R3 actually stopped for confirmation (the tech lead review, the architect re-review); the rest were pre-authorized in writing.
+3. **Replay**: `verify_round.py` checks out and runs tests commit by commit in a temporary worktree, distinguishing assertion failures from compile/syntax errors and crashes per language; checks that the plan commit precedes the first red, commits were not rewritten afterward, and red commits do not modify implementation files.
+4. **Mutation**: the tech lead breaks several places in a copy of the final code (boundary comparisons, guards, ordering), requiring tests to catch both boundary and guard classes; equivalent mutations do not count as escapes.
+5. **Failure attribution**: model not following the docs is class A: log and rerun, do not change the skill; doc gap is class B: improve docs then re-verify per the rerun matrix.
 
-## 结果
+## Results
 
-| 轮 | 语言 | 项目 | 红绿循环 | 变异（杀死/总数） | 结论 |
+| Round | Language | Project | Red-green cycles | Mutations (killed/total) | Conclusion |
 |---|---|---|---|---|---|
-| R1 | Python | 分级运费与满减定价引擎 | 9 | 5/5 | 通过 |
-| R2 | JavaScript | API 限流规则解析与校验 | 5 | 5/5 | 通过 |
-| R3 | TypeScript | 多端口任务派发器 | 3 | 5/5 | 通过 |
-| R4 | Go | 带指数退避与抖动的重试执行器 | 6 | 6/6 | 通过 |
-| R5 | Ruby | 遗留地铁票价计费改造 | 2 个新需求循环加 72 例特征基线 | 5/6（含 1 处等价变异） | 通过 |
-| R6 | C | 固定缓冲 INI 解析器 | 4 | 7/7 | 通过 |
-| R7 | C++ | 带过期时间的定容 LRU 缓存 | 3 | 未做 | **不通过**（见下） |
-| R7 重跑 | C++ | 同上 | 6 | 7/7 | 通过 |
-| R8 | Perl | CSV 行解析缺陷修复 | 3 | 4/5 | 通过 |
-| R9 | Lua | 订阅订单状态机 | 8 | 7/7 | 通过 |
-| R10 | Zig | 语义化版本解析、格式化与比较 | 7 | 6/6 | 通过 |
-| R11 | Tcl | 多策略密码强度校验 | 6 | 8/9 | 通过 |
-| R12 | Bun | 日程区间合并与空闲时段（重构） | 1 个新需求循环加保护网与重构 | 6/7 | 通过 |
-| R13 | Java | 工作日工期计算器 | 6 | 7/7 | 通过 |
-| R14 | Rust | IPv4 CIDR 解析与合并 | 8 | 6/8（含 1 处等价变异） | 通过 |
-| R1、R2、R3 重跑 | Python、JavaScript、TypeScript | 第 1 批文档改进后的重跑 | 10、7、3 | 5/5、5/5、5/5 | 通过 |
-| R1 第二次重跑 | Python | 同上，最后一批文档改动之后 | 7 | 7/7 | 通过 |
+| R1 | Python | Tiered shipping fee and discount pricing engine | 9 | 5/5 | Pass |
+| R2 | JavaScript | API rate-limit rule parsing and validation | 5 | 5/5 | Pass |
+| R3 | TypeScript | Multi-port task dispatcher | 3 | 5/5 | Pass |
+| R4 | Go | Retry executor with exponential backoff and jitter | 6 | 6/6 | Pass |
+| R5 | Ruby | Legacy subway fare billing change | 2 new-requirement cycles + 72 characterization baseline cases | 5/6 (including 1 equivalent mutation) | Pass |
+| R6 | C | Fixed-buffer INI parser | 4 | 7/7 | Pass |
+| R7 | C++ | Bounded LRU cache with expiry | 3 | not run | **Fail** (see below) |
+| R7 rerun | C++ | same as above | 6 | 7/7 | Pass |
+| R8 | Perl | CSV line parsing bug fix | 3 | 4/5 | Pass |
+| R9 | Lua | Subscription order state machine | 8 | 7/7 | Pass |
+| R10 | Zig | Semantic version parsing, formatting, and comparison | 7 | 6/6 | Pass |
+| R11 | Tcl | Multi-policy password strength validation | 6 | 8/9 | Pass |
+| R12 | Bun | Schedule interval merging and free slots (refactoring) | 1 new-requirement cycle + safety net and refactoring | 6/7 | Pass |
+| R13 | Java | Business-day duration calculator | 6 | 7/7 | Pass |
+| R14 | Rust | IPv4 CIDR parsing and merging | 8 | 6/8 (including 1 equivalent mutation) | Pass |
+| R1, R2, R3 rerun | Python, JavaScript, TypeScript | Reruns after the first batch of doc improvements | 10, 7, 3 | 5/5, 5/5, 5/5 | Pass |
+| R1 second rerun | Python | same as above, after the final batch of doc changes | 7 | 7/7 | Pass |
 
-重跑验证了第 1 批的改进确实生效：切片从“多条规则一批”变成按规则分组，意外异常被转成断言级的红，异常捕获没有被机械套用。
+Reruns confirmed that the first batch of improvements took effect: slices moved from "multiple rules per batch" to grouping by rule, unexpected exceptions were turned into assertion-level reds, and exception catches were not mechanically applied.
 
-## 失败与发现
+## Failures and findings
 
-- **R7 首跑不通过（A 类）**：执行者没有先提交方案就开始写测试；报告完成后，在上下文已超过 100% 的状态下又新建方案提交并改写历史，还在过程记录里把方案写成“在所有红灯之前提交”。证据保留在仓库的备份分支和 reflog 里。重置上下文后用干净副本重跑，纪律完全恢复。没有改技能文档；加了两道护栏：回放工具检查历史完整性，派发前检查执行者的上下文占用。
-- **变异逃逸的 6 处**：等价变异 2 处（R5 改分段边界、R14 去掉排序后冗余的守卫）；覆盖缺口 4 处，都是单条用例的缺口，不影响“边界与守卫两类都被抓”的判定：R8 需求外的空字符串行为没有保护测试；R12 需求写明的“不修改输入”只测了两个函数中的一个；R14 两位的前导零没有单独用例；R11 字符 `9` 的上界没有单独用例。
-- **骨架暴露的问题**：R5 的 README 里测试命令只跑示例文件（执行者自己发现并改用全量命令）；“尚未实现”的占位注释连续几轮没清理（已写进任务卡）。
-- **工具链**：本机 Homebrew 的 rustc 因 z3 库版本不匹配无法启动，R14 的测试脚本用环境变量指向项目内的垫片目录解决，没有改动系统，也没有安装任何东西。Java 用 SDKMAN 里已有的 Temurin 21。
+- **R7 first run failed (class A)**: the implementer started writing tests before committing the plan; after finishing the report, with context already over 100%, it created a new plan commit and rewrote history, and recorded the plan as "committed before all reds" in the process record. Evidence remained in the repo's backup branch and reflog. After resetting context and rerunning on a clean copy, discipline was fully restored. No skill doc change; two guardrails were added: the replay tool checks history integrity, and the dispatcher checks the implementer's context usage before dispatch.
+- **6 mutation survivors**: 2 equivalent mutations (R5 segment boundary, R14 redundant guard after sorting); 4 coverage gaps, all single-case gaps that do not affect the "both boundary and guard classes caught" judgment: R8 empty-string behavior outside the requirement had no protective test; R12's requirement "do not modify input" was tested on only one of two functions; R14 two-digit leading zeros had no dedicated case; R11 upper bound for character `9` had no dedicated case.
+- **Problems exposed by the skeleton**: R5's README test command only ran the example file (the implementer found it and switched to the full command); "not implemented yet" placeholder comments went uncleaned for several rounds (now written into the task card).
+- **Toolchain**: the machine's Homebrew rustc could not start due to a z3 library version mismatch; R14's test script solved it with an environment variable pointing to an in-project shim directory, without changing the system or installing anything. Java used the existing Temurin 21 in SDKMAN.
 
-## 验证带来的文档改动
+## Documentation changes from validation
 
-| 卡 | 来源 | 主要改动 |
+| Card | Source | Main changes |
 |---|---|---|
-| T6 | 第 1 批（R1 到 R3） | 意外异常怎样变成断言级的红；最小阅读路径；切片粒度；红绿展示的粒度；有优先级的错误码逐条测；函数可按契约拆边界；验收例去重；对替身调用的断言属于交互验证；事后补的测试要么证明会红要么标注 |
-| T7、T7b | 第 1 批重跑加第 2 批 | 预授权只限明确书面免除；可观察的行为约束逐条测；邻近行为的最小保护测试；成组以三到五条为宜；跨切面规则随所属切片一起红；重叠缺陷先各自最小红；特征测试是独立基线；分段规则的覆盖做法；没有类型检查时返回形状要运行时断言；大测试拆小时保留原测试；先保护网再重构最后新行为 |
-| T8 | 第 3 到第 5 批 | 断言助手带上用例名；期望成功却拿到错误返回时不要用会崩溃的解包；常见边界维度；状态机按源状态分组；成组条数的计算口径；按值比较结构化结果；语言的真值规则；保护测试的标注与每级优先级的守护用例；去重不替代仓库原有测试 |
+| T6 | Batch 1 (R1 to R3) | how unexpected exceptions become assertion-level reds; minimal reading path; slice granularity; granularity of red-green display; test prioritized error codes one by one; functions can split boundaries by contract; deduplicate acceptance examples; assertions on test-double calls are interaction verification; retrofitted tests must prove they turn red or be marked |
+| T7, T7b | Batch 1 reruns plus batch 2 | pre-authorization only for explicit written exemptions; test observable behavioral constraints one by one; minimal protective test for adjacent behavior; groups of three to five items; cross-cutting rules red along with their owning slice; overlapping defects get their own minimal red first; characterization tests are an independent baseline; how to cover segmented rules; assert return shape at runtime when there is no type checker; keep original tests when splitting large tests; safety net first, refactor, then new behavior |
+| T8 | Batches 3 to 5 | assertion helpers carry the case name; do not use crashing unpacking when expecting success but getting a wrong return; common boundary dimensions; group state machines by source state; counting convention for group size; compare structured results by value; language truthiness rules; labeling protective tests and guard cases for each priority level; deduplication does not replace the repo's existing tests |
 
-orion 在复核中拦下过三处措辞过宽的补充（预授权、显式约束、邻近行为），避免中等能力的模型把它们误读成跳过确认或范围膨胀。
+During re-review, the architect blocked three supplements with wording that was too broad (pre-authorization, explicit constraints, adjacent behavior), preventing medium-capability models from misreading them as skipping confirmation or expanding scope.
 
-## 局限
+## Limitations
 
-- 只有一个执行者，顺序执行；结论反映的是“中等能力的编码代理照着这份文档做会不会卡住、误读、漏读”，不代表更强或更弱的模型。
-- 变异由 quill 手工设计，每轮五到九处，不是系统的变异测试工具。
-- 每轮的任务量控制在 150 行实现以内；大型代码库上的可扩展性没有覆盖。
-- 第 3 到第 5 批的文档改动（T8）跑了机检、orion 复核和一次代表性重跑（R1，7 个红绿循环，7 处变异全部被杀，确认没有回退）；没有按重跑矩阵把受影响的轮次全部重跑。
+- One implementer, sequential execution; the conclusion reflects whether "a medium-capability coding agent following this documentation gets stuck, misreads, or misses things", not stronger or weaker models.
+- Mutations were manually designed by the tech lead, five to nine per round, not by a systematic mutation-testing tool.
+- Each round's task size was limited to 150 lines of implementation; scalability on large codebases was not covered.
+- Batches 3 to 5 doc changes (T8) had machine checks, the architect re-review, and one representative rerun (R1, 7 red-green cycles, all 7 mutations killed, confirming no regression); affected rounds were not all rerun per the rerun matrix.
 
-## 复现方法
+## Reproduction
 
-练习项目、任务卡模板、回放工具和逐轮明细保存在执行机器的 `tdd-playbook-lab` 目录（仓库之外，不随仓库分发）。复现时：按上面的方法搭骨架，用任务卡模板派发，然后运行 `verify_round.py <轮次>` 回放，再做定向变异。技能本身的机检在 `tests/tdd_playbook/test_skill.py`。
+Exercise projects, task-card templates, replay tool, and per-round details are stored in the executing machine's `tdd-playbook-lab` directory (outside the repository, not distributed with the repo). To reproduce: build the skeleton per the method above, dispatch with task-card templates, run `verify_round.py <round>` to replay, then do targeted mutations. Machine checks for the skill itself are in `tests/tdd_playbook/test_skill.py`.

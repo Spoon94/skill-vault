@@ -142,7 +142,7 @@ class TestWidePattern(unittest.TestCase):
             "HAO_DONE hao-" + "a" * 32,
             "⏺ HAO_DONE hao-5e1f0a2b3c4d │",
             "│ HAO_DONE 5e1f0a2b3c4d ┃",
-            "打印：HAO_DONE hao-5e1f0a2b3c4d",
+            "printed: HAO_DONE hao-5e1f0a2b3c4d",
             "hao-5e1f0a2b3c4d",
             "HAO_DONE hao-5e1f0a2b 3c4d9a7b",
             "HAO_DONE hao-5e1f0a2b_3c4d9a7b",

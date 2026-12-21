@@ -201,7 +201,7 @@ class Ctx:
 
         pi hard-wraps a pasted prompt at about 48 columns and draws a right
         border, so a phrase can be split across display lines with a border
-        glyph in between ("…正文不超过 15 │" / "行；…"); match on this form."""
+        glyph in between ("…keep the reply body within 15 │" / "lines; …"); match on this form."""
         return re.sub(r"[\s│┃|]+", "", self.pane_read(lines, pane))
 
     def input_box_text(self):
@@ -332,7 +332,7 @@ def status_shows_role_tier_group(ctx):
     ctx.check("status rc 0", rc == 0, err)
     ctx.check("role reviewer", (d or {}).get("role") == "reviewer", d)
     ctx.check("tier mid", (d or {}).get("tier") == "mid", d)
-    ctx.check("group 设计评审", (d or {}).get("group") == "设计评审", d)
+    ctx.check("group Design Review", (d or {}).get("group") == "Design Review", d)
     p = ctx.hao(["status", ctx.pane, "--text"])
     ctx.check("text has role", "role: reviewer" in p.stdout, p.stdout)
 
@@ -376,7 +376,7 @@ def legacy_label_parses_with_null_tier(ctx):
 # ---------------------------------------------------------------- tiers
 @scenario("ask_top_tier", "briefs", slow=False)
 def ask_top_tier(ctx):
-    rc, d, _, err = ctx.ask("42 加 8 等于多少？只回答数字。",
+    rc, d, _, err = ctx.ask("What is 42 plus 8? Reply with the number only.",
                             name="moth", role="arbiter", timeout=120)
     ctx.check("ask rc 0", rc == 0, err)
     ctx.check("done", (d or {}).get("status") == "done", d)
@@ -387,7 +387,7 @@ def ask_top_tier(ctx):
 
 @scenario("ask_low_tier", "briefs")
 def ask_low_tier(ctx):
-    rc, d, _, err = ctx.ask("只回答 low-ok。", name="fern",
+    rc, d, _, err = ctx.ask("Reply only with low-ok.", name="fern",
                             role="developer", timeout=120)
     ctx.check("ask rc 0", rc == 0, err)
     ctx.check("tier low", (d or {}).get("tier") == "low", d)
@@ -396,7 +396,7 @@ def ask_low_tier(ctx):
 
 @scenario("ask_mid_tier_max_lines_override", "briefs")
 def ask_mid_tier_max_lines_override(ctx):
-    rc, d, _, err = ctx.ask("只回答 mid-ok。", name="hawk",
+    rc, d, _, err = ctx.ask("Reply only with mid-ok.", name="hawk",
                             role="reviewer", timeout=120,
                             extra=["--max-lines", "3"])
     ctx.check("ask rc 0", rc == 0, err)
@@ -408,7 +408,7 @@ def ask_mid_tier_max_lines_override(ctx):
 def ask_unroled_target(ctx):
     ctx.reset("dove", "")
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 unroled-ok。", "--wait",
+        ["ask", ctx.pane, "Reply only with unroled-ok.", "--wait",
          "--timeout", "120", "--json"])
     ctx.check("ask rc 0", rc == 0, err)
     ctx.check("tier null", (d or {}).get("tier") is None, d)
@@ -439,7 +439,7 @@ def compact_brief_is_shorter(ctx):
     # peer's pane is not a reliable witness: pi sometimes clears the screen.
     ctx.reset("moth", "arbiter")
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 compact-ok。", "--json", "--timeout", "120"])
+        ["ask", ctx.pane, "Reply only with compact-ok.", "--json", "--timeout", "120"])
     sid = (d or {}).get("shortid")
     ctx.check("async ask", rc == 0 and bool(sid), err)
     prompt = ""
@@ -450,8 +450,8 @@ def compact_brief_is_shorter(ctx):
         except (OSError, ValueError):
             pass
     ctx.check("dispatched the compact brief",
-              "正文不超过 15 行" in prompt
-              and "以下完成上报是协议步骤" not in prompt, prompt[:160])
+              "keep the reply body within 15 lines" in prompt
+              and "The completion report below is a protocol step" not in prompt, prompt[:160])
     rc2, w, _, e2 = ctx.hao_json(
         ["wait", ctx.pane, "--token", (d or {}).get("token") or "",
          "--timeout", "120", "--json"])
@@ -468,7 +468,7 @@ def custom_role_from_roles_md(ctx):
         shutil.copytree(SKILL_ROOT, dst)
         with open(os.path.join(dst, "references", "roles.md"), "a") as f:
             # role names carry no hyphen: `-` is the label separator
-            f.write("\n| `reliability` | mid | 实施 | 可靠性 |\n")
+            f.write("\n| `reliability` | mid | Implementation | Reliability |\n")
         copy_hao = os.path.join(dst, "scripts", "hao")
         env = dict(ctx.env)
         def run(args):
@@ -489,7 +489,7 @@ def custom_role_from_roles_md(ctx):
         if chosen is None:
             raise Skip("every candidate name is already taken")
         ctx.check("copy tier mid", d.get("tier") == "mid", d)
-        p = run(["ask", ctx.pane, "只回答 custom-ok。", "--wait",
+        p = run(["ask", ctx.pane, "Reply only with custom-ok.", "--wait",
                  "--timeout", "120", "--json"])
         d = last_json(p.stdout) or {}
         ctx.check("copy ask rc 0", p.returncode == 0, p.stderr)
@@ -503,7 +503,7 @@ def custom_role_from_roles_md(ctx):
 # ---------------------------------------------------------------- waiting
 @scenario("default_task_completes_with_result", "waiting")
 def default_task_completes_with_result(ctx):
-    rc, d, _, err = ctx.ask("只回答 default-ok。", timeout=120)
+    rc, d, _, err = ctx.ask("Reply only with default-ok.", timeout=120)
     ctx.check("ask rc 0", rc == 0, err)
     ctx.check("done", (d or {}).get("status") == "done", d)
     ctx.check("answer", ctx.answer(d, "default-ok"), d)
@@ -513,7 +513,7 @@ def default_task_completes_with_result(ctx):
 def long_task_is_waited(ctx):
     start = time.time()
     rc, d, _, err = ctx.ask(
-        "请先在 shell 执行命令 sleep 75（必须真的执行），命令结束后只回答一个词：slept",
+        "First run the shell command sleep 75 (you must actually run it); after it ends, reply with one word: slept",
         timeout=130)
     elapsed = time.time() - start
     ctx.check("ask rc 0", rc == 0, err)
@@ -526,14 +526,14 @@ def long_task_is_waited(ctx):
 def text_only_back_to_back(ctx):
     ctx.settle()
     rc1, d1, _, e1 = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 text-one。", "--wait", "--text-only",
+        ["ask", ctx.pane, "Reply only with text-one.", "--wait", "--text-only",
          "--timeout", "60", "--json"])
     ctx.check("first done", rc1 == 0 and (d1 or {}).get("status") == "done",
               e1)
     ctx.settle()
     start = time.time()
     rc2, d2, _, e2 = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 text-two。", "--wait", "--text-only",
+        ["ask", ctx.pane, "Reply only with text-two.", "--wait", "--text-only",
          "--timeout", "60", "--json"])
     elapsed = time.time() - start
     ctx.check("second done", rc2 == 0 and (d2 or {}).get("status") == "done",
@@ -547,7 +547,7 @@ def back_to_back_six_dispatches(ctx):
              "developer", "arbiter"]
     names = ["moth", "hawk", "fern", "lens", "moss", "dove"]
     for i, (name, role) in enumerate(zip(names, roles), 1):
-        rc, d, _, err = ctx.ask(f"只回答 six-{i}。", name=name,
+        rc, d, _, err = ctx.ask(f"Reply only with six-{i}.", name=name,
                                 role=role, timeout=120)
         ctx.check(f"dispatch {i} done",
                   rc == 0 and (d or {}).get("status") == "done", err)
@@ -561,7 +561,7 @@ def back_to_back_six_dispatches(ctx):
 def ledger_channel_hao_done(ctx):
     ctx.settle()
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 ignored。", "--json", "--timeout", "60"])
+        ["ask", ctx.pane, "Reply only with ignored.", "--json", "--timeout", "60"])
     sid = (d or {}).get("shortid")
     ctx.check("async ask rc 0", rc == 0 and bool(sid), err)
     d2 = ctx.hao(["done", "--token", sid, "--summary",
@@ -575,16 +575,16 @@ def ledger_channel_hao_done(ctx):
 
 @scenario("lifecycle_mode_back_to_back", "waiting")
 def lifecycle_mode_back_to_back(ctx):
-    rc, d, _, err = ctx.ask("只回答 lifecycle-one。", timeout=120)
+    rc, d, _, err = ctx.ask("Reply only with lifecycle-one.", timeout=120)
     ctx.check("first rc 0", rc == 0, err)
     rc2, d2, _, e2 = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 lifecycle-two。", "--mode", "lifecycle",
+        ["ask", ctx.pane, "Reply only with lifecycle-two.", "--mode", "lifecycle",
          "--wait", "--timeout", "120", "--json"])
     ctx.check("immediate lifecycle rc 0", rc2 == 0, e2)
     ctx.check("lifecycle done", (d2 or {}).get("status") == "done", d2)
     ctx.settle()
     rc3, d3, _, e3 = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 lifecycle-three。", "--mode", "lifecycle",
+        ["ask", ctx.pane, "Reply only with lifecycle-three.", "--mode", "lifecycle",
          "--wait", "--timeout", "120", "--json"])
     ctx.check("idle lifecycle rc 0", rc3 == 0, e3)
 
@@ -627,7 +627,7 @@ def working_peer_is_not_read_at_high_frequency(ctx):
         ctx.settle()
         rc, d, _, err = ctx.hao_json(
             ["ask", ctx.pane,
-             "请执行 shell 循环 60 次：每次 echo tick 后 sleep 1。结束后只回答 ticks。",
+             "Run a shell loop 60 times: each time echo tick, then sleep 1. After it ends, reply only with ticks.",
              "--json", "--timeout", "90"])
         sid = (d or {}).get("shortid")
         ctx.check("async ask", rc == 0 and bool(sid), err)
@@ -669,7 +669,7 @@ def wait_does_not_read_working_peer(ctx):
         os.chmod(script, 0o700)
         ctx.settle()
         rc, d, _, err = ctx.hao_json(
-            ["ask", ctx.pane, "请执行 shell 命令 sleep 20（必须真的执行），结束后只回答 slept。",
+            ["ask", ctx.pane, "Run the shell command sleep 20 (you must actually run it); after it ends, reply only with slept.",
              "--json", "--timeout", "60"])
         sid = (d or {}).get("shortid")
         ctx.check("async ask", rc == 0 and bool(sid), err)
@@ -716,7 +716,7 @@ def claude_code_leftover_process_visible_and_stoppable(ctx):
     tab, pane = ctx.new_instance("claude", "hao-live-leftover", wait=45)
     try:
         ctx.hao_json(["name", pane, "moth", "--role", "developer", "--json"])
-        ctx.hao_json(["say", pane, "只回答 ready。", "--json"])
+        ctx.hao_json(["say", pane, "Reply only with ready.", "--json"])
         for _ in range(60):
             if ctx.agent_status(pane) == "working":
                 break
@@ -727,8 +727,8 @@ def claude_code_leftover_process_visible_and_stoppable(ctx):
                 break
             time.sleep(1)
         rc, a, _, err = ctx.hao_json(
-            ["ask", pane, "用 Bash 工具在后台启动（run_in_background: true）"
-             "sleep 120；启动后立刻回复“已启动”并结束本轮，不要等待它。",
+            ["ask", pane, "Use the Bash tool to start sleep 120 in the background "
+             "(run_in_background: true); immediately reply 'started' and end this turn without waiting for it.",
              "--mode", "file", "--wait", "--timeout", "300", "--json"])
         ctx.check("ask rc 0", rc == 0, err)
         ctx.check("done", (a or {}).get("status") == "done", a)
@@ -764,7 +764,7 @@ def peer_status_transitions(ctx):
     # three lines and this scenario is about status transitions, not sentinel
     # parsing, so use the file channel.
     proc = subprocess.Popen(
-        [sys.executable, HAO, "ask", ctx.pane, "只回答 transition-ok。",
+        [sys.executable, HAO, "ask", ctx.pane, "Reply only with transition-ok.",
          "--mode", "file", "--wait", "--timeout", "120", "--json"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         env=ctx.env)
@@ -789,7 +789,7 @@ def file_mode_inline_result(ctx):
     # async form so the scenario knows the shortid (file-mode results now
     # live in a per-pane file outside the per-task directory)
     rc, a, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "42 加 0 等于多少？只回答数字。", "--mode", "file",
+        ["ask", ctx.pane, "What is 42 plus 0? Reply with the number only.", "--mode", "file",
          "--timeout", "120", "--json"])
     ctx.check("ask rc 0", rc == 0, err)
     sid = (a or {}).get("shortid") or ""
@@ -830,7 +830,7 @@ def stale_record_is_cleaned(ctx):
     tab, pane = ctx.new_instance("pi", "hao-live-stale")
     try:
         rc, d, _, err = ctx.hao_json(
-            ["ask", pane, "请执行 shell 命令 sleep 60（必须真的执行），结束后回答 slept。",
+            ["ask", pane, "Run the shell command sleep 60 (you must actually run it); after it ends, reply slept.",
              "--json", "--timeout", "90"])
         ctx.check("async ask", rc == 0 and bool((d or {}).get("shortid")), err)
         ctx.close_tab(tab)
@@ -855,7 +855,7 @@ def result_missing_task_exits_3(ctx):
 def cancel_keeps_peer_running(ctx):
     ctx.settle()
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "请执行 shell 命令 sleep 60（必须真的执行）。",
+        ["ask", ctx.pane, "Run the shell command sleep 60 (you must actually run it).",
          "--json", "--timeout", "90"])
     sid = (d or {}).get("shortid")
     ctx.check("async ask", rc == 0 and bool(sid), err)
@@ -877,7 +877,7 @@ def cancel_keeps_peer_running(ctx):
 def abort_interrupts(ctx):
     ctx.settle()
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "请执行 shell 命令 sleep 60（必须真的执行）。",
+        ["ask", ctx.pane, "Run the shell command sleep 60 (you must actually run it).",
          "--json", "--timeout", "90"])
     sid = (d or {}).get("shortid")
     ctx.check("async ask", rc == 0 and bool(sid), err)
@@ -891,7 +891,7 @@ def abort_interrupts(ctx):
 def stop_working_peer(ctx):
     ctx.settle()
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "请执行 shell 命令 sleep 60（必须真的执行）。",
+        ["ask", ctx.pane, "Run the shell command sleep 60 (you must actually run it).",
          "--json", "--timeout", "90"])
     ctx.check("async ask", rc == 0, err)
     for _ in range(20):
@@ -914,7 +914,7 @@ def stop_working_peer(ctx):
 @scenario("stop_dry_run_sends_nothing", "control", isolate=True)
 def stop_dry_run_sends_nothing(ctx):
     ctx.settle()
-    ctx.hao_json(["ask", ctx.pane, "请执行 shell 命令 sleep 60（必须真的执行）。",
+    ctx.hao_json(["ask", ctx.pane, "Run the shell command sleep 60 (you must actually run it).",
                   "--json", "--timeout", "90"])
     for _ in range(20):
         if ctx.agent_status() == "working":
@@ -933,7 +933,7 @@ def stop_dry_run_sends_nothing(ctx):
 def say_sends_plain_prompt(ctx):
     ctx.settle()
     before = len(ctx.state_files())
-    rc, d, _, err = ctx.hao_json(["say", ctx.pane, "只回答 say-ok。", "--json"])
+    rc, d, _, err = ctx.hao_json(["say", ctx.pane, "Reply only with say-ok.", "--json"])
     ctx.check("say rc 0", rc == 0, err)
     ctx.settle(40)
     ctx.check("no task record", len(ctx.state_files()) <= before,
@@ -943,7 +943,7 @@ def say_sends_plain_prompt(ctx):
 @scenario("say_strict_refuses_working", "control", isolate=True)
 def say_strict_refuses_working(ctx):
     ctx.settle()
-    ctx.hao_json(["ask", ctx.pane, "请执行 shell 命令 sleep 60（必须真的执行）。",
+    ctx.hao_json(["ask", ctx.pane, "Run the shell command sleep 60 (you must actually run it).",
                   "--json", "--timeout", "90"])
     for _ in range(20):
         if ctx.agent_status() == "working":
@@ -1027,12 +1027,12 @@ def draft_in_input_box_is_consumed(ctx):
     # A plausible half-typed line. The draft is glued in front of the task,
     # so its wording reaches the model: text that reads like a label
     # ("UNSENT DRAFT") can make a weak model refuse the task as "not sent".
-    draft = "顺便看一下"
+    draft = "checking..."
     ctx.herdr(["pane", "send-text", ctx.pane, draft])
     # This is a draft-input test, not a sentinel test: an inactive tab is
     # narrow enough that the text sentinel wraps to three lines.
     rc, d, _, err = ctx.hao_json(
-        ["ask", ctx.pane, "只回答 draft-ok。", "--mode", "file", "--wait",
+        ["ask", ctx.pane, "Reply only with draft-ok.", "--mode", "file", "--wait",
          "--timeout", "120", "--json"])
     ctx.check("ask rc 0", rc == 0, err)
     ctx.check("done", (d or {}).get("status") == "done", d)
@@ -1063,7 +1063,7 @@ def claude_code_peer_end_to_end(ctx):
         # on reading the hao script before it trusts `hao done`: measured 43s
         # to its first token in the afternoon and 69s in the evening. Warm it
         # up with a plain prompt first, then dispatch the measured task.
-        ctx.hao_json(["say", pane, "只回答 ready。", "--json"])
+        ctx.hao_json(["say", pane, "Reply only with ready.", "--json"])
         for _ in range(60):          # dispatching is not the peer starting
             if ctx.agent_status(pane) == "working":
                 break
@@ -1074,7 +1074,7 @@ def claude_code_peer_end_to_end(ctx):
                 break
             time.sleep(1)
         rc2, a, _, e2 = ctx.hao_json(
-            ["ask", pane, "只回答 claude-ok。", "--wait",
+            ["ask", pane, "Reply only with claude-ok.", "--wait",
              "--timeout", "300", "--json"])
         ctx.check("ask rc 0", rc2 == 0, e2)
         ctx.check("done", (a or {}).get("status") == "done", a)

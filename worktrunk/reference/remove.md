@@ -99,7 +99,7 @@ $ wt remove --reap feature
 
 To avoid killing work the user did not mean to kill, two guards keep `--reap` conservative:
 
-- **Interactive processes are spared.** A process holding a controlling terminal — an interactive shell, or a terminal editor such as `vim` with unsaved buffers — is never reaped. Only detached processes remain candidates.
+- **Interactive processes are spared.** A process holding a controlling terminal — an interactive shell, or a terminal editor such as `vim` with unsaved buffers — is never reaped, and neither is a process it descends from, such as the tmux server it runs in. The processes `wt` itself descends from are spared too. Only detached processes remain candidates.
 - **Discovery is by working directory only.** A process that started in the worktree and later changed directory, or a daemon that reparented to `init`, no longer reports a directory under the worktree and is not found. To reliably reap those, launch them with [`wt step tether`](https://worktrunk.dev/step/#wt-step-tether), which kills the whole process group when the worktree is removed.
 
 Unix only; on Windows `--reap` is rejected.
@@ -148,9 +148,6 @@ Options:
       --delete-branch
           Delete branch after removal (overrides config [remove] delete-branch = false)
 
-  -D, --force-delete
-          Delete unmerged branches
-
       --foreground
           Run removal in foreground (block until complete)
 
@@ -160,6 +157,9 @@ Options:
           Before removal, terminate processes whose working directory is under the worktree — dev
           servers, watchers, language servers. Processes holding a controlling terminal (interactive
           shells, terminal editors) are left alone. Unix only.
+
+  -D, --force-delete
+          Delete unmerged branches
 
   -f, --force
           Force worktree removal
@@ -193,9 +193,7 @@ Global Options:
           Override config with inline TOML, e.g. --config-set list.full=true (repeatable)
 
   -v, --verbose...
-          Verbose output (-v: info logs + hook/alias template variables on stderr; -vv: also debug
-          logs and raw subprocess output written to .git/wt/logs/). Set WORKTRUNK_VERBOSE=0|1|2 to
-          apply the same level everywhere — including shell completion, which no flag can reach
+          Verbose output (-v: template variables; -vv: debug logs)
 
   -y, --yes
           Skip approval prompts

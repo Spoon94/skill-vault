@@ -1,278 +1,278 @@
-# hao：编队协作设计（v4）——角色 + 门禁 + 模型分层
+# hao: formation collaboration design (v4) — roles + gates + model tiers
 
-> 状态：**已获用户授权实施**（2026-11-30：“需要你新切分支，完成本次 hao 的优化”；“四个角色只是举例，可以在此基础上丰富和优化”）。分支 `feat/hao-formation`，从 main 切出。
-> 第 1 版草稿经架构师（kimi k3.1 pro）方案审核出 7 项必须修改、科研员（Qwen3.8 Max）实施者检查出 3 个必答问题，处置见 §11。
-> 本文取代 `2026-11-26-hao-skill-design.md`（v3）的 §3.2 角色目录与 §5 工作流；v3 的其余部分（命名与角色解耦、按档位选简报、等待协议、§6 不做的事）继续有效。
+> Status: **authorized by the user for implementation** (2026-11-30: "need you to cut a new branch and complete this hao optimization"; "the four roles are just examples, build on them to enrich and optimize"). The feature branch, cut from main.
+> First draft reviewed by the architect (top-tier model): 7 must-fix items; researcher (top-tier model) implementer check raised 3 must-answer questions; dispositions in §11.
+> This document replaces §3.2 role catalog and §5 workflow of `2026-11-26-hao-skill-design.md` (v3); the rest of v3 (naming decoupled from role, tier-based brief, wait protocol, §6 non-goals) remains in force.
 
-## 1. 要解决什么
+## 1. What to solve
 
-用户在使用中找到的痛点：分完角色以后，缺少**门禁**和**模型分层**。用户用四个角色、两道门举例说明了这个模型：
+Pain points the user found in use: after assigning roles, there were no **gates** and no **model tiers**. The user illustrated the model with four roles and two gates:
 
-| 角色（用户的叫法） | 做什么 | 对模型的要求 |
+| Role (user's name) | What it does | Requirement on model |
 |---|---|---|
-| 协调者 | 和人一起工作，承接需求，协调架构师、科研员、工作者交付目标 | 综合能力强，不一定最顶级；额度充裕，能持久 |
-| 架构师 | 设计、规划、最困难的任务、最终审核 | 一定是最顶级的模型；额度很少，短时快速作战 |
-| 科研员 | 把架构师的方案拆解细化，指导工作者，指出交付的不足，审核产出 | 额度相对充裕，能做长程任务 |
-| 工作者 | 落地科研员指派的任务，听取科研员的指导 | 额度非常充裕，能持久 |
+| Coordinator | Works with the human, takes requirements, coordinates architect, researcher, and workers to deliver goals | Strong overall ability, not necessarily top-tier; ample quota, can persist |
+| Architect | Design, planning, hardest tasks, final review | Must be a top-tier model; very little quota, short fast bursts |
+| Researcher | Breaks architect's design into details, guides workers, points out delivery deficiencies, reviews output | Relatively ample quota, can do long-running work |
+| Worker | Lands tasks assigned by researcher, takes researcher's guidance | Very ample quota, can persist |
 
-两道门：架构师审科研员的拆解，科研员审工作者的产出；不达标就返工。
+Two gates: architect reviews researcher's breakdown; researcher reviews worker's output; rework if below standard.
 
-这四个角色是示例。本文从中提炼出三件事——**谁在什么位置、按什么判、模型分几层**——并补成一套可以照着执行的流程：按目标大小分三种规模，门禁可以按改动类型加插，示例里的四个位置在 hao 的角色目录里各有对应，大目标下还能再拆。
+These four roles are examples. This document extracts three things — **who sits where, what to judge by, how many model tiers** — and expands them into an executable flow: three scales by goal size, gates can be added by change type, the four positions map to hao's role catalog, and large goals can be split further.
 
-### 一条实测依据
+### One measured basis
 
-上一轮 hao 开发的两个长会话（用 agentsview 统计）：
+Two long sessions of the previous hao development (counted with agentsview):
 
-| 角色 | 模型 | 调用 | 处理的 token | 其中输出 | 平均上下文 |
+| Role | Model | Calls | Tokens processed | Of which output | Avg context |
 |---|---|---|---|---|---|
-| 设计 + 审核 | glm-5.4 | 664 | 3.52 亿 | 116 万（0.3%） | 53 万 |
-| 实施 | deepseek v4.1 flash | 1654 | 8.58 亿 | 213 万（0.2%） | 52 万 |
+| Design + review | top-tier model | 664 | 352 million | 1.16 million (0.3%) | 530 thousand |
+| Implementation | low-tier model | 1654 | 858 million | 2.13 million (0.2%) | 520 thousand |
 
-输出只占 0.3%，其余是每一轮重新读上下文。**一个 agent 的 token 消耗约等于上下文大小乘以轮数**，和简报长短关系很小。所以“贵模型只在最难处花钱”靠的不是短简报，而是让贵模型少出现、每次出现时上下文小。那两个数字里最贵的是设计兼审核的会话，因为它常驻了 600 多轮——这正是本设计要改掉的做法。
+Output is only 0.3%; the rest is re-reading context each round. **An agent's token consumption is roughly context size × number of rounds**, with little relation to brief length. So "expensive models spend only on the hardest parts" relies not on short briefs but on making expensive models appear less often and with small contexts each time. Of those two numbers, the most expensive is the design+review session because it was resident for 600+ rounds — that is exactly what this design changes.
 
-## 2. 三种规模
+## 2. Three scales
 
-| 规模 | 什么时候用 | 谁 | 门 |
+| Scale | When to use | Who | Gates |
 |---|---|---|---|
-| 轻量 | 一个任务、几十分钟内能做完 | 调用方直接派给一个 `low` 档角色 | 没有；调用方自己看结果 |
-| 标准编队 | 一个要拆成多个任务的目标 | 协调者、架构师、技术负责人、工作者（§3） | G0 需求确认、G1 方案门禁、G2 交付门禁、G3 终审、G4 验收（§4） |
-| 标准编队 + 专项门禁 | 改动涉及安全、交互、性能等专门领域 | 在标准编队上加一个专项评审角色 | 在 G3 之前加一道专项门（§4 末） |
+| Lightweight | One task finishable within tens of minutes | Caller dispatches directly to one `low`-tier role | None; caller checks result itself |
+| Standard formation | One goal that needs splitting into multiple tasks | Coordinator, architect, tech lead, workers (§3) | G0 requirements confirmation, G1 plan gate, G2 delivery gate, G3 final review, G4 acceptance (§4) |
+| Standard formation + special gate | Change involves specialized domains such as security, interaction, or performance | Add a specialized review role to standard formation | Add one special gate before G3 (§4 end) |
 
-拿不准用哪种，从轻量开始：发现需要拆任务，再升到标准编队。
+When unsure which to use, start lightweight: if task splitting is needed, upgrade to standard formation.
 
-## 3. 标准编队的四个位置
+## 3. Four positions in standard formation
 
-角色目录仍是数据（`references/roles.md`）。在它之上定义四个**位置**，每个位置对应目录里的一个角色；别的角色作为同档位的替换。
+The role catalog remains data (`references/roles.md`). On top of it define four **positions**, each mapping to one catalog role; other roles serve as same-tier substitutes.
 
-| 位置 | 角色 | 档位 | 上下文 | 什么时候被叫到 | 对模型的要求 |
+| Position | Role | Tier | Context | When called | Requirement on model |
 |---|---|---|---|---|---|
-| 协调者 | `orchestrator` | mid | 常驻 | 一直在线 | 照清单稳定执行命令，不添油加醋地转交 |
-| 架构师 | `architect` | top | 一个目标一份 | 出方案、方案门禁、终审、回答具体问题 | 判断力最强；慢和贵都可以接受 |
-| 技术负责人 | `tech-lead`（新增） | mid | 一份任务清单一份 | 拆解、给工作者派活、交付门禁 | 会读方案、写任务卡、跑验证命令并如实报告 |
-| 工作者 | `developer` | low | 一个任务一份 | 只接任务卡 | 能完成有边界的任务；不指望它主动上报 |
+| Coordinator | `orchestrator` | mid | Resident | Always online | Executes commands per checklist stably, hands off without embellishment |
+| Architect | `architect` | top | One per goal | Writes design, plan gate, final review, answers specific questions | Strongest judgment; slowness and cost acceptable |
+| Tech lead | `tech-lead` (new) | mid | One per task list | Decompose, dispatch to workers, delivery gate | Can read plan, write task cards, run verification commands, report honestly |
+| Worker | `developer` | low | One per task | Takes task cards only | Can finish bounded tasks; do not expect it to report proactively |
 
-- **新增角色 `tech-lead`**（协调组，mid）：拆解方案、指导实施、交付门禁。不叫 `researcher`，因为目录里已有同名的垫底档支撑角色（检索资料、调研）。
-- **协调者是唯一对人接口，也是唯一能派活给架构师的人。** 凡是经过架构师的交接都由协调者派发和转交；协调者**转交不转述**——交出去的是文件路径和固定格式的短消息，不是用自己的话复述。
-- **架构师不做等待的那一方。** 它只有三种任务，都是短任务：写方案、裁决（G1、G3、专项门禁的仲裁）、限时攻坚（“最困难的任务”，少见且带超时）。
-- **位置可以合并，门禁不能合并。** 人手不足时协调者和技术负责人可以由同一个 agent 担任；但定验收标准的人不能同时是按它把关的人（架构师 ≠ 技术负责人），写代码的人不能同时是审这段代码的人（技术负责人 ≠ 工作者）。合在一起，门禁就只剩形式。合并协调者和技术负责人的代价：这个 agent 既常驻又做技术评审，是各种配置里上下文最重的。
-- **目标大时把技术负责人一分为二。** 任务超过 12 张卡，或工作者并行超过 3 个时，拆成两个 mid：`project-manager` 负责拆解与派活，`reviewer` 负责交付门禁。各有一份新上下文，各自的小节见 §6。两者都不能由架构师或工作者兼任。
-- **工作者按任务换专长**：`frontend-developer`、`backend-developer`、`test-engineer`，返工用 `debugger`，纯文档用 `doc-writer`。
-- 模型只是例子，不写死、不记录（沿用 v3 §6）：协调者 deepseek v4.1 flash，架构师 kimi k3.1 pro，技术负责人 qwen-3.8-max，工作者 deepseek v4.1 flash 或 glm-5.3-flash。
+- **New role `tech-lead`** (Coordination group, mid): decompose plan, guide implementation, delivery gate. Not named `researcher` because the catalog already has a low-tier support role of that name (searching materials and research).
+- **The coordinator is the sole human interface and the only one who dispatches to the architect.** Any handoff involving the architect is dispatched and relayed by the coordinator; the coordinator **relays without retelling** — what is handed over is a file path and fixed-format short message, not a paraphrase in its own words.
+- **The architect is not a waiting party.** It has only three kinds of tasks, all short: write design, adjudicate (G1, G3, special-gate arbitration), time-boxed hard tasks ("the hardest task", rare and with timeout).
+- **Positions may merge; gates may not.** With few people, coordinator and tech lead can be the same agent; but whoever sets acceptance criteria cannot simultaneously gate against them (architect ≠ tech lead), and whoever writes code cannot simultaneously review that code (tech lead ≠ worker). If merged, the gate becomes a formality. Cost of merging coordinator and tech lead: that agent is both resident and doing technical review, the heaviest context of all configurations.
+- **Split the tech lead in two for large goals.** When tasks exceed 12 cards or parallel workers exceed 3, split into two mid roles: `project-manager` decomposes and dispatches, `reviewer` owns the delivery gate. Each has a fresh context; their subsections are in §6. Neither can be held concurrently by architect or worker.
+- **Workers rotate specialty by task**: `frontend-developer`, `backend-developer`, `test-engineer`; use `debugger` for rework and `doc-writer` for pure documentation.
+- Models are examples only; do not hard-code or record them (following v3 §6): coordinator a low-tier model, architect a top-tier model, tech lead a top-tier model, worker a low-tier model or another low-tier model.
 
-## 4. 门禁
+## 4. Gates
 
-| 门 | 谁判 | 判什么 | 输出 |
+| Gate | Who judges | What is judged | Output |
 |---|---|---|---|
-| G0 需求确认 | 人 | 协调者写的需求说明是否是人的本意 | 确认或修改 |
-| G1 方案门禁 | 架构师 | 技术负责人的拆解是否覆盖架构师的预期目标 | 通过 / 退回 + 缺口清单 |
-| G2 交付门禁 | 技术负责人 | 工作者的每个产出是否达标 | 通过 / 新任务卡 |
-| 专项门禁（可选） | 目录里的评审角色 | 改动在某个专门领域是否达标 | 通过 / 必须修改项 |
-| G3 终审 | 架构师 | 整体是否仍是当初设计的方案 | 通过 / 必须修改项 |
-| G4 验收 | 人 | 是否合并、是否交付 | 合并或退回 |
+| G0 requirements confirmation | Human | Whether the requirements note written by the coordinator matches the human's intent | Confirm or revise |
+| G1 plan gate | Architect | Whether tech lead's breakdown covers the architect's intended goal | Pass / return + gap list |
+| G2 delivery gate | Tech lead | Whether each worker output meets the standard | Pass / new task card |
+| Special gate (optional) | Review role from catalog | Whether the change meets the standard in a specialized domain | Pass / must-fix items |
+| G3 final review | Architect | Whether the whole is still the originally designed plan | Pass / must-fix items |
+| G4 acceptance | Human | Whether to merge and deliver | Merge or return |
 
-用户列的是 G1、G2。G0 和 G3 是补上的，G4 是现状（PR 一直由人合并）。
+The user listed G1 and G2. G0 and G3 were added; G4 is current state (PRs always merged by a human).
 
-**要求要先于工作存在，而且由架构师写。** 技术负责人既拆解又把关；如果验收标准也由它定，G1 之后就是它在给自己的标准打分。架构师额度少，不可能逐个任务去判，所以它在方案里写下的验收标准，就是让它的判断在它不在场时继续起作用的东西。每条标准编号。标准分两类：**可机检的**带一条能验证它的命令；**人工判断的**写明由谁在哪道门判（默认是 G3 的架构师，涉及需求本意的是 G4 的人）。
+**Criteria must exist before the work and be written by the architect.** The tech lead both decomposes and gates; if it also set acceptance criteria, after G1 it would be grading its own criteria. The architect has little quota and cannot judge each task, so the acceptance criteria it writes in the plan are what keep its judgment acting when it is absent. Number each criterion. Two classes: **machine-checkable** ones carry a command that verifies them; **human-judgment** ones state who judges at which gate (default G3 architect; anything about requirement intent is G4 human).
 
-**G0 需求确认。** 协调者把需求整理成需求说明（§5 第 1 条），写进状态文件，人确认后才派给架构师。架构师的预期目标从这份说明推出；说明偏了，后面的门禁都查不出来。上一轮真正漏掉的事（“README 没有优化”）是需求层面的，由人指出，没有任何一道 agent 门禁抓到。
+**G0 requirements confirmation.** The coordinator turns requirements into a requirements note (§5 item 1), writes it to the state file, and dispatches to the architect only after human confirmation. The architect's intended goal is derived from this note; if the note is off, later gates cannot catch it. The thing really missed last round ("README has not been optimized") was at requirements level, pointed out by the human; no agent gate caught it.
 
-**G1 方案门禁。** 输入：状态文件里的“方案与验收标准”（架构师写）、“任务清单”（技术负责人写）、“拆解中发现的问题”（技术负责人写）。判五件事：
-1. 每条验收标准至少被一个任务覆盖。
-2. 每个任务都能追溯到某条标准或某条已列出的风险；追溯不到的就是范围蔓延。
-3. 每个任务有完成条件。可机检的标准，完成条件就是那条命令；人工判断的标准，任务写明产出什么供谁判断。两种都算合格，都不能没有。
-4. 任务的先后满足依赖；并行时改动范围不重叠。
-5. 技术负责人提出的问题是否说明方案本身有歧义。
+**G1 plan gate.** Inputs: "proposal and acceptance criteria" (written by architect), "task list" (written by tech lead), "questions found during breakdown" (written by tech lead) in the state file. Judges five things:
+1. Every acceptance criterion is covered by at least one task.
+2. Every task traces to some criterion or some listed risk; untraceable means scope creep.
+3. Every task has a completion condition. For machine-checkable criteria, it is that command; for human-judgment criteria, the task states what output is produced for whom to judge. Both qualify; neither may be missing.
+4. Task ordering satisfies dependencies; parallel changes have non-overlapping scopes.
+5. Whether questions raised by the tech lead indicate ambiguity in the plan itself.
 
-**G2 交付门禁。** 看产物，不看汇报。技术负责人在工作者的 worktree 里重跑任务卡引用的验收命令，检查 diff 只落在任务卡允许的路径、没有残留（未跟踪的临时文件、遗留的后台进程、主检出里的改动），再看交付单里的“未完成 / 拿不准”。工作者的汇报只是线索。上一轮出现过汇报和产物对不上：说做完了，其实是改了测试让它通过。人工判断的标准不在 G2 判：技术负责人只确认供判断的材料齐不齐，把它们列进送审单，留给后面的门。
+**G2 delivery gate.** Look at artifacts, not reports. Tech lead reruns the acceptance commands referenced by the task card in the worker's worktree, checks that the diff falls only in paths allowed by the card and leaves no residue (untracked temp files, leftover background processes, changes in the main checkout), then reads "unfinished / uncertain" in the delivery sheet. Worker reports are only clues. Last round there was a mismatch between report and artifact: said done, actually changed the test to make it pass. Human-judgment criteria are not judged at G2: tech lead only confirms the materials for judgment are complete, lists them in the review sheet, and leaves them to later gates.
 
-**专项门禁（可选）。** 架构师在方案里写“门禁计划”：这次改动需要哪几道专项门、各由谁判。一个角色一道门，都在 G2 之后、G3 之前，互不依赖，可以并行：
+**Special gate (optional).** The architect writes a "gate plan" in the proposal: which special gates this change needs and who judges each. One role per gate, all after G2 and before G3, independent and can run in parallel:
 
-| 改动涉及 | 评审角色 | 看什么 |
+| Change involves | Review role | Looks at |
 |---|---|---|
-| 认证、权限、输入处理、依赖 | `auditor` | 安全与合规 |
-| 用户可见的界面与流程 | `ux-designer` | 交互与体验 |
-| 性能敏感路径 | `analyst` | 性能与瓶颈 |
-| 交付质量需要打分 | `evaluator` | 质量评分与依据 |
+| Authentication, authorization, input handling, dependencies | `auditor` | Security and compliance |
+| User-visible interface and flows | `ux-designer` | Interaction and experience |
+| Performance-sensitive paths | `analyst` | Performance and bottlenecks |
+| Delivery quality needs scoring | `evaluator` | Quality score and evidence |
 
-输入是送审单加 diff，输出是“通过”或“必须修改项”（15 行以内）。没有对应领域的改动就不设。
+Input is the review sheet plus diff; output is "pass" or "must-fix items" (≤15 lines). Do not set a gate when no change involves that domain.
 
-**G3 终审。** 每个任务已经过了 G2，架构师只看技术负责人看不了的：整体是否仍是方案的设计、任务之间是否一致、风险是否处理，以及送审单里列出的待判断项。输入是验收标准、送审单（§5 第 5 条）和合并后分支上全套验收命令的输出。
+**G3 final review.** Every task has passed G2; the architect looks only at what tech lead cannot judge: whether the whole is still the designed plan, whether tasks are consistent, whether risks are handled, and pending judgment items listed in the review sheet. Inputs are acceptance criteria, review sheet (§5 item 5), and output of the full acceptance command suite on the merged branch.
 
-## 5. 返工与升级
+## 5. Rework and escalation
 
-- **同一份产物在同一道门被退两次，问题在上游。** G2 两次不过 → 技术负责人向协调者报告，附两张任务卡和失败记录；协调者原样转给架构师；架构师的答复由协调者原样转回技术负责人。G1 两次不过 → 架构师改方案。专项门禁两次不过 → 交架构师裁决。G3 两次不过 → 交人。
-- **退回要指明哪条标准没过。** 工作者收到的是一张新的任务卡，写出观察到的与期望的，不是一段评语。
-- **卡住就停下来问。** 超过自己的超时、被审批拦住、任务有歧义，都向上报告；不自己发挥，不扩大范围。上一轮一句“审查 PR 7”让一个 pi 真的去审了一个已合并的 PR，还在仓库里注册了 worktree。
-- **需求要变，只有协调者能向人提出。** 人确认后回到 G0；受影响的部分从 G1 重走。
+- **If the same artifact is returned twice at the same gate, the problem is upstream.** G2 fails twice → tech lead reports to coordinator with two task cards and failure record; coordinator relays verbatim to architect; architect's reply is relayed verbatim by coordinator back to tech lead. G1 fails twice → architect revises the plan. Special gate fails twice → hand to architect for ruling. G3 fails twice → hand to human.
+- **A return must name which criterion failed.** The worker receives a new task card stating observed vs expected, not a paragraph of commentary.
+- **When stuck, stop and ask.** Exceeding own timeout, blocked by approval, or ambiguous task: report upward; do not improvise or expand scope. Last round "review PR 7" made a pi really review an already-merged PR and even register a worktree in the repo.
+- **Requirements changes can only be raised to the human by the coordinator.** After human confirmation return to G0; affected parts restart from G1.
 
-## 6. 交接格式与状态文件
+## 6. Handoff formats and state file
 
-门禁的输入是交接物；格式固定，门禁才便宜。所有交接物都有行数上限，派发时用 `--max-lines` 落实；正文写在状态文件里的（方案、任务卡），上限写在文件里。
+Gate inputs are handoff artifacts; fixed formats keep gates cheap. All handoff artifacts have line caps, enforced at dispatch via `--max-lines`; caps for text written in the state file (proposal, task card) are written in the file.
 
-| # | 交接物 | 从 → 到 | 固定栏目 | 上限 |
+| # | Handoff artifact | From → to | Fixed fields | Cap |
 |---|---|---|---|---|
-| 1 | 需求说明 | 协调者 → 人；确认后由协调者交给架构师 | 目标 / 范围内 / 范围外 / 约束 / 已定事项 / 工作目录与分支 | 10 行 |
-| 2 | 方案 | 架构师 → 协调者转交技术负责人 | 写在状态文件：设计 / 验收标准（编号；可机检的带命令，人工判断的写明由谁判）/ 风险 / 不做 / 门禁计划。回复只给文件路径和摘要 | 正文 150 行；回复 15 行 |
-| 3 | 任务卡 | 技术负责人 → 工作者 | 目标 / 工作目录与分支 / 改动范围 / 验收（引用标准编号与命令，或写明供谁判断）/ 禁止事项 / 超时 | 每张 20 行；一份清单不超过 12 张，超出分批 |
-| 4 | 交付单 | 工作者 → 技术负责人 | 改了什么 / 证据（命令与输出）/ 未完成 / 拿不准 | 20 行 |
-| 5 | 送审单 | 技术负责人 → 协调者转交架构师与专项评审角色 | 结论 / 证据 / 风险 / 拿不准 | 12 行 |
-| 6 | 裁决 | 架构师或专项评审角色 → 协调者转交技术负责人 | 通过，或退回 + 缺口清单（引用标准编号） | 15 行 |
-| 7 | 汇报 | 协调者 → 人 | 结论 / 证据 / 需要你决定的事 | 15 行 |
+| 1 | Requirements note | Coordinator → human; after confirmation coordinator gives to architect | Goal / in scope / out of scope / constraints / decided items / work directory and branch | 10 lines |
+| 2 | Proposal | Architect → coordinator relays to tech lead | Written in state file: design / acceptance criteria (numbered; machine-checkable with command, human-judgment states who judges) / risks / non-goals / gate plan. Reply gives only file path and summary | body 150 lines; reply 15 lines |
+| 3 | Task card | Tech lead → worker | Goal / work directory and branch / change scope / acceptance (reference criterion number and command, or state who judges) / prohibitions / timeout | 20 lines each; one list ≤12 cards, batch if more |
+| 4 | Delivery sheet | Worker → tech lead | What changed / evidence (commands and output) / unfinished / uncertain | 20 lines |
+| 5 | Review sheet | Tech lead → coordinator relays to architect and special review roles | Conclusion / evidence / risks / uncertain | 12 lines |
+| 6 | Ruling | Architect or special review role → coordinator relays to tech lead | Pass, or return + gap list (citing criterion numbers) | 15 lines |
+| 7 | Report | Coordinator → human | Conclusion / evidence / items needing your decision | 15 lines |
 
-方案超过 150 行，说明目标太大，按模块拆成几个目标，各走各的编队。
+If the proposal exceeds 150 lines, the goal is too large: split by module into several goals, each running its own formation.
 
-长程不靠一个会话记着，靠状态放在文件里。**一个目标一份状态文件**，沿用仓库的 `docs/superpowers/plans/YYYY-MM-DD-<slug>.md`，放在**功能分支的 worktree 里**，和被改的代码同一个分支，随功能一起提交；不放在主检出。每个角色的会话可能在别的工作目录，所以需求说明里写状态文件的绝对路径，所有角色按绝对路径读写。模板见 `references/workflow.md`。
+Long-running work does not rely on one session's memory; state lives in files. **One goal, one state file**, following the repo's `docs/superpowers/plans/YYYY-MM-DD-<slug>.md`, placed in the **feature-branch worktree**, on the same branch as the code being changed, committed with the feature; not in the main checkout. Each role's session may be in another working directory, so the requirements note writes the state file's absolute path, and all roles read/write by absolute path. Template in `references/workflow.md`.
 
-| 一节 | 谁写 | 内容 |
+| Section | Who writes | Content |
 |---|---|---|
-| 需求说明 | 协调者，人确认 | 交接物 1 |
-| 协作规则 | 协调者在开工时写入，之后不改 | 团队名单、等待方式、行数上限 |
-| 方案与验收标准 | 架构师 | 交接物 2 |
-| 任务清单 | 技术负责人（一分为二时是 `project-manager`） | 表：编号、目标、范围、验收引用、状态、分支、退回次数 |
-| 执行记录 | **谁裁决谁追加一行** | 时间、门、结论、原因。G0、G4 由协调者记，G1、G3 和专项门禁由评审的角色记，G2 由技术负责人记 |
+| Requirements note | Coordinator, human confirms | Handoff 1 |
+| Collaboration rules | Coordinator writes at kickoff, unchanged after | Team roster, wait method, line caps |
+| Proposal and acceptance criteria | Architect | Handoff 2 |
+| Task list | Tech lead (when split: `project-manager`) | Table: ID, goal, scope, acceptance reference, status, branch, rejection count |
+| Execution record | **Whoever rules appends one line** | Time, gate, conclusion, reason. G0/G4 recorded by coordinator, G1/G3 and special gates by the reviewing role, G2 by tech lead |
 
-每个角色只写自己的交接物；执行记录是唯一由多人追加的一节。协调者被清空后，靠这个文件恢复。送终审前由技术负责人把状态文件提交一次，连同合入的任务分支。
+Each role writes only its own handoff artifact; the execution record is the only section appended by multiple people. After the coordinator's context is cleared, this file restores it. Before final review, tech lead commits the state file once together with the merged task branches.
 
-**上下文寿命**（每个位置一条）：
+**Context lifespan** (one line per position):
 
-| 位置 | 一份上下文用于 | 实际做法 |
+| Position | One context used for | Actual practice |
 |---|---|---|
-| 协调者 | 一个目标 | 状态在文件里，随时可以清空重建 |
-| 架构师 | 一个目标 | 被叫到的次数少、每次简报短；换目标时清空 |
-| 技术负责人 | 一份任务清单 | 清单很长时按任务组分批清空，状态在任务表里 |
-| 工作者 | 一个任务 | 连续接了几个任务后会变慢，任务多时换新实例 |
+| Coordinator | One goal | State in file; can clear and rebuild anytime |
+| Architect | One goal | Called rarely, each brief short; clear when switching goals |
+| Tech lead | One task list | For very long lists clear in batches by task group; state lives in task table |
+| Worker | One task | Slows after several consecutive tasks; swap to new instance when tasks are many |
 
-依据：verse 那个 99 小时的会话明显变慢，`/clear` 之后同样的活从 25–50 分钟降到 8 分钟；上下文越长，每一轮也越贵。
+Evidence: the developer's 99-hour session slowed markedly; after `/clear`, the same work dropped from 25–50 minutes to 8 minutes; longer context makes each round more expensive too.
 
-## 7. 活性与等待
+## 7. Liveness and waiting
 
-门禁管质量，没有谁天然管“活来了没有”。每个任务都要有超时和负责人。超时按**任务类型**定，不按档位定，每次派发都显式传 `--timeout`：
+Gates govern quality; nobody inherently owns "does work arrive". Every task must have a timeout and an owner. Timeouts are set by **task type**, not by tier, and explicitly passed as `--timeout` on every dispatch:
 
-| 派给谁 | 做什么 | 超时 | 谁在等 |
+| Sent to | What it does | Timeout | Who waits |
 |---|---|---|---|
-| 架构师 | 出方案 | 900 秒 | 协调者 |
-| 架构师 | 门禁裁决、终审、回答问题 | 300 秒 | 协调者 |
-| 技术负责人 | 拆解 | 900 秒 | 协调者 |
-| 技术负责人 | 执行整份清单 | 按清单估，不短于 3600 秒 | 协调者 |
-| 评审角色 | 专项门禁 | 600 秒 | 协调者 |
-| 工作者 | 一张任务卡 | 卡上写明：文档类 300 秒，代码类 900 秒 | 技术负责人 |
+| Architect | Write proposal | 900 seconds | Coordinator |
+| Architect | Gate ruling, final review, answer questions | 300 seconds | Coordinator |
+| Tech lead | Decompose | 900 seconds | Coordinator |
+| Tech lead | Execute whole task list | estimated from list, not shorter than 3600 seconds | Coordinator |
+| Review role | Special gate | 600 seconds | Coordinator |
+| Worker | One task card | Written on card: docs 300 seconds, code 900 seconds | Tech lead |
 
-- **编队内一律 `--mode file`。** 对方把答复写进结果文件，文件写稳就算完成：不依赖对方调用 `hao done`，不读屏幕，不受 pane 宽度影响；答复全文随 `tail` 返回，文件随即删除。实测依据见 §11：垫底档工作者只打印文本哨兵、不调用 `hao done`；pane 窄时文本哨兵被折成两行；顶级模型写进 `summary` 的是“已给出…”之类的描述而不是内容。
-- **agent 里的等待必须是异步的，而且不能依赖对方调用 `hao done`。** 在 Claude Code 里，前台命令受工具超时约束（默认 120 秒，最长 10 分钟），`hao ask --wait --timeout 1800` 放在前台会被掐断。可靠的做法：派活后把 `hao wait` 放后台，用所在 harness 的后台执行能力（Claude Code 里是 Bash 工具的 `run_in_background`），它完成时再继续。`--wake` 由对方的 `hao done` 触发，只在对方是会调用它的模型时作为补充。
-- **超时之后的处理沿用现有做法**：exit 4 且 `agent_status=done` 时先读对方屏幕，再决定重派还是上报，不要盲目重试。
-- **默认编队下协调者不替技术负责人做技术判断。** 它常驻，容易顺手去审每个 diff；那是技术负责人的事，也是最贵的做法。
+- **Inside a formation always use `--mode file`.** Peer writes reply to result file; file stable means done: does not depend on peer calling `hao done`, does not read screen, unaffected by pane width; full reply returned via `tail`, file deleted immediately. Evidence in §11: low-tier workers only print text sentinel, do not call `hao done`; narrow panes wrap text sentinel onto two lines; top models write descriptions such as "I have given..." into `summary` rather than the content.
+- **Waiting inside an agent must be asynchronous, and must not depend on the peer calling `hao done`.** In Claude Code, foreground commands are subject to tool timeout (default 120s, max 10 minutes), so `hao ask --wait --timeout 1800` in foreground gets cut off. Reliable: after dispatch, put `hao wait` in background using the harness's background execution capability (in Claude Code, Bash tool `run_in_background`), and continue when it returns. `--wake` triggered by peer's `hao done` is only a supplement when the peer is a model that calls it.
+- **After timeout, follow existing behavior**: on exit 4 with `agent_status=done`, read peer screen first, then decide redispatch or escalate; do not blindly retry.
+- **Under the default formation the coordinator does not make technical judgments for the tech lead.** It is resident and easily slips into reviewing every diff; that is tech lead's job and also the most expensive way.
 
-## 8. 并行与隔离
+## 8. Parallelism and isolation
 
-- 并行的工作者一人一个 worktree 和分支，路径写在任务卡里；由协调者在派活前建好。
-- 谁都不把分支合进 main，谁都不合并 PR、不推到 main。任务分支过了 G2 后由技术负责人**在本地合入功能分支**，在合并后的分支上重跑全部验收命令，再送专项门禁和 G3；功能分支进 main 只由人通过合并 PR 完成（G4）。
-- 工作者不碰主检出。G2 的检查项里有“主检出干净”，状态文件不在主检出，所以不在豁免之列。
+- Parallel workers get one worktree and branch each, path written in task card; created by coordinator before dispatch.
+- Nobody merges branches into main, nobody merges PRs, nobody pushes to main. After a task branch passes G2, tech lead **merges it locally into the feature branch**, reruns all acceptance commands on the merged branch, then sends to special gates and G3; the feature branch enters main only when a human merges the PR (G4).
+- Workers do not touch the main checkout. The G2 checklist includes "main checkout clean"; the state file is not in main checkout, so it is not exempt.
 
-## 9. 落到 hao 的改动
+## 9. Changes landing in hao
 
-以文档为主，不改等待内核。本分支从 main 切出，与 PR #16（仓库根目录的双语 README）互不依赖。
+Mostly documentation; wait kernel unchanged. This branch is cut from main and independent of PR #16 (bilingual README at repo root).
 
-1. **`references/roles.md`**：新增 `tech-lead`（协调组，mid）；新增“默认编队”一节（§3 的表和规则）。
-2. **`references/workflow.md`**：按 §2–§8 重写。开头是三种规模，然后是编队总览、五道门与专项门禁、返工与升级、七种交接物、状态文件模板（含协作规则一节）、超时表、并行规则、**协调者启动简报**，末尾保留“对方干完活却不发完成信号”。
-3. **`SKILL.md`**：“三档协作流程”一节换成“编队协作流程”，指向 `workflow.md`；角色目录加 `tech-lead`；约定里加编队内的派活与等待规则。
-4. **`README.md`**：定位段、角色数（27 → 28）、角色目录表、三档配合示例换成编队示例、目录树、派活前要知道的事。
-5. **`tests/hao/test_roles.py`**：角色数 27 → 28；`tech-lead` 的档位是 mid。
-6. **等待内核的小改动**（用户要求从性能、易用性一并优化；每项都有探针证据）：
-   - **已收尾的对端立即做折行感知的尾部扫描。** 现在 `hao wait` 的前 30 秒只用单行正则找哨兵，折成两行的哨兵要 30 秒后进入兜底扫描才认得出；对已经答完的对端，短于 30 秒的等待必然超时（探针 A3b，对着 `waiting.py` 的 `_wait_unified` 确认）。PR #11 修的是读**正在输出**的 pane 会翻屏，读已收尾的 pane 没有这个问题。
-   - **文件模式下不查 pane 宽度、不报窄 pane 警告**：文件模式不读屏幕，警告是误导，还多一次 herdr 调用。
-   - **顶级简报里 `--summary` 的说明**补一句“写结论本身，不要写‘已给出…’之类的描述”。探针 A1 和设计稿审核里，kimi 两次都把 `summary` 写成了描述，等待方拿到的载荷没有内容。
-   - **完成通道不再依赖对端复述任务 id**（验证轮 V3、V4、V4b 的结论）：`hao done` 省略 token 时按调用者自己的 `HERDR_PANE_ID` 找最新的 running 任务；file 模式的结果文件按目标 pane 命名（`results/<pane>.md`），派发前清掉旧文件，取走即删；file 模式同时认屏幕上的哨兵，返回里用 `via` 标明来源。原因见 §11“根因”。
-   - **漏发完成信号可被发现**：`hao status` 对“对端已收尾、任务仍 running”标 `suspected_missing_done` 并给出 `next`；`hao wait` 超时时的 JSON 在同样情形下带该字段。只提示，不自动判完成。
-   - **窄 pane 自动用文件模式**：不传 `--mode` 且宽度小于 40 列时用 file；`hao wait` 不传 `--mode` 时沿用任务记录里的模式。
-   - **文件模式等待的节奏**：对端 working 时阻塞在 `agent wait`（每 2 秒一次 herdr 调用，原来每秒一次），对端收尾后保持 1 秒节奏。
-   - **一个 pane 同时只有一个在途任务**（专项门禁 V7 的必须修改项）：`ask` 派发前取消目标 pane 上仍在 running 的旧任务并标上 `superseded_by`，旧的等待方得到 exit 10 并知道被哪个任务顶替；无 token 的 `done` 只在被当前任务顶替的记录存在时才拒绝；file 模式的等待不把旧任务的迟到写入当作完成证据。
-7. **易用性**：`hao ask` 的 `next` 和唤醒通知里的等待命令带上 `--token <shortid> --mode … --timeout … --json`，复制即可执行（现在 `next` 用的是 16 位完整令牌、不带模式和超时，弱模型抄完整令牌会掉字符）。
-8. **可扩展性**：编队成为 `roles.md` 里的一张数据表（`names.FORMATIONS`），新命令 `hao formation` 一次给一组 pane 挂好编队；文档命令守卫测试保证 README、SKILL、workflow 里的每条命令都能被解析器接受。
+1. **`references/roles.md`**: add `tech-lead` (Coordination group, mid); add a "default formation" section (table and rules in §3).
+2. **`references/workflow.md`**: rewrite per §2–§8. Start with the three scales, then formation overview, five gates and special gates, rework and escalation, seven handoff artifacts, state-file template (including collaboration rules section), timeout table, parallel rules, **coordinator startup brief**; keep "peer finishes work without sending completion signal" at the end.
+3. **`SKILL.md`**: replace "three-tier collaboration flow" with "formation collaboration flow", pointing to `workflow.md`; add `tech-lead` to role catalog; add formation dispatch/wait rules to conventions.
+4. **`README.md`**: positioning paragraph, role count (27 → 28), role catalog table, replace three-tier example with formation example, directory tree, things to know before dispatching.
+5. **`tests/hao/test_roles.py`**: role count 27 → 28; `tech-lead` tier is mid.
+6. **Small wait-kernel changes** (user requested performance and usability optimization together; each has probe evidence):
+   - **Immediate wrapped-aware tail scan for already-settled peers.** Currently the first 30 seconds of `hao wait` use only single-line regex for the sentinel; a sentinel wrapped onto two lines is only recognized when the backstop scan starts after 30s; for an already-finished peer, any wait shorter than 30s must time out (probe A3b, confirmed against `_wait_unified` in `waiting.py`). PR #11 fixed screen flipping when reading an **actively outputting** pane; reading a settled pane has no such problem.
+   - **No pane-width check or narrow-pane warning in file mode**: file mode does not read the screen; the warning is misleading and costs an extra herdr call.
+   - **Add to `--summary` description in top-tier brief**: "write the conclusion itself, not a description like 'I have given...'". In probe A1 and design review, the top-tier model twice wrote `summary` as a description, leaving the waiter's payload empty.
+   - **Completion channel no longer depends on peer retelling task id** (conclusion of validation rounds V3, V4, V4b): when `hao done` omits token, look up the caller's own `HERDR_PANE_ID` to find the latest running task; file-mode result file is named by target pane (`results/<pane>.md`), old file cleared before dispatch and deleted on consume; file mode also recognizes on-screen sentinel, return uses `via` to state source. Reason in §11 "root cause".
+   - **Missing completion signal can be detected**: `hao status` marks peers "settled but task still running" with `suspected_missing_done` and gives `next`; `hao wait` timeout JSON also includes this field in that situation. Only hint, never auto-complete.
+   - **Narrow panes auto-use file mode**: when `--mode` omitted and width < 40 columns, use file; when `hao wait` omits `--mode`, use the mode from the task record.
+   - **File-mode wait pacing**: while the peer is working, block in `agent wait` (one herdr call every 2s, previously every second); after the peer settles keep 1s cadence.
+   - **One pane has only one in-flight task at a time** (must-fix item from V7 special gate): before dispatching, `ask` cancels the old running task on the target pane and marks `superseded_by`; the old waiter gets exit 10 and learns which task replaced it; token-less `done` is refused only when a record replaced by the current task exists; file-mode wait does not treat a stale write from the old task as completion evidence.
+7. **Usability**: `hao ask` `next` and wait commands in wake notifications carry `--token <shortid> --mode … --timeout … --json`, executable by copy (currently `next` uses a 16-char full token, no mode/timeout; weak models copying the full token drop characters).
+8. **Extensibility**: formation becomes a data table in `roles.md` (`names.FORMATIONS`), the new command `hao formation` attaches a formation to a set of panes at once; doc command guard tests ensure every command in README, SKILL, workflow parses.
 
-实施计划：`docs/superpowers/plans/2026-11-30-hao-formation.md`。分工：quill 出计划、审核、跑真机验证轮；verse 落地。
+Implementation plan: `docs/superpowers/plans/2026-11-30-hao-formation.md`. Division: the tech lead writes the plan, reviews, runs live validation rounds; the developer implements.
 
-## 10. 不做的事
+## 10. Non-goals
 
-v3 §6 的全部：不做按任务 id 自动拼上下文、不做流水线命令、不做摘要长度分档、不按角色约束取名、不记录 agent 使用的模型。
+Everything in v3 §6: no automatic context stitching by task id, no pipeline commands, no summary-length tiering, no naming constrained by role, do not record which model an agent uses.
 
-另加：hao 不记录门禁状态，不提供门禁命令；不自动清空或重启别的 agent 的会话；不按档位设默认超时（超时随任务类型变，同一档位有多个值，档位表达不了 §7 的表）。门禁需要判断，判断交给角色，不交给命令。
+Also: hao does not store gate state or provide gate commands; does not auto-clear or restart other agents' sessions; does not set default timeouts by tier (timeouts vary by task type; one tier has multiple values, so tier cannot express §7's table). Gates require judgment; give judgment to roles, not commands.
 
-## 11. 验证记录
+## 11. Validation record
 
-用 `w2:t64` 里四个真实模型验证，角色与模型按 §3 的例子：
+Validated with four real models in `<tab>`, roles and models per §3 examples:
 
-| pane | 名字 | 角色 | 模型 |
+| pane | name | role | model |
 |---|---|---|---|
-| `w2:pCC` | heron | 协调者 `orchestrator` | deepseek v4.1 flash |
-| `w2:pCF` | falcon | 架构师 `architect` | kimi k3.1 pro |
-| `w2:pCD` | osprey | 技术负责人（暂用 `project-manager`，已安装的副本里还没有 `tech-lead`） | Qwen3.8 Max |
-| `w2:pCE` | wren | 工作者 `developer` | glm-5.3-flash |
+| `<pane>` | heron | coordinator `orchestrator` | low-tier model |
+| `<pane>` | falcon | architect `architect` | top-tier model |
+| `<pane>` | osprey | tech lead (temporarily `project-manager`; installed copy does not yet have `tech-lead`) | top-tier model |
+| `<pane>` | wren | worker `developer` | low-tier model |
 
-四个 pane 在一个标签页里，宽度在 16–141 列之间变过；表里注明了每次探针发出时的宽度。
+Four panes in one tab; width varied between 16–141 columns; the table notes the width when each probe was sent.
 
-### 探针（2026-11-30）
+### Probes (2026-11-30)
 
-自包含、不落盘的小任务，看每个模型能否走完协议。
+Self-contained small tasks that do not write disk; observe whether each model can complete the protocol.
 
-| 探针 | 对象 | 发出时宽度 | 结果 | 用时 |
+| Probe | Subject | Width at send | Result | Time |
 |---|---|---|---|---|
-| A1 | 架构师 | 25 列 | 完成，调用了 `hao done` | 92 秒 |
-| A2 | 技术负责人 | 26 列 | 完成，调用了 `hao done` | 170 秒 |
-| A3 | 协调者 → 工作者的嵌套链路 | 26 列 | **链路断开**，480 秒超时 | — |
-| A3b | 协调者的兜底指令 | 26 列 | 照指令执行并汇报；最后一步耗时 7.7 分钟 | — |
-| A4 | 工作者（任务本身要运行命令） | 25 列 | **答完但无信号**，300 秒超时 | 22 秒答完 |
-| R1 | 技术负责人审设计稿（实施者检查） | 26 列 | 完成，3 个必答问题 | 308 秒 |
-| R2 | 架构师审设计稿（方案审核） | 25 列 | 完成，7 项必须修改 | 203 秒 |
+| A1 | Architect | 25 columns | Completed, called `hao done` | 92 seconds |
+| A2 | Tech lead | 26 columns | Completed, called `hao done` | 170 seconds |
+| A3 | Coordinator → worker nested chain | 26 columns | **Chain broken**, 480s timeout | — |
+| A3b | Coordinator fallback instruction | 26 columns | Followed instruction and reported; last step took 7.7 minutes | — |
+| A4 | Worker (task itself requires running a command) | 25 columns | **Answered but no signal**, 300s timeout | answered in 22s |
+| R1 | Tech lead reviews design draft (implementer check) | 26 columns | Completed, 3 must-answer questions | 308 seconds |
+| R2 | Architect reviews design draft (proposal review) | 25 columns | Completed, 7 must-fix items | 203 seconds |
 
-**A1**：要求写 3 条能用 shell 命令验证的验收标准。答案 7 行（上限 15），每条标准带一条可直接执行的命令，另外标了假设。`summary` 写成了“已给出 3 条验收标准”的描述，不是内容本身（§9 第 6 条）。
+**A1**: asked to write 3 acceptance criteria verifiable by shell commands. Answer 7 lines (cap 15), each criterion with a directly executable command, plus assumptions noted. `summary` was written as a description "gave 3 acceptance criteria", not the content itself (§9 item 6).
 
-**A2**：问它怎样拆任务卡、怎样审核交付。答案把任务卡字段列成七项（目标、范围、逐条可判的验收命令与期望输出、依赖、交付物、上报要求、边界），审核分三步（跑验收命令并逐字段比对、diff 每行可追溯到任务卡、干净基线上复现），与 §4 的 G2 一致，比设计稿第 1 版还严；`summary` 就是内容本身。
+**A2**: asked how it would break down task cards and review delivery. Answer listed task-card fields as seven items (goal, scope, per-item checkable acceptance command and expected output, dependencies, deliverable, reporting requirement, boundaries), review in three steps (run acceptance commands and compare field by field, trace every diff line to task card, reproduce on clean baseline), consistent with §4 G2 and stricter than draft v1; `summary` was the content itself.
 
-**A3**：协调者收到后 58 秒就把任务派给了工作者（`--wake`、带超时，指令照做），然后结束本轮等唤醒。工作者约 1.6 分钟答完，但**没有调用 `hao done`**，只打印了哨兵，而且 pane 很窄，哨兵被折成两行。唤醒因此永远不来，协调者空等到超时。
+**A3**: coordinator received it and 58s later dispatched the task to worker (`--wake`, with timeout, instruction followed), then ended its turn waiting for wake. Worker answered in about 1.6 minutes, but **did not call `hao done`**, only printed sentinel, and the pane was narrow so sentinel wrapped onto two lines. Wake therefore never came; coordinator waited until timeout.
 
-**A3b**：给协调者兜底指令（改用 `hao wait … --timeout 10` 取结果）。它照做，拿到 exit 4 后又按文档的下一步去读对方屏幕，最后给出了准确的汇报，并调用了 `hao done`——流程上完全正确。两点记录：`hao wait` 失败的原因在内核，10 秒的等待到不了 30 秒后的折行重扫（§9 第 6 条）；它最后一步用了 2.5 万输出 token、7.7 分钟（pane 开的是 max effort），协调者的每一步都这么慢的话，整条流程会被它拖长。
+**A3b**: gave coordinator fallback instruction (use `hao wait … --timeout 10` to get result). It complied, got exit 4 then followed docs next step to read peer screen, and finally gave an accurate report and called `hao done` — fully correct process. Two notes: `hao wait` failed due to the kernel; a 10s wait cannot reach the 30s wrapped-sentinel rescan (§9 item 6); its last step used 25k output tokens and 7.7 minutes (pane was launched with max effort); if every coordinator step is this slow, the flow is dragged out by it.
 
-**A4**：为了排除 A3 里“除了完成上报外不要运行其它命令”这句话的干扰，直接给工作者一个本身就要运行命令的任务（运行 `python3 --version` 并报告输出）。它 22 秒答完，输出了结果和哨兵，**仍然没有调用 `hao done`**；pane 25 列，哨兵被折成两行，等待超时。结论：glm-5.3-flash 在 Claude Code 里只走文本哨兵这一半协议；对这类工作者，文件模式是唯一可靠的完成信号。
+**A4**: to rule out interference from A3's sentence "do not run other commands except completion reporting", gave worker a task that itself requires running a command (run `python3 --version` and report output). It answered in 22s, output result and sentinel, **still did not call `hao done`**; pane 25 columns, sentinel wrapped onto two lines, wait timed out. Conclusion: a low-tier model in Claude Code follows only the text-sentinel half of the protocol; for such workers file mode is the only reliable completion signal.
 
-### 设计稿的两份审核（2026-11-30）
+### Two reviews of the design draft (2026-11-30)
 
-**R2 架构师（kimi）方案审核：不通过，7 项必须修改。** 全部成立，处置如下，都是我的表述问题，由我定：
+**R2 Architect (top-tier model) proposal review: fail, 7 must-fix items.** All valid; dispositions below; all wording issues on my side, decided by me:
 
-| # | 问题 | 处置 |
+| # | Problem | Disposition |
 |---|---|---|
-| 1 | §3 允许协调者与技术负责人合并，§7 又禁止 | §7 改为“默认编队下不替技术负责人做技术判断”，合并的规则与代价留在 §3 |
-| 2 | 执行记录“由裁决的人写”与“只写自己那一节”冲突，没说谁记 G0、G4 | §6 明确：谁裁决谁追加；G0、G4 协调者，G1、G3 架构师，G2 技术负责人 |
-| 3 | 允许“人工判断”的标准，G1 却要求每个任务都有可机检的完成条件 | §4：标准分可机检与人工判断两类；G1 第 3 条两种都算合格；人工判断的留给后面的门 |
-| 4 | 只有协调者能派活给架构师，技术负责人却能直接请示、架构师直接向技术负责人裁决 | §3、§5、§6 统一：凡经过架构师的交接都由协调者转交 |
-| 5 | “谁都不合并”与“技术负责人合入功能分支”矛盾 | §8：不进 main、不合 PR；任务分支由技术负责人在本地合入功能分支 |
-| 6 | 超时随任务类型变，按档位设默认值表达不了 | §9 删掉按档位设默认超时的候选，§10 写明不做；超时按任务类型、始终显式传 |
-| 7 | 说所有交接物有上限，方案正文和任务卡却没有数 | §6：方案正文 150 行，任务卡每张 20 行，每份清单 12 张 |
+| 1 | §3 allows merging coordinator and tech lead; §7 forbids it | §7 changed to "under default formation do not do technical judgment for tech lead"; merge rule and cost stay in §3 |
+| 2 | Execution record "written by whoever rules" conflicts with "each role writes only its own section"; who records G0/G4 unstated | §6 clarifies: whoever rules appends; G0/G4 coordinator, G1/G3 architect, G2 tech lead |
+| 3 | Human-judgment criteria allowed, but G1 requires every task to have a machine-checkable completion condition | §4: criteria split into machine-checkable and human-judgment; G1 item 3 qualifies both; human-judgment left to later gates |
+| 4 | Only coordinator can dispatch to architect, yet tech lead can directly ask architect and architect rules directly to tech lead | §3, §5, §6 unified: every handoff involving architect is relayed by coordinator |
+| 5 | "Nobody merges" conflicts with "tech lead merges into feature branch" | §8: do not enter main, do not merge PR; task branches merged locally into feature branch by tech lead |
+| 6 | Timeouts vary by task type; setting defaults by tier cannot express it | §9 removes candidate default timeouts by tier; §10 states non-goal; timeouts by task type, always passed explicitly |
+| 7 | Says all handoff artifacts have caps, but proposal body and task cards have no numbers | §6: proposal body 150 lines, each task card 20 lines, each list 12 cards |
 
-**R1 技术负责人（qwen）实施者检查：3 个必答问题。** 都由项目状态回答，写进了设计稿：
+**R1 Tech lead (top-tier model) implementer check: 3 must-answer questions.** All answered from project state and written into design:
 
-| # | 问题 | 回答 |
+| # | Question | Answer |
 |---|---|---|
-| 1 | 试点算不算在实施计划里 | 不算。探针和审核在实施之前完成，结果进本节；启动简报以实施后的确认为准（§12 第 3 条） |
-| 2 | 状态文件写在哪，是否豁免“主检出干净” | 放功能分支的 worktree，随功能提交；所有角色按绝对路径读写；不豁免，因为它不在主检出（§6、§8） |
-| 3 | “README 叠在 PR #16 之上”指什么 | 是第 1 版写错了：PR #16 只改仓库根目录的 README，`hao/README.md` 不在它的范围内。本分支从 main 切出，与 PR #16 无关 |
+| 1 | Are pilots counted in the implementation plan | No. Probes and reviews finish before implementation; results enter this section; startup brief follows post-implementation confirmation (§12 item 3) |
+| 2 | Where does the state file live, is it exempt from "main checkout clean" | In the feature-branch worktree, committed with the feature; all roles read/write by absolute path; not exempt because it is not in main checkout (§6, §8) |
+| 3 | What does "README stacked on PR #16" mean | v1 got it wrong: PR #16 only changes repo-root README, `hao/README.md` is not in its scope. This branch is cut from main, independent of PR #16 |
 
-### 根因（2026-12-01 确认）
+### Root cause (confirmed 2026-12-01)
 
-这台机器上共用的 Claude Code 代理把十六进制 id 显示成 `{{SECRET_…}}` 占位符，而占位符到真实值的映射在不同会话之间共享、会被重新绑定。所以凡是要求对端复述 id 的动作都不可靠，与模型强弱无关：glm-5.3-flash 打印的哨兵三次都没有一次等于任务令牌；deepseek v4.1 flash 调 `hao done` 时令牌被拼坏，还把自己的汇报写进了另一个任务的目录，协调者因此拿到了错误的内容。§9 第 6 条里“完成通道不再依赖对端复述任务 id”的几处改动就是为此。
+The shared Claude Code agent on this machine renders hex ids as `{{SECRET_…}}` placeholders, and the placeholder-to-real mapping is shared across sessions and can be rebound. So any action requiring the peer to retell an id is unreliable, independent of model strength: one low-tier model printed sentinels three times, none equal to the task token; another low-tier model, when calling `hao done`, had its token garbled and also wrote its report into another task's directory, so the coordinator got the wrong content. The changes in §9 item 6 to "completion channel no longer depends on peer retelling task id" are for this.
 
-### 确认运行
+### Confirmation runs
 
-七轮真机场景（V1 协议探针、V2 设计稿双审、V3 标准编队完整周期、V4 轻量直派、V5 返工与升级、V6 并行工作者与合并、V7 专项门禁）逐轮记录在实施计划 `docs/superpowers/plans/2026-11-30-hao-formation.md` 末尾的“验证记录”。V7 由一个独立的 Qwen 实例以 `auditor` 角色评审“完成通道不再依赖对端复述 id”的改动：初审只给出一条必须修改项（同一 pane 多条 running 记录会导致 `done` 与结果文件跨任务串扰），返工后复审通过，并列出四条残余风险；其中一条（已取消的墓碑会挡住之后的无 token `done`）在验收时已收紧。启动简报、专项门禁的评审包与复审流程都按真机上跑出来的样子改过。
+Seven live rounds (V1 protocol probe, V2 design dual review, V3 standard-formation full cycle, V4 lightweight direct dispatch, V5 rework and escalation, V6 parallel workers and merge, V7 special gate) are recorded round by round at the end of implementation plan `docs/superpowers/plans/2026-11-30-hao-formation.md` under "validation record". V7 had an independent top-tier model instance review the "completion channel no longer depends on peer retelling id" change in the `auditor` role: initial review gave only one must-fix item (multiple running records in the same pane cause `done` and result files to cross tasks), re-review passed after rework and listed four residual risks; one of them (cancelled tombstone blocking later token-less `done`) was tightened at acceptance. Startup brief, special-gate review package, and re-review process were all adjusted to what ran live.
 
-## 12. 验收标准
+## 12. Acceptance criteria
 
-1. 文档守卫测试通过；`len(ROLES)` 为 28；`hao name <pane> <name> --role tech-lead` 得到 label `hao-<name>-tech-lead`，tier 为 `mid`，默认输出上限 40 行。
-2. `README.md`、`workflow.md`、`SKILL.md` 代码块里的命令逐条能被 `build_parser().parse_args()` 接受；README 的上手示例在真机上原样跑通，没有副作用。
-3. 实施后，用真实模型、照 `workflow.md` 里的协调者启动简报跑完至少五轮不同场景（标准编队完整周期、轻量直派、返工与升级、并行工作者与合并、专项门禁），各道门在状态文件的执行记录里留下一行裁决；用 agentsview 量出每个角色的 token。——已完成七轮，专项门禁由独立的评审角色完成初审和两次复审。
-4. 单元测试两种模式与集成冒烟通过；`hao formation --dry-run` 与实跑在真机上各验证一次；窄 pane 上已收尾对端的折行哨兵在 2 秒内被 `hao wait` 认出。
+1. Doc guard tests pass; `len(ROLES)` is 28; `hao name <pane> <name> --role tech-lead` yields label `hao-<name>-tech-lead`, tier `mid`, default output cap 40 lines.
+2. Commands in code blocks of `README.md`, `workflow.md`, `SKILL.md` are each accepted by `build_parser().parse_args()`; README quick-start example runs verbatim on a live machine with no side effects.
+3. After implementation, use real models and run at least five rounds of different scenarios following coordinator startup brief in `workflow.md` (standard formation full cycle, lightweight direct dispatch, rework and escalation, parallel workers and merge, special gate), with each gate leaving one ruling line in the state file's execution record; measure each role's tokens with agentsview. — Seven rounds completed; special gate had an independent review role do initial review and two re-reviews.
+4. Unit tests pass in both modes and integration smoke passes; `hao formation --dry-run` and real run each verified once on a live machine; on a narrow pane, a wrapped sentinel from an already-settled peer is recognized by `hao wait` within 2 seconds.
 
-## 13. 考虑过的做法
+## 13. Approaches considered
 
-- **只改文档（采用）**：角色目录加一行，流程、门禁、交接物、启动简报写进 `workflow.md`。等待内核不动，符合 v3 的“不做的事”；缺点是靠 agent 照着做，弱模型可能偏离，所以启动简报必须在真机上验证。
-- **门禁做成 hao 子命令**（例如 `hao gate <shortid> --verdict` 记录裁决、未过门禁不许派下一步）：能强制，但它是流水线命令，用户在 v3 里明确不要；门禁的判断本身也不是命令能做的。
-- **文档加少量代码**：在第一种的基础上，只加 §9 第 6 条列的两处小改动，各自有证据，放在单独的分支上由用户决定。保留为兜底。
+- **Docs only (adopted)**: add one row to the role catalog; write flow, gates, handoff artifacts, and startup brief into `workflow.md`. Wait kernel unchanged, consistent with v3 non-goals; drawback is agents must follow it and weak models may deviate, so the startup brief must be validated live.
+- **Make gates hao subcommands** (e.g. `hao gate <shortid> --verdict` records ruling, cannot dispatch next step without passing gate): enforceable, but they are pipeline commands, which the user explicitly rejected in v3; gate judgment itself is not something a command can do.
+- **Docs plus a little code**: on top of the first, add only the two small changes listed in §9 item 6, each with evidence, on a separate branch for user decision. Keep as fallback.

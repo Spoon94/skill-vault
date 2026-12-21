@@ -1,70 +1,70 @@
-# hao P1 设计：场景引导与角色锚定
+# hao P1 design: scenario guidance and role anchoring
 
-> 状态：**方案评审中，未实施**（2026-12-05）。本文件只含 orion 的方案与验收标准，供用户审核；批准后再拆卡实施。
-> 目标：场景→形态决策表、角色禁区、角色锚点注入、compact 3-pane 编队。
+> Status: **proposal under review, not implemented** (2026-12-05). This file contains only the architect's proposal and acceptance criteria for user review; after approval, split into cards for implementation.
+> Goal: scenario → formation decision table, role forbidden areas, role anchor injection, and the compact 3-pane formation.
 
-## 方案与验收标准
+## Proposal and acceptance criteria
 
-### 1. 场景 → 形态决策表（`workflow.md` 详表 + `SKILL.md` 2 行入口）
+### 1. Scenario → formation decision table (detailed in `workflow.md` + 2-line entry in `SKILL.md`)
 
-- **放置位置**：完整“3 问向导 + 决策表”放 `hao/references/workflow.md` 顶部“规模表”之后；`hao/SKILL.md`“编队协作流程”仅补 2 行入口指针，避免每次加载膨胀上下文且确保调用方触发即知去引导用户。
-- **组队前 3 问**（调用方按顺序问用户）：① 是一步完成的小活还是要拆多张卡？② 当前可用几块 pane（1 / 3 / 4+）？③ 是否涉及安全、交互、性能或纯文档/排障？
-- **决策表草案**：
+- **Placement**: the full "3-question wizard + decision table" goes at the top of `hao/references/workflow.md` after the scale table; `hao/SKILL.md`'s "formation workflow" gets only a 2-line entry pointer, avoiding context bloat on every load and ensuring callers know to guide the user as soon as triggered.
+- **3 questions before forming** (caller asks the user in order): ① is this a small task finished in one step, or split into multiple cards? ② how many panes are available (1 / 3 / 4+)? ③ does it involve security, interaction, performance, or pure docs/troubleshooting?
+- **Draft decision table**:
 
-| 场景特征 | 推荐形态 / 编队 | 角色配置 | 专项门禁 |
+| Scenario feature | Recommended shape / formation | Role assignment | Special gate |
 |---|---|---|---|
-| 单任务、几十分钟内可完 | 轻量（无编队） | 直接派 1 个 `low`（`developer`/`debugger`/`docwriter`/`researcher`） | 无 |
-| 多任务目标、3 块 pane（协调者兼技术负责人） | 紧凑编队 `compact` | `coordinator`=`techlead`、`architect`、`worker`（按专长可换） | 按需 |
-| 多任务目标、4 块 pane（职责完全分离） | 标准编队 `standard` | `coordinator`=`orchestrator`、`architect`、`techlead`、`worker` | 按需 |
-| 超 12 张卡或 ≥3 路并行工作者 | 扩展标准编队 | 技术负责人拆为 `projectmanager` + `reviewer`，并行工作者各占 1 pane | 按需 |
-| 涉认证/权限/边界 · 界面 · 性能 · 需打分 | 在上述编队上叠加 | G2 后、G3 前独立增加 `auditor` / `uxdesigner` / `analyst` / `evaluator` | 对应专项门 |
+| Single task finishable in tens of minutes | Lightweight (no formation) | Dispatch directly to 1 `low` role (`developer`/`debugger`/`docwriter`/`researcher`) | None |
+| Multi-task goal, 3 panes (coordinator also tech lead) | Compact formation `compact` | `coordinator`=`techlead`, `architect`, `worker` (swappable by specialty) | As needed |
+| Multi-task goal, 4 panes (fully separated duties) | Standard formation `standard` | `coordinator`=`orchestrator`, `architect`, `techlead`, `worker` | As needed |
+| More than 12 cards or ≥3 parallel workers | Extended standard formation | Split tech lead into `projectmanager` + `reviewer`; each parallel worker gets 1 pane | As needed |
+| Involves auth/permissions/boundaries · UI · performance · scoring | Add on top of the formation above | Add an independent `auditor` / `uxdesigner` / `analyst` / `evaluator` between G2 and G3 | Corresponding specialized gate |
 
-### 2. 角色禁区（`hao/references/roles.md` 第 5 列 + `names.py` 解析）
+### 2. Role forbidden areas (column 5 of `hao/references/roles.md` + `names.py` parsing)
 
-- **写法**：在 `roles.md` 5 张角色表统一加第 5 列 `禁区`（`| 角色 | 档位 | 职能组 | 职责 | 禁区 |`），28 个角色各写 1 条 ≤16 字的硬红线（如 `architect`：`不直接改业务代码、不越过门禁`；`developer`：`不改任务卡外文件、不自行合分支`；`techlead`：`不替架构师改方案、不采信自评`；`orchestrator`：`不转述篡改交接、不替做技术评审`）。
-- **解析与兼容**：`hao/scripts/names.py:65–86` 将 `_ROLE_ROW` 扩展为兼容可选第 5 列（`(?:\|\s*([^|]+?)\s*)?`），写入 `ROLES[role]["forbid"]`（缺省 `""`）；既有 4 列测试表仍兼容，正式 28 角色在 `test_roles.py` 强制断言 `forbid` 非空。
-- **双处复用**：① `build_prompt` 锚点直接读 `ROLES[role]["forbid"]`；② `workflow.md` G2 交付门禁检查单增加“对照目标角色在 `roles.md` 的禁区核对 diff 与行为”。
+- **Wording**: add a 5th column `Forbid` to the 5 role tables in `roles.md` (`| Role | Tier | Function group | Duty | Forbid |`); each of the 28 roles gets 1 hard red line ≤16 characters (e.g. `architect`: `never directly edit production code, never bypass gates`; `developer`: `never edit files outside the task card, never merge branches yourself`; `techlead`: `never change the architect's design, never trust self-reports`; `orchestrator`: `never distort handoffs in retelling, never do technical review yourself`).
+- **Parsing and compatibility**: `hao/scripts/names.py:65–86` extends `_ROLE_ROW` to accept an optional 5th column (`(?:\|\s*([^|]+?)\s*)?`), writing into `ROLES[role]["forbid"]` (default `""`); existing 4-column test tables remain compatible, and `test_roles.py` enforces non-empty `forbid` for the 28 real roles.
+- **Reuse in two places**: ① `build_prompt` anchor reads `ROLES[role]["forbid"]` directly; ② the `workflow.md` G2 delivery gate checklist adds "check diff and behavior against the target role's forbidden area in `roles.md`".
 
-### 3. 角色锚点注入（`hao/scripts/hao` `build_prompt` 与 `cmd_ask`）
+### 3. Role anchor injection (`hao/scripts/hao` `build_prompt` and `cmd_ask`)
 
-- **签名与位置**：`build_prompt(task, token, result_path=None, text_only=False, tier=None, max_lines=None, role=None)` 新增可选 `role=None`；`cmd_ask`（约 847 行）传入已解析的 `role`。
-- **注入格式**：当 `role` 在 `ROLES` 中时，在 `[TASK <shortid>]` 之后、`--- 任务开始 ---` 之前插入**恰好 1 行**（~30 token）：
-  `[ROLE <role> | 职责：<duty>；禁区：<forbid>]`（若 `forbid` 为空则省略`；禁区：...`）。
-- **兼容性**：`role` 为 `None`、未知或旧带连字符 label（不在 `ROLES`）时不插入任何行，现有无角色行为与 `prompt_*.golden` 逐字节不变。
-- **`top` 档同样注入**：`top` 档（如 `architect`/`arbiter`）最怕长会话越权写代码，1 行仅 ~30 token，远低于返工成本，且三档规则统一无特例。
+- **Signature and location**: `build_prompt(task, token, result_path=None, text_only=False, tier=None, max_lines=None, role=None)` adds optional `role=None`; `cmd_ask` (around line 847) passes the parsed `role`.
+- **Injection format**: when `role` is in `ROLES`, insert **exactly 1 line** (~30 tokens) after `[TASK <shortid>]` and before `--- TASK START ---`:
+  `[ROLE <role> | duty: <duty>; forbid: <forbid>]` (if `forbid` is empty, omit `; forbid: ...`).
+- **Compatibility**: when `role` is `None`, unknown, or an old hyphenated label (not in `ROLES`), no line is inserted; existing no-role behavior and `prompt_*.golden` stay byte-identical.
+- **`top` tier also injects**: `top` tiers (such as `architect`/`arbiter`) are most at risk of overstepping into code during long sessions; 1 line is only ~30 tokens, far below rework cost, and all three tiers follow one rule with no exceptions.
 
-### 4. `compact` 3-pane 编队（`hao/references/roles.md` 编队表）
+### 4. `compact` 3-pane formation (`hao/references/roles.md` formation table)
 
-- **改动**：在 `roles.md:64–69` 编队表直接新增 3 行：`| compact | 协调者兼技术负责人 coordinator | techlead |`、`| compact | 架构师 architect | architect |`、`| compact | 工作者 worker | developer |`（键名均带反引号）。
-- **自动加载与重复 pane**：`compact`（7 字母）与 3 个位置名均满足 `NAME_KEY_RE`（`^[a-z]{4,20}$`），`names.py:105–142` **自动加载，无需改 `names.py` 或 `cmd_formation`**。调用 `hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names a,b,c` 时 3 个槽位对应 3 个不同 pane，天然通过 `seen_panes` 校验；`standard` 对同 pane 填两槽仍保持 exit 2（坚持一 pane 一 label）。
+- **Change**: directly add 3 rows to the formation table at `roles.md:64–69`: `| compact | coordinator also tech lead | techlead |`, `| compact | architect | architect |`, `| compact | worker | developer |` (key names keep backticks).
+- **Automatic loading and duplicate panes**: `compact` (7 letters) and the 3 position names all satisfy `NAME_KEY_RE` (`^[a-z]{4,20}$`), so `names.py:105–142` **loads them automatically, with no need to change `names.py` or `cmd_formation`**. When calling `hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names a,b,c`, the 3 slots map to 3 distinct panes and naturally pass the `seen_panes` check; `standard` filling two slots with the same pane still exits 2 (one pane, one label).
 
-### 验收标准
+### Acceptance criteria
 
-1. **P1-1 角色目录与 `compact` 加载（机检）**：`names.ROLES` 28 个角色均含非空 `duty` 与 `forbid`；`names.FORMATIONS["compact"]` 为 `[("coordinator","techlead"),("architect","architect"),("worker","developer")]`；`hao formation compact ...` 3-pane 正常执行且不放宽重复 pane 校验。
-   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest test_roles test_formation_cmd -v`
-2. **P1-2 角色锚点注入与无角色逐字节不变（机检）**：已知 `role`（含 `top`/`mid`/`low`）在 `build_prompt` 与 `cmd_ask` 的 `[TASK ...]` 后注入 1 行 `[ROLE ...]`，且防回显（`token not in prompt`）与 `tail` 提取不受影响；`role=None`/未知角色输出与 `prompt_*.golden` 逐字节一致。
-   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest test_phase_roles_ask -v`
-3. **P1-3 全量回归与文档守卫（机检）**：全量单测、离线 `PATH` 单测、文档命令守卫与 `hao/README.md` ≤ 200 行全过。
-   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p1/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && wc -l /Users/spoon/Code/.worktrees/skill-vault-p1/hao/README.md`
-4. **P1-4 文档可读性与一致性（人工）**：`workflow.md` 含 3 问向导、场景→形态决策表与 G2 禁区核对项，`SKILL.md` 含精简入口，28 条禁区简洁无矛盾、不含旧带连字符角色名。
+1. **P1-1 role catalog and `compact` loading (machine-checked)**: all 28 roles in `names.ROLES` have non-empty `duty` and `forbid`; `names.FORMATIONS["compact"]` is `[("coordinator","techlead"),("architect","architect"),("worker","developer")]`; `hao formation compact ...` runs normally as a 3-pane formation without relaxing the duplicate-pane check.
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_roles test_formation_cmd -v`
+2. **P1-2 role anchor injection and byte-identical no-role output (machine-checked)**: a known `role` (including `top`/`mid`/`low`) injects 1 `[ROLE ...]` line after `[TASK ...]` in both `build_prompt` and `cmd_ask`, without affecting echo protection (`token not in prompt`) or `tail` extraction; `role=None`/unknown roles produce byte-identical output to `prompt_*.golden`.
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_phase_roles_ask -v`
+3. **P1-3 full regression and doc guards (machine-checked)**: full unit tests, offline `PATH` unit tests, doc command guards, and `hao/README.md` ≤ 200 lines all pass.
+   Command: `cd <worktree>/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && wc -l <worktree>/hao/README.md`
+4. **P1-4 doc readability and consistency (manual)**: `workflow.md` contains the 3-question wizard, scenario → formation decision table, and G2 forbidden-area check item; `SKILL.md` has a concise entry; the 28 forbidden lines are concise and non-contradictory, without old hyphenated role names.
 
-### 风险
+### Risks
 
-1. **锚点仅在每次 `hao ask` 注入一次**：无法管束对端单轮多工具调用内的内部漂移，需配合状态文件、定期清会话与 G2 diff 机检共同生效。
-2. **自定义 4 列 `roles.md` 与 `hao/README.md` 200 行上限**：`_ROLE_ROW` 必须保持第 5 列可选以免破坏 4 列测试夹具；`hao/README.md` 现恰 200 行，若提及 `compact`/锚点须压行保 ≤ 200。
+1. **The anchor is injected only once per `hao ask`**: it cannot constrain internal drift within one peer turn containing multiple tool calls; it needs to work together with state files, periodic session clearing, and G2 diff machine checks.
+2. **Custom 4-column `roles.md` and the `hao/README.md` 200-line cap**: `_ROLE_ROW` must keep the 5th column optional so 4-column test fixtures are not broken; `hao/README.md` is currently exactly 200 lines, so mentioning `compact`/the anchor requires compressing lines to stay ≤ 200.
 
-### 不做
+### Non-goals
 
-- 不做每轮对话注入/常驻上下文同步，不按任务 id 自动拼历史上下文；
-- 不改 `cmd_formation` 允许同一 pane 挂两个角色（坚持一 pane 一 label）；
-- 不做 CLI 交互式问答命令，不记录模型，不碰 P2/P3/P4 范围。
+- No per-turn conversation injection or always-on context sync, and no automatic history stitching by task id;
+- Do not change `cmd_formation` to allow one pane to hold two roles (keep one pane, one label);
+- No CLI interactive Q&A command, do not record models, and do not touch P2/P3/P4 scope.
 
-## 复杂度与可扩展性评估（用户评审时补充）
+## Complexity and extensibility assessment (added during user review)
 
-**复杂度：低。** 场景决策表与 compact 编队都是纯文档/数据（0 代码）；角色禁区约 10 行（`roles.md` 第 5 列 + `names.py` 正则扩展）；锚点注入约 15 行（`build_prompt` + `cmd_ask`）。真正要小心处理的只有两处：`names.py` 的 `_ROLE_ROW` 正则改可选第 5 列（写不好会弄坏 28 个角色和测试夹具的解析），以及 `hao/README.md` 已贴满 200 行（加说明要先压缩别处）。整体 1–2 个 commit，代码 30–50 行，测试约 100 行。
+**Complexity: low.** The scenario decision table and compact formation are pure docs/data (0 code); role forbidden areas are ~10 lines (`roles.md` 5th column + `names.py` regex extension); anchor injection is ~15 lines (`build_prompt` + `cmd_ask`). Only two places need care: changing `names.py`'s `_ROLE_ROW` regex to an optional 5th column (done badly it breaks parsing of 28 roles and test fixtures), and `hao/README.md` is already at 200 lines (adding notes requires compressing elsewhere). Overall 1–2 commits, 30–50 lines of code, about 100 lines of tests.
 
-**可扩展性：好，数据驱动。** 加新场景 = 决策表加一行；加新角色 = `roles.md` 加一行（含禁区列）；加新编队 = 编队表加几行（像 compact）。禁区经 `ROLES[role]["forbid"]` 一处定义多处复用（锚点、G2 门禁）。没有引入新的抽象层，与 hao“目录是数据、加行即生效”的风格一致。
+**Extensibility: good, data-driven.** Add new scenario = add a row to the decision table; add new role = add a row to `roles.md` (including forbid column); add new formation = add a few rows to the formation table (like compact). Forbidden areas are defined once in `ROLES[role]["forbid"]` and reused in multiple places (anchor, G2 gate). No new abstraction layer is introduced; this matches hao's style of "catalog is data, adding a row takes effect".
 
-**可扩展性的边界（如实）**：锚点是静态一行（角色名+职责+禁区），不支持动态内容，以后加字段要克制（每项都涨 token）；决策表是静态文档，场景划分靠人维护；禁区是文本不是可执行规则，靠 G2 门禁和锚点提醒起作用，不自动强制——做成硬拦截是另一个量级的工作，不在本方案内。
+**Extensibility limits (as stated)**: the anchor is a static line (role name + duty + forbid), no dynamic content; adding fields later requires restraint (each adds tokens); the decision table is static documentation and scenario classification is maintained by hand; forbidden areas are text, not executable rules, and work through the G2 gate and anchor reminder, not automatic enforcement — making them hard blocks is another scale of work, out of scope for this proposal.
 
-**用户已批准开工（2026-12-05）。**
+**User has approved starting work (2026-12-05).**

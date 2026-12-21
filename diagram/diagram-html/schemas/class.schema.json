@@ -43,6 +43,11 @@
         "animation": {
           "$ref": "common.schema.json#/$defs/animation"
         },
+        "feedback_links": {
+          "type": "boolean",
+          "description": "false hides the page footer with feedback and GitHub star links."
+        },
+        "return": { "$ref": "common.schema.json#/$defs/returnLink" },
         "visual_preset": {
           "$ref": "common.schema.json#/$defs/visualPreset"
         },
@@ -151,8 +156,15 @@
           "kind"
         ],
         "properties": {
+          "detail": { "type": "string", "minLength": 1 },
           "id": {
             "$ref": "common.schema.json#/$defs/id"
+          },
+          "change": {
+            "$ref": "common.schema.json#/$defs/changeStatus"
+          },
+          "emphasis": {
+            "$ref": "common.schema.json#/$defs/emphasis"
           },
           "label": {
             "type": "string",
@@ -218,8 +230,16 @@
           "kind"
         ],
         "properties": {
+          "detail": { "type": "string", "minLength": 1 },
+          "citations": { "$ref": "common.schema.json#/$defs/sourceReferences" },
           "id": {
             "$ref": "common.schema.json#/$defs/id"
+          },
+          "change": {
+            "$ref": "common.schema.json#/$defs/changeStatus"
+          },
+          "emphasis": {
+            "$ref": "common.schema.json#/$defs/emphasis"
           },
           "from": {
             "$ref": "common.schema.json#/$defs/id"
@@ -296,6 +316,13 @@
         "name"
       ],
       "properties": {
+        "change": {
+          "$ref": "common.schema.json#/$defs/changeStatus"
+        },
+        "previousType": {
+          "type": "string",
+          "minLength": 1
+        },
         "name": {
           "type": "string",
           "minLength": 1
@@ -310,6 +337,22 @@
         "static": {
           "type": "boolean"
         }
+      },
+      "if": {
+        "required": [
+          "previousType"
+        ],
+        "properties": {
+          "previousType": {}
+        }
+      },
+      "then": {
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {}
+        }
       }
     },
     "method": {
@@ -319,6 +362,9 @@
         "name"
       ],
       "properties": {
+        "change": {
+          "$ref": "common.schema.json#/$defs/changeStatus"
+        },
         "name": {
           "type": "string",
           "minLength": 1

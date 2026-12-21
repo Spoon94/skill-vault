@@ -1,5 +1,7 @@
 # 技能检查&优化
 
+> **历史归档（2026-12-21）**：本文是早期技能检查记录，保留原文作为历史参考。文中提到的 12 个被删技能（含 `superpowers/writing-skills`、`superpowers/test-driven-development`、`superpowers/using-git-worktrees`、`superpowers/diagnosing-superpowers` 等）已从本仓库移除，不再代表当前技能清单或规则。
+
 ## 待办清单
 - [ ] 检查所有技能是否符合 @anthropics/ 标准技能编写,检查技能对象目录：@mcp2cli/、@obsidian/、@superpowers/、@worktrunk/，将问题写入问题清单章节，将优化写入优化方案章节
 - [ ] 检查所有技能是否有安全隐患

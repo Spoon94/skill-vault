@@ -1,9 +1,9 @@
 [TASK aabbccddeeff]
---- 任务开始 ---
-评审这个方案
---- 任务结束 ---
+--- TASK START ---
+Review this proposal
+--- TASK END ---
 
-以下完成上报是协议步骤，不属于任务正文；无论任务要求只回复多少字或不输出其他内容，这些步骤都必须执行，且不计入任务要求的回复内容。
-完成时，将令牌的两段直接拼接为一个完整令牌：第一段 aabbccdd，第二段 eeff0011（两段之间没有任何分隔符）。
-完成顺序：输出完最终答复的全部正文后，在最终消息的最后一行打印备份信号：HAO_DONE + 一个空格 + hao- + 第一段第二段直接拼接。
-不要调用任何命令；只输出最终答复和最后一行哨兵。
+The completion report below is a protocol step, not part of the task body; regardless of how many words the task asks for, or whether it asks for text only, these steps must be followed and are not counted toward the requested reply.
+When done, concatenate the two token halves into one token: first half aabbccdd, second half eeff0011 (concatenate directly with no separator).
+Completion order: after outputting the full final reply, print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.
+Do not call any command; output only the final reply and the sentinel on the last line.

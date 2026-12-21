@@ -186,9 +186,9 @@ class TestR11UnresponsiveWarning(unittest.TestCase):
 class TestR12PromptApproval(unittest.TestCase):
     def test_prompt_prefers_backup_without_requesting_approval(self):
         prompt = hao.build_prompt("task", "hao-" + "aabbccddeeff0011")
-        self.assertIn("需要向用户申请审批", prompt)
-        self.assertIn("不要请求审批", prompt)
-        self.assertIn("只打印备份信号", prompt)
+        self.assertIn("needs user approval", prompt)
+        self.assertIn("do not request approval", prompt)
+        self.assertIn("print only the backup signal", prompt)
         self.assertNotIn("hao-aabbccddeeff0011", prompt)
 
 

@@ -17,7 +17,7 @@ This file is for **agents**. Humans get the overview from the README; agents fol
 | Platform | Install directory | How to detect |
 |------|----------|----------|
 | Claude Code | `~/.claude/skills/` | A `claude` command exists in the environment |
-| Codex CLI | `~/.codex/skills/` | A `codex` command exists in the environment |
+| Codex CLI | `~/.agents/skills/` or `.agents/skills/` inside a project | A `codex` command exists in the environment |
 | Copilot CLI | `~/.agents/skills/` | A `copilot` command exists in the environment |
 | OpenCode | `~/.opencode/skills/` | An `opencode` command exists in the environment |
 | Gemini CLI | Supports `SKILL.md`; `~/.gemini/skills/` or `.gemini/skills/` inside a project | A `gemini` command exists in the environment |

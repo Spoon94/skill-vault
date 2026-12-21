@@ -1,49 +1,49 @@
-# hao 等待内核模块化拆分（waiting.py）
+# Modularizing the hao wait kernel (waiting.py)
 
-> 分工：quill 设计并验收，verse 实施。分支 `refactor/hao-waiting-module`（基于 main 73ae0ae，PR #11 合并后）。
-> 要求（用户）：**性能、正确性都要保障。**
+> Division: the tech lead designs and verifies; the developer implements. The feature branch (based on main 73ae0ae, after PR #11 merged).
+> Requirement (user): **guarantee both performance and correctness.**
 
-## 目标
+## Goal
 
-把 `hao/scripts/hao`（2732 行）的**等待内核**拆出为 `hao/scripts/waiting.py`（883 行），主文件降到 **1786 行**。纯移动代码，不改逻辑。
+Split the **wait kernel** out of `hao/scripts/hao` (2732 lines) into `hao/scripts/waiting.py` (883 lines), reducing the main file to **1786 lines**. Pure code move, no logic changes.
 
-## 方案：物理分文件 + 加载时 exec 合并命名空间（已验证）
+## Approach: physical file split + exec into the same namespace at load time (verified)
 
-主文件新增 `_include_waiting()`，在 `build_parser()` 之前把 `waiting.py` **exec 进自己的命名空间**。所有函数/常量仍在 `hao` 模块命名空间。
+Add `_include_waiting()` to the main file; before `build_parser()`, it **execs `waiting.py` into its own namespace**. All functions/constants remain in the `hao` module namespace.
 
-**为什么不用独立命名空间模块**：现有测试用 `SourceFileLoader` 加载单文件 `hao` 并 `mock.patch.object(hao, …)`，离线守卫替换 `hao.run_herdr`。若拆成独立模块，各函数的内部引用会指向**各自模块**的命名空间，这些 patch 全部失效（`hao._sentinel_check`、`hao.FAST_PATH_SECONDS`、guard 等），必须改动全部测试与 guard。exec include 保持单一命名空间——**372 个测试一个都不用改，guard 照常工作，运行时零额外间接层**。
+**Why not a separate-namespace module**: existing tests load the single-file `hao` with `SourceFileLoader` and use `mock.patch.object(hao, …)`, while the offline guard replaces `hao.run_herdr`. With a separate module, internal references inside functions point to **their own module** namespace, so all those patches would fail (`hao._sentinel_check`, `hao.FAST_PATH_SECONDS`, the guard, etc.) and every test and guard would need changes. An exec include preserves one namespace — **none of the 372 tests need changes, guards work as before, and there is zero extra runtime indirection**.
 
-## 已完成的可行性验证（quill，/tmp/poc）
+## Completed feasibility verification (the tech lead, <tmp>/poc)
 
-- 372 个单元测试在正常环境与 herdr 不可达两种模式全过。
-- 集成冒烟通过。
-- 11/11 关键函数拆分前后输出完全一致（`build_prompt` 三档、`_token_matches`、`_normalize_for_match`、`_join_wrapped_sentinels`、`_tail_from_pane_text`、`SENTINEL_RE.pattern`、各扫描常量）。
+- All 372 unit tests pass in both normal and herdr-unreachable modes.
+- The integration smoke test passes.
+- 11/11 key functions produce identical output before and after the split (`build_prompt` in three tiers, `_token_matches`, `_normalize_for_match`, `_join_wrapped_sentinels`, `_tail_from_pane_text`, `SENTINEL_RE.pattern`, and scan constants).
 
-## 拆分边界
+## Split boundary
 
-- **移到 `waiting.py`**（约 883 行）：`_wait_sentinel`、`_wait_lifecycle`、`_wait_file`、`cmd_wait`、`cmd_done`、哨兵匹配（`_token_matches`、`_join_wrapped_sentinels`、`_sentinel_check`、`_sentinel_scan_tail`、`_confirm_sentinel`）、tail 提取（`_tail_from_pane_text`、`_normalize_for_match`、`_strip_tui_line`、`_prompt_end_line`、`_completion_tail`）、等待辅助（`_timeout_detail`、`_wait_round_rec`、`_agent_status_gate`、`_finish_sentinel`、`_finish_done` 等）及相关常量（`SENTINEL_RE`、`_PREFIX_LINE_RE`、`FAST_PATH_SECONDS`、`WORKING_SCAN_INTERVAL`、`SETTLED_SCAN_INTERVAL` 等）。
-- **保留在 `hao`**：基础工具（`run_herdr`、`normalize_id`、`label_role`…）、name/clear/restore、suggest、`build_prompt`/`cmd_ask`、cancel/abort/stop、modes helpers、status/list/result/clean/doctor、CLI parser/main。
+- **Moved to `waiting.py`** (about 883 lines): `_wait_sentinel`, `_wait_lifecycle`, `_wait_file`, `cmd_wait`, `cmd_done`, sentinel matching (`_token_matches`, `_join_wrapped_sentinels`, `_sentinel_check`, `_sentinel_scan_tail`, `_confirm_sentinel`), tail extraction (`_tail_from_pane_text`, `_normalize_for_match`, `_strip_tui_line`, `_prompt_end_line`, `_completion_tail`), wait helpers (`_timeout_detail`, `_wait_round_rec`, `_agent_status_gate`, `_finish_sentinel`, `_finish_done`, etc.), and related constants (`SENTINEL_RE`, `_PREFIX_LINE_RE`, `FAST_PATH_SECONDS`, `WORKING_SCAN_INTERVAL`, `SETTLED_SCAN_INTERVAL`, etc.).
+- **Retained in `hao`**: basic utilities (`run_herdr`, `normalize_id`, `label_role`...), name/clear/restore, suggest, `build_prompt`/`cmd_ask`, cancel/abort/stop, mode helpers, status/list/result/clean/doctor, CLI parser/main.
 
-## verse 的实施步骤
+## Implementation steps for the developer
 
-1. `git checkout main && git pull --ff-only`（应在 `refactor/hao-waiting-module` 分支，先 `git checkout -b refactor/hao-waiting-module` 若尚未建）。
-2. 运行 quill 已验证的拆分脚本：`python3 /tmp/poc_split.py /Users/spoon/Code/skill-vault`。它用 AST 精确按函数/常量名拆分，生成 `hao/scripts/waiting.py` 并重写 `hao/scripts/hao`（含 `_include_waiting`）。
-3. 检查：`hao/scripts/hao` 1786 行、`hao/scripts/waiting.py` 883 行，两文件 `ast.parse` 通过。
-4. 跑测试：正常环境 + herdr 不可达（PATH 上 `exit 1` 的 herdr 替身）+ `tests/hao/integration/test_integration.py`，全部通过。
-5. `git add hao/scripts/hao hao/scripts/waiting.py`，提交 `refactor(hao): split the waiting kernel into waiting.py`，push。
-6. 简报 ≤10 行（行数变化、两种模式测试数、集成结果），按协议 `hao done`。
+1. `git checkout main && git pull --ff-only` (you should be on the feature branch; if it does not exist yet, create it with `git checkout -b <feature-branch>`).
+2. Run the split script the tech lead already verified: `python3 <tmp>/poc_split.py <repo>`. It uses AST to split precisely by function/constant name, generates `hao/scripts/waiting.py`, and rewrites `hao/scripts/hao` (including `_include_waiting`).
+3. Check: `hao/scripts/hao` 1786 lines, `hao/scripts/waiting.py` 883 lines, and both files pass `ast.parse`.
+4. Run tests: normal environment + herdr unreachable (a herdr stub on PATH that does `exit 1`) + `tests/hao/integration/test_integration.py`; all pass.
+5. `git add hao/scripts/hao hao/scripts/waiting.py`, commit `refactor(hao): split the waiting kernel into waiting.py`, push.
+6. Brief ≤10 lines (line-count change, test counts in both modes, integration result), then `hao done` per protocol.
 
-## 验收（quill）
+## Acceptance (the tech lead)
 
-- 372 测试两种模式全过 + 集成冒烟。
-- 拆分前后关键函数行为一致（已验证的方法复跑）。
-- 真机功能回归：短任务、长任务（sleep 75）、两个 text-only 任务、tier 分档，全部正常。
-- **性能**：对比拆分前后 `hao` 的加载/启动开销（exec include 应只多毫秒级），确认无退化；等待循环运行时代码路径不变。
-- 通过后 quill 提 PR，**不合并**（用户合并）。
+- 372 tests pass in both modes + integration smoke test.
+- Key function behavior is identical before and after the split (re-run the verified method).
+- Real-machine functional regression: short task, long task (sleep 75), two text-only tasks, and tier levels all work normally.
+- **Performance**: compare `hao` load/startup overhead before and after the split (exec include should add only milliseconds), confirm no regression; runtime code paths in the wait loop are unchanged.
+- After passing, the tech lead opens the PR and **does not merge** (the user merges).
 
-## 约束
+## Constraints
 
-- **纯移动代码，不改任何逻辑**；不改任何测试文件；不改 `ledger.py`/`names.py`。
-- 自包含（skill 目录内），入口仍是 `python3 scripts/hao`，零外部依赖。
-- 拆分脚本 `/tmp/poc_split.py` 是一次性工具，**不提交到仓库**（提交只含 `hao/scripts/hao` 与 `hao/scripts/waiting.py`）。
-- 禁止 `pkill -f`/`killall`；测试不启动真实 agent；真机验收由 quill 做。
+- **Pure code move, no logic changes**; do not change any test file; do not change `ledger.py`/`names.py`.
+- Self-contained (inside the skill directory); entry point remains `python3 scripts/hao`; zero external dependencies.
+- The split script `<tmp>/poc_split.py` is a one-off tool and is **not committed to the repository** (the commit contains only `hao/scripts/hao` and `hao/scripts/waiting.py`).
+- `pkill -f`/`killall` are forbidden; tests do not start real agents; the tech lead runs real-machine acceptance.

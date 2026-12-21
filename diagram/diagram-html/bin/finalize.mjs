@@ -2,12 +2,13 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { canonicalFuturePath, pathsAlias, resolveNativeOutputDirectory, resolveOutputPath } from '../renderers/shared/output-path.mjs';
 import { boundedSidecarStem } from '../renderers/shared/sidecar-path.mjs';
 import {
   captureAtomicOutput, captureRegularFileBinding, publishRegularFileBinding,
-  releaseRegularFileBinding, removeOwnedRegularFile, verifyAtomicOutput,
+  releaseRegularFileBinding, removeOwnedRegularFile, quarantineRemoveRegularFileBinding, verifyAtomicOutput,
 } from '../renderers/shared/atomic-output.mjs';
 import {
   browserCheckSidecarPaths,
@@ -18,6 +19,9 @@ import {
   VISUAL_CHECK_VIEWPORTS,
 } from './visual-check.mjs';
 import { startDeliveryUpdateCheck } from './delivery-update.mjs';
+import { UPDATE_NOTICE_ENV, resolveUpdateNotice } from './update-notice.mjs';
+import { EXPLAINER_VIEWPORTS } from '../explainer/browser-check.mjs';
+import { declaredExplainerInputPaths, explainerDeliveryEvidence } from '../explainer/prepare.mjs';
 
 export const FINALIZE_STAGES = Object.freeze(['validate', 'deliver', 'check', 'browser-check']);
 const FINALIZE_UPDATE_DEADLINE_MS = 4_000;
@@ -26,13 +30,18 @@ function sha256(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
 }
 
-function identity(file) {
+function readFileIdentity(file) {
+  const resolved = path.resolve(file);
   try {
     const bytes = fs.readFileSync(file);
-    return { path: path.resolve(file), sha256: sha256(bytes), bytes: bytes.byteLength };
+    return { identity: { path: resolved, sha256: sha256(bytes), bytes: bytes.byteLength }, bytes };
   } catch {
-    return { path: path.resolve(file) };
+    return { identity: { path: resolved } };
   }
+}
+
+function identity(file) {
+  return readFileIdentity(file).identity;
 }
 
 function durationMs(start) {
@@ -146,15 +155,34 @@ function exactViewportCoverage(entries, viewports, predicate) {
 
 function validBrowserEvidence(receipt) {
   if (receipt.family === 'explainer') {
-    const viewports = [1280, 1440].flatMap(width => ['light', 'dark'].map(theme => ({ width, height: 900, theme })));
-    const groups = ['containment', 'readability', 'viewerChrome', 'themeStates'];
+    const widths = EXPLAINER_VIEWPORTS.map(({ width }) => width);
+    const themes = ['light', 'dark'];
+    const viewports = EXPLAINER_VIEWPORTS.flatMap(viewport => themes.map(theme => ({ ...viewport, theme })));
+    const viewportGroup = (name, predicate = () => true) => {
+      const group = receipt[name];
+      if (group?.status !== 'pass' || !Array.isArray(group.viewports)) return false;
+      const entries = group.viewports.map(entry => ({ ...entry, requestedTheme: entry?.requestedTheme || entry?.theme }));
+      return exactViewportCoverage(entries, viewports, (entry, expected) => entry.ok === true && predicate(entry, expected));
+    };
+    const themedObservations = (name, predicate = () => true) => {
+      const group = receipt[name];
+      const rows = group?.observations;
+      return group?.status === 'pass' && Array.isArray(rows) && rows.length === viewports.length
+        && viewports.every(({ width, theme }) => rows.some(row => row?.width === width && row.theme === theme
+          && row.ok === true && predicate(row)));
+    };
+    const print = receipt.print?.observations;
     return receipt.viewportPolicy === 'explainer-desktop-v1'
-      && groups.every(group => receipt[group]?.status === 'pass'
-        && exactViewportCoverage(receipt[group].viewports?.map(entry => ({ ...entry, requestedTheme: entry.requestedTheme || entry.theme })), viewports, (entry, expected) =>
-          entry.ok === true && (entry.requestedTheme || entry.theme) === expected.theme))
-      && ['commonQa', 'interactions', 'references', 'noJavaScript', 'print'].every(group =>
-        receipt[group]?.status === 'pass' && Array.isArray(receipt[group].observations) && receipt[group].observations.length > 0
-        && receipt[group].observations.every(entry => entry.ok === true));
+      && viewportGroup('containment')
+      && viewportGroup('readability', entry => entry.readabilityOk === true)
+      && viewportGroup('viewerChrome', entry => entry.viewerChromeOk === true)
+      && viewportGroup('themeStates', (entry, expected) => entry.resolvedTheme === expected.theme)
+      && ['commonQa', 'interactions', 'references'].every(name => themedObservations(name))
+      && themedObservations('noJavaScript', ({ states }) => Array.isArray(states) && states.length === themes.length
+        && themes.every(theme => states.some(state => state?.theme === theme && state.ok === true)))
+      && receipt.print?.status === 'pass' && Array.isArray(print)
+      && print.every(row => row?.ok === true && widths.includes(row.width))
+      && widths.every(width => print.some(row => row.width === width));
   }
   return exactViewportCoverage(receipt.containment?.viewports, VISUAL_CHECK_VIEWPORTS, (entry) => (
     entry.theme === 'light' && entry.ok === true
@@ -264,7 +292,7 @@ function showcaseWarningDiagnostics(receipt) {
   });
 }
 
-function stageBindingDiagnostic({ stage, receipt, expectedArtifact, expectedReceiptId, output, specification, type, deliveryValidation }) {
+function stageBindingDiagnostic({ stage, receipt, expectedArtifact, expectedReceiptId, output, specification, type, deliveryValidation, expectedExplainer }) {
   if (stage === 'deliver') {
     if (receipt.type !== type) {
       return {
@@ -276,19 +304,36 @@ function stageBindingDiagnostic({ stage, receipt, expectedArtifact, expectedRece
         supportedFixes: ['rerun finalize with a delivery command for the requested diagram type'],
       };
     }
-    if (!identitiesMatch(receipt.specification, specification)) {
+    // path-contract-allow: lexical-capability -- The receipt must echo the frozen input spelling, including symlinked directories.
+    if (receipt.input !== specification.path || !identitiesMatch(receipt.specification, specification)) {
       return {
         code: 'finalize/candidate-changed-during-delivery',
         severity: 'error',
         message: 'The delivery command froze a different candidate than finalize started with.',
         subject: { stage: 'validate', candidate: specification.path },
         evidence: {
+          expectedInput: specification.path,
+          actualInput: receipt.input,
           expectedSha256: specification.sha256,
           actualSha256: receipt.specification?.sha256,
           expectedBytes: specification.bytes,
           actualBytes: receipt.specification?.bytes,
         },
         supportedFixes: ['restore the frozen candidate and rerun finalize'],
+      };
+    }
+    if (expectedExplainer && !isDeepStrictEqual(receipt.explainer, expectedExplainer)) {
+      return {
+        code: 'finalize/prepared-evidence-mismatch',
+        severity: 'error',
+        message: 'The delivery receipt does not identify the Explainer bundle and dependencies that finalize prepared.',
+        subject: { stage, candidate: specification.path },
+        evidence: {
+          expectedDigest: expectedExplainer.preparedSha256,
+          actualDigest: receipt.explainer?.preparedSha256,
+          dependenciesMatch: isDeepStrictEqual(receipt.explainer?.dependencies, expectedExplainer.dependencies),
+        },
+        supportedFixes: ['prepare the current draft and rerun finalize'],
       };
     }
     if ((!receipt.output || !pathsAlias(receipt.output, output)) || !identitiesMatch(receipt.artifact, identity(output))) {
@@ -339,7 +384,8 @@ function stageBindingDiagnostic({ stage, receipt, expectedArtifact, expectedRece
   return null;
 }
 
-function finalArtifactDiagnostic({ output, expectedArtifact, expectedReceiptId, type, deliveryPath, inspectDelivery }) {
+function finalArtifactDiagnostic({ output, deliveryReceipt, type, deliveryPath, inspectDelivery }) {
+  const { artifact: expectedArtifact, receiptId: expectedReceiptId } = deliveryReceipt;
   // Recheck dev's pending/lock, physical identity, and regular-file provenance barriers at handoff.
   const provenance = inspectDelivery?.(output);
   if (provenance && (!provenance.ok || provenance.receiptId !== expectedReceiptId)) {
@@ -355,12 +401,17 @@ function finalArtifactDiagnostic({ output, expectedArtifact, expectedReceiptId, 
   } catch {
     delivery = null;
   }
+  const preparedEvidenceMatches = isDeepStrictEqual(delivery?.explainer, deliveryReceipt.explainer);
   if (identitiesMatch(currentArtifact, expectedArtifact)
       && delivery?.schemaVersion === 1
       && delivery.command === 'deliver'
       && delivery.status === 'current'
       && delivery.receiptId === expectedReceiptId
       && delivery.type === type
+      // path-contract-allow: lexical-capability -- The sidecar must retain the input spelling verified at delivery.
+      && delivery.input === deliveryReceipt.input
+      && identitiesMatch(delivery.specification, deliveryReceipt.specification)
+      && preparedEvidenceMatches
       && typeof delivery.output === 'string' && pathsAlias(delivery.output, output)
       && identitiesMatch(delivery.artifact, expectedArtifact)) return null;
   return {
@@ -373,6 +424,11 @@ function finalArtifactDiagnostic({ output, expectedArtifact, expectedReceiptId, 
       currentArtifact,
       expectedDeliveryReceiptId: expectedReceiptId,
       expectedType: type,
+      expectedInput: deliveryReceipt.input,
+      currentInput: delivery?.input ?? null,
+      expectedSpecification: deliveryReceipt.specification,
+      currentSpecification: delivery?.specification ?? null,
+      preparedEvidenceMatches,
       ...(delivery?.receiptId ? { currentDeliveryReceiptId: delivery.receiptId } : {}),
       ...(delivery?.type ? { currentType: delivery.type } : {}),
       ...(delivery?.artifact ? { currentDeliveryArtifact: delivery.artifact } : {}),
@@ -553,13 +609,39 @@ function defaultDeliveryPaths(output) {
   };
 }
 
-function reservedFinalizePaths({ input, output, outDir, deliveryPaths }) {
-  const browser = browserCheckSidecarPaths(output, { outDir });
-  return [path.resolve(input), path.resolve(output), ...Object.values(deliveryPaths(output)), browser.receipt];
+// A reverted specification must not retain the retry's current-delivery claim.
+// Preserve sidecars from other deliveries and remove only the verified inode.
+function invalidateRepairedDelivery(output, delivery, deliveryPaths) {
+  if (!delivery?.ok || !delivery.receiptId) return;
+  const file = deliveryPaths(output).provenance;
+  const captured = captureRegularFileBinding(file, {
+    subject: 'finalize-repaired-delivery', includeContent: true,
+  });
+  if (captured.reason?.systemCode === 'ENOENT') return;
+  if (captured.status !== 'captured') throw new Error('Cannot bind the repaired delivery sidecar.');
+  try {
+    const sidecar = JSON.parse(captured.content.buffer.toString('utf8'));
+    if (sidecar.receiptId !== delivery.receiptId) return;
+    const owned = sidecar.status === 'current' && sidecar.command === 'deliver'
+      && pathsAlias(sidecar.output, output)
+      && sidecar.artifact?.sha256 === delivery.artifact?.sha256
+      && sidecar.specification?.sha256 === delivery.specification?.sha256;
+    if (!owned) throw new Error('The repaired delivery sidecar changed before rollback.');
+    const removed = quarantineRemoveRegularFileBinding(captured.binding, file, {
+      subject: 'finalize-repaired-delivery', expectedLinks: 1,
+    });
+    if (removed.status !== 'removed') throw new Error('Cannot invalidate the repaired delivery sidecar.');
+  } finally {
+    releaseRegularFileBinding(captured.binding);
+  }
 }
 
-// Node moves that remove the measured crossings and detours, most specific
-// first. Only positions and sizes change; every relationship keeps its endpoints.
+function reservedFinalizePaths({ input, output, outDir, deliveryPaths, inputPaths }) {
+  const browser = browserCheckSidecarPaths(output, { outDir });
+  return [path.resolve(input), ...inputPaths, path.resolve(output), ...Object.values(deliveryPaths(output)), browser.receipt];
+}
+
+// Review the measured crossings and detours without changing relationships.
 function placementHints({ crossings = [], detours = [], crowdedSides = [] }) {
   const name = (relation) => `${relation.from} → ${relation.to}`;
   const other = (relation, shared) => (relation.from === shared ? relation.to : relation.from);
@@ -569,29 +651,149 @@ function placementHints({ crossings = [], detours = [], crowdedSides = [] }) {
   }
   for (const crossing of crossings) {
     const shared = crossing.sharedNode;
-    hints.push(shared
-      ? `${name(crossing.left)} and ${name(crossing.right)} cross next to ${shared}: move node ${other(crossing.left, shared)} or ${other(crossing.right, shared)} so the two reach ${shared} from different sides (for example one level with it, one directly above or below it).`
-      : `${name(crossing.left)} crosses ${name(crossing.right)}: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.`);
+    if (!shared) {
+      hints.push(`${name(crossing.left)} crosses ${name(crossing.right)}. If the arrows are hard to follow, try moving a branch or return to an open lane across the main path.`);
+      continue;
+    }
+    const leftNeighbour = other(crossing.left, shared);
+    const rightNeighbour = other(crossing.right, shared);
+    const location = `${name(crossing.left)} and ${name(crossing.right)} cross next to ${shared}`;
+    hints.push(leftNeighbour === rightNeighbour
+      ? `${location}: trace both routes near ${shared} and check whether each has room for a separate approach.`
+      : `${location}. If the approaches are hard to distinguish, move node ${leftNeighbour} or ${rightNeighbour} so the two reach ${shared} from different sides.`);
   }
   for (const detour of detours) {
     if (detour.directCorridorBlockers?.length) continue;
-    hints.push(`${name(detour.relationship)} needs ${detour.bends} bends: move node ${detour.relationship.from} or ${detour.relationship.to} so they share a row or column with matching centers, or sit diagonally with a clear corner.`);
+    hints.push(`${name(detour.relationship)} needs ${detour.bends} bends. If the detour is confusing, move node ${detour.relationship.from} or ${detour.relationship.to} to align their centers on one row or column.`);
   }
   return [...new Set(hints)].slice(0, 8);
+}
+
+function gridReleaseAdvice(type, candidateBytes) {
+  if (type !== 'class' && type !== 'dataflow') return;
+  const candidate = parsedReceipt(candidateBytes);
+  const items = type === 'class' ? candidate?.types : candidate?.nodes;
+  if (!Array.isArray(items) || !items.some(item => Number.isFinite(item?.row)
+    || (type === 'class' && Number.isFinite(item?.col)))) return;
+  const edit = type === 'class'
+    ? 'If all cells are optional and no pos, canvas, route, side or label is pinned, remove types[].row and types[].col from every type together.'
+    : 'Remove optional nodes[].row values in the affected stages, including those crossed by a bypass. Keep each node in its stage.';
+  return `For an unclear path, try automatic placement on a copy. ${edit} Preserve user-fixed geometry and every relationship, member and source. Rerun finalize once and compare the routes.`;
+}
+
+function decimalParts(value) {
+  const [mantissa, expText = '0'] = String(value).split(/[eE]/);
+  const dot = mantissa.indexOf('.');
+  const digits = dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1);
+  const frac = dot === -1 ? 0 : mantissa.length - dot - 1;
+  return { num: BigInt(digits), scale: frac - Number(expText) };
+}
+
+function addDecimal(a, b) {
+  const scale = Math.max(a.scale, b.scale);
+  return {
+    num: a.num * (10n ** BigInt(scale - a.scale)) + b.num * (10n ** BigInt(scale - b.scale)),
+    scale,
+  };
+}
+
+function isAtLeastQuarter(gapStart, gapEnd, parentStart, parentEnd) {
+  const parts = [gapStart, gapEnd, parentStart, parentEnd];
+  const scale = Math.max(...parts.map(p => p.scale));
+  const [gs, ge, ps, pe] = parts.map(p => p.num * (10n ** BigInt(scale - p.scale)));
+  return 4n * (ge - gs) >= pe - ps;
+}
+
+// Only completed direct children bound an internal gap. Incomplete children
+// extend as lower bounds from their start, so they trim or suppress later
+// unattributed intervals without fabricating an end.
+function largestWaterfallGap(candidate) {
+  if (!Array.isArray(candidate?.spans)) return;
+  const completed = new Map();
+  const incomplete = [];
+  for (const span of candidate.spans) {
+    if (!Number.isFinite(span?.start)) continue;
+    const { id, name, parent, start, end, duration } = span;
+    const hasEnd = Number.isFinite(end);
+    const hasDuration = !hasEnd && Number.isFinite(duration);
+    const stop = hasEnd ? end : (hasDuration ? start + duration : undefined);
+    const startDec = decimalParts(start);
+    if (Number.isFinite(stop) && stop >= start) {
+      const endDec = hasEnd ? decimalParts(end) : addDecimal(startDec, decimalParts(duration));
+      completed.set(id, {
+        id, name, parent, start, end: stop, startDec, endDec,
+        children: [], minIncompleteStart: Infinity, minIncompleteStartDec: null,
+      });
+    } else if (!Number.isFinite(stop)) {
+      incomplete.push({ parent, start, startDec });
+    }
+  }
+  for (const span of completed.values()) {
+    const parent = completed.get(span.parent);
+    if (!parent || parent.end <= parent.start) continue;
+    if (span.end === span.start) {
+      if (span.start >= parent.start && span.start <= parent.end) {
+        parent.children.push({ start: span.start, end: span.start, startDec: span.startDec, endDec: span.startDec });
+      }
+      continue;
+    }
+    const start = Math.max(parent.start, span.start);
+    const end = Math.min(parent.end, span.end);
+    if (end > start) {
+      parent.children.push({
+        start, end,
+        startDec: span.start >= parent.start ? span.startDec : parent.startDec,
+        endDec: span.end <= parent.end ? span.endDec : parent.endDec,
+      });
+    }
+  }
+  for (const span of incomplete) {
+    const parent = completed.get(span.parent);
+    if (!parent || parent.end <= parent.start || span.start >= parent.end) continue;
+    const start = Math.max(parent.start, span.start);
+    if (start < parent.minIncompleteStart) {
+      parent.minIncompleteStart = start;
+      parent.minIncompleteStartDec = span.start >= parent.start ? span.startDec : parent.startDec;
+    }
+  }
+
+  let largest;
+  for (const { id, name, start, end, startDec, endDec, children, minIncompleteStart, minIncompleteStartDec } of completed.values()) {
+    if (end <= start || children.length < 2) continue;
+    children.sort((a, b) => a.start - b.start || a.end - b.end);
+    const parentDuration = end - start;
+    let coveredUntil = children[0].end;
+    let coveredUntilDec = children[0].endDec;
+    for (let i = 1; i < children.length; i++) {
+      const child = children[i];
+      const gapEnd = Math.min(child.start, minIncompleteStart);
+      const gapEndDec = minIncompleteStart < child.start ? minIncompleteStartDec : child.startDec;
+      const duration = gapEnd - coveredUntil;
+      if (duration > 0 && isAtLeastQuarter(coveredUntilDec, gapEndDec, startDec, endDec)
+        && duration > (largest?.duration ?? 0)) {
+        largest = {
+          parentId: id, parentLabel: name, start: coveredUntil, end: gapEnd,
+          duration, parentDuration, unit: candidate.meta?.unit ?? 'ms', share: duration / parentDuration,
+        };
+      }
+      if (child.end > coveredUntil) {
+        coveredUntil = child.end;
+        coveredUntilDec = child.endDec;
+      }
+    }
+  }
+  return largest;
 }
 
 // Route failures call for a connected-scene repair; size and text failures do not.
 const ROUTE_DIAGNOSTIC = /^(clean-flow\/|composition\/(proper-crossing|ambiguous-corridor|border-run|container-border-run|excessive-route-detour|route-rhythm|arrowhead-collision))/;
 
-export function compactFinalizeReceipt(receipt) {
+export function compactFinalizeReceipt(receipt, { frozen = false, candidateBytes } = {}) {
   const gates = {};
   for (const stage of FINALIZE_STAGES) gates[stage] = receipt.stages?.[stage]?.status || 'not-run';
   const allDiagnostics = receipt.diagnostics || [];
   const diagnosticLimit = 8;
-  const selectedDiagnostics = [];
   const selectedIndexes = new Set();
-  const seenCodes = new Set();
-  const seenSubjects = new Set();
   const subjectKey = (entry) => {
     const subject = entry?.subject;
     if (!subject) return null;
@@ -602,32 +804,78 @@ export function compactFinalizeReceipt(receipt) {
     }
     return JSON.stringify(subject);
   };
-  const addDiagnostic = (entry, index) => {
-    if (selectedDiagnostics.length >= diagnosticLimit || selectedIndexes.has(index)) return;
-    selectedIndexes.add(index);
-    selectedDiagnostics.push({
+  const isRepairOwner = index => Boolean(allDiagnostics[index]?.evidence?.verifiedRepair);
+  const addIndex = index => {
+    if (selectedIndexes.size < diagnosticLimit) selectedIndexes.add(index);
+  };
+  const selectDistinct = keyFor => {
+    const preferred = new Map();
+    for (const [index, entry] of allDiagnostics.entries()) {
+      const key = keyFor(entry);
+      if (key === null) continue;
+      const current = preferred.get(key);
+      if (current === undefined || (isRepairOwner(index) && !isRepairOwner(current))) preferred.set(key, index);
+    }
+    for (const index of preferred.values()) addIndex(index);
+  };
+  selectDistinct(entry => entry.code);
+  selectDistinct(subjectKey);
+  for (const index of allDiagnostics.keys()) addIndex(index);
+
+  const ownersByPath = new Map();
+  for (const [index, entry] of allDiagnostics.entries()) {
+    const path = entry.subject?.path;
+    if (path !== undefined && isRepairOwner(index) && !ownersByPath.has(path)) ownersByPath.set(path, index);
+  }
+  const retainOwner = index => {
+    if (!isRepairOwner(index) || selectedIndexes.has(index)) return;
+    if (selectedIndexes.size === diagnosticLimit) {
+      const replace = [...selectedIndexes].reverse().find(selected => !isRepairOwner(selected));
+      if (replace === undefined) return;
+      selectedIndexes.delete(replace);
+    }
+    addIndex(index);
+  };
+  for (const index of selectedIndexes) {
+    const evidence = allDiagnostics[index].evidence;
+    if (Number.isInteger(evidence?.verifiedRepairIndex)) retainOwner(evidence.verifiedRepairIndex);
+    if (selectedIndexes.has(index) && evidence?.verifiedRepairAt !== undefined) {
+      retainOwner(ownersByPath.get(evidence.verifiedRepairAt));
+    }
+  }
+
+  const fullToCompact = new Map([...selectedIndexes].map((index, compactIndex) => [index, compactIndex]));
+  const selectedDiagnostics = [...selectedIndexes].map(index => {
+    const entry = allDiagnostics[index];
+    const evidence = { ...entry.evidence };
+    let supportedFixes = Array.isArray(entry.supportedFixes) ? [...entry.supportedFixes] : [];
+    const originalIndex = evidence.verifiedRepairIndex;
+    if (Number.isInteger(originalIndex)) {
+      const newIndex = isRepairOwner(originalIndex) ? fullToCompact.get(originalIndex) : undefined;
+      const reference = `diagnostics[${originalIndex}] together.`;
+      if (newIndex === undefined) {
+        delete evidence.verifiedRepairIndex;
+        supportedFixes = supportedFixes.filter(fix => !fix.endsWith(reference));
+      } else {
+        evidence.verifiedRepairIndex = newIndex;
+        supportedFixes = supportedFixes.map(fix => fix.endsWith(reference)
+          ? fix.slice(0, -reference.length) + `diagnostics[${newIndex}] together.` : fix);
+      }
+    }
+    const repairPath = evidence.verifiedRepairAt;
+    if (repairPath !== undefined && !fullToCompact.has(ownersByPath.get(repairPath))) {
+      delete evidence.verifiedRepairAt;
+      supportedFixes = supportedFixes.filter(fix => !fix.endsWith(`on ${repairPath} together.`));
+    }
+    return {
       code: entry.code,
       severity: entry.severity || 'error',
       message: entry.message,
       ...(entry.subject ? { subject: entry.subject } : {}),
-      ...(entry.evidence && Object.keys(entry.evidence).length ? { evidence: entry.evidence } : {}),
-      // Verified repairs may require every edit in the set to be applied together.
-      ...(Array.isArray(entry.supportedFixes) && entry.supportedFixes.length
-        ? { supportedFixes: [...entry.supportedFixes] } : {}),
-    });
-  };
-  for (const [index, entry] of allDiagnostics.entries()) {
-    if (seenCodes.has(entry.code)) continue;
-    seenCodes.add(entry.code);
-    addDiagnostic(entry, index);
-  }
-  for (const [index, entry] of allDiagnostics.entries()) {
-    const key = subjectKey(entry);
-    if (!key || seenSubjects.has(key)) continue;
-    seenSubjects.add(key);
-    addDiagnostic(entry, index);
-  }
-  for (const [index, entry] of allDiagnostics.entries()) addDiagnostic(entry, index);
+      ...(Object.keys(evidence).length ? { evidence } : {}),
+      ...(supportedFixes.length ? { supportedFixes } : {}),
+    };
+  });
   const truncated = allDiagnostics.length > selectedDiagnostics.length;
   const omittedCounts = new Map();
   if (truncated) {
@@ -646,6 +894,7 @@ export function compactFinalizeReceipt(receipt) {
     artifact: receipt.artifact,
     gates,
     ...(receipt.failedStage ? { failedStage: receipt.failedStage } : {}),
+    ...(receipt.autoRepair ? { autoRepair: receipt.autoRepair } : {}),
     diagnostics: selectedDiagnostics,
     diagnosticSummary: {
       total: allDiagnostics.length,
@@ -654,6 +903,8 @@ export function compactFinalizeReceipt(receipt) {
       ...(truncated ? { omittedByCode: Object.fromEntries([...omittedCounts].filter(([, count]) => count > 0)) } : {}),
     },
     evidence: receipt.evidence,
+    ...(receipt.repositoryReferences ? { repositoryReferences: receipt.repositoryReferences } : {}),
+    ...(receipt.codeAnalysisOffer ? { codeAnalysisOffer: receipt.codeAnalysisOffer } : {}),
     ...(receipt.update && receipt.update.status !== 'unavailable'
       ? { update: receipt.update }
       : {}),
@@ -661,34 +912,66 @@ export function compactFinalizeReceipt(receipt) {
     durationMs: receipt.durationMs,
     ...(receipt.browserCheck ? {browserCheck:receipt.browserCheck} : {}),
   };
-  const metrics = receipt.stages?.check?.receipt?.composition?.metrics;
-  const reviewSignals = Object.fromEntries([
-    'resolvedCrossovers', 'routesOverSuggestedBends', 'routesOverSuggestedStretch',
-  ].filter((key) => Number.isFinite(metrics?.[key]) && metrics[key] > 0)
+  const { metrics, routeReview, leadingSpace, sequenceColumnSpace } = receipt.stages?.check?.receipt?.composition ?? {};
+  const routeMetrics = ['resolvedCrossovers', 'routesOverSuggestedBends', 'routesOverSuggestedStretch'];
+  const reviewSignals = Object.fromEntries([...routeMetrics, 'coincidentCardinalityPorts']
+    .filter((key) => Number.isFinite(metrics?.[key]) && metrics[key] > 0)
     .map((key) => [key, metrics[key]]));
   if (receipt.ok && Object.keys(reviewSignals).length) {
-    const routeReview = receipt.stages?.check?.receipt?.composition?.routeReview;
-    const hints = routeReview ? placementHints(routeReview) : [];
+    const { crossings = [], detours = [] } = routeReview ?? {};
+    const cardinalityPorts = routeReview?.coincidentCardinalityPorts || [];
     // Modes without free node placement cannot act on node-move hints.
-    const advisoryOnly = Boolean(receipt.type) && receipt.type !== 'architecture';
+    const canMoveNodes = !frozen && (!receipt.type || receipt.type === 'architecture');
+    const hints = routeReview && canMoveNodes ? placementHints(routeReview) : [];
+    const gridAdvice = !frozen && routeMetrics.some(key => reviewSignals[key])
+      && gridReleaseAdvice(receipt.type, candidateBytes);
+    let repair;
+    if (frozen) {
+      repair = 'Trace these relationships at desktop size. Keep the frozen candidate unchanged and report any unclear paths.';
+    } else if (canMoveNodes) {
+      repair = 'Trace each path to its arrowhead at desktop size. Keep clear paths and user-fixed geometry. Only if a path is hard to follow in an editable draft, try one placement repair from references/architecture-layout-repair.md and rerun finalize.';
+    } else if (gridAdvice) {
+      repair = gridAdvice;
+    } else if (cardinalityPorts.length) {
+      repair = 'Trace the named relationships. If a free side has a clear route, set the named fromSide or toSide on one relationship to use it and check both ends. If that would tangle the routes, move the adjacent tables to open a clear corridor. Keep the relationships and cardinalities, then rerun finalize.';
+    } else {
+      repair = 'Advisory only: this mode places or routes these relationships itself. Report them; do not remove relationships or meaning to reduce crossings.';
+    }
     compact.visualReviewRecommendation = {
       action: 'inspect-route-readability',
       signals: reviewSignals,
-      reason: 'Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.',
+      reason: cardinalityPorts.length
+        ? 'Separate ERD relationships draw cardinality glyphs at the same table port.'
+        : 'Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.',
       ...(routeReview ? {
         affectedRoutes: {
-          crossings: routeReview.crossings.slice(0, 8),
-          detours: routeReview.detours.slice(0, 8),
-          truncated: routeReview.crossings.length > 8 || routeReview.detours.length > 8,
+          crossings: crossings.slice(0, 8),
+          detours: detours.slice(0, 8),
+          ...(cardinalityPorts.length ? {
+            coincidentCardinalityPorts: cardinalityPorts.slice(0, 8).map((port) => ({ ...port, ends: port.ends.slice(0, 8) })),
+          } : {}),
+          truncated: crossings.length > 8 || detours.length > 8
+            || cardinalityPorts.length > 8 || cardinalityPorts.some(port => port.ends.length > 8),
         },
-        ...(hints.length && !advisoryOnly ? { hints } : {}),
-        repair: !advisoryOnly
-          ? 'Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit.'
-          : 'Advisory only: this mode places or routes these relationships itself. Report them; do not remove relationships or meaning to reduce crossings.',
+        ...(hints.length ? { hints } : {}),
       } : {}),
+      ...(routeReview || gridAdvice ? { repair } : {}),
     };
   }
-  const leadingSpace = receipt.stages?.check?.receipt?.composition?.leadingSpace;
+  if (receipt.ok && receipt.type === 'waterfall') {
+    const gap = largestWaterfallGap(parsedReceipt(candidateBytes));
+    if (gap) {
+      const duration = Number(gap.duration.toPrecision(12));
+      const percent = (gap.share * 100).toFixed(2);
+      compact.timingReviewRecommendation = {
+        action: 'inspect-unattributed-time',
+        evidence: gap,
+        reason: `Direct children leave ${gap.start}–${gap.end} ${gap.unit} unattributed (${duration} ${gap.unit}, ${percent}% of ${gap.parentId}).`,
+        repair: 'Verify instrumentation or explain the unattributed time. Preserve measured spans. Do not infer idle time or hidden work.'
+          + (frozen ? ' Keep the frozen candidate unchanged.' : ''),
+      };
+    }
+  }
   if (receipt.ok && leadingSpace?.reviewSuggested === true) {
     compact.layoutReviewRecommendation = {
       action: 'inspect-leading-space',
@@ -697,7 +980,6 @@ export function compactFinalizeReceipt(receipt) {
       repair: 'Check whether that leading space is intentional. If not, reposition the connected scene nearer the canvas origin while retaining room for its actual boundaries, labels and return routes. Preserve all meaning and user-fixed geometry, then rerun finalize. No screenshot is required.',
     };
   }
-  const sequenceColumnSpace = receipt.stages?.check?.receipt?.composition?.sequenceColumnSpace;
   if (receipt.ok && receipt.type === 'sequence' && sequenceColumnSpace?.reviewSuggested === true) {
     compact.layoutReviewRecommendation = {
       action: 'inspect-sequence-width',
@@ -706,17 +988,146 @@ export function compactFinalizeReceipt(receipt) {
       repair: 'Check whether the explicit fixed column geometry is intentional. Only when changing that geometry is authorized, save the passing fixed candidate, set only meta.column_fit to "spread", and rerun the complete finalize once with --out-dir <folder>/width-review. If that attempt fails, restore the saved candidate and finalize it with --out-dir <folder>/width-restore; report the remaining suggestion instead of iterating. Preserve participant order, every message, its y position, labels, notes, sources and canvas dimensions. Retain intentional fixed layouts; report the suggestion instead of changing them automatically.',
     };
   }
-  if (!receipt.ok && receipt.status === 'fail' && receipt.failedStage === 'validate') {
+  if (frozen && compact.layoutReviewRecommendation) {
+    compact.layoutReviewRecommendation.repair = 'Check whether the unused space is intentional. Keep the frozen candidate unchanged and report any readability issue.';
+  }
+  if (!frozen && !receipt.ok && receipt.status === 'fail' && receipt.failedStage === 'validate'
+    && !allDiagnostics.some(entry => entry.code === 'input/read')) {
     compact.nextAction = {
       action: 'edit-in-place',
       candidate: receipt.specification?.path,
-      constraint: receipt.type === 'architecture' && (receipt.diagnostics || []).some((entry) => ROUTE_DIAGNOSTIC.test(entry.code || ''))
+      constraint: receipt.type === 'architecture' && allDiagnostics.some(entry => ROUTE_DIAGNOSTIC.test(entry.code || ''))
         ? 'Preserve all semantics and user-fixed geometry. Use references/architecture-layout-repair.md to choose a local repair or connected-scene reflow; edit the existing candidate.'
         : 'Preserve unaffected semantics and geometry; apply each diagnostic\'s supportedFixes, or the fix its message names, and do not replace the whole candidate.',
       then: 'finalize-once',
     };
   }
   return compact;
+}
+
+// Candidate repairs bind both the prior file identity and its bytes.
+// Publication uses a verified private sibling and preserves the candidate
+// mode; a failed write never leaves a partial candidate behind.
+function captureCandidate(file) {
+  const captured = captureAtomicOutput(file, { requestedEntryPolicy: 'regular-or-absent' });
+  if (captured.status !== 'captured' || captured.snapshot.target.kind === 'absent') {
+    throw new Error('The candidate cannot be captured safely.');
+  }
+  const bytes = fs.readFileSync(file);
+  if (verifyAtomicOutput(captured.snapshot).status !== 'match') throw new Error('The candidate changed during capture.');
+  return { ...captured, bytes };
+}
+
+export function replaceCandidate(file, contents, { writeFile = fs.writeFileSync, expected = captureCandidate(file) } = {}) {
+  const bytes = Buffer.isBuffer(contents) ? contents : Buffer.from(contents);
+  const staged = path.join(path.dirname(file), `.archify-candidate-${randomUUID()}.json`);
+  let binding;
+  let stagedIdentity;
+  try {
+    fs.writeFileSync(staged, Buffer.alloc(0), { flag: 'wx', mode: 0o600 });
+    const created = fs.lstatSync(staged, { bigint: true });
+    stagedIdentity = { device: created.dev, inode: created.ino };
+    writeFile(staged, bytes, { flag: 'w', mode: 0o600 });
+    const metadata = fs.lstatSync(staged, { bigint: true });
+    if (!metadata.isFile() || metadata.dev !== stagedIdentity.device || metadata.ino !== stagedIdentity.inode) {
+      throw new Error('The staged candidate changed during writing.');
+    }
+    if (expected.mode !== null) fs.chmodSync(staged, expected.mode);
+    if (!fs.readFileSync(staged).equals(bytes)) throw new Error('The staged candidate does not match the prepared bytes.');
+    const captured = captureRegularFileBinding(staged, {
+      subject: 'finalize-candidate', expectedIdentity: stagedIdentity,
+      expectedSha256: sha256(bytes), expectedBytes: bytes.byteLength,
+    });
+    if (captured.status !== 'captured') throw new Error('The staged candidate cannot be bound safely.');
+    binding = captured.binding;
+    if (!fs.readFileSync(file).equals(expected.bytes)) throw new Error('The candidate changed since repair preparation.');
+    // Prepare the next identity-bound snapshot before publication. A committed
+    // replacement must remain recoverable even if subsequent inspection fails.
+    const stagedCapture = captureCandidate(staged);
+    const next = { ...expected, bytes, snapshot: { ...expected.snapshot,
+      requestedEntry: stagedCapture.snapshot.requestedEntry, target: stagedCapture.snapshot.target } };
+    const publication = publishRegularFileBinding(binding, staged, expected.snapshot, {
+      subject: 'finalize-candidate', expectedPreviousSha256: sha256(expected.bytes), expectedPreviousBytes: expected.bytes.byteLength,
+    });
+    if (!['committed', 'committed-with-warning'].includes(publication.status)) {
+      throw new Error(`The candidate replacement failed safely (${publication.reason?.code || publication.status}).`);
+    }
+    return { ...next, publication };
+  } finally {
+    if (binding) releaseRegularFileBinding(binding);
+    if (stagedIdentity) removeOwnedRegularFile(staged, stagedIdentity, { subject: 'finalize-candidate' });
+  }
+}
+
+function pointerTarget(document, pointer) {
+  const keys = String(pointer || '').split('/').slice(1).map((key) => key.replace(/~1/g, '/').replace(/~0/g, '~'));
+  let node = document;
+  for (const key of keys) {
+    if (node === null || typeof node !== 'object' || !Object.hasOwn(node, key)) return null;
+    node = node[key];
+  }
+  return node && typeof node === 'object' ? node : null;
+}
+
+// Only an existing citation with a valid start and an end past EOF can be
+// narrowed without selecting a new start, file, or revision. Revalidate the
+// entire candidate afterward; this does not verify the cited factual claim.
+function repairSourceRanges(candidatePath, diagnostics, specification, expected) {
+  if (!diagnostics?.length || !expected) return null;
+  if (!diagnostics.every(d => d.code === 'repository-evidence/line-out-of-range'
+    && Number.isSafeInteger(d.evidence?.line) && d.evidence.line > 0
+    && Number.isSafeInteger(d.evidence?.endLine)
+    && Number.isSafeInteger(d.evidence?.lineCount) && d.evidence.lineCount >= d.evidence.line
+    && d.evidence.endLine > d.evidence.lineCount)) return null;
+  try {
+    if (verifyAtomicOutput(expected.snapshot).status !== 'match') return null;
+    const bytes = fs.readFileSync(candidatePath);
+    if (!bytes.equals(expected.bytes) || !identitiesMatch(specification,
+      { sha256: sha256(bytes), bytes: bytes.byteLength })) return null;
+    const candidate = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+    // Serialization must change only the end_line tokens, including preserving
+    // original number spellings and precision, whitespace, and encoding.
+    if (!bytes.equals(Buffer.from(`${JSON.stringify(candidate, null, 2)}\n`))) return null;
+    const sourceRanges = [];
+    for (const diagnostic of diagnostics) {
+      const source = pointerTarget(candidate, diagnostic.subject?.path);
+      const { line, endLine, lineCount, sourcePath } = diagnostic.evidence;
+      if (!source || source.line !== line || source.end_line !== endLine) return null;
+      // path-contract-allow: git-path -- Both values name the same repository-relative citation token.
+      if (source.path !== sourcePath) return null;
+      source.end_line = lineCount;
+      sourceRanges.push({ path: diagnostic.subject.path, endLine: [endLine, lineCount] });
+    }
+    const capture = replaceCandidate(candidatePath, `${JSON.stringify(candidate, null, 2)}\n`, { expected });
+    return { originalBytes: bytes, capture, record: {
+      originalSha256: specification.sha256, repairedSha256: sha256(capture.bytes), sourceRanges,
+      ...(capture.publication.status === 'committed-with-warning' ? { publicationWarning: capture.publication } : {}),
+    } };
+  } catch {
+    return null;
+  }
+}
+
+async function getMissingAnalysisDependencies() {
+  const { missingAnalysisDependencies } = await import('../modules/code-analysis/bin/serve.mjs');
+  return missingAnalysisDependencies();
+}
+
+function codeAnalysisOffer({ cliPath, repoRoot, candidate, bytes, quality, missingDependencies }) {
+  const doc = parsedReceipt(bytes);
+  const linkedDiagrams = doc?.meta?.parentHref
+    || doc?.components?.some(component => component.href || component.drilldowns?.length);
+  return {
+    action: 'offer-code-analysis',
+    reason: 'Archify’s built-in Architecture Diagnosis adds component findings, a radial star map, and a rotatable 3D view of repository dependencies.',
+    instruction: 'Use the referenced pitch once per repository and wait for consent before starting.',
+    dependencies: missingDependencies.length ? 'missing' : 'installed',
+    diagramButton: Boolean(doc?.meta?.repository),
+    quality,
+    start: { argv: [process.execPath, cliPath, 'start', path.resolve(repoRoot), '--ir', candidate, '--quality', quality] },
+    ...(linkedDiagrams ? { linkedDiagrams: true } : {}),
+    reference: 'references/delivery-contract.md#architecture-diagnosis-offer',
+  };
 }
 
 export async function runFinalize({
@@ -729,7 +1140,10 @@ export async function runFinalize({
   writingMode,
   candidateSha256,
   preparedExplainer,
+  prepareCandidate,
   browserCheck = false,
+  updateNotice = true,
+  resolveNotice = resolveUpdateNotice,
   outDir,
   receiptPath,
   deliveryPaths = defaultDeliveryPaths,
@@ -739,6 +1153,7 @@ export async function runFinalize({
   runCommand = defaultRunner,
   runBrowserCheck,
   startUpdateCheck = startDeliveryUpdateCheck,
+  checkMissingAnalysisDependencies = getMissingAnalysisDependencies,
   resolveChrome = findChrome,
   createBrowser = (chromePath, options) => new ChromeVisualBrowser(chromePath, options),
 } = {}) {
@@ -747,9 +1162,8 @@ export async function runFinalize({
   const started = process.hrtime.bigint();
   const startedAt = new Date().toISOString();
   const resolvedInput = path.resolve(input);
-  const resolvedOutput = resolveOutputPath({ requestedOutput: output, inputPaths: [resolvedInput] }).outputPath;
-  const resolvedOutDir = outDir === undefined ? undefined : resolveNativeOutputDirectory(outDir);
-  const specification = identity(resolvedInput);
+  const candidate = readFileIdentity(resolvedInput);
+  let specification = candidate.identity;
   if (candidateSha256 && specification.sha256 !== candidateSha256) {
     const error = new Error(`The candidate changed after validation: expected sha256 ${candidateSha256}, found ${specification.sha256 || 'unreadable'}.`);
     error.finalizeCode = 'finalize/candidate-changed';
@@ -760,18 +1174,32 @@ export async function runFinalize({
     };
     throw error;
   }
+  const inputPaths = type === 'explainer'
+    ? declaredExplainerInputPaths(candidate.bytes ?? fs.readFileSync(resolvedInput), resolvedInput)
+    : [resolvedInput];
+  const resolvedOutput = resolveOutputPath({ requestedOutput: output, inputPaths }).outputPath;
+  const resolvedOutDir = outDir === undefined ? undefined : resolveNativeOutputDirectory(outDir);
+  let specificationCapture;
+  try { specificationCapture = captureCandidate(resolvedInput); } catch {}
   // Validate raw native CLI paths before creating directories or normalizing them.
-  if (receiptPath !== undefined) resolveOutputPath({ requestedOutput: receiptPath, inputPaths: [resolvedInput], requiredExtension: '.json' });
+  if (receiptPath !== undefined) resolveOutputPath({ requestedOutput: receiptPath, inputPaths, requiredExtension: '.json' });
   fs.mkdirSync(path.dirname(canonicalFuturePath(resolvedOutput)), { recursive: true });
   const resolvedReceipt = resolveOutputPath({
     requestedOutput: receiptPath ?? defaultFinalizeReceiptPath(resolvedOutput, { outDir: resolvedOutDir }),
-    inputPaths: [resolvedInput], requiredExtension: '.json',
+    inputPaths, requiredExtension: '.json',
   }).outputPath;
   const resolvedSummary = resolveOutputPath({
-    requestedOutput: defaultFinalizeSummaryPath(resolvedReceipt), inputPaths: [resolvedInput], requiredExtension: '.json',
+    requestedOutput: defaultFinalizeSummaryPath(resolvedReceipt), inputPaths, requiredExtension: '.json',
   }).outputPath;
   const assertReceiptPaths = () => {
-    const reserved = reservedFinalizePaths({ input: resolvedInput, output: resolvedOutput, outDir: resolvedOutDir, deliveryPaths });
+    if (type === 'explainer') {
+      const publications = Object.values(deliveryPaths(resolvedOutput));
+      if (needsBrowser) publications.push(browserCheckSidecarPaths(resolvedOutput, { outDir: resolvedOutDir }).receipt);
+      for (const target of publications) {
+        resolveOutputPath({ requestedOutput: target, inputPaths, requiredExtension: '.json', inputDescription: 'an Explainer input' });
+      }
+    }
+    const reserved = reservedFinalizePaths({ input: resolvedInput, output: resolvedOutput, outDir: resolvedOutDir, deliveryPaths, inputPaths });
     const receiptCollision = reserved.find((file) => pathsAlias(resolvedReceipt, file));
     if (receiptCollision) throw new Error(`The finalize receipt must be distinct from the specification, artifact, and gate sidecars: "${receiptCollision}".`);
     const summaryCollision = [resolvedReceipt, ...reserved].find((file) => pathsAlias(resolvedSummary, file));
@@ -798,8 +1226,9 @@ export async function runFinalize({
     evidence: { receipt: resolvedReceipt, summaryReceipt: resolvedSummary },
     visualReview: 'not-requested',
   };
-  const persistReceipts = () => {
+  const persistReceipts = (candidateBytes) => {
     if (type === 'explainer') receipt.diagnostics = (receipt.diagnostics || []).map(entry => {
+      if (entry.code?.startsWith('finalize/')) return entry;
       const location=preparedExplainer?.sourceMap?.[entry.subject?.path] || {};
       return {...entry,subject:{input:resolvedInput,line:location.line || 1,component:'document',...(entry.subject || {})},
         evidence:{reason:entry.code,example:entry.supportedFixes?.[0] || 'Repair the named original draft component and rerun finalize.',...(entry.evidence || {})}};
@@ -810,12 +1239,48 @@ export async function runFinalize({
       if (current.status !== 'match') throw receiptWriteError(file, current);
     }
     receiptCapture = writeJsonAtomic(resolvedReceipt, receipt, receiptCapture, assertReceiptPaths);
-    summaryCapture = writeJsonAtomic(resolvedSummary, compactFinalizeReceipt(receipt), summaryCapture, assertReceiptPaths);
+    const summary = compactFinalizeReceipt(receipt, { frozen: Boolean(candidateSha256), candidateBytes });
+    summaryCapture = writeJsonAtomic(resolvedSummary, summary, summaryCapture, assertReceiptPaths);
+    return summary;
   };
   persistReceipts();
+  if (prepareCandidate) {
+    try {
+      const prepared = await prepareCandidate(candidate.bytes, resolvedInput);
+      preparedExplainer = prepared.preparedExplainer;
+      env = { ...env, ...prepared.env };
+    } catch (error) {
+      const diagnostics = error.archifyDiagnostics?.length ? consolidateDiagnostics(error.archifyDiagnostics) : [{
+        code: error.finalizeCode || 'finalize/runtime',
+        severity: 'error',
+        message: error.message,
+        ...(error.finalizeEvidence ? { evidence: error.finalizeEvidence } : {}),
+      }];
+      receipt.status = 'fail';
+      receipt.failedStage = 'validate';
+      receipt.diagnostics = diagnostics;
+      receipt.stages.validate = { status: 'fail', exitCode: 1, execution: 'prepare', diagnostics };
+      receipt.artifact = identity(resolvedOutput);
+      receipt.finishedAt = new Date().toISOString();
+      receipt.durationMs = durationMs(started);
+      const summary = persistReceipts();
+      return { exitCode: 1, receipt, summary };
+    }
+  }
+  const expectedExplainer = preparedExplainer && explainerDeliveryEvidence(preparedExplainer);
   // The gates below usually take seconds, so a slower network can finish the
   // update check in parallel instead of timing out on every delivery.
   const updateCheck = startUpdateCheck({ env, deadlineMs: needsBrowser ? FINALIZE_UPDATE_DEADLINE_MS : 200 });
+  // The deliver stage's own network check is disabled above, so read the
+  // cached notice here with the caller's environment and hand it down.
+  const deliverEnv = { ...env, ARCHIFY_UPDATE_CHECK_DISABLED: '1' };
+  delete deliverEnv[UPDATE_NOTICE_ENV];
+  try {
+    const notice = await resolveNotice({ env, optOut: !updateNotice });
+    if (notice) deliverEnv[UPDATE_NOTICE_ENV] = JSON.stringify(notice);
+  } catch {
+    // The page notice is optional and never blocks delivery.
+  }
 
   // Resolve and launch Chrome only after delivery and strict artifact checks pass.
   // Invalid candidates must not start a browser that cannot inspect an artifact.
@@ -830,191 +1295,229 @@ export async function runFinalize({
     return browser;
   };
 
+  let repair;
+  const restoreRepair = () => {
+    if (!repair || receipt.autoRepair?.outcome === 'reverted' || receipt.autoRepair?.outcome === 'restore-failed') return;
+    try {
+      invalidateRepairedDelivery(resolvedOutput, receipt.stages.deliver?.receipt, deliveryPaths);
+      const restored = replaceCandidate(resolvedInput, repair.originalBytes, { expected: repair.capture });
+      receipt.autoRepair = { ...repair.record, outcome: 'reverted',
+        ...(restored.publication.status === 'committed-with-warning' ? { restoreWarning: restored.publication } : {}) };
+    } catch (error) {
+      receipt.autoRepair = { ...repair.record, outcome: 'restore-failed', reason: error.message };
+    }
+  };
   try {
     let exitCode = 0;
-    for (const stage of (needsBrowser ? ['deliver', 'check', 'browser-check'] : ['deliver','check'])) {
-      const stageStarted = process.hrtime.bigint();
-      const args = stageArguments({
-        stage,
-        type,
-        input: resolvedInput,
-        output: resolvedOutput,
-        quality,
-        repoRoot,
-        writingMode,
-        outDir: resolvedOutDir,
-      });
-      const inProcess = stage === 'browser-check' && runBrowserCheck;
-      let result;
-      if (preparedExplainer) {
-        try {
-          const { assertPreparedDependencies } = await import('../explainer/prepare.mjs');
-          assertPreparedDependencies(preparedExplainer);
-        } catch (error) {
-          result = { status: 1, stdout: JSON.stringify({ok:false,status:'fail',command:stage,stage:'prepare',diagnostics:error.archifyDiagnostics || []}) };
-        }
-      }
-      if (result) {
-        // The original resources changed between gates; do not run another gate on them.
-      } else if (inProcess) {
-        try {
-          chromePath = resolveChrome({ env });
-          if (chromePath) {
-            browser = createBrowser(chromePath, { env });
-            // Retain the startup rejection for the browser gate without emitting
-            // an unhandled rejection before inspect() awaits the same promise.
-            browser.sessionPromise.catch(() => {});
-          }
-        } catch (error) {
-          browserStartupError = error;
-        }
-        // Discovery errors have no executable for the browser factory. Record
-        // a failed gate instead of treating them as ordinary Chrome absence.
-        const checked = browserStartupError && !chromePath
-          ? { exitCode: 1, receipt: persistBrowserCheckFailure(resolvedOutput, {
-            schemaVersion: 1, ok: false, command: 'browser-check', status: 'fail',
-            evidenceKind: 'automated-browser', visualReview: 'not-requested',
-            error: browserStartupError.message,
-            diagnostics: [{
-              code: 'viewer/browser-check-runtime', severity: 'error',
-              message: 'browser-check could not discover Chrome.',
-              subject: { artifact: resolvedOutput },
-              evidence: { reason: browserStartupError.message },
-              supportedFixes: ['resolve the reported Chrome discovery error, then rerun browser-check'],
-            }],
-          }, { outDir: resolvedOutDir }) }
-          : await runBrowserCheck({
-            artifactPath: resolvedOutput,
-            outDir: resolvedOutDir,
-            chromePath,
-            resolveChrome: () => chromePath,
-            browserFactory,
-          });
-        result = { status: checked.exitCode, stdout: JSON.stringify(checked.receipt) };
-      } else {
-        result = await runCommand({ stage, cliPath, args, cwd,
-          env: stage === 'deliver' ? { ...env, ARCHIFY_UPDATE_CHECK_DISABLED: '1' } : env });
-      }
-      if (preparedExplainer && result.status === 0) {
-        try {
-          const { assertPreparedDependencies } = await import('../explainer/prepare.mjs');
-          assertPreparedDependencies(preparedExplainer);
-        } catch (error) {
-          result = { status: 1, stdout: JSON.stringify({ok:false,status:'fail',command:stage,stage:'prepare',diagnostics:error.archifyDiagnostics || []}) };
-        }
-      }
-      const stageReceipt = parsedReceipt(result.stdout);
-      if (stage === 'browser-check') receipt.browserCheck.ran = Boolean(stageReceipt?.containment?.viewports?.length);
-      const code = result.status ?? 1;
-      let status = stageStatus(stage, code, stageReceipt, quality);
-      let stageDiagnostics;
-      const command = [process.execPath, cliPath, ...args];
-      const elapsed = durationMs(stageStarted);
-      if (status === 'pass') {
-        const deliveryReceipt = stage === 'deliver' ? stageReceipt : receipt.stages.deliver?.receipt;
-        const bindingDiagnostic = stageBindingDiagnostic({
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const stage of (needsBrowser ? ['deliver', 'check', 'browser-check'] : ['deliver','check'])) {
+        const stageStarted = process.hrtime.bigint();
+        const args = stageArguments({
           stage,
-          receipt: stageReceipt,
-          expectedArtifact: deliveryReceipt?.artifact,
-          expectedReceiptId: deliveryReceipt?.receiptId,
-          output: resolvedOutput,
-          specification,
           type,
-          deliveryValidation: deliveryReceipt?.validation,
+          input: resolvedInput,
+          output: resolvedOutput,
+          quality,
+          repoRoot,
+          writingMode,
+          outDir: resolvedOutDir,
         });
-        if (bindingDiagnostic) stageDiagnostics = [bindingDiagnostic];
-      } else if (stage === 'deliver' && code === 0 && quality === 'showcase'
-          && Number.isSafeInteger(stageReceipt?.validation?.warnings)
-          && stageReceipt.validation.warnings > 0
-          && validStageReceipt(stage, stageReceipt, quality, { allowShowcaseWarnings: true })) {
-        const bindingDiagnostic = stageBindingDiagnostic({
-          stage, receipt: stageReceipt, output: resolvedOutput, specification, type,
-        });
-        stageDiagnostics = bindingDiagnostic ? [bindingDiagnostic] : showcaseWarningDiagnostics(stageReceipt);
-      }
-      if (stageDiagnostics) {
-        status = 'fail';
-      }
-      const stageEntry = {
-        status,
-        exitCode: code,
-        durationMs: elapsed,
-        command,
-        ...(inProcess ? { execution: 'in-process' } : {}),
-        ...(stageReceipt ? { receipt: stageReceipt } : {}),
-        ...(!stageReceipt && String(result.stdout || '').trim() ? { stdout: String(result.stdout).trim() } : {}),
-        ...(String(result.stderr || '').trim() ? { stderr: String(result.stderr).trim() } : {}),
-        ...(result.signal ? { signal: result.signal } : {}),
-      };
-
-      if (stage === 'deliver' && status === 'pass') {
-        // Non-blocking warnings (for example locale fallbacks) stay visible in
-        // a passing receipt; a later failing gate replaces them.
-        receipt.diagnostics = (stageReceipt.diagnostics || []).filter((entry) => entry?.severity === 'warning');
-        receipt.stages.validate = {
-          status: 'pass',
-          exitCode: 0,
-          durationMs: null,
-          execution: 'embedded-in-deliver',
+        const inProcess = stage === 'browser-check' && runBrowserCheck;
+        let result;
+        if (preparedExplainer) {
+          try {
+            const { assertPreparedDependencies } = await import('../explainer/prepare.mjs');
+            assertPreparedDependencies(preparedExplainer);
+          } catch (error) {
+            result = { status: 1, stdout: JSON.stringify({ok:false,status:'fail',command:stage,stage:'prepare',diagnostics:error.archifyDiagnostics || []}) };
+          }
+        }
+        if (result) {
+          // The original resources changed between gates; do not run another gate on them.
+        } else if (inProcess) {
+          try {
+            chromePath = resolveChrome({ env });
+            if (chromePath) {
+              browser = createBrowser(chromePath, { env });
+              // Retain the startup rejection for the browser gate without emitting
+              // an unhandled rejection before inspect() awaits the same promise.
+              browser.sessionPromise.catch(() => {});
+            }
+          } catch (error) {
+            browserStartupError = error;
+          }
+          // Discovery errors have no executable for the browser factory. Record
+          // a failed gate instead of treating them as ordinary Chrome absence.
+          const checked = browserStartupError && !chromePath
+            ? { exitCode: 1, receipt: persistBrowserCheckFailure(resolvedOutput, {
+              schemaVersion: 1, ok: false, command: 'browser-check', status: 'fail',
+              evidenceKind: 'automated-browser', visualReview: 'not-requested',
+              error: browserStartupError.message,
+              diagnostics: [{
+                code: 'viewer/browser-check-runtime', severity: 'error',
+                message: 'browser-check could not discover Chrome.',
+                subject: { artifact: resolvedOutput },
+                evidence: { reason: browserStartupError.message },
+                supportedFixes: ['resolve the reported Chrome discovery error, then rerun browser-check'],
+              }],
+            }, { outDir: resolvedOutDir }) }
+            : await runBrowserCheck({
+              artifactPath: resolvedOutput,
+              outDir: resolvedOutDir,
+              chromePath,
+              resolveChrome: () => chromePath,
+              browserFactory,
+            });
+          result = { status: checked.exitCode, stdout: JSON.stringify(checked.receipt) };
+        } else {
+          result = await runCommand({ stage, cliPath, args, cwd,
+            env: stage === 'deliver' ? deliverEnv : env });
+        }
+        if (preparedExplainer && result.status === 0) {
+          try {
+            const { assertPreparedDependencies } = await import('../explainer/prepare.mjs');
+            assertPreparedDependencies(preparedExplainer);
+          } catch (error) {
+            result = { status: 1, stdout: JSON.stringify({ok:false,status:'fail',command:stage,stage:'prepare',diagnostics:error.archifyDiagnostics || []}) };
+          }
+        }
+        const stageReceipt = parsedReceipt(result.stdout);
+        if (stage === 'browser-check') receipt.browserCheck.ran = Boolean(stageReceipt?.containment?.viewports?.length);
+        const code = result.status ?? 1;
+        let status = stageStatus(stage, code, stageReceipt, quality);
+        let stageDiagnostics;
+        const command = [process.execPath, cliPath, ...args];
+        const elapsed = durationMs(stageStarted);
+        if (status === 'pass') {
+          const deliveryReceipt = stage === 'deliver' ? stageReceipt : receipt.stages.deliver?.receipt;
+          const bindingDiagnostic = stageBindingDiagnostic({
+            stage,
+            receipt: stageReceipt,
+            expectedArtifact: deliveryReceipt?.artifact,
+            expectedReceiptId: deliveryReceipt?.receiptId,
+            output: resolvedOutput,
+            specification,
+            type,
+            deliveryValidation: deliveryReceipt?.validation,
+            expectedExplainer,
+          });
+          if (bindingDiagnostic) stageDiagnostics = [bindingDiagnostic];
+        } else if (stage === 'deliver' && code === 0 && quality === 'showcase'
+            && Number.isSafeInteger(stageReceipt?.validation?.warnings)
+            && stageReceipt.validation.warnings > 0
+            && validStageReceipt(stage, stageReceipt, quality, { allowShowcaseWarnings: true })) {
+          const bindingDiagnostic = stageBindingDiagnostic({
+            stage, receipt: stageReceipt, output: resolvedOutput, specification, type, expectedExplainer,
+          });
+          stageDiagnostics = bindingDiagnostic ? [bindingDiagnostic] : showcaseWarningDiagnostics(stageReceipt);
+        }
+        if (stageDiagnostics) {
+          status = 'fail';
+        }
+        const stageEntry = {
+          status,
+          exitCode: code,
+          durationMs: elapsed,
           command,
-          receipt: {
-            schemaVersion: 1,
-            ok: true,
-            command: 'validate',
-            specification: stageReceipt.specification,
-            validation: stageReceipt.validation,
-          },
+          ...(inProcess ? { execution: 'in-process' } : {}),
+          ...(stageReceipt ? { receipt: stageReceipt } : {}),
+          ...(!stageReceipt && String(result.stdout || '').trim() ? { stdout: String(result.stdout).trim() } : {}),
+          ...(String(result.stderr || '').trim() ? { stderr: String(result.stderr).trim() } : {}),
+          ...(result.signal ? { signal: result.signal } : {}),
         };
-        receipt.stages.deliver = stageEntry;
-      } else if (stage === 'deliver') {
-        const validationFailed = stageDiagnostics?.some((diagnostic) => diagnostic.code === 'finalize/candidate-changed-during-delivery')
-          || ['input', 'render', 'check'].includes(stageReceipt?.stage);
-        receipt.stages.validate = validationFailed ? {
-          ...stageEntry,
-          status: 'fail',
-          durationMs: null,
-          execution: 'embedded-in-deliver',
-        } : { status: 'not-run', execution: 'embedded-in-deliver' };
-        receipt.stages.deliver = validationFailed
-          ? { status: 'not-run', execution: 'blocked-by-validate' }
-          : stageEntry;
-      } else {
-        receipt.stages[stage] = stageEntry;
-      }
 
-      if (stage === 'deliver' && stageReceipt?.artifact) receipt.artifact = {
-        path: resolvedOutput,
-        ...stageReceipt.artifact,
-      };
-      if (stage === 'browser-check') {
-        receipt.evidence = {
-          receipt: resolvedReceipt,
-          summaryReceipt: resolvedSummary,
-          ...browserEvidence(stageReceipt, resolvedOutput),
+        if (stage === 'deliver' && status === 'pass') {
+          // Non-blocking warnings (for example locale fallbacks) stay visible in
+          // a passing receipt; a later failing gate replaces them.
+          receipt.diagnostics = (stageReceipt.diagnostics || []).filter((entry) => entry?.severity === 'warning');
+          receipt.stages.validate = {
+            status: 'pass',
+            exitCode: 0,
+            durationMs: null,
+            execution: 'embedded-in-deliver',
+            command,
+            receipt: {
+              schemaVersion: 1,
+              ok: true,
+              command: 'validate',
+              specification: stageReceipt.specification,
+              validation: stageReceipt.validation,
+            },
+          };
+          receipt.stages.deliver = stageEntry;
+        } else if (stage === 'deliver') {
+          const validationFailed = stageDiagnostics?.some((diagnostic) => diagnostic.code === 'finalize/candidate-changed-during-delivery')
+            || ['input', 'render', 'check'].includes(stageReceipt?.stage);
+          receipt.stages.validate = validationFailed ? {
+            ...stageEntry,
+            status: 'fail',
+            durationMs: null,
+            execution: 'embedded-in-deliver',
+          } : { status: 'not-run', execution: 'embedded-in-deliver' };
+          receipt.stages.deliver = validationFailed
+            ? { status: 'not-run', execution: 'blocked-by-validate' }
+            : stageEntry;
+        } else {
+          receipt.stages[stage] = stageEntry;
+        }
+
+        if (stage === 'deliver' && stageReceipt?.artifact) receipt.artifact = {
+          path: resolvedOutput,
+          ...stageReceipt.artifact,
         };
-      }
+        if (stage === 'browser-check') {
+          receipt.evidence = {
+            receipt: resolvedReceipt,
+            summaryReceipt: resolvedSummary,
+            ...browserEvidence(stageReceipt, resolvedOutput),
+          };
+        }
 
-      if (status !== 'pass') {
-        exitCode = status === 'skipped' ? 2 : (code || 1);
-        receipt.status = status;
-        receipt.diagnostics = consolidateDiagnostics(
-          stageDiagnostics || failureDiagnostics(stage, result, stageReceipt, quality),
-        );
-        receipt.failedStage = stage === 'deliver'
-          && receipt.stages.validate.status === 'fail' ? 'validate' : stage;
-        break;
+        if (status !== 'pass') {
+          exitCode = status === 'skipped' ? 2 : (code || 1);
+          receipt.status = status;
+          receipt.diagnostics = consolidateDiagnostics(
+            stageDiagnostics || failureDiagnostics(stage, result, stageReceipt, quality),
+          );
+          receipt.failedStage = stage === 'deliver'
+            && receipt.stages.validate.status === 'fail' ? 'validate' : stage;
+          break;
+        }
+        persistReceipts();
       }
-      persistReceipts();
+      if (!candidateSha256 && attempt === 0 && exitCode !== 0 && receipt.failedStage === 'validate') {
+        repair = repairSourceRanges(resolvedInput, receipt.diagnostics, specification, specificationCapture);
+        if (repair) {
+          specification = { path: resolvedInput, sha256: sha256(repair.capture.bytes), bytes: repair.capture.bytes.byteLength };
+          Object.assign(receipt, { status: 'running', specification, stages: needsBrowser ? {} : {
+            'browser-check': { status: 'not-run', execution: 'not-requested' } },
+            diagnostics: [], artifact: { path: resolvedOutput }, autoRepair: { ...repair.record, outcome: 'retrying' } });
+          delete receipt.failedStage;
+          exitCode = 0;
+          if (repair.record.publicationWarning) {
+            const error = new Error('The repaired candidate was published with a cleanup warning; finalize will restore it.');
+            error.finalizeCode = 'finalize/candidate-publication';
+            throw error;
+          }
+          persistReceipts();
+          continue;
+        }
+      }
+      break;
     }
 
+    // Finish owned browser cleanup before a successful receipt can be published.
+    if (browser && !browserTransferred) {
+      await browser.close();
+      browser = null;
+    }
     receipt.ok = exitCode === 0;
     receipt.status = receipt.ok ? 'pass' : receipt.status === 'running' ? 'fail' : receipt.status;
     if (receipt.ok) {
       const deliveryReceipt = receipt.stages.deliver?.receipt;
       const diagnostic = finalArtifactDiagnostic({
         output: resolvedOutput,
-        expectedArtifact: deliveryReceipt?.artifact,
-        expectedReceiptId: deliveryReceipt?.receiptId,
+        deliveryReceipt,
         type,
         deliveryPath: deliveryPaths(resolvedOutput).provenance,
         inspectDelivery,
@@ -1027,7 +1530,8 @@ export async function runFinalize({
         receipt.diagnostics = [diagnostic];
       }
     }
-    if (receipt.ok && !identitiesMatch(specification, identity(resolvedInput))) {
+    const finalizedCandidate = receipt.ok ? readFileIdentity(resolvedInput) : null;
+    if (finalizedCandidate && !identitiesMatch(specification, finalizedCandidate.identity)) {
       exitCode = 1;
       receipt.ok = false;
       receipt.status = 'fail';
@@ -1036,9 +1540,33 @@ export async function runFinalize({
         code: 'finalize/candidate-changed', severity: 'error',
         message: 'The frozen candidate changed before the final handoff.',
         subject: { candidate: resolvedInput },
-        evidence: { expected: specification, actual: identity(resolvedInput) },
+        evidence: { expected: specification, actual: finalizedCandidate.identity },
         supportedFixes: ['restore the frozen candidate, or finalize the edited candidate as a new attempt'],
       }];
+    }
+    if (repair) {
+      if (receipt.ok) receipt.autoRepair = { ...repair.record, outcome: 'applied' };
+      else restoreRepair();
+    }
+    if (receipt.ok && repoRoot && type !== 'explainer') {
+      const source = receipt.stages.deliver.receipt.evidence;
+      receipt.repositoryReferences = source?.verified
+        ? { status: 'verified', revision: source.revision, count: source.references }
+        : { status: 'not-declared', count: 0,
+          guidance: 'For a repository diagram, pin meta.repository and cite the source ranges on its primary elements, then rerun finalize.' };
+      if (type === 'architecture') {
+        try {
+          const { hasDefaultAnalysisSources } = await import('../modules/code-analysis/extract/shared/files.mjs');
+          if (hasDefaultAnalysisSources(repoRoot)) {
+            const missingDependencies = await checkMissingAnalysisDependencies();
+            receipt.codeAnalysisOffer = codeAnalysisOffer({
+              cliPath, repoRoot, candidate: resolvedInput, bytes: finalizedCandidate.bytes, quality, missingDependencies,
+            });
+          }
+        } catch {
+          // The optional Diagnosis offer must never invalidate a successful delivery.
+        }
+      }
     }
     receipt.artifact = receipt.ok
       ? { path: resolvedOutput, ...receipt.stages.deliver.receipt.artifact }
@@ -1046,8 +1574,12 @@ export async function runFinalize({
     receipt.finishedAt = new Date().toISOString();
     receipt.durationMs = durationMs(started);
     receipt.update = await updateCheck;
-    persistReceipts();
-    return { exitCode, receipt, summary: compactFinalizeReceipt(receipt) };
+    const summary = persistReceipts(finalizedCandidate?.bytes);
+    return { exitCode, receipt, summary };
+  } catch (error) {
+    restoreRepair();
+    if (repair) error.finalizeEvidence = { ...error.finalizeEvidence, autoRepair: receipt.autoRepair };
+    throw error;
   } finally {
     if (browser && !browserTransferred) await browser.close();
     await updateCheck;

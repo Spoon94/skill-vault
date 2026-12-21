@@ -13,9 +13,9 @@
 
 ## 技能的结构约定
 
-- 每个技能目录必须含 `SKILL.md`，其 frontmatter 至少有 `name`（与目录名一致，kebab-case）、`description`（加引号）、`compatibility`（声明运行前提，如需要 `HERDR_ENV=1`）。
+- 每个技能目录必须含 `SKILL.md`，其 frontmatter 至少有 `name`（与目录名一致，kebab-case）、`description`（合法 YAML 字符串：含 `: `、引号、反引号等特殊字符时用引号或块标量）、`compatibility`（存在前置依赖时必填，例如 OS、CLI 或环境变量，如 `HERDR_ENV=1`）。
 - 技能要自包含：运行所需的一切都在目录内，不依赖仓库外的文件。
-- 技能文档按技能自身语言书写（`hao/`、`hao-team/` 为中文，`herdr/` 为英文）；命令、flag、字段名保持原文。命令行示例必须真实可用。
+- 技能文档按技能自身语言书写（`hao/`、`hao-team/`、`herdr/` 均为英文）；命令、flag、字段名保持原文。命令行示例必须真实可用。
 
 ## 添加一个技能
 

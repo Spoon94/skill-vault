@@ -1,59 +1,59 @@
-# hao wait 导致被指挥 agent 界面滚动：修复计划
+# hao wait causes the commanded agent's UI to scroll: fix plan
 
-> 分工：quill 设计并验收，verse 实施。分支 `fix/hao-wait-scroll`（基于 main 00da06b，即 PR #10 合并后）。
-> 要求（用户原话）：**既要保证之前的功能正常运行，又要修复 pi 的这个 bug。**
+> Division: the tech lead designs and verifies; the developer implements. The feature branch (based on main 00da06b, after PR #10 merged).
+> Requirement (user's words): **keep all existing functionality working while fixing this pi bug.**
 
-## 问题
+## Problem
 
-使用 hao 派活后，被指挥 agent（pi 等 TUI agent）的 herdr pane 持续上下滚动，直到 `hao wait` 结束。用户抓到的现场：一个忘了加 `--timeout` 的 `hao wait`（默认 1800s）每秒轮询读对方 pane，导致对方界面一直跳。
+After dispatching work with hao, the commanded agent's herdr pane (pi and other TUI agents) keeps scrolling up and down until `hao wait` ends. User captured the scene: a `hao wait` that forgot `--timeout` (default 1800s) polls and reads the peer pane every second, making the peer's UI jump continuously.
 
-## 复现证据（quill 实测，2026-11-27）
+## Reproduction evidence (the tech lead, live test, 2026-11-27)
 
-一次性 pi 实例，先完成一个短任务（屏幕上留下旧 `HAO_DONE`），再异步派 `sleep 120` 让其保持 working，随后 `hao wait <pane> --token <B>`（不带 `--timeout`）：
+One-shot pi instance: first finish a short task (leaving an old `HAO_DONE` on screen), then asynchronously dispatch `sleep 120` to keep it working, followed by `hao wait <pane> --token <B>` (without `--timeout`):
 
-- 以 0.5s 间隔对 pi 的 visible 视口采样 90 次（45s），**89 次**顶部正文行变成不同的历史内容（持续滚动）。
-- 无 wait 的对照：6 次采样仅 1 次变化。
-- **done 状态的 pi**：任何 `--lines`（15/30/45/80/200）的读取都不翻屏（0 变化）。
-- **working 但静止（sleep 执行期、无输出）的 pi**：`agent get`、`agent wait`、`read --lines 200/30`、`wait-output` 均不翻屏（0 变化）。
-- 结论：**滚动发生在 peer 活跃输出（TUI 渲染中）时**，herdr 的 `pane read` / `pane wait-output` 为收集内容与 TUI 渲染相互干扰，把视口翻到不同位置；done/静止时不翻屏。
+- Sampled pi's visible viewport 90 times at 0.5s intervals (45s): **89 times** the top body line changed to different historical content (continuous scrolling).
+- Control without wait: 6 samples, only 1 change.
+- **done-state pi**: reads with any `--lines` (15/30/45/80/200) do not flip the screen (0 changes).
+- **working but static pi (during sleep, no output)**: `agent get`, `agent wait`, `read --lines 200/30`, and `wait-output` do not flip the screen (0 changes).
+- Conclusion: **scrolling happens while the peer is actively outputting (TUI rendering)**; herdr's `pane read` / `pane wait-output` interfere with TUI rendering as they collect content and flip the viewport to different positions; done/static states do not scroll.
 
-## 机制：等待循环里的高频 pane 内容读取
+## Mechanism: high-frequency pane content reads in the wait loop
 
-`hao/scripts/hao` 的 `_wait_sentinel`：
+`_wait_sentinel` in `hao/scripts/hao`:
 
-- **fast path（前 ~30s）**：每轮 `agent get` + `pane wait-output --regex … --timeout 1000`；W2 修复后，若 wait-output 命中的是**别的任务**的哨兵（stale），同轮再 `pane read --lines 200` 重扫。working 且屏幕有旧哨兵时，每秒都有 wait-output + read 200。
-- **backstop（>30s）**：peer idle/done 时 `agent wait` 立即返回，随后 `pane read --lines 200` + `sleep 0.5`，即每 0.5s 一次大读取。
+- **fast path (first ~30s)**: each round runs `agent get` + `pane wait-output --regex … --timeout 1000`; after the W2 fix, if wait-output matches a **different task's** sentinel (stale), the same round re-scans with `pane read --lines 200`. While working with an old sentinel on screen, every second does wait-output + read 200.
+- **backstop (>30s)**: when the peer is idle/done, `agent wait` returns immediately, followed by `pane read --lines 200` + `sleep 0.5`, i.e. a large read every 0.5s.
 
-`pane read` / `pane wait-output` 在 peer 活跃输出时翻屏，于是 peer 界面持续滚动。`_wait_lifecycle` 的 backstop 有同样的 read 200。
+`pane read` / `pane wait-output` flip the screen while the peer is actively outputting, so the peer's UI scrolls continuously. `_wait_lifecycle`'s backstop has the same read 200.
 
-## 修复方案
+## Fix
 
-原则：**peer working（活跃输出）时，把 pane 内容读取降到低频兜底，用不读 pane 内容的 `agent get` / `agent wait` 等状态变化来衔接；peer 状态稳定后恢复正常扫描。** 不改哨兵匹配器、不改完成判定语义、不改 JSON/退出码契约。
+Principle: **while the peer is working (actively outputting), reduce pane content reads to a low-frequency fallback and rely on state changes through `agent get` / `agent wait` (which do not read pane content); after the peer state stabilizes, resume normal scanning.** Do not change the sentinel matcher, completion judgment semantics, or JSON/exit-code contracts.
 
-### 改动点
+### Changes
 
-1. **fast path 按状态分流**（`_wait_sentinel`）：
-   - `last_status == "working"`：本轮**不做** `pane wait-output`，也不做 stale 的 `read 200`。改用 `agent wait --until idle --until done --until blocked --timeout 2000` 等状态变化（不读 pane 内容、不翻屏），并保留每轮的台账/心跳检查。仅当距上次 pane 扫描 ≥ `WORKING_SCAN_INTERVAL`（默认 **10s**）时，才做一次兜底 pane 扫描（wait-output；若 stale 再 read 200），防止 peer 一直 working 却早已打印哨兵的情况漏检。
-   - `last_status != "working"`（idle/done/blocked/unknown）：保持现有行为（wait-output + stale 重扫），保证 peer 收尾后能立即读到哨兵。
-   - 记录 `last_pane_scan` 时间戳用于兜底降频；`_confirm_sentinel`、`_finish_sentinel`、W1 的 herdr 超时处理、W2 的 stale 判定逻辑都不变。
-2. **backstop 降频**：`_wait_sentinel` 与 `_wait_lifecycle` 中，peer 已 settle（idle/done）时的 `pane read --lines 200` 之后 `time.sleep(0.5)` 改为 `time.sleep(2)`（read 之后无命中时的间隔），避免 settle 后还每 0.5s 大读取。
-3. 常量集中：新增 `WORKING_SCAN_INTERVAL = 10` 与 `SETTLED_SCAN_INTERVAL = 2`，便于调整与测试。
+1. **Route the fast path by state** (`_wait_sentinel`):
+   - `last_status == "working"`: this round does **not** run `pane wait-output` or the stale `read 200`. Instead use `agent wait --until idle --until done --until blocked --timeout 2000` to wait for a state change (no pane content read, no screen flip), keeping each round's ledger/heartbeat checks. Only when at least `WORKING_SCAN_INTERVAL` (default **10s**) has passed since the last pane scan, do one fallback pane scan (wait-output; if stale, then read 200), preventing missed detection when the peer stays working but already printed the sentinel.
+   - `last_status != "working"` (idle/done/blocked/unknown): keep current behavior (wait-output + stale rescan), ensuring the sentinel is read immediately after the peer settles.
+   - Record a `last_pane_scan` timestamp for fallback throttling; `_confirm_sentinel`, `_finish_sentinel`, W1's herdr timeout handling, and W2's stale determination logic are unchanged.
+2. **Backstop throttling**: in `_wait_sentinel` and `_wait_lifecycle`, when the peer has settled (idle/done), change `time.sleep(0.5)` after `pane read --lines 200` to `time.sleep(2)` (the gap after a read with no hit), avoiding large reads every 0.5s even after settling.
+3. Centralize constants: add `WORKING_SCAN_INTERVAL = 10` and `SETTLED_SCAN_INTERVAL = 2` for easy tuning and testing.
 
-### 为什么这样既能修滚动又保功能
+### Why this fixes scrolling while preserving functionality
 
-- peer 活跃输出时，绝大多数等待时间由 `agent wait`（不翻屏）占据，pane 扫描降到每 10s 一次 → 滚动从每 0.5s 降到每 10s，肉眼基本不可见。
-- peer 打印哨兵后状态转 idle/done，分流到非 working 分支，立即正常扫描，哨兵检测不被拖延；即使 peer 一直 working，也有每 10s 的兜底扫描，最迟 ~10s 检测到。
-- 哨兵匹配器、`tail` 提取、台账/唤醒、退出码、JSON 字段全部不动。
+- While the peer is actively outputting, `agent wait` (no screen flip) occupies nearly all wait time, and pane scans drop to once per 10s → scrolling drops from every 0.5s to every 10s, essentially invisible to the eye.
+- After the peer prints the sentinel, its state turns idle/done, routing to the non-working branch with immediate normal scanning, so sentinel detection is not delayed; even if the peer stays working, the 10s fallback scan still detects it within ~10s.
+- The sentinel matcher, `tail` extraction, ledger/wakeup, exit codes, and JSON fields are all unchanged.
 
-## 验收
+## Acceptance
 
-1. **单元测试**：正常环境与 herdr 不可达（PATH 上 `exit 1` 的 herdr 替身）两种模式全过；集成冒烟通过。新增/调整测试：working 时 fast path 不调用 `pane wait-output`（用 stub 统计），兜底扫描按 `WORKING_SCAN_INTERVAL` 触发；非 working 分支行为不变。所有测试模块继续装离线守卫。
-2. **真机（quill 做）**：一次性 pi，先完成短任务留旧哨兵，再派 `sleep 120` 使其 working，`hao wait` 不带 `--timeout`，45s 采样视口滚动次数 **< 5 次**（修复前 89 次）。
-3. **功能回归（quill 做）**：真机派一个普通任务（短）和一个长任务（sleep 75），均能正常完成并带回结果（哨兵或台账）；连续两个 `--text-only` 任务，第二个仍能及时返回。
-4. 验收通过后由 quill 提 PR，**不合并**（用户合并）。
+1. **Unit tests**: pass in both normal and herdr-unreachable modes (a herdr stub on PATH that does `exit 1`); integration smoke test passes. Added/adjusted tests: while working, fast path does not call `pane wait-output` (stub counting), fallback scan triggers per `WORKING_SCAN_INTERVAL`; non-working branch behavior unchanged. All test modules keep the offline guard.
+2. **Live (the tech lead)**: one-shot pi, first complete a short task leaving an old sentinel, then dispatch `sleep 120` to make it working, run `hao wait` without `--timeout`; viewport scroll changes in 45s sampling **< 5** (89 before the fix).
+3. **Functional regression (the tech lead)**: on a live machine dispatch one ordinary task (short) and one long task (sleep 75), both complete normally and return results (sentinel or ledger); with two consecutive `--text-only` tasks, the second still returns promptly.
+4. After acceptance, the tech lead opens the PR and **does not merge** (the user merges).
 
-## 约束
+## Constraints
 
-- 不改 `_token_matches`、`_join_wrapped_sentinels`、`_confirm_sentinel`、`SENTINEL_RE`、`_PREFIX_LINE_RE`、`_HEX_CONT_RE`。
-- 测试里不启动真实 agent、不发送按键（用 stub 与 `HAO_STATE_DIR` 临时目录）；真机验收由 quill 用一次性实例做。
-- 禁止 `pkill -f` / `killall`；hao 只留在 skill 目录内；不改其它项目。
+- Do not change `_token_matches`, `_join_wrapped_sentinels`, `_confirm_sentinel`, `SENTINEL_RE`, `_PREFIX_LINE_RE`, `_HEX_CONT_RE`.
+- Tests do not start real agents or send keystrokes (use stubs and a temporary `HAO_STATE_DIR`); the tech lead runs live acceptance with one-shot instances.
+- `pkill -f` / `killall` are forbidden; hao stays inside the skill directory; do not change other projects.

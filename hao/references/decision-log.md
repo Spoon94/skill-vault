@@ -1,32 +1,32 @@
-# 决策台账（自主模式 / 长任务）
+# Decision ledger (autonomous mode / long tasks)
 
-自主模式或跨多个阶段的长任务，用一份追加式台账留下可复核的决策轨迹。人在环的小任务不必额外记账。
+Use an append-only ledger to keep a reviewable decision trail for autonomous-mode work or long tasks that span multiple phases. Small human-in-the-loop tasks do not need extra bookkeeping.
 
-## 格式
+## Format
 
-- 单个 TSV 文件，一行一条决策，单元格保持单行。
-- 固定 6 列：`ts / phase / decision / why / evidence / result`。
-- `ts` 用 ISO8601。`evidence` 只用能持久的指针：提交 SHA、PR 编号、worktree 里的文件。hao 任务的结果文件被取走就会删除，不能当证据。要引用结果文件时，先把内容抄进状态文件或另存。做不到时，注明“已消费”并写出重建方法。
-- 来自生成内容或用户输入的单元格，若以 `=`、`+`、`-`、`@` 开头，前置一个单引号，防止公式注入。
+- One TSV file, one decision per row; keep each cell on a single line.
+- Six fixed columns: `ts / phase / decision / why / evidence / result`.
+- Use ISO8601 for `ts`. `evidence` must contain only durable pointers: commit SHA, PR number, file in the worktree. hao task result files are deleted when consumed and cannot serve as evidence. To cite a result file, copy its content into the state file or save it elsewhere first. If that is impossible, mark it "consumed" and write how to reconstruct it.
+- If a cell from generated content or user input starts with `=`, `+`, `-`, or `@`, prefix it with a single quote to prevent formula injection.
 
-## 记录什么
+## What to record
 
-- 关键分叉：选了这个方案、放弃那个方案，以及原因。
-- 单元验收：某个单元完成、跑了什么验证、结果是什么。
-- 回退与改向：触发条件与改向后的状态。
-- 阻塞、门禁修复与需要人拍板的事项。
-- 琐碎动作和自明步骤不记；循环任务每轮一行。
+- Key forks: the option chosen, the option rejected, and why.
+- Unit acceptance: a unit completed, what verification ran, and its result.
+- Rollbacks and redirections: the trigger and the state after the redirection.
+- Blocks, gate fixes, and items that need a human decision.
+- Skip trivial actions and self-evident steps; record one row per iteration of a loop task.
 
-## 存放与追加
+## Storage and appending
 
-- 默认放工作目录本地，例如 `decisions.tsv`，不随代码提交。只有审阅人需要轨迹建立信任时，才随功能分支提交。
-- 默认把台账文件名写进 `.git/info/exclude`，避免被 `git add -A` 误提交。确实要随功能分支提交时，再显式加入。
-- 台账只增不改。写错的判断，追加一条覆盖行；绝不删改历史。
-- 新会话接手时，先写一条 `phase=start`。证据里用能确定的标识（例如 hao 任务短 id，或分支名加时间戳）与它接续的时间范围；不要猜会话 id。
+- Default to a local file in the working directory, for example `decisions.tsv`, not committed with code. Commit it on the feature branch only when a reviewer needs the trail to build trust.
+- By default, add the ledger filename to `.git/info/exclude` so `git add -A` does not commit it by accident. If it really should be committed with the feature branch, add it explicitly.
+- The ledger is append-only. For a wrong decision, append a superseding row; never edit or delete history.
+- When a new session takes over, first write a `phase=start` row. In evidence, name a durable identifier (for example a hao task short id, or branch name plus timestamp) and the time range of the work it continues; do not guess a session id.
 
-## 交差前两步核验
+## Two verification steps before handoff
 
-1. **对照真实运行记录**：逐行核对证据是否真实存在。漏记的关键分叉补行。失实行追加覆盖行。不要改旧行。
-2. **独立审阅**：由异厂商或独立审阅角色抽查弱证据与跳过验证处。没有独立审阅角色时，在 Attention 段写明“未做独立审阅”。汇报末尾附 `Attention` 段，注明审阅角色/结论。没有问题写 `无风险提示`。
+1. **Check against real run records**: verify each row's evidence actually exists. Add missing key forks. Append superseding rows for false claims. Do not edit old rows.
+2. **Independent review**: have a reviewer from another vendor or an independent review role spot-check weak evidence and skipped verification. Without an independent review role, write "no independent review" in the Attention section. End the report with an `Attention` section naming the review role/result. If there are no issues, write `No risk flags`.
 
-参考来源：backnotprop/pstack（MIT）— show-me-your-work
+Sources: backnotprop/pstack (MIT) - show-me-your-work

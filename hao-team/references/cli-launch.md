@@ -1,32 +1,32 @@
-# CLI 与模型参数：现场探测
+# CLI and model parameters: on-the-spot probing
 
-不维护 24 种 CLI 的模型参数表。herdr 的 `--kind` 列表与各 CLI 的参数都会变化，唯一可靠的做法是启动前现场读 `--help`，把用户选定的参数原样透传。
+Do not maintain a model-parameter table for 24 CLIs. herdr's `--kind` list and each CLI's flags change, so the only reliable method is to read `--help` on the spot before starting and pass the user-selected parameters through verbatim.
 
-## 探测顺序
+## Probe order
 
-1. `herdr agent start --help`：确认支持的 `--kind` 与通用选项（如 `--timeout`）。
-2. `command -v <kind>`：确认目标机器上这个可执行文件存在。
-3. `<kind> --help`：找该 CLI 的模型/配置参数写法；找不到就直接问用户。
-4. 需要环境变量时，在建 pane 阶段传入：`herdr pane split --env KEY=VALUE`（或 `workspace create --env`）。
+1. `herdr agent start --help`: confirm supported `--kind` values and common options (such as `--timeout`).
+2. `command -v <kind>`: confirm the executable exists on the target machine.
+3. `<kind> --help`: find the CLI's model/config parameter syntax; if not found, ask the user directly.
+4. When environment variables are needed, pass them when creating the pane: `herdr pane split --env KEY=VALUE` (or `workspace create --env`).
 
-## 三种通用形态
+## Three common shapes
 
-| 形态 | 识别方式 | 落地 |
+| Shape | How to identify | Apply |
 |---|---|---|
-| CLI flag | `<kind> --help` 里有 `--model` 一类选项 | `herdr agent start <name> --kind <kind> --pane <pane> -- --model <value>` |
-| 环境变量 | CLI 要求 `MODEL=` 一类变量 | 建 pane 时 `herdr pane split ... --env MODEL=<value>`，再 `agent start` |
-| UI/配置切换 | `--help` 里没有模型参数（部分 UI 型 CLI） | 先启动，再由人在界面里切换；agent 不猜参数 |
+| CLI flag | `<kind> --help` has an option such as `--model` | `herdr agent start <name> --kind <kind> --pane <pane> -- --model <value>` |
+| Environment variable | CLI requires a variable such as `MODEL=` | Create pane with `herdr pane split ... --env MODEL=<value>`, then `agent start` |
+| UI/config switch | `--help` has no model parameter (some UI-style CLIs) | Start first, then let the human switch in the UI; agents never guess parameters |
 
-`--` 之后的内容由 herdr 原样传给 CLI；本技能不翻译、不改写，也不把某个 CLI 的参数固化成表。
+Content after `--` is passed verbatim by herdr to the CLI; this skill does not translate or rewrite it, nor freeze any CLI's parameters into a table.
 
-## 首次启动阻塞
+## First-start blocking
 
-首次启动可能出现登录、信任目录、API key、条款确认等交互框。`agent start` 可能返回 `agent_not_ready` 或一直等到超时。此时：
+First start may show interactive dialogs for login, trusted directories, API keys, and terms confirmation. `agent start` may return `agent_not_ready` or wait until timeout. Then:
 
-- **停手**，把看到的提示原样告诉用户，请人完成登录、信任与授权。
-- 不要重试、不要绕过、不要在后台改配置或写凭据。
-- 人处理完后，再从当前步骤重试；不要重跑已经成功的建 pane/启 agent 步骤。
+- **Stop**, tell the user the prompt you see verbatim, and ask the human to complete login, trust, and authorization.
+- Do not retry, bypass, modify config in the background, or write credentials.
+- After the human finishes, retry from the current step; do not rerun steps that already created panes/started agents.
 
-## 不写死
+## Do not hard-code
 
-24 种 CLI 的模型参数差异很大：有的用 flag，有的用环境变量，有的只能在 UI 里切。本技能只保留上面的三种形态；具体参数每次现场探测，探测不到就问用户，不靠记忆猜。
+The 24 CLIs differ widely in model parameters: some use flags, some environment variables, some only switch in the UI. This skill keeps only the three shapes above; probe concrete parameters each time, and ask the user when probing fails instead of guessing from memory.

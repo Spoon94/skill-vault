@@ -1,45 +1,45 @@
-# 证据复核（G3）
+# Evidence review (G3)
 
-架构师做 G3 终审时读本页。先找安全结论依赖的那一个事实，再按下列阶梯证明它。证明不了时，标 `未证实`；不要用写得像真的文字代替证据。
+The architect reads this page during the G3 final review. First find the one fact the safety conclusion depends on, then prove it with the ladder below. If it cannot be proven, mark it `unproven`; do not substitute text that sounds true for evidence.
 
-## 5 级证明阶梯
+## 5-level proof ladder
 
-1. **口头声称**：只有“我觉得不会坏”，没有证据；这一级无效。
-2. **指到真实位置**：给出可核对的 `file:line` 或依赖源码位置。
-3. **推演不可达**：逐步走失败路径，说明坏情况为什么到不了。
-4. **跑真代码**：写最小脚本或测试，调用真实代码；失败时必须明确报错。附上命令与输出。
-5. **运行中复现**：在真实运行的程序里复现目标行为。
+1. **Verbal claim**: only "I think it will not break", with no evidence; this level is invalid.
+2. **Point to a real location**: give a checkable `file:line` or the dependency source location.
+3. **Argue unreachability**: walk the failure path step by step and explain why the bad case cannot be reached.
+4. **Run real code**: write a minimal script or test that calls the real code; failures must report errors explicitly. Include the command and output.
+5. **Reproduce in a running system**: reproduce the target behavior in a real running program.
 
-每个关键事实都要写明停在哪一级。能跑的必须跑。跑不了的，写明为什么不能跑。
+For each key fact, state which level it stops at. If it can run, it must run. If it cannot run, state why.
 
-## 找那一个事实
+## Find the one fact
 
-- 改动之所以安全，通常只依赖一个事实，例如“这个调用只清理已死的缓存项，不做别的”。先找它。再检查其余风险。
-- 用最小脚本或测试调用真实代码，证明它。不要用长篇分析替代运行。
-- 证明不了就直接写 `未证实`，不要降级成“看起来没问题”。
+- A change is usually safe because of one fact, for example "this call only cleans up dead cache entries and does nothing else". Find it first. Then check the remaining risks.
+- Prove it with a minimal script or test that calls the real code. Do not replace running code with long analysis.
+- If it cannot be proven, write `unproven`; do not downgrade it to "looks fine".
 
-## 排查 grep 看不到的盲区
+## Spot blind spots grep cannot see
 
-- 序列化边界：JSON 字段、数据库列、线格式、跨语言读取同一段字节。
-- 下游多跳调用与依赖源码，包括固定版本和本地补丁。
-- 生命周期与时序：微任务、卸载/析构、初始化顺序。
-- 开关与环境变量、特性标记、配置默认值。
-- 搜索不到调用方时，把“没有找到”也当成一条证据写出来。
+- Serialization boundaries: JSON fields, database columns, wire formats, another language reading the same bytes.
+- Multi-hop downstream calls and dependency source, including pinned versions and local patches.
+- Lifecycle and ordering: microtasks, unmount/destruction, initialization order.
+- Switches and environment variables, feature flags, config defaults.
+- When no caller is found, record "no caller found" as evidence too.
 
-## 缺陷门槛
+## Defect threshold
 
-- **代码缺陷与对抗审查**：只保留实跑命令复现且违背意图的缺陷。每条缺陷给出命令、实际输出、期望输出。
-- **方案、设计与任务间一致性**：接口、契约这类发现，允许用“两处 `file:line` 加推理链”作为证据。能在当前代码上用探针或原型验证的，先验证再报。
-- 只丢弃与意图无关的风格、命名、结构问题，以及没有运行过的猜测。
-- 合并同根因的发现；同一根因只留一条。
-- 没有经证实的缺陷是有效结果，写“无经证实缺陷”，不要为了填满报告造问题。
+- **Code defects and adversarial review**: keep only defects reproduced with a real command that violate intent. For each defect, give the command, actual output, and expected output.
+- **Consistency across plan, design, and tasks**: for interface and contract findings, "two `file:line` locations plus a reasoning chain" may count as evidence. If a probe or prototype can verify it on the current code, verify before reporting.
+- Drop only style, naming, and structure issues unrelated to intent, plus guesses that were never run.
+- Merge findings with the same root cause; keep one row per root cause.
+- No confirmed defects is a valid result: write "no confirmed defects"; do not invent issues to fill the report.
 
-## 输出
+## Output
 
-- **意图**：用一两句话复述这次改动要达成什么。
-- **安全事实**：事实、证明等级、命令与输出；证不了写 `未证实`。
-- **风险**：每条写破坏方式、位置、可能性、代价与复核方法。
-- **已排除**：检查过且确认没问题的项，附证据。
-- **建议**：合并前最便宜的一个能抓住真实缺陷的测试或复现。
+- **Intent**: restate in one or two sentences what this change must achieve.
+- **Safety facts**: fact, proof level, command and output; if unprovable, write `unproven`.
+- **Risks**: for each, state the failure mode, location, likelihood, cost, and review method.
+- **Ruled out**: items checked and confirmed fine, with evidence.
+- **Suggestion**: the cheapest single test or reproduction that would catch a real defect before merge.
 
-参考来源：backnotprop/pstack（MIT）— blast-radius、interrogate
+Sources: backnotprop/pstack (MIT) - blast-radius, interrogate

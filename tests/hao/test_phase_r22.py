@@ -34,7 +34,7 @@ def clean(text):
 class TestR22PromptBoundary(unittest.TestCase):
     def _assert_answer(self, text_only, answer):
         prompt = hao.build_prompt("task body", TOKEN, text_only=text_only)
-        protocol = "以下完成上报是协议步骤"
+        protocol = "The completion report below is a protocol step"
         self.assertIn(protocol, prompt)
         for width in range(8, 81):
             with self.subTest(width=width):
@@ -55,8 +55,8 @@ class TestR22PromptBoundary(unittest.TestCase):
     def test_prompt_scrolled_out_falls_back(self):
         text = "\n".join([
             "old task echo",
-            "--- 任务结束 ---",
-            "以下完成上报是协议步骤",
+            "--- TASK END ---",
+            "The completion report below is a protocol step",
             "Thought for 2s",
             "---",
             ">",
@@ -113,7 +113,7 @@ class TestR22PromptBoundary(unittest.TestCase):
                                               "│ HAO_DONE " + TOKEN + " │"])
                 tail = hao._tail_from_pane_text(text, TOKEN, SID, prompt=prompt)
                 self.assertEqual(tail, "answer")
-                self.assertNotIn(clean("完成时，将令牌"), clean(tail or ""))
+                self.assertNotIn(clean("When done, concatenate"), clean(tail or ""))
 
 
 if __name__ == "__main__":

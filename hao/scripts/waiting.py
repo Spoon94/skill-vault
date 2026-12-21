@@ -298,7 +298,7 @@ def _join_wrapped_sentinels(lines):
 
     Only a STANDALONE sentinel-prefix line may absorb a continuation —
     the same left anchor and decorations SENTINEL_RE accepts, so prompt
-    echoes like "…打印：HAO_DONE" never join. Shapes:
+    echoes like "… printed: HAO_DONE" never join. Shapes:
     - keyword line already carrying hao- and/or <12 hex absorbs a bare-hex
       continuation while the joined token stays <=32 hex (chains across
       multiple wraps); head decorations are stripped and trailing
@@ -353,11 +353,30 @@ def _strip_tui_line(line):
         line = line[1:].lstrip()
     return line
 
-_PROTOCOL_ECHO_PREFIXES = (
-    "以下完成上报", "完成时，将令牌", "完成顺序：", "首选完成上报",
-    "同时在最终消息", "只有确认下面", "若无法执行", "——台账副作用",
-    "请先把最终结果", "不要调用任何命令",
+_PROTOCOL_ECHO_PREFIXES_EN = (
+    "The completion report below", "When done, concatenate", "Completion order:",
+    "Prefer the completion report", "Also in the final message",
+    "Only when you confirm", "If the command cannot run",
+    "Ledger side effects", "First write the final result",
+    "Output requirement:", "Do not call any command",
+    "Completion rule (protocol step", "After printing the sentinel",
 )
+_PROTOCOL_ECHO_PREFIXES_LEGACY_ZH = (
+    "以下完成上报",  # LEGACY_ZH
+    "完成时，将令牌",  # LEGACY_ZH
+    "完成顺序：",  # LEGACY_ZH
+    "首选完成上报",  # LEGACY_ZH
+    "同时在最终消息",  # LEGACY_ZH
+    "只有确认下面",  # LEGACY_ZH
+    "若无法执行",  # LEGACY_ZH
+    "——台账副作用",  # LEGACY_ZH
+    "请先把最终结果",  # LEGACY_ZH
+    "不要调用任何命令",  # LEGACY_ZH
+)
+_PROTOCOL_ECHO_PREFIXES = (_PROTOCOL_ECHO_PREFIXES_EN
+                           + _PROTOCOL_ECHO_PREFIXES_LEGACY_ZH)
+_TASK_END_EN = "--- TASK END ---"
+_TASK_END_LEGACY_ZH = "--- 任务结束 ---"  # LEGACY_ZH
 
 def _is_harness_noise(raw, cleaned):
     low = cleaned.lower()
@@ -433,7 +452,7 @@ def _tail_from_pane_text(text, token, sid, prompt=None):
         cleaned = [_strip_tui_line(line) for line in raw]
         last_task = None
         for i, line in enumerate(cleaned):
-            if "--- 任务结束 ---" in line:
+            if _TASK_END_EN in line or _TASK_END_LEGACY_ZH in line:
                 last_task = i
         if last_task is not None:
             raw = raw[last_task + 1:]

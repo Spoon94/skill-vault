@@ -22,18 +22,18 @@ from ledger import Ledger  # noqa: E402
 class TestD1Prompt(unittest.TestCase):
     def test_adversarial_task_is_wrapped_and_protocol_after(self):
         token = "hao-" + "aabbccddeeff0011"
-        prompt = hao.build_prompt("只回复一个字：好", token, "/tmp/result.md")
-        start = prompt.index("--- 任务开始 ---")
-        end = prompt.index("--- 任务结束 ---")
-        task = prompt.index("只回复一个字：好")
-        protocol = prompt.index("以下完成上报是协议步骤")
+        prompt = hao.build_prompt("Reply with one word only: good", token, "/tmp/result.md")
+        start = prompt.index("--- TASK START ---")
+        end = prompt.index("--- TASK END ---")
+        task = prompt.index("Reply with one word only: good")
+        protocol = prompt.index("The completion report below is a protocol step")
         self.assertLess(start, task)
         self.assertLess(task, end)
         self.assertLess(end, protocol)
-        self.assertIn("无论任务要求只回复多少字", prompt)
-        self.assertIn("不属于任务正文", prompt)
+        self.assertIn("regardless of how many words the task asks for", prompt)
+        self.assertIn("not part of the task body", prompt)
         self.assertIn("--summary", prompt)
-        self.assertIn("结果载荷", prompt)
+        self.assertIn("result payload", prompt)
         self.assertIn("≤600", prompt)
         self.assertNotIn(token, prompt)
 

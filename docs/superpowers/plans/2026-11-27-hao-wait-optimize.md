@@ -1,60 +1,60 @@
-# hao wait 优化：合并等待循环 + 答复载荷链 + file 取走即删
+# hao wait optimization: merge wait loops + response payload chain + delete-on-consume for file mode
 
-> 分工：quill 设计并验收，verse 实施。分支 `refactor/hao-waiting-module`（含 PR #12 的拆分，waiting.py 已独立）。
-> 用户已认可方案。前置：PR #12 的拆分已在本分支。
+> Division: the tech lead designs and verifies; the developer implements. The feature branch (contains the PR #12 split; waiting.py is already separate).
+> The user has approved the proposal. Prerequisite: the PR #12 split is already on this branch.
 
-## 目标
+## Goals
 
-1. **合并 `_wait_sentinel` 与 `_wait_lifecycle` 的重复等待逻辑**（行为不变，纯重构）。
-2. **答复载荷改为 `summary` → `result.md` → `tail` 的优先级链**，让 file 成为能写文件对端的首选答复通道。
-3. **file 模式返回即读入 JSON 并删除结果文件**（取走即删，零残留）。
-4. **tail 提取保留为不能写文件对端的兜底**（不简化，保证答复质量）。
+1. **Merge duplicate wait logic in `_wait_sentinel` and `_wait_lifecycle`** (behavior unchanged, pure refactor).
+2. **Make the reply payload a priority chain `summary` → `result.md` → `tail`**, so file becomes the preferred reply channel for peers that can write files.
+3. **In file mode, read JSON and delete the result file on return** (consume-and-delete, zero residue).
+4. **Keep tail extraction as the fallback for peers that cannot write files** (do not simplify; preserve reply quality).
 
-## 设计
+## Design
 
-### A. 合并等待循环（行为不变）
+### A. Merge wait loops (behavior unchanged)
 
-`_wait_sentinel`（~146 行）与 `_wait_lifecycle`（~115 行）里，台账轮询、agent 状态门槛、backstop、超时处理、`response_warned`、`_finish_sentinel`/`_finish_done` 几乎重复。合并为 `_wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown, mode)`：
+`_wait_sentinel` (~146 lines) and `_wait_lifecycle` (~115 lines) largely duplicate ledger polling, agent-status gate, backstop, timeout handling, `response_warned`, and `_finish_sentinel`/`_finish_done`. Merge into `_wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown, mode)`:
 
-- **共享**：`_wait_round_rec`、`_wait_common_check`、`_agent_status_gate`、`_sentinel_scan_tail`、`_confirm_sentinel`、`_finish_sentinel`、`_wait_timeout`、`_maybe_warn_unresponsive`。
-- **按 `mode` 区分**的仅是 fast path 找哨兵的方式：sentinel 用 `pane wait-output`，lifecycle 用 `submit_seq` 活动门槛。
-- fast path / backstop 统一为一套逻辑 + 参数化扫描节奏：**working 时 `agent wait` + 每 `WORKING_SCAN_INTERVAL`(10s) 兜底扫描；非 working 时正常扫描**（保留 PR #11 的滚动修复与 W1 的 herdr 超时处理）。
-- `_wait_file` 保持独立（文件模式逻辑不同）。
-- 效果：约省 100 行重复代码，并消除“改一处漏另一处”的回归风险（R13、滚动修复都曾要改两个循环）。
+- **Shared**: `_wait_round_rec`, `_wait_common_check`, `_agent_status_gate`, `_sentinel_scan_tail`, `_confirm_sentinel`, `_finish_sentinel`, `_wait_timeout`, `_maybe_warn_unresponsive`.
+- **Only the fast-path sentinel search differs by `mode`**: sentinel uses `pane wait-output`; lifecycle uses the `submit_seq` activity gate.
+- Unify fast path / backstop into one logic + parameterized scan cadence: **when working, `agent wait` + fallback scan every `WORKING_SCAN_INTERVAL` (10s); when not working, scan normally** (preserving PR #11's scroll fix and W1's herdr timeout handling).
+- `_wait_file` stays separate (file-mode logic differs).
+- Effect: roughly 100 fewer lines of duplicate code, and eliminates the regression risk of fixing one loop and missing the other (both R13 and the scroll fix once required editing two loops).
 
-### B. 答复载荷链
+### B. Reply payload chain
 
-`wait`/`ask --wait` 返回结果时，按优先级取答复载荷：
+When `wait`/`ask --wait` returns, choose the reply payload by priority:
 
-1. **台账 `summary`**：对端执行了 `hao done --summary`。
-2. **`result.md` 文件**：对端写了结果文件 → 读出内容放进 `tail` 字段，**删除文件与记录**。
-3. **`tail` 提取**：对端只打印哨兵 → 用现有 `_tail_from_pane_text` 从屏幕抠答复（兜底）。
+1. **Ledger `summary`**: the peer ran `hao done --summary`.
+2. **`result.md` file**: the peer wrote a result file → read its contents into the `tail` field, **delete the file and record**.
+3. **`tail` extraction**: the peer only printed a sentinel → extract the reply from the screen with the existing `_tail_from_pane_text` (fallback).
 
-对端做了什么就取什么，不要求对端选择特定方式；`summary` 仍仅来自台账。
+Take whatever the peer provided without requiring a specific method; `summary` still comes only from the ledger.
 
-### C. file 模式取走即删（行为变更）
+### C. File mode consumes and deletes (behavior change)
 
-`--mode file` 现状是“返回后保留结果文件，靠 `hao result` 再读才删”。改为：
+Current `--mode file` "keeps the result file after return, deleting it only when `hao result` reads it again". Change to:
 
-- 对端写 `result.md`；wait 检测到文件非空且大小连续两轮稳定后，**读出内容放进 `tail` 字段**，**删除结果文件、任务记录、锁与结果目录**（空了连 `tasks/` 一起删）。
-- 返回 JSON 直接带答复内容（`tail`），调用方无需再读文件。
-- `result_path` 字段保留（原路径，标注已读取并删除）。
-- 异步（`--wake`）：wake 消息里的 `hao result` 命令完成“读内容 + 删除”。
+- Peer writes `result.md`; once wait detects a non-empty file whose size is stable for two consecutive rounds, **read its contents into the `tail` field**, and **delete the result file, task record, lock, and result directory** (if `tasks/` becomes empty, delete it too).
+- The returned JSON carries the reply content directly (`tail`); callers no longer need to read a file.
+- Keep the `result_path` field (original path, annotated as already read and deleted).
+- Async (`--wake`): the `hao result` command in the wake message performs "read content + delete".
 
-### D. tail 提取保留为兜底
+### D. Keep tail extraction as fallback
 
-`_tail_from_pane_text`、`_normalize_for_match`、`_strip_tui_line`、`_prompt_end_line`、`_is_harness_noise` **保留现有实现，不简化**，作为不能写文件对端的兜底。tail 不再是主路径（主路径是 summary 与 file）。
+Keep existing implementations of `_tail_from_pane_text`, `_normalize_for_match`, `_strip_tui_line`, `_prompt_end_line`, and `_is_harness_noise` **without simplification**, as the fallback for peers that cannot write files. tail is no longer the primary path (the primary paths are summary and file).
 
-## 验收
+## Acceptance
 
-- **测试**：372 个单元测试在正常环境与 herdr 不可达两种模式全过（必要时更新 file/载荷相关测试以反映新行为；核心完成判定、哨兵匹配、tail 提取逻辑不变）；集成冒烟通过。
-- **真机功能回归（quill）**：默认模式短任务、长任务（sleep 75）、两个 text-only 任务、tier 分档、file 模式派任务，全部正常。
-- **文件清理验证（quill）**：file 模式返回后，`$TMPDIR/hao-<uid>/tasks` 下的结果文件、记录、锁、结果目录全部删除，零残留。
-- **性能**：加载/等待行为无退化。
+- **Tests**: all 372 unit tests pass in both normal and herdr-unreachable modes (update file/payload tests if needed to reflect the new behavior; core completion judgment, sentinel matching, and tail extraction logic are unchanged); integration smoke test passes.
+- **Live functional regression (the tech lead)**: default-mode short task, long task (sleep 75), two text-only tasks, tier levels, and file-mode dispatch all work normally.
+- **File cleanup verification (the tech lead)**: after file mode returns, result files, records, locks, and result directories under `$TMPDIR/hao-<uid>/tasks` are all deleted, with zero residue.
+- **Performance**: no regression in load/wait behavior.
 
-## 约束
+## Constraints
 
-- 不改哨兵匹配器（`_token_matches`、`_join_wrapped_sentinels`、`SENTINEL_RE`、`_PREFIX_LINE_RE`、`_HEX_CONT_RE`）。
-- tail 提取逻辑不简化（保留现有实现作为兜底）。
-- 自包含，入口仍是 `python3 scripts/hao`，零外部依赖。
-- 禁止 `pkill -f`/`killall`；测试不启动真实 agent（用 stub + `HAO_STATE_DIR` 临时目录）；真机验收由 quill 做。
+- Do not change the sentinel matcher (`_token_matches`, `_join_wrapped_sentinels`, `SENTINEL_RE`, `_PREFIX_LINE_RE`, `_HEX_CONT_RE`).
+- Do not simplify tail extraction (keep current implementation as fallback).
+- Self-contained; entry point remains `python3 scripts/hao`; zero external dependencies.
+- `pkill -f`/`killall` are forbidden; tests do not start real agents (use stubs + a temporary `HAO_STATE_DIR`); the tech lead runs live acceptance.

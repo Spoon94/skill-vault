@@ -198,12 +198,12 @@ fi
 
 ### Dev server per worktree
 
-Each worktree runs its own dev server on a deterministic port. The `hash_port` filter generates a stable port (10000-19999) from the branch name:
+The `hash_port` filter maps the branch name to a stable port (10000–19999). In a detached worktree, the hook hashes the full worktree path.
 
 ```toml
 # .config/wt.toml
 [post-start]
-server = "wt step tether -- npm run dev -- --port {{ branch | hash_port }}"
+server = "wt step tether -- npm run dev -- --port {{ branch | default(worktree_path) | hash_port }}"
 
 [list]
 url = "http://localhost:{{ branch | hash_port }}"
@@ -211,7 +211,7 @@ url = "http://localhost:{{ branch | hash_port }}"
 
 [`wt step tether`](https://worktrunk.dev/step/#wt-step-tether) runs the server in its own process group and tears the whole group down when the worktree is removed, so no `pre-remove` hook is needed. See the [`wt step tether`](https://worktrunk.dev/step/#wt-step-tether) docs for the full rationale and platform behavior.
 
-The URL column in `wt list` shows each worktree's dev server:
+The URL column in `wt list` shows the dev server for worktrees on a branch.
 
 ```console
 $ wt list
@@ -221,7 +221,7 @@ $ wt list
 + fix-auth         ↕|                ↑2  ↓1   +25  -11     |     http://localhost:16460  b772e68
 + fix-typos        _|                                      |     http://localhost:14301  41ee083
 
-○ Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path, Age, Message
+○ Showing 4 worktrees, 2 with changes, 2 ahead, hidden: Path, Age, Message  (? untracked files)
 ```
 
 `fix-auth` always gets port 16460, on any machine. The URL dims if the server isn't running.

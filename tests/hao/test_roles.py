@@ -16,7 +16,7 @@ class TestRoles(unittest.TestCase):
 
     def test_every_role_is_well_formed_and_not_a_lexicon_name(self):
         lex = {n for g in names.NAMES.values() for n in g["names"]}
-        groups = {"决策", "协调", "设计评审", "实施", "支撑"}
+        groups = {"Decision", "Coordination", "Design Review", "Implementation", "Support"}
         for role, meta in names.ROLES.items():
             self.assertRegex(role, r"^[a-z]{7,20}$")
             self.assertNotIn(role, lex)
@@ -28,22 +28,22 @@ class TestRoles(unittest.TestCase):
         for role, meta in names.ROLES.items():
             with self.subTest(role=role):
                 self.assertTrue(meta["forbid"])
-                self.assertLessEqual(len(meta["forbid"]), 16)
+                self.assertLessEqual(len(meta["forbid"]), 80)
 
     def test_four_column_role_tables_still_load(self):
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False,
                                          encoding="utf-8") as f:
-            f.write("| 角色 | 档位 | 职能组 | 职责 |\n"
+            f.write("| Role | Tier | Group | Duty |\n"
                     "|---|---|---|---|\n"
-                    "| `developer` | low | 实施 | 实现功能 |\n")
+                    "| `developer` | low | Implementation | Implement features |\n")
             path = f.name
         try:
             roles = names._load_roles(path)
         finally:
             os.unlink(path)
         self.assertEqual(roles["developer"],
-                         {"tier": "low", "group": "实施",
-                          "duty": "实现功能", "forbid": ""})
+                         {"tier": "low", "group": "Implementation",
+                          "duty": "Implement features", "forbid": ""})
 
     def test_tier_of_known_and_unknown(self):
         self.assertEqual(names.tier_of("arbiter"), "top")
@@ -90,8 +90,8 @@ class TestFormations(unittest.TestCase):
     def test_unknown_role_in_formation_raises(self):
         import tempfile
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-            f.write("| 编队 | 位置 | 角色 |\n|---|---|---|\n"
-                    "| `standard` | 协调者 `coordinator` | `nope` |\n")
+            f.write("| Formation | Position | Role |\n|---|---|---|\n"
+                    "| `standard` | coordinator `coordinator` | `nope` |\n")
             path = f.name
         try:
             with self.assertRaises(ValueError):
@@ -107,12 +107,12 @@ class TestFormations(unittest.TestCase):
                 self.assertRegex(position, r"^[a-z]{4,20}$")
 
     def test_hyphenated_formation_or_position_key_raises(self):
-        for bad_row in ("| `my-team` | 协调者 `coordinator` | `orchestrator` |",
-                        "| `team` | 协调者 `co-ordinator` | `orchestrator` |"):
+        for bad_row in ("| `my-team` | coordinator `coordinator` | `orchestrator` |",
+                        "| `team` | coordinator `co-ordinator` | `orchestrator` |"):
             with tempfile.TemporaryDirectory() as tmp:
                 path = os.path.join(tmp, "roles.md")
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write("| 编队 | 位置 | 角色 |\n|---|---|---|\n" + bad_row + "\n")
+                    f.write("| Formation | Position | Role |\n|---|---|---|\n" + bad_row + "\n")
                 with self.assertRaisesRegex(ValueError, "no hyphen"):
                     names._load_formations(path)
 
@@ -126,7 +126,7 @@ class TestFormations(unittest.TestCase):
         hao._ERROR_DETAIL = None
         rc = hao.cmd_name("w2:p9", "moth", legacy, False, False)
         self.assertEqual(rc, 2)
-        self.assertIn("连字符", hao._ERROR_DETAIL)
+        self.assertIn("hyphen", hao._ERROR_DETAIL)
         hao._ERROR_DETAIL = None
 
     def test_legacy_hyphenated_label_parses_with_null_tier(self):

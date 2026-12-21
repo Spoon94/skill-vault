@@ -1,147 +1,147 @@
-# hao P2：跨机状态与成员快照（2026-12-05）
+# hao P2: cross-machine status and member snapshots (2026-12-05)
 
-> 分支 `feat/hao-p2-cross-machine-status`（从 main `e8271af` 切出），worktree `/Users/spoon/Code/.worktrees/skill-vault-p2`。不 push 到 main、不合并 PR；合并由人决定。
-> **流程**：orion 出方案 → 报用户审核 → 批准后拆卡实施 → 验收 → 终审 → 开 PR。
+> Branch: the feature branch (cut from main `e8271af`), worktree `<worktree>`. Never push to main, never merge PRs; a human decides merges.
+> **Process**: the architect writes proposal → submits to user for review → after approval, split into cards for implementation → acceptance → final review → open PR.
 
-## 需求说明
+## Requirements
 
-- **目标**：P2 三块——①在线/离线成员快照；②`hao status <target>` 支持 `--machine`；③跨机纳管指南。
-- **范围内**：`hao/scripts/hao`（`cmd_status`、`cmd_list`、跨机过滤）、`hao/scripts/ledger.py`（按 machine 过滤）、文档与测试。
-- **范围外**：P3（独立薄 skill）、P4（事件订阅，已否决）；全自动远端 provision。
-- **约束**：只用标准库；快照**不存储**（调用时实时比对 herdr 的 `pane list` + `agent list`，零残留）；不带 `--machine` 时行为逐字节不变；错误码沿用现有约定（未知 machine exit 7，herdr 不可达 exit 8）。
-- **已定事项**：
-  - 快照是调用 `hao list`/`status` 时实时算出 online/offline/unadopted，**没有任何快照文件落盘**。
-  - `status --machine` 省略 target 时 exit 2（防误发/误查远端同名 pane），与 say 一致。
-  - `status`/`stop` 跨机时要跳过本地 `ps` 进程扫描（`pane_processes`/`pane_waiters` 是本机的，跨机无意义）；`running_for`/`cancelled_for`/`_status_tasks` 要按 `machine` 过滤，避免远端 `w1:p1` 与本地 `w1:p1` 串台。
-  - 本机没有保存任何远程 machine，跨机路径只能用桩验证，文档如实写。
-- **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-p2`，分支 `feat/hao-p2-cross-machine-status`。所有读写用绝对路径。**不要碰主检出，不要 push，不要合并。**
+- **Goal**: P2 three parts — ① online/offline member snapshots; ② `hao status <target>` supports `--machine`; ③ cross-machine management guide.
+- **In scope**: `hao/scripts/hao` (`cmd_status`, `cmd_list`, cross-machine filtering), `hao/scripts/ledger.py` (filter by machine), docs and tests.
+- **Out of scope**: P3 (standalone thin skill), P4 (event subscription, rejected); fully automatic remote provisioning.
+- **Constraints**: stdlib only; snapshots are **not stored** (compare herdr's `pane list` + `agent list` live at call time, zero residue); behavior byte-identical without `--machine`; reuse existing error codes (unknown machine exit 7, herdr unreachable exit 8).
+- **Decided items**:
+  - Snapshots compute online/offline/unadopted live when calling `hao list`/`status`; **no snapshot file is written to disk**.
+  - `status --machine` exits 2 when target is omitted (prevents mis-sending/mis-querying same-named remote panes), consistent with say.
+  - Cross-machine `status`/`stop` skips local `ps` process scans (`pane_processes`/`pane_waiters` are local, meaningless cross-machine); `running_for`/`cancelled_for`/`_status_tasks` filter by `machine` to avoid mixing remote `<pane>` with local `<pane>`.
+  - This machine stores no remote machine; cross-machine paths can only be stub-verified; docs state this honestly.
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes. **Never touch the main checkout, do not push, do not merge.**
 
-## 协作规则
+## Collaboration rules
 
-（开工后不改）
+(Do not change after kickoff)
 
-hao 的调用方式：`python3 /Users/spoon/.claude/skills/hao/scripts/hao <命令>`。技术负责人兼任协调者，直接和人沟通。
+hao invocation: `python3 ~/.claude/skills/hao/scripts/hao <command>`. The tech lead also acts as coordinator and communicates directly with the human.
 
-| 位置 | 名字 | pane |
+| Position | Name | Pane |
 |---|---|---|
-| 架构师 | orion | `w2:pFC` |
-| 技术负责人兼协调者 | quill | `w2:p1` |
-| 开发者 | verse | `w2:p9` |
+| Architect | the architect | `<pane>` |
+| Tech lead and coordinator | the tech lead | `<pane>` |
+| Developer | the developer | `<pane>` |
 
-**等待（要等别人的角色都适用）**
+**Waiting (applies to roles that wait on others)**
 
-1. 派活：`python3 /Users/spoon/.claude/skills/hao/scripts/hao ask <对方pane> "<任务>" --mode file --max-lines <N> --timeout <T> --json`，记下返回的 `shortid`。
-2. 紧接着用 Bash 工具的**后台执行**（`run_in_background: true`）运行 `hao wait <对方pane> --token <shortid> --mode file --timeout <T> --json`，结束本轮，后台返回后再继续。
-3. `status` 为 `done` 时答复在 `tail`（或 `summary`）。`exit 4` 是超时：用 `herdr pane read <对方pane>` 看屏幕再决定，**不要直接重派**。
-4. 不要在前台等待超过 100 秒。不要用 `--wake`。
+1. Dispatch: `python3 ~/.claude/skills/hao/scripts/hao ask <peer pane> "<task>" --mode file --max-lines <N> --timeout <T> --json`, record the returned `shortid`.
+2. Immediately use Bash tool **background execution** (`run_in_background: true`) to run `hao wait <peer pane> --token <shortid> --mode file --timeout <T> --json`, end this turn, and continue after it returns.
+3. When `status` is `done`, the reply is in `tail` (or `summary`). `exit 4` is timeout: run `herdr pane read <peer pane>` to check the screen and decide; **do not immediately redispatch**.
+4. Do not wait in the foreground for more than 100 seconds. Do not use `--wake`.
 
-**给开发者**：只接任务卡；只改卡上文件；每处改动先有失败的测试再改代码；交付单写明改动、命令与输出、commit 哈希、未完成、拿不准。
+**To the developer**: accept only task cards; change only files on the card; every change starts with a failing test before code; delivery sheet states changes, commands and output, commit hash, unfinished items, uncertainties.
 
-**给架构师**：回复不超过 15 行，结论先行。方案写在“方案与验收标准”一节（80 行以内），回复只给文件路径和摘要。
+**To the architect**: reply in ≤15 lines, conclusion first. Write the proposal in the "Proposal and acceptance criteria" section (≤80 lines); the reply gives only the file path and a summary.
 
-## 方案与验收标准
+## Proposal and acceptance criteria
 
-### 1. 在线/离线成员快照与跨机项目聚合（实时计算，不存储）
+### 1. Online/offline member snapshots and cross-machine project aggregation (computed live, not stored)
 
-- **双维度键**：**聚合键 = `workspace name`（项目名）**，把本机与远端同名 workspace 视为同一项目组；**隔离键 = `(machine, pane_id)`**（本机为 `None`/展示 `"local"`，远端为 profile 名），避免不同机器同名 `w1:p1` 误 join。
-- **共享判定 `_member_presence(label, ag)`**：按 `HAO_LABEL_RE` 取预期名 `expected`，比对同机 `ag`（`st = ag.get("agent_status")`）：`ag is None` 或 `st in ("exited", "closed")` → `offline`；活跃且（`expected is None` 或 `ag.get("name") == expected`）→ `online`；活跃且 `expected` 非空但 `ag.get("name") != expected` → `unadopted`。
-- **CLI 扩展（向后兼容）**：
-  - `hao list [WORKSPACE] [--workspace W] [--machine M] [--status] [--all-machines] [--project NAME] [--json]`：不带新参数保持 1 跳、输出逐字节不变；`--machine` 与 `--all-machines` 互斥（exit 2）。
-  - 单机 `--status`：补 1 次 `agent list`（本地 **2 跳**、指定 `--machine` 含预检 **3 跳**），按 `(machine, pane_id)` join，每条增 `presence`/`agent_status`/`agent_name`；`agent list` 失败按 `herdr_error_rc(..., 8)` 报错。
-  - 跨机聚合 `--all-machines`（可选 `--project NAME`，默认取本机当前 `HERDR_WORKSPACE_ID` 对应的 `workspace name`）：先本地 1 次 `herdr machine list --json` 仅取 `enabled` profile，再用标准库 `ThreadPoolExecutor` **并发**查本机 + 各远端。单机按两级短路剪枝：① `workspace list` 匹配 `name == project`（无同名则 **1 跳即停**）；② `pane list --workspace <ws_id>` 滤 `hao-` pane（无则 **2 跳即停**）；③ 有 `--status` 再查 `agent list`（最多 **3 跳**，跳过冗余 `machine status` 预检）。单机不可达不阻断全局，记入 `unreachable`（stderr 警告，全失败才 exit 8）。
-  - 输出格式：`--all-machines` JSON 为 `{"project": str, "panes": [{"project", "machine", "workspace_id", "pane_id", "label", "role", "tier", "agent", "agent_name"?, "agent_status"?, "presence"?, "cwd"}], "unreachable": [{"machine", "error", "exit"}]}`；文本列为 `project machine pane_id label role tier [presence agent_status]`。
-- **`hao status`**：复用已有 `agent get` + `pane get`（**0 额外往返**），JSON 增 `"presence"` 与 `"machine"`（本机 `"local"`），`--text` 追加 `presence`。全程内存计算、零落盘。
+- **Two-dimensional keys**: **aggregation key = `workspace name` (project name)**, treating local and remote workspaces with the same name as one project group; **isolation key = `(machine, pane_id)`** (local is `None`/displayed as `"local"`, remote is the profile name), preventing same-named `<pane>` on different machines from joining by mistake.
+- **Shared presence predicate `_member_presence(label, ag)`**: derive `expected` from `HAO_LABEL_RE`, compare against same-machine `ag` (`st = ag.get("agent_status")`): `ag is None` or `st in ("exited", "closed")` → `offline`; active and (`expected is None` or `ag.get("name") == expected`) → `online`; active and `expected` non-empty but `ag.get("name") != expected` → `unadopted`.
+- **CLI extension (backward-compatible)**:
+  - `hao list [WORKSPACE] [--workspace W] [--machine M] [--status] [--all-machines] [--project NAME] [--json]`: with no new flags, keeps 1 hop and byte-identical output; `--machine` and `--all-machines` are mutually exclusive (exit 2).
+  - Single-machine `--status`: adds 1 `agent list` call (local **2 hops**, explicit `--machine` **3 hops** including precheck), joined by `(machine, pane_id)`, each entry gains `presence`/`agent_status`/`agent_name`; an `agent list` failure reports via `herdr_error_rc(..., 8)`.
+  - Cross-machine aggregation `--all-machines` (optional `--project NAME`, defaulting to the `workspace name` for local `HERDR_WORKSPACE_ID`): first run local `herdr machine list --json` once to take only `enabled` profiles, then use stdlib `ThreadPoolExecutor` to query local + each remote **concurrently**. Each machine short-circuits at two levels: ① `workspace list` matches `name == project` (if none, **stop at 1 hop**); ② `pane list --workspace <ws_id>` filters `hao-` panes (if none, **stop at 2 hops**); ③ if `--status`, query `agent list` (at most **3 hops**, skipping the redundant `machine status` precheck). An unreachable machine does not block the global result and is recorded in `unreachable` (stderr warning; exit 8 only if all fail).
+  - Output format: `--all-machines` JSON is `{"project": str, "panes": [{"project", "machine", "workspace_id", "pane_id", "label", "role", "tier", "agent", "agent_name"?, "agent_status"?, "presence"?, "cwd"}], "unreachable": [{"machine", "error", "exit"}]}`; text columns are `project machine pane_id label role tier [presence agent_status]`.
+- **`hao status`**: reuses existing `agent get` + `pane get` (**0 extra round trips**); JSON gains `"presence"` and `"machine"` (local is `"local"`), and `--text` appends `presence`. Everything is computed in memory with zero disk writes.
 
-### 2. `status --machine` 与跨机隔离
+### 2. `status --machine` and cross-machine isolation
 
-- **CLI 与透传**（`cmd_status(target, text_mode=False, machine=None)`、`build_parser` 约 2234 行）：给 `status` 加 `--machine`（复用 `main()` `_machine_preflight`，exit 7/8）；`machine` 非空且省略 `target` 返回 `fail(2, "target required when --machine is set")`；跨机往返 pane id **3 跳**、label **4 跳**、agent 名 **5 跳**；`suspected_missing_done` 的 `next` 与文本提示带 `--machine <m>`。
-- **跳过本地 `ps`**：`machine` 非空时，`cmd_status:1671,1691` 跳过 `pane_processes`/`pane_waiters`（返回空）；`cmd_stop:1204` 同样跳过 `pane_processes`（`procs = []`）。
-- **台账按 `(machine, target)` 过滤**：`Ledger.running_for`/`cancelled_for`（`ledger.py:162–202`）与 `_status_tasks`（`hao:1591`）按 `(rec.get("machine") or None) == (machine or None)` 过滤（兼容无 `machine` 键旧记录）；`cmd_ask:832`、`cmd_stop:1223`、`cmd_status:1701` 透传 `machine`，`cmd_done` 保持 `None`。
+- **CLI and pass-through** (`cmd_status(target, text_mode=False, machine=None)`, `build_parser` around line 2234): add `--machine` to `status` (reusing `main()` `_machine_preflight`, exit 7/8); when `machine` is non-empty and `target` is omitted, return `fail(2, "target required when --machine is set")`; cross-machine round trips: pane id **3 hops**, label **4 hops**, agent name **5 hops**; the `next` and text hint for `suspected_missing_done` include `--machine <m>`.
+- **Skip local `ps`**: when `machine` is non-empty, `cmd_status:1671,1691` skips `pane_processes`/`pane_waiters` (returns empty); `cmd_stop:1204` likewise skips `pane_processes` (`procs = []`).
+- **Ledger filtered by `(machine, target)`**: `Ledger.running_for`/`cancelled_for` (`ledger.py:162–202`) and `_status_tasks` (`hao:1591`) filter by `(rec.get("machine") or None) == (machine or None)` (compatible with old records lacking the `machine` key); `cmd_ask:832`, `cmd_stop:1223`, and `cmd_status:1701` pass `machine` through; `cmd_done` stays `None`.
 
-### 3. 跨机纳管指南
+### 3. Cross-machine management guide
 
-- 新建 `hao/references/remote.md`（约 50 行）：① 约定“跨机同名 workspace = 同项目组”；② 前置条件（远端跑兼容 `herdr server`、人完成 `herdr machine add` 与 SSH 认证、`hao doctor --machine <m>` 自检）；③ `herdr --machine <m>` 建同名 workspace/pane 与 `agent start`；④ 用 `hao list --all-machines --status`/`status --machine`/`say --machine` 纳管；⑤ 限制——跨机 `ask`/`wait` 仅走 `--text-only`，`status --machine` 不报远端进程，且**本机无远程 profile，仅桩验证**。
-- `hao/README.md` 原行内联补 `--status`/`--all-machines`/`--project`/`--machine` 与 `remote.md` 引用（保 ≤ 200 行）；`SKILL.md` 与 `protocol.md` 同步 schema 与 `protocol.md:52` 风险更新。
+- Add `hao/references/remote.md` (about 50 lines): ① convention "same-named workspace across machines = same project group"; ② prerequisites (remote runs compatible `herdr server`, a human runs `herdr machine add` and SSH authentication, `hao doctor --machine <m>` self-check); ③ use `herdr --machine <m>` to create same-named workspace/pane and `agent start`; ④ manage via `hao list --all-machines --status`/`status --machine`/`say --machine`; ⑤ limits — cross-machine `ask`/`wait` use only `--text-only`, `status --machine` does not report remote processes, and **this machine has no remote profile, so it is stub-verified only**.
+- Extend the existing lines of `hao/README.md` inline with `--status`/`--all-machines`/`--project`/`--machine` and a `remote.md` reference (keep ≤ 200 lines); sync schema in `SKILL.md` and `protocol.md` and update the risk at `protocol.md:52`.
 
-### 验收标准
+### Acceptance criteria
 
-1. **P2-1 快照与跨机项目聚合（机检）**：单机 `list --status`（2 跳）与不带新参数（1 跳逐字节不变）正确；`list --all-machines --status` 按 `workspace name` 聚合本机+多台远端（含不同机器同名 `w1:p1`），正确标出 `machine`/`presence`；无同名 workspace 1 跳短路、无 `hao-` pane 2 跳短路；单台远端不可达降级进 `unreachable`；`--machine` 与 `--all-machines` 同传 exit 2；零落盘；`status` 返回 `presence`（0 额外往返）。
-   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p2/tests/hao && python3 -m unittest test_presence_and_status_machine -v`
-2. **P2-2 `status --machine`（机检）**：透传 `machine`（3/4/5 跳）、未知 exit 7、不可达 exit 8、省略 target（设 `HERDR_PANE_ID`）exit 2、`next` 带 `--machine`；纳入 `test_presence_and_status_machine.py`。
-3. **P2-3 跨机 `ps` 跳过与台账隔离（机检）**：`status`/`stop --machine` 不调本地 `pane_processes`/`pane_waiters`；`running_for`/`cancelled_for`/`_status_tasks`/`cmd_ask`/`cmd_stop` 按 `(machine, target)` 隔离本地与远端 `w1:p1`；纳入 `test_presence_and_status_machine.py`。
-4. **P2-4 全量回归与文档守卫（机检）**：全量单测、离线 `PATH`、`test_doc_commands`、`test_phase_d9`、覆盖率 ≥93%、`hao/README.md` ≤200 行全过。
-   命令：`cd /Users/spoon/Code/.worktrees/skill-vault-p2/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && python3 -m unittest test_doc_commands test_phase_d9 && wc -l /Users/spoon/Code/.worktrees/skill-vault-p2/hao/README.md`
-5. **P2-5 跨机文档核对（人工）**：`remote.md`/`protocol.md`/`README.md`/`SKILL.md` 与实现一致，写清同名 workspace 约定、`ask/wait` 限制与“仅桩验证”。
+1. **P2-1 snapshots and cross-machine project aggregation (machine-checked)**: single-machine `list --status` (2 hops) and no new flags (1 hop, byte-identical) work; `list --all-machines --status` aggregates local + multiple remotes by `workspace name` (including same-named `<pane>` on different machines) and marks `machine`/`presence` correctly; no same-named workspace short-circuits at 1 hop, no `hao-` panes at 2 hops; an unreachable remote degrades into `unreachable`; passing both `--machine` and `--all-machines` exits 2; zero disk writes; `status` returns `presence` (0 extra round trips).
+   Command: `cd <worktree>/tests/hao && python3 -m unittest test_presence_and_status_machine -v`
+2. **P2-2 `status --machine` (machine-checked)**: pass-through `machine` (3/4/5 hops), unknown exits 7, unreachable exits 8, omitted target (with `HERDR_PANE_ID` set) exits 2, `next` includes `--machine`; included in `test_presence_and_status_machine.py`.
+3. **P2-3 cross-machine `ps` skip and ledger isolation (machine-checked)**: `status`/`stop --machine` do not call local `pane_processes`/`pane_waiters`; `running_for`/`cancelled_for`/`_status_tasks`/`cmd_ask`/`cmd_stop` isolate local and remote `<pane>` by `(machine, target)`; included in `test_presence_and_status_machine.py`.
+4. **P2-4 full regression and doc guards (machine-checked)**: full unit tests, offline `PATH`, `test_doc_commands`, `test_phase_d9`, coverage ≥93%, and `hao/README.md` ≤200 lines all pass.
+   Command: `cd <worktree>/tests/hao && python3 -m unittest discover -s . -p 'test_*.py' < /dev/null && python3 -m unittest test_doc_commands test_phase_d9 && wc -l <worktree>/hao/README.md`
+5. **P2-5 cross-machine doc check (manual)**: `remote.md`/`protocol.md`/`README.md`/`SKILL.md` match the implementation and state the same-named workspace convention, `ask/wait` limits, and "stub-verified only".
 
-### 风险
+### Risks
 
-1. **仅桩验证无真机回归**：本机 `herdr machine list --json` 为空，真实远程 `workspace list`/`machine list --json` 字段名与延迟未实测，需兼容 `id`/`workspace_id`、`label`/`id` 并待有远程机器时补冒烟测试。
-2. **慢机拖尾与 `README.md` 200 行上限**：并发遍历最坏受 `HERDR_TIMEOUT_DEFAULT`（20s）约束，需允许单机超时降级进 `unreachable`；新增 4 个 flag 须在 `hao/README.md` 原行内联补齐保 ≤200 行。
+1. **Stub-verified only, no real-machine regression**: local `herdr machine list --json` is empty, and real remote `workspace list`/`machine list --json` field names and latency are untested; support both `id`/`workspace_id` and `label`/`id`, and add smoke tests once a remote machine is available.
+2. **Slow-machine tail and the `README.md` 200-line cap**: concurrent traversal is bounded in the worst case by `HERDR_TIMEOUT_DEFAULT` (20s); a single machine's timeout must degrade into `unreachable`; the 4 new flags must be added inline to `hao/README.md` to keep ≤200 lines.
 
-### 不做
+### Non-goals
 
-- 不持久化快照/缓存文件、不做后台轮询或事件订阅（P4 已否决）；
-- 不做跨机 `file` 模式/`done`/`--wake` 完成通道，不做全自动远端建队/provision（归 P3 独立薄 skill）；
-- 不通过 SSH 探测远端进程树（`status --machine` 的 `processes`/`waiters` 保持为空）。
+- No persisted snapshot/cache file, no background polling or event subscription (P4 rejected);
+- No cross-machine `file` mode/`done`/`--wake` completion channel, and no fully automatic remote team formation/provisioning (belongs to P3's standalone thin skill);
+- Do not probe the remote process tree over SSH (`status --machine`'s `processes`/`waiters` stay empty).
 
-## 任务清单
+## Task list
 
-按依赖 T1（快照与聚合）→ T2（status --machine 与隔离）→ T3（文档）。
+By dependency T1 (snapshots and aggregation) → T2 (status --machine and isolation) → T3 (docs).
 
-| 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
+| ID | Goal | Scope | Acceptance reference | Status | Branch | Rejections |
 |---|---|---|---|---|---|---|
-| T1 | 在线/离线快照与跨机项目聚合 | `hao/scripts/hao`（`_member_presence`、`cmd_list`、`build_parser`）、`tests/hao/test_presence_and_status_machine.py` | P2-1 | done | feat/hao-p2-cross-machine-status | 0 |
-| T2 | `status --machine` 与跨机隔离 | `hao/scripts/hao`（`cmd_status`、`cmd_stop`、`cmd_ask`）、`hao/scripts/ledger.py`、测试 | P2-2、P2-3 | done | feat/hao-p2-cross-machine-status | 0 |
-| T3 | 跨机纳管指南文档 | `hao/references/remote.md`、`hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md` | P2-4、P2-5 | done | feat/hao-p2-cross-machine-status | 0 |
+| T1 | Online/offline snapshots and cross-machine project aggregation | `hao/scripts/hao` (`_member_presence`, `cmd_list`, `build_parser`), `tests/hao/test_presence_and_status_machine.py` | P2-1 | done | the feature branch | 0 |
+| T2 | `status --machine` and cross-machine isolation | `hao/scripts/hao` (`cmd_status`, `cmd_stop`, `cmd_ask`), `hao/scripts/ledger.py`, tests | P2-2, P2-3 | done | the feature branch | 0 |
+| T3 | Cross-machine management guide docs | `hao/references/remote.md`, `hao/README.md`, `hao/SKILL.md`, `hao/references/protocol.md` | P2-4, P2-5 | done | the feature branch | 0 |
 
-### 任务卡 T1 —— 在线/离线快照与跨机项目聚合
+### Task card T1 — online/offline snapshots and cross-machine project aggregation
 
-- **目标**：①共享判定 `_member_presence(label, ag)`：从 label 取预期名 expected，比对同机 agent——`ag is None` 或 `st in ("exited","closed")` → `offline`；活跃且（expected 为空或 `ag.name == expected`）→ `online`；活跃且 expected 非空但 `ag.name != expected` → `unadopted`。②`hao list` 加 `--status`（单机 2 跳、指定 --machine 含预检 3 跳，按 `(machine, pane_id)` join 增 `presence`/`agent_status`/`agent_name`，不带新参数逐字节不变）。③加 `--all-machines`（可选 `--project NAME`，默认取当前 workspace 名）：先 `herdr machine list --json` 取 enabled profile，用 `ThreadPoolExecutor` 并发查本机+各远端；单机两级短路（workspace list 无同名项目 1 跳停、pane list 无 hao- pane 2 跳停、带 --status 再 agent list 最多 3 跳，跳过冗余预检）；单机不可达进 `unreachable`（全失败才 exit 8）。`--machine` 与 `--all-machines` 互斥 exit 2。④`hao status` 复用现有 agent get+pane get，JSON 增 `presence` 与 `machine`（本机 `"local"`），0 额外往返。
-- **工作目录与分支**：`/Users/spoon/Code/.worktrees/skill-vault-p2`，分支 `feat/hao-p2-cross-machine-status`。所有读写用绝对路径。
-- **改动范围**：`hao/scripts/hao`（只动 `_member_presence`、`cmd_list`、`build_parser` 的 list/status 条目）、新增 `tests/hao/test_presence_and_status_machine.py`（T1、T2 共用）。不改 `cmd_ask`/`cmd_stop`/ledger。
-- **输出格式**：`--all-machines` JSON 为 `{"project": str, "panes": [{"project","machine","workspace_id","pane_id","label","role","tier","agent","agent_name"?,"agent_status"?,"presence"?,"cwd"}], "unreachable":[{"machine","error","exit"}]}`；文本列 `project machine pane_id label role tier [presence agent_status]`。
-- **步骤（测试先行）**：先写测试（桩 run_herdr，多机多 workspace，含不同机器同名 `w1:p1`、无同名项目短路、无 hao- pane 短路、单台不可达降级、`--machine`+`--all-machines` 互斥、不带新参数逐字节不变），跑 FAIL；改代码；跑 PASS。
-- **验收（P2-1）**：`cd tests/hao && python3 -m unittest test_presence_and_status_machine -v` 通过。
-- **提交**：一个 commit，第一行 `feat(hao): member presence and cross-machine project aggregation`，末尾 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
-- **超时**：900 秒。**交付单**（≤20 行）：三态判定、CLI 新参数、遍历与剪枝怎么做、输出格式、测试数、commit 哈希、拿不准。
+- **Goal**: ① shared predicate `_member_presence(label, ag)`: derive expected name from label, compare with same-machine agent — `ag is None` or `st in ("exited","closed")` → `offline`; active and (expected empty or `ag.name == expected`) → `online`; active and expected non-empty but `ag.name != expected` → `unadopted`. ② add `--status` to `hao list` (2 hops single-machine, 3 hops with explicit --machine including precheck, joined by `(machine, pane_id)` to add `presence`/`agent_status`/`agent_name`, byte-identical without new flags). ③ add `--all-machines` (optional `--project NAME`, default current workspace name): first `herdr machine list --json` to take enabled profiles, then `ThreadPoolExecutor` concurrently queries local + each remote; each machine short-circuits at two levels (workspace list no same-named project stops at 1 hop, pane list no hao- pane stops at 2 hops, with --status then agent list at most 3 hops, skipping redundant prechecks); an unreachable machine enters `unreachable` (exit 8 only if all fail). `--machine` and `--all-machines` are mutually exclusive, exit 2. ④ `hao status` reuses existing agent get+pane get, JSON adds `presence` and `machine` (local `"local"`), 0 extra round trips.
+- **Work directory and branch**: `<worktree>`, the feature branch. Use absolute paths for all reads/writes.
+- **Change scope**: `hao/scripts/hao` (only `_member_presence`, `cmd_list`, list/status entries in `build_parser`), new `tests/hao/test_presence_and_status_machine.py` (shared by T1, T2). Do not change `cmd_ask`/`cmd_stop`/ledger.
+- **Output format**: `--all-machines` JSON is `{"project": str, "panes": [{"project","machine","workspace_id","pane_id","label","role","tier","agent","agent_name"?,"agent_status"?,"presence"?,"cwd"}], "unreachable":[{"machine","error","exit"}]}`; text columns `project machine pane_id label role tier [presence agent_status]`.
+- **Steps (test first)**: write tests first (stub run_herdr, multiple machines and workspaces, including same-named `<pane>` on different machines, no same-named project short-circuit, no hao- pane short-circuit, one unreachable machine degrades, `--machine`+`--all-machines` mutually exclusive, byte-identical without new flags), run FAIL; change code; run PASS.
+- **Acceptance (P2-1)**: `cd tests/hao && python3 -m unittest test_presence_and_status_machine -v` passes.
+- **Commit**: one commit, first line `feat(hao): member presence and cross-machine project aggregation`, ending with `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
+- **Timeout**: 900 seconds. **Delivery sheet** (≤20 lines): three-state predicate, new CLI flags, how traversal and short-circuiting work, output format, test count, commit hash, uncertainties.
 
-### 任务卡 T2 —— `status --machine` 与跨机隔离
+### Task card T2 — `status --machine` and cross-machine isolation
 
-- **目标**：①`status` 加 `--machine`（复用 main() 预检，exit 7/8），省略 target 时 `fail(2, "target required when --machine is set")`；machine 透传给 `_resolve_target_ex`/`agent get`/`pane get`；`suspected_missing_done` 的 `next` 带 `--machine`。②跨机时 `cmd_status`/`cmd_stop` 跳过本地 `pane_processes`/`pane_waiters`（返回空）。③`Ledger.running_for`/`cancelled_for`/`_status_tasks` 增加 `machine` 参数并按 `(rec.get("machine") or None) == (machine or None)` 过滤（兼容无 machine 键旧记录归本地）；`cmd_ask`/`cmd_stop`/`cmd_status` 透传 machine，`cmd_done` 保持 None。
-- **工作目录与分支**：同 T1。
-- **改动范围**：`hao/scripts/hao`（`cmd_status`、`cmd_stop`、`cmd_ask`）、`hao/scripts/ledger.py`、`tests/hao/test_presence_and_status_machine.py`。
-- **步骤（测试先行）**：先写测试（透传 3/4/5 跳、未知 exit 7、不可达 exit 8、省略 target exit 2、跨机跳过 ps、台账按 machine 隔离本地与远端 `w1:p1`），跑 FAIL；改代码；跑 PASS。
-- **验收（P2-2、P2-3）**：`cd tests/hao && python3 -m unittest test_presence_and_status_machine -v` 通过。
-- **提交**：一个 commit，第一行 `feat(hao): status --machine and cross-machine task isolation`，末尾同 T1。
-- **超时**：900 秒。**交付单**（≤20 行）：CLI 变化、跳过哪些本地行为、台账过滤怎么做、测试数、commit 哈希、拿不准。
+- **Goal**: ① add `--machine` to `status` (reuse main() precheck, exit 7/8); when target omitted, `fail(2, "target required when --machine is set")`; pass machine to `_resolve_target_ex`/`agent get`/`pane get`; `suspected_missing_done`'s `next` includes `--machine`. ② cross-machine `cmd_status`/`cmd_stop` skip local `pane_processes`/`pane_waiters` (return empty). ③ `Ledger.running_for`/`cancelled_for`/`_status_tasks` gain `machine` and filter by `(rec.get("machine") or None) == (machine or None)` (old records without machine key belong to local); `cmd_ask`/`cmd_stop`/`cmd_status` pass machine through, `cmd_done` stays None.
+- **Work directory and branch**: same as T1.
+- **Change scope**: `hao/scripts/hao` (`cmd_status`, `cmd_stop`, `cmd_ask`), `hao/scripts/ledger.py`, `tests/hao/test_presence_and_status_machine.py`.
+- **Steps (test first)**: write tests first (pass-through 3/4/5 hops, unknown exit 7, unreachable exit 8, omitted target exit 2, cross-machine ps skip, ledger isolated by machine between local and remote `<pane>`), run FAIL; change code; run PASS.
+- **Acceptance (P2-2, P2-3)**: `cd tests/hao && python3 -m unittest test_presence_and_status_machine -v` passes.
+- **Commit**: one commit, first line `feat(hao): status --machine and cross-machine task isolation`, ending as in T1.
+- **Timeout**: 900 seconds. **Delivery sheet** (≤20 lines): CLI changes, which local behaviors are skipped, how ledger filtering is done, test count, commit hash, uncertainties.
 
-### 任务卡 T3 —— 跨机纳管指南文档
+### Task card T3 — cross-machine management guide docs
 
-- **目标**：新建 `hao/references/remote.md`（约 50 行）：①约定“跨机同名 workspace = 同项目组”；②前置条件（远端跑兼容 herdr server、人完成 machine add 与 SSH 认证、`hao doctor --machine <m>` 自检）；③`herdr --machine <m>` 建同名 workspace/pane 与 agent start；④用 `hao list --all-machines --status`/`status --machine`/`say --machine` 纳管；⑤限制（跨机 `ask`/`wait` 仅 `--text-only`，`status --machine` 不报远端进程，本机无远程 profile 仅桩验证）。`hao/README.md` 原行内联补 `--status`/`--all-machines`/`--project`/`--machine` 与 remote.md 引用（保 ≤200 行）；`SKILL.md` 与 `protocol.md` 同步 schema 与 protocol.md:52 风险更新。
-- **工作目录与分支**：同 T1。
-- **改动范围**：`hao/references/remote.md`、`hao/README.md`、`hao/SKILL.md`、`hao/references/protocol.md`。不改代码。
-- **验收（P2-4、P2-5）**：`cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` 通过；全量单测两种模式、覆盖率 ≥93%；`wc -l hao/README.md` ≤ 200；文档写清同名 workspace 约定、ask/wait 限制、仅桩验证。
-- **提交**：一个 commit，第一行 `docs(hao): cross-machine remote guide and schema`，末尾同 T1。
-- **超时**：600 秒。**交付单**（≤20 行）：各文档改了什么、README 行数、验收输出、commit 哈希、拿不准。
+- **Goal**: add `hao/references/remote.md` (about 50 lines): ① convention "same-named workspace across machines = same project group"; ② prerequisites (remote runs compatible herdr server, a human runs machine add and SSH authentication, `hao doctor --machine <m>` self-check); ③ `herdr --machine <m>` creates same-named workspace/pane and agent start; ④ manage via `hao list --all-machines --status`/`status --machine`/`say --machine`; ⑤ limits (cross-machine `ask`/`wait` only `--text-only`, `status --machine` does not report remote processes, this machine has no remote profile, stub-verified only). Extend existing lines of `hao/README.md` inline with `--status`/`--all-machines`/`--project`/`--machine` and a remote.md reference (keep ≤200 lines); sync schema in `SKILL.md` and `protocol.md` and update risk at protocol.md:52.
+- **Work directory and branch**: same as T1.
+- **Change scope**: `hao/references/remote.md`, `hao/README.md`, `hao/SKILL.md`, `hao/references/protocol.md`. Do not change code.
+- **Acceptance (P2-4, P2-5)**: `cd tests/hao && python3 -m unittest test_doc_commands test_phase_d9` passes; full unit tests in both modes, coverage ≥93%; `wc -l hao/README.md` ≤ 200; docs state the same-named workspace convention, ask/wait limits, and stub-verified only.
+- **Commit**: one commit, first line `docs(hao): cross-machine remote guide and schema`, ending as in T1.
+- **Timeout**: 600 seconds. **Delivery sheet** (≤20 lines): what changed in each doc, README line count, acceptance output, commit hash, uncertainties.
 
-## 执行记录
+## Execution record
 
-| 时间 | 门 | 结论 | 原因 |
+| Time | Gate | Conclusion | Reason |
 |---|---|---|---|
-| 2026-12-05 | G0 需求确认 | 确认 | 用户拍板 P2 推进（P1 已完成，#21 待合并） |
+| 2026-12-05 | G0 requirements confirmation | Confirmed | User decided to proceed with P2 (P1 done, #21 pending merge) |
 
-## 补充硬约定（2026-12-05 用户确认）：项目 = workspace name（跨机）
+## Addendum hard convention (user confirmed 2026-12-05): project = workspace name (cross-machine)
 
-用户明确：本机和远程机器 **workspace name 相同即同一个项目组**，该 workspace 下的所有 agent 都是这个项目的成员。
+The user stated explicitly: on local and remote machines, **the same workspace name is the same project group**; all agents under that workspace are members of this project.
 
-- **项目边界 = workspace name（跨机器），不是机器。** 本机 `skill-vault` 与远端 `skill-vault` 是同一个项目组。
-- **成员 = 所有机器上该 workspace name 下的 pane/agent**，本机 `w2:p9` 与远端 `w1:p3` 可同属一个项目组。
-- **快照与成员列表必须按项目名（workspace name）跨机聚合**：`hao list --status`/`hao status` 要能把“这个项目在所有机器上的成员”一起列出，每条标出机器与在不在线。
-- **跨机隔离用 `(machine, pane_id)` 区分同名 pane，但聚合用 `workspace name`**：同项目里不同机器 pane id 相同是常态，不能只按 pane id join。
-- 快照仍**不存储**，调用时现算；需要评估跨机遍历各机器的成本。
-| 2026-12-05 | G1 方案门禁（P2） | 通过 | orion：方案全覆盖、可机检、顺序合理、无扩范围。提示：T1 目标④改 cmd_status 增 presence/machine 需放行 cmd_status（已放行），并在 T1 单测补“零快照文件落盘”断言 |
-| 2026-12-05 | G2 交付门禁 T1 | 通过 | quill 重跑：test_presence_and_status_machine 16 个全过（三态、跨机同名 w1:p1 聚合、两级短路、不可达降级、互斥零调用、零快照落盘、status 0 额外往返）；test_phase_d9 因新 flag 未入 README 而失败，属预期依赖（T3 补）。提交 ca50a52 |
-| 2026-12-05 | G2 交付门禁 T2 | 通过 | quill 重跑：test_presence_and_status_machine 29 个全过（status --machine 透传 3/4/5 跳、exit 7/8/2、跨机跳过 ps、台账 running/cancelled/_status_tasks 按 machine 隔离）；running_for/cancelled_for 签名均加 machine。提交 ddc55c7。verse 指出 wait 未传 machine 给 running_for，与方案“跨机 ask/wait 仅 text-only”一致，不算缺陷 |
-| 2026-12-05 | G2 交付门禁 T3 | 通过 | quill 重跑：remote.md 约定与限制正确；README 恰 200 行、flag 补齐、test_phase_d9 转绿；全量 629 个两种模式全过；覆盖率 93.4%（_machine_snapshot 从误报 1/43 修到 37/43）；集成 OK。verse 顺带修复覆盖率工具的线程覆盖（sys.settrace 不覆盖线程池，补 threading.settrace），属必要工具修正，已核实 |
-| 2026-12-05 | G3 终审（P2） | 通过 | orion：三态与跨机聚合正确（同名 w1:p1 不误 join）、CLI 互斥两层成立、不带新参数逐字节不变、status --machine 与台账隔离成立、文档一致且写清限制、覆盖率工具的 threading.settrace 只消除线程盲区不改测量语义。整个 PR（11 个文件）可交付 |
-| 2026-12-05 | G4 验收 | 待人 | quill 推送并把 #22 转为正式 PR，等用户合并；之后启动 P3（独立薄 skill）方案 |
+- **Project boundary = workspace name (cross-machine), not machine.** Local `skill-vault` and remote `skill-vault` are the same project group.
+- **Members = panes/agents under that workspace name on all machines**; local `<pane>` and remote `<pane>` can belong to the same project group.
+- **Snapshots and member lists must aggregate cross-machine by project name (workspace name)**: `hao list --status`/`hao status` must list "this project's members on all machines" together, marking machine and online status for each.
+- **Cross-machine isolation uses `(machine, pane_id)` to distinguish same-named panes, but aggregation uses `workspace name`**: same pane id on different machines in one project is normal; cannot join only by pane id.
+- Snapshots are still **not stored**, computed live on call; evaluate the cost of traversing each machine cross-machine.
+| 2026-12-05 | G1 proposal gate (P2) | Pass | the architect: proposal fully covered, machine-checkable, reasonable order, no scope expansion. Note: T1 goal ④ changing cmd_status to add presence/machine requires allowing cmd_status (allowed), and T1 unit tests add a "no snapshot file written" assertion |
+| 2026-12-05 | G2 delivery gate T1 | Pass | the tech lead rerun: all 16 test_presence_and_status_machine tests pass (three states, cross-machine same-named <pane> aggregation, two-level short-circuit, unreachable degradation, mutual exclusion zero calls, zero snapshot file writes, status 0 extra round trips); test_phase_d9 fails because new flags are not in README, an expected dependency (T3 adds them). Commit ca50a52 |
+| 2026-12-05 | G2 delivery gate T2 | Pass | the tech lead rerun: all 29 test_presence_and_status_machine tests pass (status --machine pass-through 3/4/5 hops, exit 7/8/2, cross-machine ps skip, ledger running/cancelled/_status_tasks isolated by machine); running_for/cancelled_for signatures both add machine. Commit ddc55c7. the developer notes wait does not pass machine to running_for, consistent with proposal "cross-machine ask/wait is text-only only", not a defect |
+| 2026-12-05 | G2 delivery gate T3 | Pass | the tech lead rerun: remote.md conventions and limits correct; README exactly 200 lines, flags complete, test_phase_d9 turns green; all 629 tests pass in both modes; coverage 93.4% (fixed _machine_snapshot from false report 1/43 to 37/43); integration OK. the developer also fixed the coverage tool's thread coverage (sys.settrace does not cover thread pools; added threading.settrace), a necessary tool fix, verified |
+| 2026-12-05 | G3 final review (P2) | Pass | the architect: three-state and cross-machine aggregation correct (same-named <pane> does not wrongly join), CLI mutual exclusion two layers hold, byte-identical without new flags, status --machine and ledger isolation hold, docs consistent with limits stated, coverage tool's threading.settrace only removes thread blind spots without changing measurement semantics. The whole PR (11 files) is deliverable |
+| 2026-12-05 | G4 acceptance | Waiting for human | the tech lead pushes and converts #22 to a regular PR, waiting for user merge; then start P3 (standalone thin skill) proposal |

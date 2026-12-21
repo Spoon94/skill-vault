@@ -41,7 +41,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 - `falsify` targets claims / explanations / plans, not pure rendering output. `diagram-*` only draws from a description and makes no falsifiable claims.
 - Single-skill combination polishes one deliverable inside one agent, serially. A multi-agent formation splits a complex task across panes by role and gate. Small jobs stay lightweight with no formation; once formed, any role can still use show-me / diagram-\* / falsify / clarify to polish its own output.
 
-## Skill index (66 · by scenario)
+## Skill index (54 · by scenario)
 
 ### Explaining and drawing (14 core skills)
 
@@ -62,7 +62,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [obsidian/defuddle](./obsidian/defuddle) | Extracts clean Markdown from web pages, saves tokens |
 | [obsidian/knap](./obsidian/knap) | Batch-renders Markdown notes from templates + structured data |
 
-### Development workflow (21)
+### Development workflow (17)
 
 | Skill | Purpose |
 |------|------|
@@ -71,7 +71,6 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [superpowers/executing-plans](./superpowers/executing-plans) | Execute implementation plans |
 | [superpowers/subagent-driven-development](./superpowers/subagent-driven-development) | Run independent tasks in parallel with subagents |
 | [superpowers/dispatching-parallel-agents](./superpowers/dispatching-parallel-agents) | Dispatch 2+ independent tasks to parallel agents |
-| [superpowers/test-driven-development](./superpowers/test-driven-development) | Before writing the implementation: write the tests first |
 | [tdd-playbook](./tdd-playbook) | Standalone language-agnostic TDD playbook: boundaries, test design, honesty, schools and two-layer refactoring |
 | [rule-diet](./rule-diet) | Audit agent-facing rules and skills: convert enforceable rules into checks, test uncertain rules by ablation, output a report only by default |
 | [superpowers/systematic-debugging](./superpowers/systematic-debugging) | On a bug / test failure: systematic debugging |
@@ -79,10 +78,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [superpowers/requesting-code-review](./superpowers/requesting-code-review) | Before merging: request a code review |
 | [superpowers/receiving-code-review](./superpowers/receiving-code-review) | After receiving review comments: evaluate first, then change |
 | [superpowers/finishing-a-development-branch](./superpowers/finishing-a-development-branch) | Implementation done: finish up the development branch |
-| [superpowers/using-git-worktrees](./superpowers/using-git-worktrees) | When you need an isolated working tree: use git worktree |
 | [superpowers/using-superpowers](./superpowers/using-superpowers) | At the start of a session: how to discover and use skills |
-| [superpowers/writing-skills](./superpowers/writing-skills) | Create / edit / validate skills |
-| [superpowers/diagnosing-superpowers](./superpowers/diagnosing-superpowers) | Review a superpowers session that went wrong and generate a bug report |
 | [git-commit](./git-commit) | Standardized commit messages (Conventional Commits) |
 | [worktrunk](./worktrunk) | Worktrunk (`wt`) worktree management, hooks, configuration |
 | [hunk-review](./hunk-review) | Work with Hunk's interactive diff review sessions |
@@ -94,11 +90,11 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 |------|------|
 | [semble](./semble) | Semantic code retrieval, replaces grep+read, saves ~98% tokens |
 | [tavily](./tavily) | Web search / extraction / crawling / research, with citations |
-| [gh](./gh) | GitHub CLI invocation patterns: structured output, pagination, `gh api` as the fallback |
+| [gh](./gh) | GitHub CLI workflows: issues / PRs, JSON output, pagination, search, `gh api`, attachments, discussions, issue artifacts, remote file reads, events, auth, worktrees |
 | [obsidian/obsidian-cli](./obsidian/obsidian-cli) | Read / create / search vaults through the Obsidian CLI |
 | [agentsview-cli](./agentsview-cli) | Local AI session history: sync / search / cost reports |
 
-### Notes and memory (6)
+### Notes and memory (5)
 
 | Skill | Purpose |
 |------|------|
@@ -107,9 +103,8 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [obsidian/obsidian-bases](./obsidian/obsidian-bases) | Obsidian Bases (`.base`): views / filters / formulas / summaries |
 | [obsidian/json-canvas](./obsidian/json-canvas) | JSON Canvas (`.canvas`): nodes / edges / groups |
 | [anthropics/skills/doc-coauthoring](./anthropics/skills/doc-coauthoring) | Structured co-writing |
-| [anthropics/skills/internal-comms](./anthropics/skills/internal-comms) | Write all kinds of internal communications (weekly reports / announcements / FAQ) |
 
-### Operations and integrations (8)
+### Operations and integrations (7)
 
 | Skill | Purpose |
 |------|------|
@@ -120,9 +115,8 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [opencli](./opencli) | Turns websites / Electron apps / external CLIs into a unified operating surface |
 | [mcp2cli](./mcp2cli) | Turns MCP / OpenAPI / GraphQL into CLIs |
 | [anthropics/skills/mcp-builder](./anthropics/skills/mcp-builder) | Build high-quality MCP servers |
-| [anthropics/skills/claude-api](./anthropics/skills/claude-api) | Build / debug / optimize Claude API and Anthropic SDK applications |
 
-### Documents and design (12)
+### Documents and design (6)
 
 | Skill | Purpose |
 |------|------|
@@ -131,13 +125,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [anthropics/skills/pptx](./anthropics/skills/pptx) | PowerPoint creation / editing |
 | [anthropics/skills/xlsx](./anthropics/skills/xlsx) | Excel spreadsheet creation / editing |
 | [anthropics/skills/frontend-design](./anthropics/skills/frontend-design) | Frontend visual design guidelines |
-| [anthropics/skills/web-artifacts-builder](./anthropics/skills/web-artifacts-builder) | Build multi-component claude.ai HTML artifacts |
-| [anthropics/skills/webapp-testing](./anthropics/skills/webapp-testing) | Test local web apps with Playwright |
-| [anthropics/skills/algorithmic-art](./anthropics/skills/algorithmic-art) | p5.js algorithmic art (seeded randomness) |
-| [anthropics/skills/canvas-design](./anthropics/skills/canvas-design) | PNG / PDF visual art design |
-| [anthropics/skills/brand-guidelines](./anthropics/skills/brand-guidelines) | Apply Anthropic's official brand colors and fonts |
 | [anthropics/skills/theme-factory](./anthropics/skills/theme-factory) | Apply themes to artifacts (slides / documents / web pages) |
-| [anthropics/skills/slack-gif-creator](./anthropics/skills/slack-gif-creator) | Create animated GIFs that fit Slack |
 
 > `anthropics/template` (a scaffold template) is not listed in the index — it is the starting point for a new skill, not a usable skill.
 
@@ -152,13 +140,13 @@ To keep everything usable out of the box, this repository maintains the followin
 
 | # | Invariant | Reason | Scope |
 |---|--------|------|----------|
-| I1 | `description` ≤ 1024 characters; when it is too long, store a trimmed version | Hard limit of the pi harness; anything longer fails with `description exceeds 1024 characters` | `diagram/diagram-{html,mermaid,plantuml}` (1219/1159/1452 characters upstream; the local copies are trimmed for compliance) |
-| I2 | A `description` that contains `:` / quotes or other YAML special characters must be quoted | Otherwise YAML parsing fails with `Nested mappings are not allowed in compact mappings` | `semble/SKILL.md` (not quoted upstream, quoted locally) |
+| I1 | `description` ≤ 1024 characters; when it is too long, store a trimmed version | Hard limit of the pi harness; anything longer fails with `description exceeds 1024 characters` | `diagram/diagram-{html,mermaid,plantuml}`: `diagram-html` v3.4.0 upstream is 588 characters (within the limit, no trimming needed); `diagram-mermaid` and `diagram-plantuml` are locally trimmed from 1159/1452 to 850/837 characters |
+| I2 | A `description` that contains `:` / quotes or other YAML special characters must be quoted | Otherwise YAML parsing fails with `Nested mappings are not allowed in compact mappings` | `semble/SKILL.md` (self-authored, quoted locally), `gh/SKILL.md` and `worktrunk/SKILL.md` (unquoted upstream, quoted locally) |
 | I3 | ~~Flattening of relative paths referenced inside the repository~~ **fixed upstream** | Upstream switched to flat paths in 2026-10, so no local patch is needed any more | — (formerly `superpowers/brainstorming/SKILL.md`) |
 | I4 | opencli has a different structure: the 5 sub-skills under upstream `OpenCLI/skills/` (opencli-usage / opencli-browser / opencli-adapter-author / opencli-autofix / smart-search) are merged into a single `opencli/SKILL.md` + `opencli/references/` | One unified entry point that routes by task type, so that 5 skills do not all end up in the context | The whole `opencli/` directory: sub-skill frontmatter removed, and the `references/` path prefixes rewritten to the local layout (`adapter/`, `search/`) |
 | I5 | opencli's strategy terminology comes in two sets (the capitalized terms of the upstream documentation layer in references vs the lowercase tags at runtime), and `SKILL.md` has to maintain a mapping table | The upstream docs are out of step with their own CLI output; locally, an agent must be able to match the terminology in references to the actual output of `list -f json` | The「术语对照」(terminology mapping) table in `opencli/SKILL.md` |
-| I6 | The `diagram/` family spans two upstream collections: 4 `diagram-*` from `arch-diagram/diagram/` + 3 directories renamed to `diagram-*` from `arch-diagram/skills/` (i.e. markdown-viewer/skills) (`diagram-graphviz` / `diagram-infocard` / `diagram-infographic`; bare names upstream: graphviz / infocard / infographic) | They are all diagram skills, so keeping them in one place eases routing and discovery | `diagram/diagram-{graphviz,infocard,infographic}/` |
-| I7 | The diagram family is uniformly named with the `diagram-*` prefix, unlike the bare names (graphviz/infocard/infographic) upstream in `markdown-viewer/skills` | Naming consistency within the family takes priority over upstream fidelity; it also makes them easier to locate by name | `diagram/diagram-{graphviz,infocard,infographic}/`; the next time these 3 are synced, the rename + `name` field patch has to be redone |
+| I6 | The `diagram/` family consolidates skills from several origins: `diagram-mermaid` is self-authored; `diagram-plantuml` merges 9 PlantUML sub-skills from `markdown-viewer/skills`; `diagram-html` comes from `archify`; `diagram-image` comes from `fireworks-tech-graph`; `diagram-graphviz` / `diagram-infocard` / `diagram-infographic` (upstream bare names: graphviz / infocard / infographic) come from `markdown-viewer/skills` | They are all diagram skills, so keeping them in one place eases routing and discovery | `diagram/diagram-{plantuml,graphviz,infocard,infographic}/` |
+| I7 | The diagram family is uniformly named with the `diagram-*` prefix rather than the upstream names: `diagram-html` (upstream `archify`), `diagram-image` (upstream `fireworks-tech-graph`), and `diagram-graphviz` / `diagram-infocard` / `diagram-infographic` (bare names graphviz / infocard / infographic upstream in `markdown-viewer/skills`) | Naming consistency within the family takes priority over upstream fidelity; it also makes them easier to locate by name | `diagram/diagram-{html,image,graphviz,infocard,infographic}/`; reapply the rename + `name` field patch when syncing these upstreams |
 | I8 | In `worktrunk/reference/claude-code.md` the description of `wt-switch-create` keeps the upstream wording but carries a「本仓库未收录」(not included in this repository) note | The skill was deleted (the user does not need it) while the upstream text still mentions it; the note keeps an agent from assuming it is available | `worktrunk/reference/claude-code.md` |
 | I9 | `diagram-{graphviz,infocard,infographic}` are frozen at the version from before the markdown-viewer/skills merge | In 2026-10 upstream merged these 3 (and the other sub-skills in the same repository) into a single `documd-visuals`; the original directories were deleted and the new package requires Node 18+ and Chrome; locally the old version that needs no build is kept | `diagram/diagram-{graphviz,infocard,infographic}/`; skip these 3 on the next sync |
 

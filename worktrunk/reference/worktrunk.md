@@ -110,7 +110,7 @@ git-wt config shell install
 
 Alternatively, disable Windows Terminal's alias (Settings → Apps → Advanced app settings → App execution aliases → "Terminal"/"Terminal Preview") to use `wt` directly.
 
-> Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) — [policy](https://worktrunk.dev/code-signing/).
+> Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) — [Code signing policy](https://worktrunk.dev/code-signing/).
 
 **Arch Linux:**
 
@@ -125,6 +125,14 @@ conda install -c conda-forge worktrunk && wt config shell install
 ```
 
 Or with [Pixi](https://pixi.sh): `pixi global install worktrunk && wt config shell install`.
+
+**PyPI** (experimental):
+
+```bash
+uv tool install worktrunk@latest && wt config shell install
+```
+
+Python tools can also list `worktrunk` as a dependency, or run it without installing: `uvx --from worktrunk wt list`.
 
 </details>
 
@@ -145,7 +153,7 @@ $ wt list
 @ feature-auth  +   ↑      +27   -8   ↑1       +31                4bc72dc    2h  Add authenticatio…
 ^ main              ^⇡                                    ⇡1      0e631ad    1d  Initial commit
 
-○ Showing 2 worktrees, 1 with changes, 1 ahead, hidden: Path
+○ Showing 2 worktrees, 1 with changes, 1 ahead, hidden: Path  (+ staged files  ↑ ahead of default)
 ```
 
 The `@` marks the current worktree. `+` means staged changes, `↑1` means 1 commit ahead of main, `⇡` means unpushed commits.

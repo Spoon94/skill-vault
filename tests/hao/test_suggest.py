@@ -14,8 +14,8 @@ cmd_suggest = hao.cmd_suggest
 
 class TestSuggest(unittest.TestCase):
     def test_cn_task(self):
-        r = cmd_suggest("审查 PR 7", json_out=True, live_names=[], label_roles=[])
-        self.assertEqual(r["group"], "验证审阅")
+        r = cmd_suggest("\u5ba1\u67e5 PR 7", json_out=True, live_names=[], label_roles=[])
+        self.assertEqual(r["group"], "Verification & Review")
         self.assertEqual(len(r["candidates"]), 3)
 
     def test_reserved_excluded(self):
@@ -23,12 +23,12 @@ class TestSuggest(unittest.TestCase):
         self.assertNotIn("wait", r["candidates"])
 
     def test_occupied_skipped(self):
-        r = cmd_suggest("审查 PR 7", json_out=True, live_names=["hawk"], label_roles=[])
+        r = cmd_suggest("\u5ba1\u67e5 PR 7", json_out=True, live_names=["hawk"], label_roles=[])
         self.assertNotIn("hawk", r["candidates"])
 
     def test_en_task(self):
         r = cmd_suggest("build a new adapter", json_out=True, live_names=[], label_roles=[])
-        self.assertIn(r["group"], ["实现构建", "后端服务", "架构接口"])
+        self.assertIn(r["group"], ["Implementation & Build", "Backend Services", "Architecture & Interfaces"])
 
     def test_live_labels_flag_is_accepted(self):
         args = hao.build_parser().parse_args(

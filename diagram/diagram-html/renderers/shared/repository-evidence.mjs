@@ -1,13 +1,103 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { RELATIONSHIP_COLLECTIONS } from './diagram-semantics.mjs';
+import { claimText } from './element-details.mjs';
+import { NODE_COLLECTIONS } from './node-collections.mjs';
 import { throwDiagnosticError, withDiagnosticRecordingSuppressed } from './diagnostics.mjs';
 import { sameEntry } from './path-semantics.mjs';
 import { parseRepositoryRemote, redactRepositoryRemote, repositorySourceHref, repositoryTreeHref } from './repository-location.mjs';
 
-const FULL_SHA_RE = /^[a-f0-9]{40}$/i;
+export const FULL_SHA_RE = /^[a-f0-9]{40}$/i;
 const CONTROL_CHARACTER_RE = /[\u0000-\u001f\u007f]/;
 const MAX_SOURCE_BYTES = 16 * 1024 * 1024;
+const COMMENT_SYNTAX = [
+  [/\.(?:[cm]?[jt]sx?|rs|go|c|h|cc|cpp|cxx|hpp|java|cs|kt|kts|swift|php|scala|dart|groovy|zig|proto|scss|less)$/i, { line: ['//'], block: ['/*', '*/'], strings: true }],
+  [/\.css$/i, { line: [], block: ['/*', '*/'], strings: true }],
+  [/\.(?:py|pyi|sh|bash|zsh|rb|pl|pm|r|ex|exs|ya?ml|toml|dockerfile|mk|cmake)$/i, { line: ['#'], strings: true }],
+  [/^(?:Dockerfile(?:\.[^/]+)?|Makefile|GNUmakefile)$/i, { line: ['#'], strings: true }],
+  [/\.sql$/i, { line: ['--'], block: ['/*', '*/'], strings: true }],
+  [/\.(?:lua|hs)$/i, { line: ['--'], strings: true }],
+  [/\.(?:html?|xml|svg|vue|svelte)$/i, { line: [], block: ['<!--', '-->'], strings: false }],
+];
+
+// One pass per pinned file. A range contains no code when the last code
+// line at its end precedes its start. Unknown formats get no advisory.
+function indexLines(sourcePath, content, classify) {
+  const lines = sourceLines(content);
+  const base = path.posix.basename(sourcePath);
+  const syntax = classify && COMMENT_SYNTAX.find(([pattern]) => pattern.test(base))?.[1];
+  if (!syntax) return { lines, commentOnly: () => false };
+  const rust = /\.rs$/i.test(base);
+  const javascript = /\.[cm]?[jt]sx?$/i.test(base);
+  const [open, close] = syntax.block ?? [];
+  const lastCode = new Uint32Array(lines.length + 1);
+  let depth = 0;
+  let quote = null;
+  for (const [index, line] of lines.entries()) {
+    let code = Boolean(quote);
+    let canStartRegex = true;
+    for (let i = 0; i < line.length;) {
+      const ch = line[i];
+      if (depth) {
+        if (line.startsWith(close, i)) {
+          depth--;
+          i += close.length;
+        } else if (rust && line.startsWith(open, i)) {
+          depth++;
+          i += open.length;
+        } else i++;
+        continue;
+      }
+      if (quote) {
+        if (ch === quote) quote = null;
+        i += ch === '\\' ? 2 : 1;
+        canStartRegex = false;
+        continue;
+      }
+      if (/\s/.test(ch)) { i++; continue; }
+      if (open && line.startsWith(open, i)) {
+        depth++;
+        i += open.length;
+        continue;
+      }
+      if (syntax.line.some(prefix => line.startsWith(prefix, i))) break;
+      code = true;
+      const singleQuote = ch === "'" && (!rust || line[i + 2] === "'" || line[i + 1] === '\\');
+      if (syntax.strings && (ch === '"' || ch === "`" || singleQuote)) {
+        quote = ch;
+      } else if (javascript) {
+        // Skip escaped slashes and character classes in regex literals.
+        // A division operator must leave following comments visible.
+        if (ch === '/' && canStartRegex) {
+          let inClass = false;
+          for (let j = i + 1; j < line.length; j++) {
+            if (line[j] === '\\') j++;
+            else if (line[j] === '[') inClass = true;
+            else if (line[j] === ']') inClass = false;
+            else if (line[j] === '/' && !inClass) { i = j; break; }
+          }
+          canStartRegex = false;
+        } else if (/[a-zA-Z_$]/.test(ch)) {
+          const start = i;
+          while (i + 1 < line.length && /[\w$]/.test(line[i + 1])) i++;
+          canStartRegex = /^(return|throw|case|yield|await|typeof|void|delete|new|in|of)$/.test(line.slice(start, i + 1));
+        } else canStartRegex = /[({[,:;=!?&|+*%~^<>/-]/.test(ch);
+      }
+      i++;
+    }
+    if (quote !== "`" || !javascript) quote = null;
+    lastCode[index + 1] = code ? index + 1 : lastCode[index];
+  }
+  return {
+    lines,
+    commentOnly: (start, end) => start >= 1 && end >= start && lastCode[end] < start,
+  };
+}
+
+export function isCommentOrBlankRange(sourcePath, content, startLine, endLine = startLine) {
+  return indexLines(sourcePath, content, true).commentOnly(startLine, endLine);
+}
 
 function evidenceFailure(code, message, { subject = {}, evidence = {}, supportedFixes = [] } = {}) {
   throwDiagnosticError(message, [{
@@ -20,7 +110,7 @@ function evidenceFailure(code, message, { subject = {}, evidence = {}, supported
   }]);
 }
 
-function runGit(repoRoot, args) {
+export function runGit(repoRoot, args) {
   // 固定 SHA 的来源必须读取原始对象，不能使用本地 replacement refs 的替换内容。
   const result = spawnSync('git', ['--no-replace-objects', '-C', repoRoot, ...args], {
     encoding: 'utf8',
@@ -51,7 +141,8 @@ function prefetchBlobs(repoRoot, objectNeedsContent) {
   return blobs;
 }
 
-function readBatchObjects(repoRoot, objects, includeContent) {
+// Shared by repository verification and the investigation CLI for pinned, offline reads.
+export function readBatchObjects(repoRoot, objects, includeContent) {
   if (!objects.length) return new Map();
   const mode = includeContent ? '--batch' : '--batch-check';
   const result = spawnSync('git', ['--no-replace-objects', '-C', repoRoot, 'cat-file', mode], {
@@ -97,7 +188,11 @@ function gitValue(repoRoot, args, failure) {
 }
 
 function verifiedSourcePath(value, where) {
-  const sourcePath = String(value || '');
+  const authoredPath = String(value || '');
+  if (authoredPath === '.' || authoredPath === './') return '.';
+  // Match code-analysis directory anchors while keeping internal dot/parent
+  // segments forbidden. These are syntax aliases, not filesystem traversal.
+  const sourcePath = authoredPath.replace(/^\.\//, '').replace(/\/$/, '');
   // path-contract-allow: git-path -- Git tree entries use repository-relative POSIX syntax.
   if (!sourcePath || sourcePath.startsWith('/') || sourcePath.includes('\\') || CONTROL_CHARACTER_RE.test(sourcePath)) {
     evidenceFailure('repository-evidence/path-invalid', `${where} must be a repo-relative POSIX path.`, {
@@ -117,49 +212,78 @@ function verifiedSourcePath(value, where) {
   return segments.join('/');
 }
 
-function sourceLineCount(content) {
-  if (!content.length) return 0;
-  const lines = content.split(/\r\n|\n|\r/);
-  return lines.length - (/(?:\r\n|\n|\r)$/.test(content) ? 1 : 0);
+const sourceObject = (revision, sourcePath) => `${revision}:${sourcePath === '.' ? '' : sourcePath}`;
+
+function sourceLines(content) {
+  const lines = content.split(/\r\n?|\n/);
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
 }
 
-// Every diagram type carries its nodes under a different property name, and
-// source evidence is authored on those nodes. One table keeps the verification
-// below identical for all five types instead of branching per type: the only
-// per-type fact is which array to read and which JSON pointer to quote back.
-const EVIDENCE_NODE_COLLECTIONS = {
-  architecture: 'components',
-  workflow: 'nodes',
-  sequence: 'participants',
-  dataflow: 'nodes',
-  lifecycle: 'states',
-  erd: 'entities',
-  tree: 'nodes',
-  class: 'types',
-  timeline: 'events',
-  waterfall: 'spans',
-};
+// PR table and story anchors use the same pinned Git blobs and line counting
+// as diagram evidence. Batch reads keep repeated navigation anchors cheap.
+export function verifyRepositorySourceAnchors(repoRoot, anchors) {
+  const checked = anchors.map((anchor) => {
+    try {
+      return { ...anchor, path: withDiagnosticRecordingSuppressed(() => verifiedSourcePath(anchor.path, anchor.subject.path)) };
+    } catch {
+      evidenceFailure('pr-pack/invalid-source-anchor', `${anchor.subject.path} must use a repository-relative POSIX path.`, {
+        subject: anchor.subject, evidence: { sourcePath: anchor.path },
+        supportedFixes: ['use a repository-relative path with forward slashes'],
+      });
+    }
+  });
+  const needsContent = new Map();
+  for (const anchor of checked) {
+    const object = `${anchor.revision}:${anchor.path}`;
+    needsContent.set(object, needsContent.get(object) || anchor.line !== undefined);
+  }
+  const blobs = prefetchBlobs(repoRoot, needsContent);
+  for (const anchor of checked) {
+    const object = `${anchor.revision}:${anchor.path}`;
+    const blob = blobs?.get(object);
+    const type = blob ? blob.type : runGit(repoRoot, ['cat-file', '-t', object]).stdout.trim();
+    let reason = type !== 'blob' ? 'does not identify a readable file' : null;
+    let lineCount;
+    if (!reason && anchor.line !== undefined) {
+      const content = blob && Object.hasOwn(blob, 'content') ? { status: 0, stdout: blob.content } : runGit(repoRoot, ['show', object]);
+      if (content.status !== 0) reason = 'could not be read';
+      else {
+        lineCount = sourceLines(content.stdout).length;
+        if (anchor.line > lineCount) reason = `requests line ${anchor.line}, but the file has ${lineCount} lines`;
+      }
+    }
+    if (reason) evidenceFailure('pr-pack/invalid-source-anchor', `${anchor.subject.path} ${reason} at revision ${anchor.revision}.`, {
+      subject: anchor.subject,
+      evidence: { sourcePath: anchor.path, revision: anchor.revision, ...(anchor.line !== undefined ? { line: anchor.line } : {}), ...(lineCount !== undefined ? { lineCount } : {}) },
+      supportedFixes: ['reread the file at the pinned revision and use an existing path and line'],
+    });
+  }
+}
 
-function evidenceNodes(diagramType, diagram) {
-  const collection = EVIDENCE_NODE_COLLECTIONS[diagramType];
-  if (!collection) return null;
-  return { collection, nodes: Array.isArray(diagram?.[collection]) ? diagram[collection] : [] };
+function evidenceEntries(diagramType, diagram) {
+  const collection = NODE_COLLECTIONS[diagramType];
+  return [collection, RELATIONSHIP_COLLECTIONS[diagramType]].flatMap(key => {
+    if (!key || !Array.isArray(diagram?.[key])) return [];
+    const field = key === collection ? 'sources' : 'citations';
+    return diagram[key].flatMap((node, nodeIndex) => Array.isArray(node?.[field]) && node[field].length
+      ? [{ node, nodeIndex, collection: key, field }] : []);
+  });
 }
 
 export function hasRepositoryEvidence(diagramType, diagram) {
-  const authored = evidenceNodes(diagramType, diagram);
-  if (!authored) return false;
-  return Boolean(diagram?.meta?.repository) || authored.nodes.some((node) => Array.isArray(node?.sources) && node.sources.length);
+  return Boolean(NODE_COLLECTIONS[diagramType] && (diagram?.meta?.repository || evidenceEntries(diagramType, diagram).length));
 }
 
-export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
-  if (!hasRepositoryEvidence(diagramType, diagram)) return null;
-  const { collection, nodes: authoredNodes } = evidenceNodes(diagramType, diagram);
+export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput, { warnings } = {}) {
+  const collection = NODE_COLLECTIONS[diagramType];
+  const entries = evidenceEntries(diagramType, diagram);
+  if (!collection || (!diagram?.meta?.repository && !entries.length)) return null;
 
   const repository = diagram.meta?.repository;
   if (!repository) evidenceFailure('repository-evidence/repository-required', 'Repository evidence requires /meta/repository.', {
     subject: { path: '/meta/repository', diagramType, collection },
-    supportedFixes: [`add the pinned repository metadata or remove /${collection} sources`],
+    supportedFixes: [`add the pinned repository metadata or remove unpinned sources and citations`],
   });
   if (!FULL_SHA_RE.test(repository.revision || '')) {
     evidenceFailure('repository-evidence/revision-invalid', '/meta/repository/revision must be a full 40-character commit SHA.', {
@@ -189,8 +313,9 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
   }
   // GitLab projects may sit in nested groups; GitHub and Gitee are owner/repository.
   const webPath = location.provider === 'gitlab' ? /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/ : /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-  if (linkMode === 'web' && (!location.provider || location.protocol !== 'https:' || location.endpoint !== 'standard' || !webPath.test(location.path))) {
-    evidenceFailure('repository-evidence/links-unsupported', 'Web source links require a canonical GitHub, Gitee, or GitLab HTTPS repository URL.', {
+  const webUrl = webPath.test(location.path) ? location.webUrl : null;
+  if (linkMode === 'web' && !webUrl) {
+    evidenceFailure('repository-evidence/links-unsupported', 'Web source links require a supported HTTPS URL or standard SSH on github.com, gitee.com or gitlab.com.', {
       subject: { path: '/meta/repository/url' },
       supportedFixes: ['use a canonical GitHub, Gitee, or GitLab HTTPS URL; declare provider: gitlab for a self-managed GitLab host', 'select link_mode: local-only to retain local verification without web links'],
     });
@@ -240,7 +365,7 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
   }
 
   const revision = repository.revision.toLowerCase();
-  const commit = runGit(realRoot, ['cat-file', '-e', `${revision}^{commit}`]);
+  const commit = runGit(realRoot, ['cat-file', '-t', revision]);
   if (commit.status !== 0) {
     evidenceFailure('repository-evidence/revision-unavailable', `Evidence revision ${revision} is not available in the local repository.`, {
       subject: { repoRoot: realRoot },
@@ -248,40 +373,76 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
       supportedFixes: ['fetch the pinned commit or pin an available full commit SHA'],
     });
   }
+  // Removed nodes and relationships describe code that no longer exists at `revision`; their
+  // citations are checked against the declared merge-base instead.
+  let baseRevision = null;
+  if (repository.base_revision !== undefined) {
+    if (!FULL_SHA_RE.test(repository.base_revision || '')) {
+      evidenceFailure('repository-evidence/base-revision-invalid', '/meta/repository/base_revision must be a full 40-character commit SHA.', {
+        subject: { path: '/meta/repository/base_revision' },
+        evidence: { baseRevision: repository.base_revision },
+        supportedFixes: ['pin the merge-base as one full 40-character commit SHA'],
+      });
+    }
+    baseRevision = repository.base_revision.toLowerCase();
+    const baseCommit = runGit(realRoot, ['cat-file', '-e', `${baseRevision}^{commit}`]);
+    if (baseCommit.status !== 0) {
+      evidenceFailure('repository-evidence/base-revision-unavailable', `Evidence base revision ${baseRevision} is not available in the local repository.`, {
+        subject: { repoRoot: realRoot },
+        evidence: { baseRevision },
+        supportedFixes: ['fetch the merge-base commit or pin an available full commit SHA'],
+      });
+    }
+  }
+  const elementRevision = (node) => (node?.change === 'removed' && baseRevision ? baseRevision : revision);
+
+  if (commit.stdout.trim() !== 'commit') {
+    evidenceFailure('repository-evidence/revision-not-commit', `Evidence revision ${revision} must identify a commit object.`, {
+      subject: { repoRoot: realRoot },
+      evidence: { revision, objectType: commit.stdout.trim() },
+      supportedFixes: ['pin the full peeled commit SHA instead of a tag, tree or blob object ID'],
+    });
+  }
 
   // The batch is an optimization only: every path, line-range, file and line
   // check still runs in source order in the verification loop below, so a
   // citation the batch cannot answer for never reorders the diagnostics.
   const citedObjects = new Map();
-  for (const [nodeIndex, node] of authoredNodes.entries()) {
-    if (!Array.isArray(node.sources) || node.sources.length === 0) continue;
-    for (const [sourceIndex, authored] of node.sources.entries()) {
-      const at = `/${collection}/${nodeIndex}/sources/${sourceIndex}`;
+  for (const { nodeIndex, node, collection, field } of entries) {
+    for (const [sourceIndex, authored] of node[field].entries()) {
+      const at = `/${collection}/${nodeIndex}/${field}/${sourceIndex}`;
       let sourcePath;
       try {
         sourcePath = withDiagnosticRecordingSuppressed(() => verifiedSourcePath(authored.path, `${at}/path`));
       } catch {
         continue;
       }
-      const object = `${revision}:${sourcePath}`;
+      const object = sourceObject(elementRevision(node), sourcePath);
       citedObjects.set(object, citedObjects.get(object) || Boolean(authored.line));
     }
   }
   const prefetchedBlobs = prefetchBlobs(realRoot, citedObjects);
+  // Removed elements can cite the same path at a different revision.
+  const lineIndexes = new Map();
 
   const nodes = Object.create(null);
+  const claims = [];
   const sourceDiagnostics = [];
+  // Timeline and Waterfall v1 already used detail for free-form prose.
+  const legacyDetail = diagram.schema_version === 1 && (diagramType === 'timeline' || diagramType === 'waterfall');
   let referenceCount = 0;
-  for (const [nodeIndex, node] of authoredNodes.entries()) {
-    if (!Array.isArray(node.sources) || node.sources.length === 0) continue;
+  for (const { nodeIndex, node, collection, field } of entries) {
     // `componentId` shipped with the architecture-only path; keep it beside the
     // type-neutral `nodeId` so existing agent handling stays valid.
-    const nodeSubject = collection === 'components'
-      ? { diagramType, collection, nodeId: node.id, componentId: node.id }
-      : { diagramType, collection, nodeId: node.id };
+    const nodeSubject = field === 'citations'
+      ? { diagramType, collection, index: nodeIndex, ...(node.id ? { edgeId: node.id } : {}) }
+      : { diagramType, collection, nodeId: node.id, ...(collection === 'components' ? { componentId: node.id } : {}) };
     const verified = [];
-    for (const [sourceIndex, authored] of node.sources.entries()) {
-      const at = `/${collection}/${nodeIndex}/sources/${sourceIndex}`;
+    const text = claimText(node);
+    const symbols = new Set(node.detail && !legacyDetail ? [...text.matchAll(/`([^`]+)`/g)].map(match => match[1]) : []);
+    const revision = elementRevision(node);
+    for (const [sourceIndex, authored] of node[field].entries()) {
+      const at = `/${collection}/${nodeIndex}/${field}/${sourceIndex}`;
       const where = `${at}/path`;
       try {
         const source = {
@@ -303,56 +464,96 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
             supportedFixes: ['use an end_line greater than or equal to line'],
           });
         }
-        const object = `${revision}:${source.path}`;
+        const object = sourceObject(revision, source.path);
         const prefetched = prefetchedBlobs ? prefetchedBlobs.get(object) : undefined;
-        const objectIsBlob = prefetched
-          ? !prefetched.missing && prefetched.type === 'blob'
+        const objectType = prefetched
+          ? prefetched.missing ? null : prefetched.type
           : (() => {
             const type = runGit(realRoot, ['cat-file', '-t', object]);
-            return type.status === 0 && type.stdout.trim() === 'blob';
+            return type.status === 0 ? type.stdout.trim() : null;
           })();
-        if (!objectIsBlob) {
+        if (objectType === 'tree' && source.line) {
+          evidenceFailure('repository-evidence/directory-line', `${where} identifies a directory; only files have source lines.`, {
+            subject: { path: at, ...nodeSubject },
+            evidence: { sourcePath: source.path, revision },
+            supportedFixes: ['remove line and end_line for a directory reference, or cite a file inside the directory'],
+          });
+        }
+        if (objectType !== 'blob' && objectType !== 'tree') {
           // A promisor blob can exist in the pinned tree without being stored
           // locally. Do not tell the caller to change a correct source path.
           const tree = runGit(realRoot, ['ls-tree', '-z', revision, '--', source.path]);
-          const knownBlob = tree.status === 0 && tree.stdout.split('\0').some((entry) => {
+          const knownObject = tree.status === 0 && tree.stdout.split('\0').some((entry) => {
             const separator = entry.indexOf('\t');
             return entry.slice(separator + 1) === source.path
-              && /^\d+ blob [a-f0-9]+$/.test(entry.slice(0, separator));
+              && /^\d+ (?:blob|tree) [a-f0-9]+$/.test(entry.slice(0, separator));
           });
-          if (knownBlob) {
+          if (knownObject) {
             evidenceFailure('repository-evidence/object-unavailable', `${where} exists at revision ${revision}, but its content is unavailable in the local repository.`, {
               subject: { path: where, ...nodeSubject },
               evidence: { sourcePath: source.path, revision },
               supportedFixes: ['explicitly fetch the pinned source objects into the local checkout, then retry verification'],
             });
           }
-          evidenceFailure('repository-evidence/file-missing', `${where} does not identify a file at revision ${revision}.`, {
+          evidenceFailure('repository-evidence/file-missing', `${where} does not identify a file or directory at revision ${revision}.`, {
             subject: { path: where, ...nodeSubject },
             evidence: { sourcePath: source.path, revision },
-            supportedFixes: ['use a file path that exists at the pinned revision'],
+            supportedFixes: ['use a file or directory path that exists at the pinned revision'],
           });
         }
         if (source.line) {
-          const content = prefetched && Object.hasOwn(prefetched, 'content')
-            ? { status: 0, stdout: prefetched.content }
-            : runGit(realRoot, ['show', object]);
-          if (content.status !== 0) evidenceFailure('repository-evidence/file-unreadable', `${where} could not be read at revision ${revision}.`, {
-            subject: { path: where, ...nodeSubject },
-            evidence: { sourcePath: source.path, revision },
-            supportedFixes: ['verify the pinned blob is readable in the local checkout'],
-          });
-          const lineCount = sourceLineCount(content.stdout);
+          let index = lineIndexes.get(object);
+          if (!index) {
+            const content = prefetched && Object.hasOwn(prefetched, 'content')
+              ? { status: 0, stdout: prefetched.content }
+              : runGit(realRoot, ['show', object]);
+            if (content.status !== 0) evidenceFailure('repository-evidence/file-unreadable', `${where} could not be read at revision ${revision}.`, {
+              subject: { path: where, ...nodeSubject },
+              evidence: { sourcePath: source.path, revision },
+              supportedFixes: ['verify the pinned blob is readable in the local checkout'],
+            });
+            index = indexLines(source.path, content.stdout, Boolean(warnings));
+            lineIndexes.set(object, index);
+          }
+          const lineCount = index.lines.length;
           const requestedLine = source.endLine || source.line;
           if (requestedLine > lineCount) {
             evidenceFailure('repository-evidence/line-out-of-range', `${at} requests line ${requestedLine}, but ${source.path} has ${lineCount} lines at revision ${revision}.`, {
               subject: { path: at, ...nodeSubject },
-              evidence: { sourcePath: source.path, requestedLine, lineCount, revision },
-              supportedFixes: ['use a line range that exists at the pinned revision'],
+              evidence: { sourcePath: source.path, line: source.line, ...(source.endLine ? { endLine: source.endLine } : {}), requestedLine, lineCount, revision },
+              supportedFixes: [source.endLine && source.line <= lineCount
+                ? `set end_line to ${lineCount}, the last line of ${source.path}`
+                : `reread ${source.path} (${lineCount} lines) and cite the lines that show the fact`],
             });
           }
+          if (warnings && index.commentOnly(source.line, requestedLine)) {
+            const span = source.endLine && source.endLine !== source.line ? `${source.line}-${source.endLine}` : `${source.line}`;
+            warnings.push({
+              code: 'repository-evidence/comment-only-citation',
+              severity: 'warning',
+              message: `${at} cites only comments or blank lines (${source.path}:${span}); cite executable code or a live call site for behavior claims.`,
+              subject: { surface: 'repository-evidence', path: at, ...nodeSubject },
+              evidence: { sourcePath: source.path, line: source.line, ...(source.endLine ? { endLine: source.endLine } : {}), revision },
+              supportedFixes: ['expand or move the cited range to include executable code or the live call site'],
+            });
+          }
+          if (symbols.size) {
+            const excerpt = index.lines.slice(source.line - 1, requestedLine).join('\n');
+            for (const symbol of symbols) {
+              const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              if (new RegExp('(?<![\\w$])' + escaped + '(?![\\w$])').test(excerpt)) symbols.delete(symbol);
+            }
+          }
         }
-        verified.push({ ...source, ...(linkMode === 'web' ? { href: repositorySourceHref(location.provider, location.url, revision, source) } : {}) });
+        symbols.delete(source.path);
+        // A directory proves only the pinned tree path exists. Do not expand
+        // its descendants or imply that every file under it was inspected.
+        if (objectType === 'tree') source.kind = 'directory';
+        verified.push({
+          ...source,
+          ...(revision !== repository.revision.toLowerCase() ? { revision } : {}),
+          ...(linkMode === 'web' ? { href: repositorySourceHref(location.provider, webUrl, revision, source) } : {}),
+        });
         referenceCount += 1;
       } catch (error) {
         // Independent citations can be repaired together. Keep the first
@@ -366,12 +567,26 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
         }
       }
     }
-    nodes[node.id] = verified;
+    if (symbols.size && verified.length === node[field].length) {
+      sourceDiagnostics.push({
+        code: 'repository-evidence/uncited-symbol', severity: 'error',
+        subject: { ...nodeSubject, path: `/${collection}/${nodeIndex}/${field}` },
+        message: `The label and detail claim symbols absent from the cited lines: ${[...symbols].join(', ')}.`,
+        supportedFixes: ['Cite the pinned line ranges containing each backtick-quoted symbol.'],
+      });
+    }
+    if (field === 'sources') nodes[node.id] = verified;
+    if (node.detail || field === 'citations') {
+      claims.push({
+        path: `/${collection}/${nodeIndex}`, text, sources: verified,
+        ...(field === 'citations' ? { edgeKey: String(nodeIndex) } : {}),
+      });
+    }
   }
   if (sourceDiagnostics.length) {
     throwDiagnosticError(sourceDiagnostics[0].message, sourceDiagnostics);
   }
-  if (referenceCount === 0) {
+  if (!Object.keys(nodes).length) {
     evidenceFailure('repository-evidence/source-required', `/meta/repository requires at least one /${collection} source reference.`, {
       subject: { path: '/meta/repository', diagramType, collection },
       supportedFixes: [`add at least one verified /${collection} source or remove repository metadata`],
@@ -382,13 +597,15 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
     schemaVersion: 1,
     verified: true,
     repository: {
-      url: location.url,
+      url: linkMode === 'web' ? webUrl : location.url,
       revision,
       shortRevision: revision.slice(0, 7),
-      label: location.provider === 'github' ? location.path : location.url.replace(/^(?:https?:\/\/|ssh:\/\/git@|git@)/, ''),
-      ...(linkMode === 'web' ? { href: repositoryTreeHref(location.provider, location.url, revision) } : { linkMode }),
+      ...(baseRevision ? { baseRevision, shortBaseRevision: baseRevision.slice(0, 7) } : {}),
+      label: location.provider === 'github' ? location.path : (linkMode === 'web' ? webUrl : location.url).replace(/^(?:https?:\/\/|ssh:\/\/git@|git@)/, ''),
+      ...(linkMode === 'web' ? { href: repositoryTreeHref(location.provider, webUrl, revision) } : { linkMode }),
     },
     referenceCount,
     nodes,
+    ...(claims.length ? { claims } : {}),
   };
 }

@@ -92,8 +92,8 @@ one per isolated scenario. It never sends keys to other
 panes, never uses `pkill -f`/`killall`, and cleans `HAO_STATE_DIR` in
 `finally` (the last scenario asserts the state directory is gone).
 
-## 文件模式场景
+## File-mode scenarios
 
-1. 结果文件路径来自 `ask` 的返回，不自行拼接或假定。
-2. `wait` 必须带 `--mode file`，按文件模式等待并取回结果。
-3. 断言检查 `wait` 返回里的 `tail`，验证实际交付内容。
+1. The result file path comes from the `ask` return; do not build or assume it yourself.
+2. `wait` must pass `--mode file` to wait in file mode and retrieve the result.
+3. Assertions inspect `tail` in the `wait` return to verify the delivered content.

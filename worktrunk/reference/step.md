@@ -77,9 +77,7 @@ Global Options:
           Override config with inline TOML, e.g. --config-set list.full=true (repeatable)
 
   -v, --verbose...
-          Verbose output (-v: info logs + hook/alias template variables on stderr; -vv: also debug
-          logs and raw subprocess output written to .git/wt/logs/). Set WORKTRUNK_VERBOSE=0|1|2 to
-          apply the same level everywhere — including shell completion, which no flag can reach
+          Verbose output (-v: template variables; -vv: debug logs)
 
   -y, --yes
           Skip approval prompts
@@ -477,7 +475,21 @@ node_modules/
 target/
 ```
 
-After `.worktreeinclude` selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
+To select files without `.worktreeinclude`, set `include` in user config, per-project user overrides, or project config. It takes the same patterns and is used in place of `.worktreeinclude`; files must still be gitignored. Claude Code also reads `.worktreeinclude` and copies matches in full, so large caches that worktrunk should reflink can go in `include` without Claude Code copying them too:
+
+```toml
+# .config/wt.toml
+[step.copy-ignored]
+include = [".env", "node_modules/", "target/"]
+```
+
+The most specific `include` wins (`--config-set` over per-project user overrides, over user config, over project config), and `include = []` selects nothing. To narrow it for a single run:
+
+```console
+$ wt step copy-ignored --config-set 'step.copy-ignored.include=["target/"]'
+```
+
+After `include` or `.worktreeinclude` selects entries, you can add more gitignore-style excludes in user config, per-project user overrides, or project config:
 
 ```toml
 # ~/.config/worktrunk/config.toml
@@ -485,13 +497,13 @@ After `.worktreeinclude` selects entries, you can add more gitignore-style exclu
 exclude = [".cache/", ".turbo/"]
 ```
 
-To copy nothing unless `.worktreeinclude` exists — matching Claude Code desktop, where the file is required — pass `--require-include`:
+To copy nothing unless `include` is set or `.worktreeinclude` exists — matching Claude Code desktop, where the file is required — pass `--require-include`:
 
 ```console
 $ wt step copy-ignored --require-include
 ```
 
-Without `.worktreeinclude`, the command is a no-op (it reports that nothing was copied and why). With the file present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: `post-start = "wt step copy-ignored --require-include"`.
+Without either, the command is a no-op (it reports that nothing was copied and why). With one present, only matching files copy as above. To apply this across every repository, put the flag in a user-config hook: `post-start = "wt step copy-ignored --require-include"`.
 
 ### Common patterns
 
@@ -511,7 +523,19 @@ Files are reflinked where the filesystem supports it: APFS (macOS), btrfs and XF
 | `cp -R` (full copy) | 2m | 14GB |
 | `cp -Rc` / `wt step copy-ignored` | 20s | ~0 |
 
-On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says `(reflinked, no extra disk)` or `(full copy)`.
+On ext4 and NTFS, which have no reflink, every file is copied in full; the summary says `(reflinked, no extra disk)` or `(full copy)`. To skip copying on filesystems without reflinks (or across devices), set `reflink-only = true` in user config, per-project overrides, or `.config/wt.toml` — so a shared `post-start` hook can clone caches on APFS, btrfs, and XFS without writing a full copy on ext4 or NTFS. Files that can't be reflinked individually, such as on a nested mount, are skipped too. To turn it on:
+
+```toml
+# ~/.config/worktrunk/config.toml (or .config/wt.toml)
+[step.copy-ignored]
+reflink-only = true
+```
+
+Override for a single run with `--config-set`:
+
+```console
+$ wt step copy-ignored --config-set step.copy-ignored.reflink-only=true
+```
 
 Reflinks are per file (like `cp -Rc`), so copy time scales with file count.
 
@@ -533,6 +557,8 @@ The `target/` directory is huge (often 1-10GB). Copying with reflink cuts first 
 deps = "ln -sf {{ primary_worktree_path }}/node_modules ."
 ```
 
+Git sees the symlink as a file, so `.gitignore` needs `node_modules` without a trailing slash. `node_modules/` matches only directories: the link stays untracked, a commit can pick it up, and merging that commit replaces the primary worktree's `node_modules` with a link to itself.
+
 #### Python
 
 Virtual environments contain absolute paths and can't be copied. Use `uv sync` instead — it's fast enough that copying isn't worth it.
@@ -541,7 +567,7 @@ Virtual environments contain absolute paths and can't be copied. Use `uv sync` i
 
 The `.worktreeinclude` pattern is shared with [Claude Code on desktop](https://code.claude.com/docs/en/desktop), which copies matching files when creating worktrees. Differences:
 
-- worktrunk copies all gitignored files by default; Claude Code requires `.worktreeinclude`. Pass `--require-include` to match Claude Code (copy nothing without `.worktreeinclude`)
+- worktrunk copies all gitignored files by default; Claude Code requires `.worktreeinclude`. Pass `--require-include` to match Claude Code (copy nothing without `include` or `.worktreeinclude`)
 - worktrunk runs as a configurable hook in the worktree lifecycle
 
 ### Command reference
@@ -571,7 +597,7 @@ Options:
           Overwrite existing files in destination
 
       --require-include
-          Require .worktreeinclude to copy anything
+          Require .worktreeinclude or step.copy-ignored.include to copy anything
 
   -h, --help
           Print help (see a summary with '-h')
@@ -815,6 +841,8 @@ Locked worktrees, worktrees with uncommitted changes, worktrees containing anoth
 
 Prune removes worktrees concurrently, so hooks that write shared resources must coordinate those writes.
 
+As with `wt remove`, `--no-delete-branch` or `[remove] delete-branch = false` keeps branches: prune removes only worktrees, and skips integrated branches that have no worktree. `--delete-branch` overrides the config for one run.
+
 ### Min-age guard
 
 Candidates younger than `--min-age` (default: 1 day) are skipped, so a worktree just created from the default branch isn't removed for looking "merged" (its branch points at the same commit). A worktree's age is its creation time; a branch with no worktree takes its age from its reflog. A branch with no reflog, which is common in bare repositories, can look new again after Git maintenance or a branch deletion, and is then skipped until `--min-age` passes.
@@ -858,8 +886,21 @@ Options:
 
           [default: 1d]
 
+      --no-delete-branch
+          Keep branch after removal
+
+      --delete-branch
+          Delete branch after removal (overrides config [remove] delete-branch = false)
+
       --foreground
           Run removal in foreground (block until complete)
+
+      --reap
+          Kill processes started in the worktree [experimental]
+
+          Before removal, terminate processes whose working directory is under the worktree — dev
+          servers, watchers, language servers. Processes holding a controlling terminal (interactive
+          shells, terminal editors) are left alone. Unix only.
 
       --format <FORMAT>
           Output format
@@ -869,6 +910,10 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+
+Automation:
+      --no-hooks
+          Skip hooks
 ```
 
 ## wt step relocate
@@ -891,7 +936,7 @@ Move all mismatched worktrees:
 $ wt step relocate
 ```
 
-Auto-commit and clobber blockers (never fails):
+Auto-commit dirty worktrees and clobber non-worktree blockers:
 
 ```console
 $ wt step relocate --commit --clobber
@@ -932,6 +977,8 @@ refuses), unless `--commit` is passed.
 - **Dirty main worktree** (without `--commit`) — use `--commit` to auto-commit first
 - **Locked** — unlock with `git worktree unlock`
 - **Target blocked** (without `--clobber`) — use `--clobber` to backup blocker
+- **Target is a worktree outside this relocation** — relocate or remove that worktree first
+- **Unresolved conflicts** (with `--commit`) — resolve them first
 - **Detached HEAD** — no branch to compute expected path
 
 ### Command reference
