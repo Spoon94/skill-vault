@@ -18,6 +18,8 @@ HAO_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
 
 PANE_ID_RE = re.compile(r"^w\w+:p\w+$")
 
+_POLICY_ERROR = None
+
 def _hao_script():
     try:
         return os.path.realpath(__file__)
@@ -242,17 +244,57 @@ def validate_name(name):
 def make_label(name, role=None):
     return f"hao-{name}" + (f"-{role}" if role else "")
 
+def make_label_trusted(name, role):
+    return f"hao-{name}-{role}-#trusted"
+
+def _boundary():
+    return _load_module("hao_boundary", "boundary.py")
+
+def _roles():
+    return set(_load_module("names", "names.py").ROLES)
+
+def _parse_label(label, presence="online"):
+    return _boundary().parse_label(label or "", _roles(), presence)
+
+def _is_hao_label(label):
+    return _parse_label(label).get("name") is not None
+
+def _trust_fields_for(label, presence="online"):
+    return _boundary().trust_fields(label or "", _roles(), presence)
+
+def _policy_fail(error_code, field=None, rule_id=None):
+    global _POLICY_ERROR
+    _POLICY_ERROR = {"error_code": error_code, "field": field,
+                     "rule_id": rule_id}
+    _set_error("policy blocked")
+    return 11
+
+def _policy_payload():
+    info = _POLICY_ERROR or {}
+    code = info.get("error_code") or "E_ROUTE_DENIED"
+    return _boundary().policy_error_payload(code, info.get("field"),
+                                            info.get("rule_id"))
+
+def _trust_gate(machine, pane, name, role, instance):
+    return _boundary().authorize_trust_grant(
+        machine, pane, name, role, instance=instance)
+
 def label_role(label):
-    m = HAO_LABEL_RE.match(label or "")
-    return m.group(2) if m else None
+    return _parse_label(label).get("role")
 
 label_scope = label_role
 
-def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
+def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
+             trusted=False, untrusted=False):
+    if trusted and untrusted:
+        _set_error("--trusted and --untrusted are mutually exclusive")
+        return 2
     if not validate_name(name):
         _set_error(f"invalid name {name!r}; expected ^[a-z]{{4,6}}$")
         return 2
     nm = _load_module("names", "names.py")
+    b = _boundary()
+    roles = set(nm.ROLES)
     clear_role = role == ""
     if clear_role:
         role = None
@@ -284,9 +326,10 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
         for pp in pane_rows:
             if pp.get("pane_id") == pane:
                 continue
-            m = HAO_LABEL_RE.match(pp.get("label") or "")
-            if m and m.group(1) == name:
-                return fail(6, f"name {name!r} already reserved by label {m.group(0)} on {pp.get('pane_id')}")
+            parsed_pp = b.parse_label(pp.get("label") or "", roles)
+            if parsed_pp["name"] == name:
+                return fail(6, f"name {name!r} already reserved by label "
+                               f"{pp.get('label')} on {pp.get('pane_id')}")
     rcg, outg, errg = run_herdr(["pane", "get", pane], machine)
     if rcg != 0:
         return herdr_error_rc(errg, 8)
@@ -296,25 +339,43 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
             cur = json.loads(outg)["result"]["pane"].get("label") or ""
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane get")
+    parsed_cur = b.parse_label(cur, roles)
+    if parsed_cur["trust_marker"] == "trusted" and not untrusted:
+        return _policy_fail("E_TRUST_BINDING")
     kept = False
     if role is None and not clear_role:
-        existing = label_role(cur)
+        existing = parsed_cur["role"]
         if existing:
             role = existing
             kept = True
+    if trusted and (role is None or role not in nm.ROLES):
+        _set_error("--trusted requires a role from references/roles.md")
+        return 2
     tier = nm.tier_of(role)
-    label = make_label(name, role)
+    label = make_label_trusted(name, role) if trusted else make_label(name, role)
     if dry_run:
         if _JSON_OUTPUT:
-            _json_out({"ok": True, "dry_run": True, "pane_id": pane,
+            payload = {"ok": True, "dry_run": True, "pane_id": pane,
                        "name": name, "role": role, "tier": tier,
-                       "label": label, "kept": kept})
+                       "label": label, "kept": kept}
+            if trusted or untrusted:
+                payload.update(_trust_fields_for(label))
+            _json_out(payload)
         else:
             suffix = f" (role={role} (kept))" if kept else ""
             print(f"would set label {label} and agent name {name} on {pane}{suffix}")
         return 0
-    if cur and not HAO_LABEL_RE.match(cur) and not force:
+    if cur and not _is_hao_label(cur) and not force:
         return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
+    if trusted:
+        gate_code = _trust_gate(machine or "local", pane, name, role,
+                                cur or "-")
+        if gate_code:
+            return _policy_fail(gate_code)
+        if machine:
+            cols = pane_width(pane, machine)
+            if cols is None or cols < 80:
+                return _policy_fail("E_CHANNEL_DENIED")
     rc1, _, err1 = run_herdr(["pane", "rename", pane, label], machine)
     if rc1 != 0:
         return herdr_error_rc(err1)
@@ -322,18 +383,75 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
     if rc2 != 0:
         if _herdr_err_code(err2) == "agent_not_found":
             if _JSON_OUTPUT:
-                _json_out({"ok": True, "pane_id": pane, "name": name,
+                payload = {"ok": True, "pane_id": pane, "name": name,
                            "role": role, "tier": tier, "label": label,
-                           "kept": kept})
+                           "kept": kept}
+                if trusted or untrusted:
+                    payload.update(_trust_fields_for(label, "offline"))
+                _json_out(payload)
             return 0  # shell-only pane: label set, no agent to rename
         return herdr_error_rc(err2, 8)
     rc3, _, err3 = run_herdr(["agent", "rename", pane, name], machine)
     if rc3 != 0:
         return herdr_error_rc(err3, 8)
     if _JSON_OUTPUT:
-        _json_out({"ok": True, "pane_id": pane, "name": name,
-                   "role": role, "tier": tier, "label": label, "kept": kept})
+        payload = {"ok": True, "pane_id": pane, "name": name,
+                   "role": role, "tier": tier, "label": label, "kept": kept}
+        if trusted or untrusted:
+            payload.update(_trust_fields_for(label, "online"))
+        _json_out(payload)
     return 0
+
+def _formation_trusted_precheck(parsed, machine):
+    """Refuse the whole formation batch when any target carries a # marker."""
+    b = _boundary()
+    roles = _roles()
+    targets = [target for _position, target in parsed]
+    rc, out, _err = run_herdr(["pane", "list"], machine)
+    if rc != 0:
+        return None
+    try:
+        rows = json.loads(out)["result"]["panes"] if out else []
+    except Exception:
+        return None
+    label_by_pane = {p.get("pane_id"): p.get("label") or "" for p in rows}
+    labels = []
+    unresolved = []
+    for target in targets:
+        norm = target
+        m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
+        if m:
+            norm = f"{m.group(1)}:{m.group(2)}"
+        if PANE_ID_RE.match(norm) and norm in label_by_pane:
+            labels.append(label_by_pane[norm])
+        else:
+            unresolved.append(target)
+    if unresolved:
+        still = []
+        for target in unresolved:
+            hit = None
+            for p in rows:
+                if p.get("label") == target or p.get("agent") == target:
+                    hit = p.get("pane_id")
+                    break
+            if hit is not None and hit in label_by_pane:
+                labels.append(label_by_pane[hit])
+            else:
+                still.append(target)
+        if still:
+            rca, outa, _erra = run_herdr(["agent", "list"], machine)
+            if rca == 0:
+                try:
+                    agents = json.loads(outa)["result"]["agents"] if outa else []
+                except Exception:
+                    agents = []
+                for a in agents:
+                    if a.get("name") in still and a.get("pane_id") in label_by_pane:
+                        labels.append(label_by_pane[a["pane_id"]])
+    for label in labels:
+        if "#" in label:
+            return 11
+    return None
 
 def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
                   machine=None):
@@ -380,7 +498,9 @@ def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
                                 f"match positions {len(parsed)}")
     for n in names_list:
         if not validate_name(n):
-            return _formation_fail(2, f"invalid name {n!r}; expected ^[a-z]{4,6}$")
+            return _formation_fail(2, f"invalid name {n!r}; expected ^[a-z]{{4,6}}$")
+    if _formation_trusted_precheck(parsed, machine):
+        return _policy_fail("E_TRUST_BINDING")
     assigned, applied = [], []
     if dry_run:
         assigned = [{"position": position, "name": n, "pane_id": target,
@@ -456,7 +576,10 @@ def cmd_clear(target, force, dry_run=False, machine=None):
             cur = json.loads(outg)["result"]["pane"].get("label") or ""
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane get")
-    if cur and not HAO_LABEL_RE.match(cur) and not force:
+    parsed_cur = _parse_label(cur)
+    if parsed_cur["trust_marker"] == "trusted":
+        return _policy_fail("E_TRUST_BINDING")
+    if cur and not _is_hao_label(cur) and not force:
         return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
     if dry_run:
         if _JSON_OUTPUT:
@@ -487,11 +610,13 @@ def name_taken(name, agents):
 def preflight(panes, agents, workspace):
     conflicts, ambiguous, plan = set(), False, []
     roles = {}
+    b = _boundary()
+    valid_roles = _roles()
     for p in panes:
-        m = HAO_LABEL_RE.match(p.get("label") or "")
-        if not m:
+        parsed = b.parse_label(p.get("label") or "", valid_roles)
+        if parsed["name"] is None:
             continue
-        roles.setdefault(m.group(1), []).append(p)
+        roles.setdefault(parsed["name"], []).append(p)
     for role, ps in roles.items():
         if len(ps) > 1:
             ambiguous = True
@@ -555,11 +680,66 @@ def cmd_restore(workspace=None, all_=False, adopt=True, dry_run=False, pick=None
     stats = {"restored": 0, "skipped": 0, "shell_only": 0,
              "named": 0, "failed": 0}
     failures = []
-    for role, ps in plan["plan"]:
+    b = _boundary()
+    valid_roles = _roles()
+    for name, ps in plan["plan"]:
         for p in ps:
             if pick and p["pane_id"] != pick:
                 continue
-            if not p.get("agent"):
+            label = p.get("label") or ""
+            parsed_p = b.parse_label(label, valid_roles)
+            marked = parsed_p["trust_marker"] == "trusted"
+            has_agent = bool(p.get("agent"))
+            if dry_run:
+                if not has_agent:
+                    if not _JSON_OUTPUT and marked:
+                        print(f"would strip #trusted from {p['pane_id']}")
+                    stats["shell_only"] += 1
+                    stats["skipped"] += 1
+                    continue
+                if not adopt and agent_names.get(p["pane_id"]):
+                    if not _JSON_OUTPUT and marked:
+                        print(f"would strip #trusted from {p['pane_id']}")
+                    stats["named"] += 1
+                    stats["skipped"] += 1
+                    continue
+                stats["restored"] += 1
+                if not _JSON_OUTPUT:
+                    seg = parsed_p["role"]
+                    role_txt = f"role {seg}" if seg else "no role"
+                    if marked:
+                        print(f"would restore name {name} "
+                              f"({role_txt}, strips #trusted) on "
+                              f"{p['pane_id']}")
+                    else:
+                        print(f"would restore name {name} ({role_txt}) on "
+                              f"{p['pane_id']}")
+                continue
+            if marked:
+                r1, _, _ = run_herdr(
+                    ["pane", "rename", p["pane_id"],
+                     make_label(name, parsed_p["role"])], machine)
+                if r1 != 0:
+                    failures.append(p["pane_id"] + ":pane")
+                    stats["failed"] += 1
+                    continue
+                if not has_agent:
+                    stats["shell_only"] += 1
+                    stats["skipped"] += 1
+                    continue
+                if not adopt and agent_names.get(p["pane_id"]):
+                    stats["named"] += 1
+                    stats["skipped"] += 1
+                    continue
+                rr, _, _ = run_herdr(["agent", "rename", p["pane_id"], name],
+                                     machine)
+                if rr != 0:
+                    failures.append(p["pane_id"] + ":agent")
+                    stats["failed"] += 1
+                else:
+                    stats["restored"] += 1
+                continue
+            if not has_agent:
                 stats["shell_only"] += 1
                 stats["skipped"] += 1
                 continue
@@ -567,20 +747,13 @@ def cmd_restore(workspace=None, all_=False, adopt=True, dry_run=False, pick=None
                 stats["named"] += 1
                 stats["skipped"] += 1
                 continue
-            if dry_run:
-                stats["restored"] += 1
-                if not _JSON_OUTPUT:
-                    seg = label_scope(p.get("label"))
-                    role_txt = f"role {seg}" if seg else "no role"
-                    print(f"would restore name {role} ({role_txt}) on {p['pane_id']}")
-                continue
-            scope = label_scope(p.get("label"))
-            r1, _, _ = run_herdr(["pane", "rename", p["pane_id"], make_label(role, scope)], machine)
+            scope = parsed_p["role"]
+            r1, _, _ = run_herdr(["pane", "rename", p["pane_id"], make_label(name, scope)], machine)
             if r1 != 0:
                 failures.append(p["pane_id"] + ":pane")
                 stats["failed"] += 1
                 continue
-            rr, _, _ = run_herdr(["agent", "rename", p["pane_id"], role], machine)
+            rr, _, _ = run_herdr(["agent", "rename", p["pane_id"], name], machine)
             if rr != 0:
                 failures.append(p["pane_id"] + ":agent")
                 stats["failed"] += 1
@@ -676,8 +849,8 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane list")
     def _role(lbl):
-        m2 = HAO_LABEL_RE.match(lbl or "")
-        return m2.group(1) if m2 else lbl
+        parsed = _parse_label(lbl or "")
+        return parsed["name"] if parsed["name"] else lbl
     live = set(live_names or []) | set(_role(r) for r in (label_roles or []))
 
     def kw_score(info):
@@ -1631,7 +1804,7 @@ def _status_tasks(pane, agent_status=None, machine=None):
     tasks["running"].sort(key=lambda x: x["shortid"])
     return tasks
 
-def cmd_status(target, text_mode=False, machine=None):
+def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     if not target and machine:
         return fail(2, "target required when --machine is set")
     if target:
@@ -1725,6 +1898,8 @@ def cmd_status(target, text_mode=False, machine=None):
     if any(t.get("suspected_missing_done")
            for t in info["tasks"]["running"]):
         info["next"] = read_cmd
+    if show_trust:
+        info.update(_trust_fields_for(label, info["presence"]))
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
@@ -1732,6 +1907,8 @@ def cmd_status(target, text_mode=False, machine=None):
         print(f"label: {label or '-'}")
         print(f"agent: {agent or '-'} status: {agent_status or '-'} name: {name or '-'} presence: {info['presence']}")
         print(f"role: {role or '-'} tier: {tier or '-'} group: {group or '-'}")
+        if show_trust:
+            print(f"trust: {info['effective_trust']} {info['trust_state']}")
         tasks = info["tasks"]
         print(f"tasks: running={len(tasks['running'])} done={tasks['done']} "
               f"cancelled={tasks['cancelled']}")
@@ -1824,8 +2001,7 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
 
 def _member_presence(label, ag):
     """online / offline / unadopted for one label and its same-machine agent."""
-    m = HAO_LABEL_RE.match(label or "")
-    expected = m.group(1) if m else None
+    expected = _parse_label(label or "").get("name")
     if ag is None or ag.get("agent_status") in ("exited", "closed"):
         return "offline"
     if not expected or ag.get("name") == expected:
@@ -1923,7 +2099,7 @@ def _current_project():
 
 
 def _machine_snapshot(selector, display, project, with_status, nm,
-                      with_tabs=False):
+                      with_tabs=False, show_trust=False):
     """One machine, pruned to at most workspace -> pane -> agent calls."""
     rc, out, err = run_herdr(["workspace", "list"], selector)
     if rc != 0:
@@ -1948,13 +2124,20 @@ def _machine_snapshot(selector, display, project, with_status, nm,
     except Exception:
         return [], {"machine": display,
                     "error": "invalid JSON for pane list", "exit": 8}
-    hao_panes = [p for p in panes
-                 if HAO_LABEL_RE.match(p.get("label") or "")]
+    b = _boundary()
+    valid_roles = set(nm.ROLES)
+    def _include(p):
+        label = p.get("label") or ""
+        parsed = b.parse_label(label, valid_roles)
+        if parsed["name"] is not None:
+            return True
+        return bool(show_trust and label.startswith("hao-") and "#" in label)
+    hao_panes = [p for p in panes if _include(p)]
     if not hao_panes:
         return [], None
     tab_map = _tab_labels(ws_id, selector) if with_tabs else None
     agents = {}
-    if with_status:
+    if with_status or show_trust:
         rc, out, err = run_herdr(["agent", "list"], selector)
         if rc != 0:
             return [], _snapshot_error(display, rc, err, out)
@@ -1967,7 +2150,9 @@ def _machine_snapshot(selector, display, project, with_status, nm,
                         "error": "invalid JSON for agent list", "exit": 8}
     rows = []
     for p in hao_panes:
-        role = HAO_LABEL_RE.match(p.get("label") or "").group(2)
+        label = p.get("label") or ""
+        parsed = b.parse_label(label, valid_roles)
+        role = parsed["role"]
         row = {"project": project, "machine": display,
                "workspace_id": ws_id, "pane_id": p["pane_id"],
                "label": p.get("label"), "role": role,
@@ -1978,16 +2163,21 @@ def _machine_snapshot(selector, display, project, with_status, nm,
             row["tab_id"] = tab_id
         if tab_map is not None:
             row["tab_label"] = tab_map.get(tab_id)
+        ag = agents.get(p["pane_id"]) if (with_status or show_trust) else None
         if with_status:
-            ag = agents.get(p["pane_id"])
-            row["presence"] = _member_presence(p.get("label") or "", ag)
+            row["presence"] = _member_presence(label, ag)
             row["agent_status"] = ag.get("agent_status") if ag else None
             row["agent_name"] = ag.get("name") if ag else None
+        if show_trust:
+            presence = (row["presence"] if with_status
+                        else _member_presence(label, ag))
+            row.update(_trust_fields_for(label, presence))
         rows.append(row)
     return rows, None
 
 
-def _list_all_machines(project, with_status, json_out, with_tabs=False):
+def _list_all_machines(project, with_status, json_out, with_tabs=False,
+                       show_trust=False):
     if not project:
         project, project_rc = _current_project()
         if project_rc:
@@ -1998,7 +2188,8 @@ def _list_all_machines(project, with_status, json_out, with_tabs=False):
     with ThreadPoolExecutor(max_workers=min(8, len(machines))) as pool:
         results = list(pool.map(
             lambda pair: _machine_snapshot(pair[0], pair[1], project,
-                                           with_status, nm, with_tabs),
+                                           with_status, nm, with_tabs,
+                                           show_trust),
             machines))
     panes, unreachable, reachable = [], [], 0
     for (_selector, display), (rows, error) in zip(machines, results):
@@ -2020,18 +2211,21 @@ def _list_all_machines(project, with_status, json_out, with_tabs=False):
                     r["role"] or "-", r["tier"] or "-"]
             if with_status:
                 cols += [r["presence"], r["agent_status"] or "-"]
+            if show_trust:
+                cols += [r["effective_trust"], r["trust_state"]]
             print(*cols)
     return 0
 
 
 def cmd_list(workspace=None, machine=None, json_out=False, status=False,
-             all_machines=False, project=None, tab=None, tabs=False):
+             all_machines=False, project=None, tab=None, tabs=False,
+             show_trust=False):
     if machine and all_machines:
         return fail(2, "--machine and --all-machines are mutually exclusive")
     if tab and all_machines:
         return fail(2, "--tab and --all-machines are mutually exclusive")
     if all_machines:
-        return _list_all_machines(project, status, json_out, tabs)
+        return _list_all_machines(project, status, json_out, tabs, show_trust)
     ws = workspace or default_workspace()
     rc, out, err = run_herdr(["pane", "list", "--workspace", ws], machine)
     if rc != 0:
@@ -2046,7 +2240,7 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
         pane_rows = [p for p in pane_rows if p.get("tab_id") == tab]
     tab_map = _tab_labels(ws, machine) if (tab or tabs) else None
     agents = {}
-    if status:
+    if status or show_trust:
         rc2, out2, err2 = run_herdr(["agent", "list"], machine)
         if rc2 != 0:
             return herdr_error_rc(err2, 8)
@@ -2057,24 +2251,35 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
         except Exception:
             return fail(8, "herdr returned invalid JSON for agent list")
     nm = _load_module("names", "names.py")
+    b = _boundary()
+    valid_roles = set(nm.ROLES)
     for p in pane_rows:
-        m = HAO_LABEL_RE.match(p.get("label") or "")
-        if m:
-            role = m.group(2)
-            row = {"pane_id": p["pane_id"], "label": p.get("label"),
-                   "role": role, "tier": nm.tier_of(role),
-                   "agent": p.get("agent"), "cwd": p.get("cwd")}
-            tab_id = p.get("tab_id")
-            if tab_id:
-                row["tab_id"] = tab_id
-            if tab_map is not None:
-                row["tab_label"] = tab_map.get(tab_id)
-            if status:
-                ag = agents.get(p["pane_id"])
-                row["presence"] = _member_presence(p.get("label") or "", ag)
-                row["agent_status"] = ag.get("agent_status") if ag else None
-                row["agent_name"] = ag.get("name") if ag else None
-            rows.append(row)
+        label = p.get("label") or ""
+        parsed = b.parse_label(label, valid_roles)
+        include = parsed["name"] is not None
+        if not include and show_trust and label.startswith("hao-") and "#" in label:
+            include = True
+        if not include:
+            continue
+        role = parsed["role"]
+        row = {"pane_id": p["pane_id"], "label": p.get("label"),
+               "role": role, "tier": nm.tier_of(role),
+               "agent": p.get("agent"), "cwd": p.get("cwd")}
+        tab_id = p.get("tab_id")
+        if tab_id:
+            row["tab_id"] = tab_id
+        if tab_map is not None:
+            row["tab_label"] = tab_map.get(tab_id)
+        ag = agents.get(p["pane_id"]) if (status or show_trust) else None
+        if status:
+            row["presence"] = _member_presence(label, ag)
+            row["agent_status"] = ag.get("agent_status") if ag else None
+            row["agent_name"] = ag.get("name") if ag else None
+        if show_trust:
+            presence = (row["presence"] if status
+                        else _member_presence(label, ag))
+            row.update(_trust_fields_for(label, presence))
+        rows.append(row)
     if json_out:
         print(json.dumps({"panes": rows}, ensure_ascii=False))
     else:
@@ -2083,6 +2288,8 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
                     r["tier"] or "-", r["agent"], r["cwd"]]
             if status:
                 cols += [r["presence"], r["agent_status"] or "-"]
+            if show_trust:
+                cols += [r["effective_trust"], r["trust_state"]]
             print(*cols)
     return 0
 
@@ -2369,13 +2576,18 @@ def build_parser():
         return sp
 
     sp = add("name", lambda a: cmd_name(a.target, a.name, a.role, a.force,
-                                         a.dry_run, a.machine), ["n"],
+                                         a.dry_run, a.machine, a.trusted,
+                                         a.untrusted), ["n"],
              "Rename an agent and set its hao- pane label; keeps existing role unless overridden.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("name", help="new agent name matching ^[a-z]{4,6}$")
     sp.add_argument("--role", metavar="ROLE",
                     help="role from references/roles.md, carried in the pane label; "
                          "omit to keep the current role, empty string to clear")
+    sp.add_argument("--trusted", action="store_true",
+                    help="grant the #trusted marker from an interactive human terminal")
+    sp.add_argument("--untrusted", action="store_true",
+                    help="revoke the #trusted marker and restore an untrusted label")
     sp.add_argument("--force", action="store_true", help="allow replacing a non-hao label")
     sp.add_argument("--dry-run", action="store_true", help="show the planned label/name only")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
@@ -2526,7 +2738,7 @@ def build_parser():
     sp = add("list", lambda a: cmd_list(a.workspace or a.workspace_opt,
                                         a.machine, a.json, a.status,
                                         a.all_machines, a.project,
-                                        a.tab, a.tabs), ["l"],
+                                        a.tab, a.tabs, a.show_trust), ["l"],
              "List hao- labeled panes.")
     sp.add_argument("workspace", nargs="?", default=None,
                     help="workspace id (positional alternative to --workspace)")
@@ -2542,13 +2754,18 @@ def build_parser():
                     help="workspace name to aggregate; default the current one")
     sp.add_argument("--tab", metavar="TAB", help="filter by tab id")
     sp.add_argument("--tabs", action="store_true", help="join tab labels")
+    sp.add_argument("--show-trust", dest="show_trust", action="store_true",
+                    help="include trust_marker, effective_trust, and trust_state")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
 
-    sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine), ["st"],
+    sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine,
+                                            a.show_trust), ["st"],
              "Show compact pane, agent, and outstanding task status.")
     sp.add_argument("target", nargs="?", help="pane id; default HERDR_PANE_ID")
     sp.add_argument("--text", action="store_true", help="human multi-line output")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    sp.add_argument("--show-trust", dest="show_trust", action="store_true",
+                    help="include trust_marker, effective_trust, and trust_state")
     sp.add_argument("--json", action="store_true", help="emit JSON with ok=true")
 
     def _say(a):
@@ -2632,8 +2849,9 @@ def main(argv=None):
                                   "exit": exc.code}, ensure_ascii=False))
         raise
     cmd = _CMD_ALIASES.get(args.cmd, args.cmd)
-    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED
+    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED, _POLICY_ERROR
     _ERROR_DETAIL = None
+    _POLICY_ERROR = None
     _JSON_OUTPUT = bool(getattr(args, "json", False))
     _JSON_HANDLED = False
     result = None
@@ -2647,6 +2865,16 @@ def main(argv=None):
         _JSON_OUTPUT = False
         _JSON_HANDLED = False
         return 0
+    if isinstance(result, int) and result == 11:
+        payload = _policy_payload()
+        dest = sys.stderr if cmd == "done" else sys.stdout
+        print(json.dumps(payload, ensure_ascii=False), file=dest)
+        print(f"hao {cmd}: policy_blocked (exit 11)", file=sys.stderr)
+        _POLICY_ERROR = None
+        _ERROR_DETAIL = None
+        _JSON_OUTPUT = False
+        _JSON_HANDLED = False
+        return 11
     if isinstance(result, int) and result:
         reason = _error_reason(cmd, result)
         always_json = cmd in ("ask", "wait")
