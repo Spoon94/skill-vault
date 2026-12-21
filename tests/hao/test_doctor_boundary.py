@@ -148,8 +148,7 @@ class World:
             return 0, self.read_help_text, ""
         if a[:2] == ["pane", "read"]:
             self.body_reads.append((machine, tuple(a)))
-            return 0, json.dumps({"result": {"read": {
-                "text": "SENSITIVE-PANE-BODY"}}}), ""
+            return 0, "SENSITIVE-PANE-BODY", ""
         if a[:2] == ["pane", "layout"]:
             pane_id = a[a.index("--pane") + 1] if "--pane" in a else None
             width = self.widths.get((machine, pane_id),

@@ -201,7 +201,7 @@ class TestParseLabel(unittest.TestCase):
         self.assertFalse(boundary.is_coordinator(handler))
         untrusted = boundary.parse_label("hao-cedar-techlead", ROLES)
         self.assertFalse(boundary.is_coordinator(untrusted))
-        orch = boundary.parse_label("hao-moth-orchestrator-#trusted", ROLES)
+        orch = boundary.parse_label("hao-birch-orchestrator-#trusted", ROLES)
         self.assertTrue(boundary.is_coordinator(orch))
 
     def test_plain_label_has_no_identity(self):

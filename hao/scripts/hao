@@ -1794,8 +1794,8 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
             raise b.PolicyError("E_RELEASE_SCAN", "card", "wrapper")
         b.check_final_egress_payload(task_text, config.get("deny_terms", []),
                                      context="release", field="card")
-        b.check_final_egress_payload(prompt, [], context="release",
-                                     field="card")
+        b.check_final_egress_root_secrets(prompt, context="release",
+                                          field="card")
         now = time.time()
         if "branches" in ticket:
             group = ticket["group"]
@@ -1969,7 +1969,8 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
             raise b.PolicyError("E_OUTPUT_LEAK", "card", "wrapper")
         b.check_final_egress_payload(card_text, config.get("deny_terms", []),
                                      context="card", field="card")
-        b.check_final_egress_payload(prompt, [], context="card", field="card")
+        b.check_final_egress_root_secrets(prompt, context="card",
+                                          field="card")
         now = time.time()
         state["scope_usage"][usage_key] = {
             "releases_used": after_releases,

@@ -226,7 +226,7 @@ class TestTrustAuthorization(TrustCase):
         world = World(
             panes=[{"pane_id": "w2:p9", "label": "",
                     "agent": "agent", "cwd": "repo"}],
-            agents=[{"pane_id": "w2:p9", "name": "moth",
+            agents=[{"pane_id": "w2:p9", "name": "alder",
                      "agent_status": "idle"}])
         rc, out, err = self.run_world(
             world, ["name", "w2:p9", "raven", "--role", "analyst",
@@ -249,7 +249,7 @@ class TestTrustAuthorization(TrustCase):
         world = World(
             panes=[{"pane_id": "w2:p9", "label": "",
                     "agent": "agent", "cwd": "repo"}],
-            agents=[{"pane_id": "w2:p9", "name": "moth",
+            agents=[{"pane_id": "w2:p9", "name": "alder",
                      "agent_status": "idle"}])
         gate = mock.Mock(return_value="E_TRUST_AUTHORITY")
         rc, out, err = self.run_world(
@@ -267,7 +267,7 @@ class TestTrustAuthorization(TrustCase):
         world = World(
             panes=[{"pane_id": "w2:p9", "label": "",
                     "agent": "agent", "cwd": "repo"}],
-            agents=[{"pane_id": "w2:p9", "name": "moth",
+            agents=[{"pane_id": "w2:p9", "name": "alder",
                      "agent_status": "idle"}])
         gate = mock.Mock(return_value=None)
         rc, out, err = self.run_world(
@@ -291,7 +291,7 @@ class TestTrustAuthorization(TrustCase):
             return World(
                 panes=[{"pane_id": "w2:p3", "label": "",
                         "agent": "agent", "cwd": "repo"}],
-                agents=[{"pane_id": "w2:p3", "name": "moth",
+                agents=[{"pane_id": "w2:p3", "name": "alder",
                          "agent_status": "idle"}],
                 widths={("lab", "w2:p3"): width})
 
@@ -322,7 +322,7 @@ class TestTrustAuthorization(TrustCase):
         world = World(
             panes=[{"pane_id": "w2:p9", "label": "",
                     "agent": "agent", "cwd": "repo"}],
-            agents=[{"pane_id": "w2:p9", "name": "moth",
+            agents=[{"pane_id": "w2:p9", "name": "alder",
                      "agent_status": "idle"}])
         gate = mock.Mock(side_effect=AssertionError("gate must not run"))
         rc, out, err = self.run_world(
@@ -419,7 +419,7 @@ class TestTrustLifecycleGuards(TrustCase):
     def test_formation_precheck_rejects_whole_batch(self):
         world = World(
             panes=[
-                {"pane_id": "w2:p1", "label": "hao-moth-developer",
+                {"pane_id": "w2:p1", "label": "hao-alder-developer",
                  "agent": "agent", "cwd": "repo"},
                 {"pane_id": "w2:p2", "label": "hao-raven-analyst-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -427,7 +427,7 @@ class TestTrustLifecycleGuards(TrustCase):
                  "agent": "agent", "cwd": "repo"},
             ],
             agents=[
-                {"pane_id": "w2:p1", "name": "moth",
+                {"pane_id": "w2:p1", "name": "alder",
                  "agent_status": "idle"},
                 {"pane_id": "w2:p2", "name": "raven",
                  "agent_status": "idle"},
@@ -540,7 +540,7 @@ class TestShowTrust(TrustCase):
     def make_world(self):
         return World(
             panes=[
-                {"pane_id": "w2:p1", "label": "hao-moth-developer",
+                {"pane_id": "w2:p1", "label": "hao-alder-developer",
                  "agent": "agent", "cwd": "repo"},
                 {"pane_id": "w2:p2", "label": "hao-raven-analyst-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -556,7 +556,7 @@ class TestShowTrust(TrustCase):
                  "agent": "agent", "cwd": "repo"},
             ],
             agents=[
-                {"pane_id": "w2:p1", "name": "moth",
+                {"pane_id": "w2:p1", "name": "alder",
                  "agent_status": "idle"},
                 {"pane_id": "w2:p2", "name": "raven",
                  "agent_status": "idle"},
@@ -603,7 +603,7 @@ class TestShowTrust(TrustCase):
     def test_list_without_show_trust_is_unchanged(self):
         world = World(
             panes=[
-                {"pane_id": "w2:p1", "label": "hao-moth-developer",
+                {"pane_id": "w2:p1", "label": "hao-alder-developer",
                  "agent": "agent", "cwd": "repo"},
                 {"pane_id": "w2:p2", "label": "hao-raven-analyst-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -687,9 +687,9 @@ class TestShowTrust(TrustCase):
 
     def test_status_without_show_trust_keeps_old_keys(self):
         world = World(
-            panes=[{"pane_id": "w2:p1", "label": "hao-moth-developer",
+            panes=[{"pane_id": "w2:p1", "label": "hao-alder-developer",
                     "agent": "agent", "cwd": "repo"}],
-            agents=[{"pane_id": "w2:p1", "name": "moth",
+            agents=[{"pane_id": "w2:p1", "name": "alder",
                      "agent_status": "idle"}])
         rc, out, err = self.run_world(
             world, ["status", "w2:p1", "--json"])

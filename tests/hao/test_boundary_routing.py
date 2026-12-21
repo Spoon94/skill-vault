@@ -1319,13 +1319,13 @@ class TestRouteGuards(BoundaryCase):
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
-                {"pane_id": "w2:p9", "label": "hao-moth-developer",
+                {"pane_id": "w2:p9", "label": "hao-alder-developer",
                  "agent": "agent", "cwd": "repo"},
             ],
             local_agents=[
                 {"pane_id": "w1:p1", "name": "birch",
                  "agent_status": "idle"},
-                {"pane_id": "w2:p9", "name": "moth",
+                {"pane_id": "w2:p9", "name": "alder",
                  "agent_status": "idle"},
             ],
             widths={"w2:p9": 120})
@@ -1343,7 +1343,7 @@ class TestRouteGuards(BoundaryCase):
                 self.assertEqual(ordinary.calls, [], argv)
         ordinary.reset_calls()
         rc, out, err = self.run_world(
-            ordinary, ["say", "moth", "hi", "--json"], env=low_env)
+            ordinary, ["say", "alder", "hi", "--json"], env=low_env)
         self.assertEqual(rc, 0, err)
         self.assertEqual([a for _m, a in ordinary.calls],
                          [("pane", "list"), ("agent", "list"),
@@ -2063,7 +2063,7 @@ class TestRemoteFrame(BoundaryCase):
                     world.pane("w2:p3", "lab")["label"] = \
                         "hao-raven-analyst"
                 else:
-                    world.agent("w2:p3", "lab")["name"] = "moth"
+                    world.agent("w2:p3", "lab")["name"] = "alder"
                 rc, out, err = self.wait(world, token)
                 self.assert_bad_frame(world, rc, out, err,
                                       code="E_TRUST_BINDING")
@@ -2177,10 +2177,10 @@ class TestRemoteFrame(BoundaryCase):
     def test_same_workspace_pane_id_local_vs_remote_not_confused(self):
         world = self.setup_world()
         world.panes[None].append(
-            {"pane_id": "w2:p3", "label": "hao-moth-developer",
+            {"pane_id": "w2:p3", "label": "hao-alder-developer",
              "agent": "agent", "cwd": "repo"})
         world.agents[None].append(
-            {"pane_id": "w2:p3", "name": "moth", "agent_status": "idle"})
+            {"pane_id": "w2:p3", "name": "alder", "agent_status": "idle"})
         token, sid = self.dispatch(world)
         prompts = world.prompt_calls()
         self.assertEqual(prompts[-1][0], "lab")

@@ -223,7 +223,7 @@ class World:
             self.prompts.append((machine, a[2], a[3]))
             return self.prompt_result
         if a[:2] == ["pane", "read"]:
-            return 0, json.dumps({"result": {"read": {}}}), ""
+            return 0, "", ""
         if a[:2] == ["pane", "wait-output"]:
             return 1, "", '{"error":{"code":"timeout"}}'
         if a[:2] == ["agent", "wait"]:
@@ -523,34 +523,45 @@ class TestRelease(EgressCase):
             os.chmod(self.conf_path, 0o600)
             self.write_config(base_config())
 
-    def test_fixed_task_shortid_with_1042_delivers_on_both_exits(self):
+    def test_fixed_task_shortid_collision_delivers_on_both_exits(self):
         # deny_terms "10.42." compacts to "1042"; a fixed task id containing
-        # that substring must not be scanned as business payload.
+        # that substring must not be scanned as business payload.  A task id
+        # containing a phone-like substring must not trip the wrapper's
+        # root-secret-only check either.
         self.assertEqual(
             boundary.deny_term_hits("[TASK ab1042cd5678]", ["10.42."]), [1])
-        fixed = bytes.fromhex("ab1042cd5678ef90")
-        world = structured_local_world()
-        with mock.patch.object(hao.os, "urandom", return_value=fixed):
-            rc, out, err = self.run_world(
-                world, ["release", "formatcheck", "ready"],
-                env=self.coord_env())
-        self.assertEqual(rc, 0, err)
-        calls = world.prompt_calls()
-        self.assertEqual(len(calls), 1)
-        self.assertIn("[TASK ab1042cd5678]", calls[0][2])
-        self.assertNotIn("hao-ab1042cd5678ef90", calls[0][2])
-        self.assertEqual(self.policy(out)["shortid"], "ab1042cd5678")
-        self.reset_state()
-        world = structured_local_world()
-        with mock.patch.object(hao.os, "urandom", return_value=fixed):
-            rc, out, err = self.run_world(
-                world, self.card_argv(), env=self.coord_env())
-        self.assertEqual(rc, 0, err)
-        calls = world.prompt_calls()
-        self.assertEqual(len(calls), 1)
-        self.assertIn("[TASK ab1042cd5678]", calls[0][2])
-        self.assertNotIn("hao-ab1042cd5678ef90", calls[0][2])
-        self.assertEqual(self.policy(out)["shortid"], "ab1042cd5678")
+        self.assertIn("phone_cn",
+                      boundary.tier2_hits("[TASK 13800138000a]"))
+        for hexid in ("ab1042cd5678ef90", "13800138000abcde"):
+            fixed = bytes.fromhex(hexid)
+            token = "hao-" + hexid
+            short = hexid[:12]
+            with self.subTest(hexid=hexid):
+                self.reset_state()
+                world = structured_local_world()
+                with mock.patch.object(hao.os, "urandom",
+                                       return_value=fixed):
+                    rc, out, err = self.run_world(
+                        world, ["release", "formatcheck", "ready"],
+                        env=self.coord_env())
+                self.assertEqual(rc, 0, err)
+                calls = world.prompt_calls()
+                self.assertEqual(len(calls), 1)
+                self.assertIn("[TASK " + short + "]", calls[0][2])
+                self.assertNotIn(token, calls[0][2])
+                self.assertEqual(self.policy(out)["shortid"], short)
+                self.reset_state()
+                world = structured_local_world()
+                with mock.patch.object(hao.os, "urandom",
+                                       return_value=fixed):
+                    rc, out, err = self.run_world(
+                        world, self.card_argv(), env=self.coord_env())
+                self.assertEqual(rc, 0, err)
+                calls = world.prompt_calls()
+                self.assertEqual(len(calls), 1)
+                self.assertIn("[TASK " + short + "]", calls[0][2])
+                self.assertNotIn(token, calls[0][2])
+                self.assertEqual(self.policy(out)["shortid"], short)
 
     def test_cross_machine_duplicate_recipient_name_rejected(self):
         def world_with_two_profiles():

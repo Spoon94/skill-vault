@@ -1156,6 +1156,19 @@ def check_final_egress_payload(text, deny_terms, *, context="card",
     return True
 
 
+def check_final_egress_root_secrets(text, *, context="card", field=None):
+    """Root-secret-only guard for the fixed prompt wrapper.
+
+    The wrapper and random task association number are never payload-scanned
+    for PII or deny terms, but Tier-1 root secrets remain zero-skip.
+    """
+    if not tier1_hits(text):
+        return True
+    if context == "release":
+        raise PolicyError("E_RELEASE_SCAN", field or "card", "payload_scan")
+    raise PolicyError("E_SECRET_REF_ONLY", field or "card", "secret_hit")
+
+
 # --- release cards ---------------------------------------------------------
 
 def _find_ticket(config, ticket_id):
