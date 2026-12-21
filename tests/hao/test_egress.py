@@ -622,6 +622,100 @@ class TestRelease(EgressCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual((calls[0][0], calls[0][1]), ("lab", "w2:p2"))
 
+    def test_incomplete_machine_inventory_rejected(self):
+        bad_replies = [
+            "",
+            "{}",
+            '{"result":{}}',
+            '{"result":{"machines":null}}',
+            '[{"label":"lab","enabled":true}]',
+            '[{"id":"lab","label":"lab"}]',
+            '[{"id":"lab","label":"lab","enabled":"yes"}]',
+            '[{"id":"","label":"lab","enabled":true}]',
+        ]
+        for raw in bad_replies:
+            with self.subTest(raw=raw):
+                self.reset_state()
+                world = structured_local_world()
+                orig = world.fake
+
+                def fake(args, machine=None, _raw=raw, _orig=orig):
+                    if args[:3] == ["machine", "list", "--json"]:
+                        return 0, _raw, ""
+                    return _orig(args, machine)
+
+                world.fake = fake
+                rc, out, err = self.run_world(
+                    world, ["release", "formatcheck", "ready"],
+                    env=self.coord_env())
+                self.assertEqual(rc, 8, (out, err))
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(self.all_records(), [])
+                self.assertEqual(self.audit_records(), [])
+                self.assertEqual(self.egress_state(), {})
+
+    def test_same_display_name_different_profile_ids_still_ambiguous(self):
+        def world_with_profiles(profiles):
+            world = World(
+                local_panes=[
+                    {"pane_id": "w1:p1",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "cedar",
+                     "agent_status": "idle"}],
+            )
+            world.profiles = profiles
+            orig = world.fake
+
+            def fake(args, machine=None, _orig=orig, _world=world):
+                if args[:3] == ["machine", "list", "--json"]:
+                    return 0, json.dumps(_world.profiles), ""
+                return _orig(args, machine)
+
+            world.fake = fake
+            return world
+
+        world = world_with_profiles([
+            {"id": "lab-a", "label": "shared", "enabled": True},
+            {"id": "lab-b", "label": "shared", "enabled": True},
+        ])
+        for mid, pane in (("lab-a", "w2:p2"), ("lab-b", "w3:p2")):
+            world.panes[mid] = [
+                {"pane_id": pane, "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"}]
+            world.agents[mid] = [
+                {"pane_id": pane, "name": "birch",
+                 "agent_status": "idle"}]
+        rc, out, err = self.run_world(
+            world, ["release", "formatcheck", "ready"],
+            env=self.coord_env())
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+        queried = {m for m, _a in world.calls if m}
+        self.assertTrue({"lab-a", "lab-b"} <= queried, queried)
+
+        # A unique profile is queried and addressed by its canonical ID even
+        # when its display label differs.
+        self.reset_state()
+        world = world_with_profiles([
+            {"id": "lab-id", "label": "display", "enabled": True}])
+        world.panes["lab-id"] = [
+            {"pane_id": "w2:p2", "label": "hao-birch-developer",
+             "agent": "agent", "cwd": "repo"}]
+        world.agents["lab-id"] = [
+            {"pane_id": "w2:p2", "name": "birch", "agent_status": "idle"}]
+        rc, out, err = self.run_world(
+            world, ["release", "formatcheck", "ready"],
+            env=self.coord_env())
+        self.assertEqual(rc, 0, err)
+        calls = world.prompt_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((calls[0][0], calls[0][1]), ("lab-id", "w2:p2"))
+
     def test_release_scan_hits_zero_echo_zero_transport(self):
         samples = [
             ("Contact admin@example.com now", "admin@example.com"),
@@ -1560,7 +1654,9 @@ agents = {json.dumps([
     {"pane_id": "w1:p1", "name": "cedar", "agent_status": "idle"},
     {"pane_id": "w1:p2", "name": "birch", "agent_status": "idle"},
 ])}
-if args[:2] == ["pane", "list"]:
+if args[:3] == ["machine", "list", "--json"]:
+    print(json.dumps({{"result": {{"machines": []}}}}))
+elif args[:2] == ["pane", "list"]:
     print(json.dumps({{"result": {{"panes": panes}}}}))
 elif args[:2] == ["agent", "list"]:
     print(json.dumps({{"result": {{"agents": agents}}}}))

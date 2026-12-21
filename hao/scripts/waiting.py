@@ -673,7 +673,9 @@ def _finish_done(l, sid, ml, tail=None, tail_note=None, last_line=None):
         summary = rec.get("summary") if rec else None
     except Exception:
         pass
-    guard = _output_payload_secret_rc({"summary": summary, "tail": tail})
+    guard = _output_payload_secret_rc({
+        "summary": summary, "tail": tail, "matched_line": ml,
+        "last_line": last_line})
     if guard is not None:
         return guard
     has_summary = bool(summary)

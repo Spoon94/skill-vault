@@ -169,6 +169,46 @@ def herdr_error_rc(stderr, fallback=8):
         _set_error(stderr.strip())
     return ERR.get(code, fallback) if code else fallback
 
+def _label_from_pane_row(p):
+    """Return a pane row's label, or None when the field is malformed."""
+    if not isinstance(p, dict) or "label" not in p:
+        return None
+    value = p.get("label")
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else None
+
+def _pane_get_metadata(out, expected_pane):
+    """Parse strict `pane get` metadata; return (pane_obj, label) or None.
+
+    Missing/malformed responses, coordinate mismatch, or a missing/non-string
+    label are unverified metadata and must stop dispatch.
+    """
+    if not out:
+        return None
+    try:
+        data = json.loads(out)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    result = data.get("result")
+    if not isinstance(result, dict):
+        return None
+    pane_obj = result.get("pane")
+    if not isinstance(pane_obj, dict):
+        return None
+    if pane_obj.get("pane_id") != expected_pane:
+        return None
+    if "label" not in pane_obj:
+        return None
+    label = pane_obj.get("label")
+    if label is None:
+        label = ""
+    if not isinstance(label, str):
+        return None
+    return pane_obj, label
+
 def _caller_label_from_panes(panes, machine=None):
     """Reuse the local pane list already fetched for target resolution."""
     if machine is not None:
@@ -178,7 +218,7 @@ def _caller_label_from_panes(panes, machine=None):
         return None
     for p in panes or []:
         if isinstance(p, dict) and p.get("pane_id") == pid:
-            return p.get("label") or ""
+            return _label_from_pane_row(p)
     return None
 
 def _resolve_target_ctx(target, machine=None):
@@ -199,13 +239,17 @@ def _resolve_target_ctx(target, machine=None):
         return target, None, None, herdr_error_rc(err, 8)
     try:
         panes = json.loads(out)["result"]["panes"] if out else []
+        if not isinstance(panes, list):
+            raise ValueError("panes")
     except Exception:
         return target, None, None, fail(
             8, "herdr returned invalid JSON for pane list")
     caller_label = _caller_label_from_panes(panes, machine)
     for p in panes:
+        if not isinstance(p, dict):
+            continue
         if p.get("label") == target or p.get("agent") == target:
-            return p["pane_id"], p.get("label"), caller_label, None
+            return p["pane_id"], _label_from_pane_row(p), caller_label, None
     # R8: pane label/agent-type matching missed; resolve a herdr agent name.
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
@@ -219,8 +263,8 @@ def _resolve_target_ctx(target, machine=None):
         if a.get("name") == target and a.get("pane_id"):
             label = None
             for p in panes:
-                if p.get("pane_id") == a["pane_id"]:
-                    label = p.get("label")
+                if isinstance(p, dict) and p.get("pane_id") == a["pane_id"]:
+                    label = _label_from_pane_row(p)
                     break
             return a["pane_id"], label, caller_label, None
     return target, None, caller_label, None
@@ -230,29 +274,14 @@ def _resolve_target_full(target, machine=None):
     pane, label, _caller, rc = _resolve_target_ctx(target, machine)
     return pane, label, rc
 
-def _boundary_strict_context():
-    """True when ordinary dispatch runs inside a boundary session.
+def _caller_label_lookup(caller_hint):
+    """Return (caller_label, error_rc).
 
-    Boundary sessions have an egress config or protected ledger records;
-    malformed metadata is fail-closed inside them.  Outside them, legacy
-    fixtures fall back to the original empty-label behavior, while a valid
-    pane-list or direct caller probe still detects a ``#trusted`` caller.
+    ``caller_hint`` comes from a pane list already fetched for local target
+    resolution.  A direct pane id, a remote target, or a missing caller row
+    needs one read-only ``pane get <HERDR_PANE_ID>``; a failed or malformed
+    response is always fail-closed.
     """
-    if os.environ.get("HAO_EGRESS_CONFIG"):
-        return True
-    try:
-        return _any_active_protected_records()
-    except AttributeError:
-        return False
-    except Exception:
-        return True
-
-def _caller_label_lookup(caller_hint, strict=False):
-    """Return (caller_label, error_rc).  Only direct pane ids (or targets
-    resolved without a local pane list) may need the one allowed caller pane
-    read.  A failed query is fail-closed; malformed metadata is also
-    fail-closed in a boundary session and only falls back for legacy
-    non-boundary fixtures."""
     if caller_hint is not None:
         return caller_hint, None
     pid = os.environ.get("HERDR_PANE_ID")
@@ -261,17 +290,10 @@ def _caller_label_lookup(caller_hint, strict=False):
     rc, out, _err = run_herdr(["pane", "get", pid])
     if rc != 0:
         return None, _policy_fail("E_CALLER_UNKNOWN")
-    try:
-        pane_obj = json.loads(out)["result"]["pane"]
-        if not isinstance(pane_obj, dict):
-            raise ValueError("pane")
-        if pane_obj.get("pane_id") not in (None, pid):
-            raise ValueError("pane_id")
-        return pane_obj.get("label") or "", None
-    except Exception:
-        if strict:
-            return None, _policy_fail("E_CALLER_UNKNOWN")
-        return None, None
+    parsed = _pane_get_metadata(out, pid)
+    if parsed is None:
+        return None, _policy_fail("E_CALLER_UNKNOWN")
+    return parsed[1], None
 
 def _resolve_target_ex(target, machine=None):
     """Returns (pane, error_rc); error_rc is set on a herdr/JSON failure."""
@@ -1098,22 +1120,15 @@ def _caller_actor():
         actor["pane"] = None
         actor["label"] = None
         return actor
-    rc, out, err = run_herdr(["pane", "get", pid])
-    if rc != 0:
+    rc, out, _err = run_herdr(["pane", "get", pid])
+    parsed = _pane_get_metadata(out, pid) if rc == 0 else None
+    if parsed is None:
         actor = b.classify_actor("hao-xxxx", roles)
         actor["pane"] = pid
         actor["label"] = None
         actor["unverified"] = True
         return actor
-    try:
-        pane_obj = json.loads(out)["result"]["pane"]
-        label = pane_obj.get("label") or ""
-    except Exception:
-        actor = b.classify_actor("hao-xxxx", roles)
-        actor["pane"] = pid
-        actor["label"] = None
-        actor["unverified"] = True
-        return actor
+    label = parsed[1]
     if not label.startswith("hao-"):
         actor = b.classify_actor(None, roles)
         actor["pane"] = pid
@@ -1471,7 +1486,8 @@ def _root_secret_output_block(text, field="output"):
 def _output_payload_secret_rc(result):
     if not isinstance(result, dict):
         return None
-    for key in ("summary", "tail", "file", "last_line", "content"):
+    for key in ("summary", "tail", "file", "last_line", "content",
+                "matched_line"):
         rc = _root_secret_output_block(result.get(key), key)
         if rc is not None:
             return rc
@@ -1572,8 +1588,14 @@ def _recipient_matches_on(recipient, machine):
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
         return None, herdr_error_rc(err, 8)
+    if not (out or "").strip():
+        return None, fail(8, "herdr returned incomplete pane list")
     try:
-        panes = json.loads(out)["result"]["panes"] if out else []
+        data = json.loads(out)
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict) or "panes" not in result:
+            raise ValueError("panes")
+        panes = result["panes"]
         if not isinstance(panes, list):
             raise ValueError("panes")
     except Exception:
@@ -1582,7 +1604,7 @@ def _recipient_matches_on(recipient, machine):
     seen = set()
     for p in panes:
         if not isinstance(p, dict):
-            continue
+            return None, fail(8, "herdr returned invalid pane list")
         label = p.get("label") or ""
         if _parse_label(label).get("name") == recipient:
             pid = p.get("pane_id")
@@ -1594,17 +1616,25 @@ def _recipient_matches_on(recipient, machine):
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
         return None, herdr_error_rc(err, 8)
+    if not (out or "").strip():
+        return None, fail(8, "herdr returned incomplete agent list")
     try:
-        agents = json.loads(out)["result"]["agents"] if out else []
+        data = json.loads(out)
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict) or "agents" not in result:
+            raise ValueError("agents")
+        agents = result["agents"]
+        if not isinstance(agents, list):
+            raise ValueError("agents")
     except Exception:
         return None, fail(8, "herdr returned invalid JSON for agent list")
     for a in agents:
-        if (isinstance(a, dict) and a.get("name") == recipient
-                and a.get("pane_id")):
+        if not isinstance(a, dict):
+            return None, fail(8, "herdr returned invalid agent list")
+        if (a.get("name") == recipient and a.get("pane_id")):
             label = None
             for p in panes:
-                if (isinstance(p, dict)
-                        and p.get("pane_id") == a["pane_id"]):
+                if p.get("pane_id") == a["pane_id"]:
                     label = p.get("label")
                     break
             label = label or ""
@@ -1616,25 +1646,49 @@ def _recipient_matches_on(recipient, machine):
 
 
 def _enabled_machine_profiles_strict():
+    """Return canonical enabled profile IDs, or fail on an incomplete list.
+
+    A legal empty array is different from empty output or a payload missing
+    ``machines``.  Every entry must carry a boolean ``enabled`` and a
+    canonical string ``id``; display labels are never used for enumeration
+    or deduplication, so same-label profiles remain distinct machines.
+    """
     rc, out, err = run_herdr(["machine", "list", "--json"])
     if rc != 0:
         return None, herdr_error_rc(err, 8)
+    if not (out or "").strip():
+        return None, fail(8, "herdr returned incomplete machine list")
     try:
-        data = json.loads(out) if out else []
+        data = json.loads(out)
     except Exception:
         return None, fail(8, "herdr returned invalid JSON for machine list")
     if isinstance(data, dict):
-        data = ((data.get("result") or {}).get("machines")
-                or data.get("machines") or [])
+        result = data.get("result")
+        if isinstance(result, dict) and "machines" in result:
+            data = result["machines"]
+        elif "machines" in data:
+            data = data["machines"]
+        else:
+            return None, fail(8, "herdr returned incomplete machine list")
     if not isinstance(data, list):
         return None, fail(8, "herdr returned invalid JSON for machine list")
     profiles = []
+    seen = set()
     for p in data:
-        if not isinstance(p, dict) or p.get("enabled") is False:
+        if not isinstance(p, dict):
+            return None, fail(8, "herdr returned invalid machine list")
+        enabled = p.get("enabled")
+        if not isinstance(enabled, bool):
+            return None, fail(8, "herdr returned incomplete machine list")
+        pid = p.get("id")
+        if not isinstance(pid, str) or not pid.strip():
+            return None, fail(8, "herdr returned incomplete machine list")
+        if not enabled:
             continue
-        name = p.get("label") or p.get("name") or p.get("id")
-        if name and name not in profiles:
-            profiles.append(name)
+        if pid in seen:
+            return None, fail(8, "herdr returned invalid machine list")
+        seen.add(pid)
+        profiles.append(pid)
     return profiles, None
 
 
@@ -2141,6 +2195,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     if (text is None and classification != "sensitive"
             and intent is None and ref is None and not card_mode):
         return _ask_usage_error()
+    if mode == "lifecycle" and not wait:
+        return fail(2, "lifecycle mode requires --wait")
     _led = _load_module("hao_ledger", "ledger.py")
     hexpart = os.urandom(8).hex()          # exactly 16 hex
     token = "hao-" + hexpart
@@ -2149,33 +2205,17 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         target, machine)
     if resolve_rc:
         return resolve_rc
-    strict_boundary = bool(
-        _boundary_strict_context() or classification is not None
-        or as_human or intent is not None or ref is not None or card_mode
-        or card_stdin or card_fields is not None or thread is not None
-        or (isinstance(target, str) and "#" in target))
     nm = _load_module("names", "names.py")
-    role = tier = None
-    label = ""
-    pane_workspace = None
-    lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
-    if lrc == 0:
-        try:
-            pane_obj = json.loads(lout)["result"]["pane"]
-            if not isinstance(pane_obj, dict):
-                raise ValueError("pane")
-            label = pane_obj.get("label") or ""
-            pane_workspace = pane_obj.get("workspace_id")
-            role = label_role(label)
-            tier = nm.tier_of(role)
-        except Exception:
-            if strict_boundary:
-                return _policy_fail("E_TRUST_BINDING")
-            role = tier = None
-    elif strict_boundary:
+    lrc, lout, _lerr = run_herdr(["pane", "get", pane], machine)
+    if lrc != 0:
         return _policy_fail("E_TRUST_BINDING")
-    elif herdr_error_rc(lerr, 8) == 8:
-        return herdr_error_rc(lerr, 8)
+    parsed_pane = _pane_get_metadata(lout, pane)
+    if parsed_pane is None:
+        return _policy_fail("E_TRUST_BINDING")
+    pane_obj, label = parsed_pane
+    pane_workspace = pane_obj.get("workspace_id")
+    role = label_role(label)
+    tier = nm.tier_of(role)
     b = _boundary()
     if text is not None and b.scan_root_secrets(text):
         return _policy_fail("E_SECRET_REF_ONLY")
@@ -2183,20 +2223,17 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         classification is not None or as_human or intent is not None
         or ref is not None or card_mode or card_stdin
         or card_fields is not None or thread is not None
-        or "#" in (label or ""))
-    if not boundary_context and os.environ.get("HERDR_PANE_ID"):
-        if caller_hint is not None:
-            if "#" in caller_hint:
-                boundary_context = True
-        else:
-            caller_label, cerr = _caller_label_lookup(
-                None, strict=strict_boundary)
-            if cerr is not None:
-                return cerr
-            if caller_label and "#" in caller_label:
-                boundary_context = True
+        or "#" in label)
+    if os.environ.get("HERDR_PANE_ID"):
+        caller_label, cerr = _caller_label_lookup(caller_hint)
+        if cerr is not None:
+            return cerr
+        if caller_label and "#" in caller_label:
+            boundary_context = True
     if boundary_context:
         caller = _caller_actor()
+        if caller.get("unverified"):
+            return _policy_fail("E_CALLER_UNKNOWN")
         target_actor, _target_presence = _target_actor_for(label, pane, machine)
         if card_mode:
             route = b.decide_route(
@@ -2276,8 +2313,6 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     submit_seq, st, snapshot_rc = _agent_snapshot(pane, machine)
     if snapshot_rc:
         return snapshot_rc
-    if mode == "lifecycle" and not wait:
-        return fail(2, "lifecycle mode requires --wait")
     if mode == "lifecycle" and st == "working":
         # A peer that has just finished its previous task stays `working`
         # for a moment (measured 1.7-2.5s on pi); wait for it to settle
@@ -3295,49 +3330,34 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
     if not pane:
         return fail(3, "target required (or HERDR_PANE_ID)")
     b = _boundary()
-    strict_boundary = bool(
-        _boundary_strict_context() or classification is not None
-        or (isinstance(target, str) and "#" in target))
     label = label_hint
-    if label is None and isinstance(target, str) and target.startswith("hao-"):
-        label = target
-    # A direct pane id has no label in the normal fast path.  Resolve it when
-    # a boundary decision is possible; in a boundary session a failed lookup
-    # is fail-closed and never treated as an empty label.  Ordinary unlabeled
-    # human calls keep the original one-call sequence.
-    if label is None and (classification is not None
-                          or isinstance(target, str) and "#" in target
-                          or os.environ.get("HERDR_PANE_ID")):
+    if label is None:
+        # Direct pane ids (and unresolved names) have no pane-list label.
+        # Always read the target once; missing or malformed metadata stops
+        # dispatch instead of being treated as an unlabeled target.
         lrc, lout, _lerr = run_herdr(["pane", "get", pane], machine)
         if lrc != 0:
             return _policy_fail("E_TRUST_BINDING")
-        else:
-            try:
-                pane_obj = json.loads(lout)["result"]["pane"]
-                if not isinstance(pane_obj, dict):
-                    raise ValueError("pane")
-                if pane_obj.get("pane_id") not in (None, pane):
-                    raise ValueError("pane_id")
-                label = pane_obj.get("label") or ""
-            except Exception:
-                if strict_boundary:
-                    return _policy_fail("E_TRUST_BINDING")
-                label = ""
+        parsed_pane = _pane_get_metadata(lout, pane)
+        if parsed_pane is None:
+            return _policy_fail("E_TRUST_BINDING")
+        label = parsed_pane[1]
     label = label or ""
-    boundary_needed = bool(classification is not None or "#" in label)
-    if not boundary_needed and os.environ.get("HERDR_PANE_ID"):
-        if caller_hint is not None:
-            if "#" in caller_hint:
-                boundary_needed = True
-        else:
-            caller_label, cerr = _caller_label_lookup(
-                None, strict=strict_boundary)
-            if cerr is not None:
-                return cerr
-            if caller_label and "#" in caller_label:
-                boundary_needed = True
+    caller_label = None
+    if os.environ.get("HERDR_PANE_ID"):
+        reuse_label = (target is None
+                       or (label_hint is None
+                           and pane == os.environ.get("HERDR_PANE_ID")))
+        hint_for_caller = label if reuse_label else caller_hint
+        caller_label, cerr = _caller_label_lookup(hint_for_caller)
+        if cerr is not None:
+            return cerr
+    boundary_needed = bool(classification is not None or "#" in label
+                           or (caller_label and "#" in caller_label))
     if boundary_needed:
         caller = _caller_actor()
+        if caller.get("unverified"):
+            return _policy_fail("E_CALLER_UNKNOWN")
         target_actor, _presence = _target_actor_for(label, pane, machine)
         route = b.decide_route(caller, target_actor, "say",
                                classification=classification, as_human=False,

@@ -1290,6 +1290,146 @@ class TestRouteGuards(BoundaryCase):
                     self.assertEqual(world.prompt_calls(), [])
                     self.assertEqual(world.read_calls(), [])
 
+    def test_human_direct_trusted_target_no_config_old_session_zero_delivery(self):
+        def world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w2:p9",
+                     "label": "hao-raven-analyst-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w2:p10",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w2:p9", "name": "raven",
+                     "agent_status": "idle"},
+                    {"pane_id": "w2:p10", "name": "cedar",
+                     "agent_status": "idle"},
+                ],
+                widths={"w2:p9": 120, "w2:p10": 120})
+        cases = [
+            (["say", "w2:p9", "plain text", "--json"],
+             "E_CALLER_UNKNOWN"),
+            (["say", "w2:p10", "plain text", "--json"],
+             "E_CALLER_UNKNOWN"),
+            (["ask", "w2:p9", "plain text", "--json"],
+             "E_CLASSIFICATION_REQUIRED"),
+            (["ask", "w2:p10", "plain text", "--json"],
+             "E_CLASSIFICATION_REQUIRED"),
+            (["ask", "w2:p9", "plain text", "--classification",
+              "ordinary", "--json"], "E_CALLER_UNKNOWN"),
+        ]
+        for argv, want in cases:
+            with self.subTest(argv=argv):
+                w = world()
+                old_sid = "aaaaaaaaaaaa"
+                old_tok = "hao-" + old_sid + "bbbb"
+                self.led.write_running(old_sid, token=old_tok,
+                                       target="w2:p9", machine=None)
+                rc, out, err = self.run_world(
+                    w, argv, env={"HERDR_PANE_ID": None,
+                                  "HAO_EGRESS_CONFIG": None})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"], want)
+                self.assertNotIn("plain text", out + err)
+                self.assertEqual(w.prompt_calls(), [])
+                self.assertEqual(w.read_calls(), [])
+                rec = self.led.get(old_sid)
+                self.assertEqual(rec["status"], "running")
+                self.assertNotIn("superseded_by", rec)
+                self.assertEqual(
+                    [r for r in self.all_records()
+                     if r["_shortid"] != old_sid], [])
+                results = os.path.join(os.path.dirname(self.state),
+                                       "results")
+                self.assertFalse(os.path.isdir(results) and os.listdir(
+                    results))
+
+    def test_unset_caller_pane_bare_say_trusted_denied(self):
+        for target in ("w2:p9", "w2:p10"):
+            with self.subTest(target=target):
+                world = World(
+                    local_panes=[
+                        {"pane_id": "w2:p9",
+                         "label": "hao-raven-analyst-#trusted",
+                         "agent": "agent", "cwd": "repo"},
+                        {"pane_id": "w2:p10",
+                         "label": "hao-cedar-techlead-#trusted",
+                         "agent": "agent", "cwd": "repo"},
+                    ],
+                    local_agents=[
+                        {"pane_id": "w2:p9", "name": "raven",
+                         "agent_status": "idle"},
+                        {"pane_id": "w2:p10", "name": "cedar",
+                         "agent_status": "idle"},
+                    ])
+                rc, out, err = self.run_world(
+                    world, ["say", target, "plain text", "--json"],
+                    env={"HERDR_PANE_ID": None})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_CALLER_UNKNOWN")
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(world.read_calls(), [])
+                self.assertEqual(self.all_records(), [])
+
+    def test_malformed_metadata_without_config_rejected(self):
+        def world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p9", "label": "hao-alder-developer",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p9", "name": "alder",
+                     "agent_status": "idle"},
+                ],
+                widths={"w1:p1": 120})
+        for cmd in ("ask", "say"):
+            for broken, want in (
+                    ("target_empty", "E_TRUST_BINDING"),
+                    ("target_no_label", "E_TRUST_BINDING"),
+                    ("caller_empty", "E_CALLER_UNKNOWN"),
+                    ("caller_no_label", "E_CALLER_UNKNOWN")):
+                with self.subTest(cmd=cmd, broken=broken):
+                    w = world()
+                    orig = w.fake
+
+                    def fake(args, machine=None, _broken=broken, _orig=orig):
+                        if args[:2] == ["pane", "get"]:
+                            if _broken == "target_empty" and args[2] == "w1:p1":
+                                return 0, "{}", ""
+                            if _broken == "target_no_label" and args[2] == "w1:p1":
+                                return 0, json.dumps({"result": {"pane": {
+                                    "pane_id": "w1:p1"}}}), ""
+                            if _broken == "caller_empty" and args[2] == "w1:p9":
+                                return 0, "{}", ""
+                            if _broken == "caller_no_label" and args[2] == "w1:p9":
+                                return 0, json.dumps({"result": {"pane": {
+                                    "pane_id": "w1:p9"}}}), ""
+                        return _orig(args, machine)
+
+                    w.fake = fake
+                    env = {"HERDR_PANE_ID": "w1:p9",
+                           "HAO_EGRESS_CONFIG": None}
+                    rc, out, err = self.run_world(
+                        w, [cmd, "w1:p1", "plain text", "--json"], env=env)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"], want)
+                    self.assertNotIn("plain text", out + err)
+                    self.assertEqual(w.prompt_calls(), [])
+                    self.assertEqual(w.read_calls(), [])
+                    self.assertEqual(self.all_records(), [])
+
     def test_low_side_say_to_coordinator_ordinary_allowed(self):
         world = World(
             local_panes=[
@@ -1435,6 +1575,45 @@ class TestOrdinaryOutputRootSecret(BoundaryCase):
         self.assertNotIn(self.secret, out + err)
         self.assertNotIn("HISTORY", out + err)
         self.assertIsNotNone(self.led.get(sid))
+
+    def test_legacy_matched_line_root_secret_rejected_without_consume(self):
+        sid = "dddddddddddd"
+        token = "hao-" + sid + "eeee"
+        self.led.write_running(sid, token=token, target="w2:p9",
+                               machine=None)
+        self.led.write_done(sid, matched_line="HISTORY\n" + self.secret)
+        world = World(
+            local_panes=[
+                {"pane_id": "w2:p9", "label": "hao-alder-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w2:p9", "name": "alder",
+                 "agent_status": "idle"}])
+        rc, out, err = self.run_world(
+            world, ["wait", "w2:p9", "--token", token, "--timeout", "2",
+                    "--json"])
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_OUTPUT_LEAK")
+        self.assertNotIn(self.secret, out + err)
+        self.assertNotIn("HISTORY", out + err)
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "done")
+        self.assertIn("matched_line", rec)
+
+    def test_finish_done_matched_line_root_secret_not_written(self):
+        sid = "eeeeeeeeeeee"
+        token = "hao-" + sid + "ffff"
+        self.led.write_running(sid, token=token, target="w2:p9",
+                               machine=None)
+        rc = hao._finish_done(self.led, sid,
+                              "HISTORY\n" + self.secret, tail="ok")
+        self.assertEqual(rc, 11)
+        self.assertEqual(hao._POLICY_ERROR["error_code"], "E_OUTPUT_LEAK")
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "running")
+        self.assertNotIn("matched_line", rec)
 
     def test_screen_tail_root_secret_rejected_before_output(self):
         sid = "cccccccccccc"
