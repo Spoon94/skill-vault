@@ -1438,15 +1438,11 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
             result = _wait_protected(pane, sid, token, timeout, machine,
                                      caller=caller, rec=rec0)
     else:
-        if rec0 is None and os.environ.get("HERDR_PANE_ID"):
-            caller_probe = _caller_actor()
-            if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
-                return _policy_fail("E_ROUTE_DENIED")
         old_trusted = bool(
             rec0 and isinstance(rec0.get("target_label"), str)
             and "#" in rec0["target_label"])
-        if (not old_trusted and rec0 and os.environ.get("HERDR_PANE_ID")
-                and rec0.get("target")):
+        if (not old_trusted and rec0 and "target_label" not in rec0
+                and os.environ.get("HERDR_PANE_ID") and rec0.get("target")):
             live_label = _live_pane_label(rec0.get("target"),
                                           rec0.get("machine"))
             if "#" in (live_label or ""):
@@ -1522,11 +1518,11 @@ def cmd_done(token, summary, final=False):
         except Exception as e:
             return fail(8, f"ledger unavailable: {e}")
         if not recs:
-            caller_probe = _caller_actor()
-            if (caller_probe.get("kind") in ("untrusted",
-                                              "trusted_inactive")
-                    and _any_active_protected_records()):
-                return _policy_fail("E_ROUTE_DENIED")
+            if _any_active_protected_records():
+                caller_probe = _caller_actor()
+                if caller_probe.get("kind") in ("untrusted",
+                                                "trusted_inactive"):
+                    return _policy_fail("E_ROUTE_DENIED")
             return fail(3, f"no running task on {pane}")
         if stale:
             return fail(6, f"ambiguous done on {pane}: a superseded task "
@@ -1550,10 +1546,6 @@ def cmd_done(token, summary, final=False):
             rec = None
             ledger_readable = False
             _ledger_warn(e)
-    if rec is None and ledger_readable and token is not None and os.environ.get("HERDR_PANE_ID"):
-        caller_probe = _caller_actor()
-        if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
-            return _policy_fail("E_ROUTE_DENIED")
     if rec is None and ledger_readable:
         return fail(3, f"task {sid} not found")
     protected_done = _is_protected_rec(rec)
@@ -1561,8 +1553,8 @@ def cmd_done(token, summary, final=False):
             and isinstance(rec.get("target_label"), str)
             and "#" in rec["target_label"]):
         protected_done = True
-    if (not protected_done and rec and os.environ.get("HERDR_PANE_ID")
-            and rec.get("target")):
+    if (not protected_done and rec and "target_label" not in rec
+            and os.environ.get("HERDR_PANE_ID") and rec.get("target")):
         live_label = _live_pane_label(rec.get("target"),
                                       rec.get("machine"))
         if "#" in (live_label or ""):
@@ -1602,9 +1594,12 @@ def cmd_done(token, summary, final=False):
     # same-machine wake: fixed template, no peer summary injection;
     # wake caller missing -> exit3 (ledger done + sentinel still stand)
     wake = rec.get("wake") if rec else None
-    if wake and not protected_done and rec and rec.get("target"):
-        live_target = _live_pane_label(rec.get("target"), rec.get("machine"))
-        if "#" in (live_target or ""):
+    if wake and not protected_done and rec:
+        if "target_label" not in rec:
+            live_wake = _live_pane_label(wake, rec.get("machine"))
+            if "#" in (live_wake or ""):
+                protected_done = True
+        elif isinstance(wake, str) and "#" in wake:
             protected_done = True
     if protected_done:
         wake = None

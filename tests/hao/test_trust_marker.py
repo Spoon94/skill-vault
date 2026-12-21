@@ -18,11 +18,28 @@ from hao_test_guard import install_offline_guard  # noqa: E402
 install_offline_guard(hao)
 
 
+_ENV_KEYS = ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_ENV",
+             "HERDR_WORKSPACE_ID", "HAO_EGRESS_CONFIG", "HAO_ABORT_ALLOW")
+
+
+def _scrub_env():
+    saved = {k: os.environ.get(k) for k in _ENV_KEYS}
+    for key in _ENV_KEYS:
+        os.environ.pop(key, None)
+    return saved
+
+
+def _restore_env(saved):
+    for key, value in saved.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
 def run_cli(argv, env=None):
     out, err = io.StringIO(), io.StringIO()
-    saved = {k: os.environ.get(k) for k in
-             ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID",
-              "HERDR_ENV", "HAO_EGRESS_CONFIG")}
+    saved = {k: os.environ.get(k) for k in _ENV_KEYS}
     if env:
         for key, value in env.items():
             if value is None:
@@ -144,10 +161,15 @@ class TrustCase(unittest.TestCase):
             "HAO_STATE_DIR": self.state,
             "HERDR_PANE_ID": None,
             "HERDR_ENV": None,
+            "HERDR_WORKSPACE_ID": None,
             "HAO_EGRESS_CONFIG": None,
+            "HAO_ABORT_ALLOW": None,
         }
+        self._saved_env = _scrub_env()
+        os.environ["HAO_STATE_DIR"] = self.state
 
     def tearDown(self):
+        _restore_env(self._saved_env)
         self.tmp.cleanup()
         hao._ERROR_DETAIL = None
         hao._POLICY_ERROR = None

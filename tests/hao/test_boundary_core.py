@@ -17,6 +17,27 @@ _loader = SourceFileLoader(
 boundary = types.ModuleType(_loader.name)
 _loader.exec_module(boundary)
 
+_MODULE_ENV_KEYS = ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_ENV",
+                    "HERDR_WORKSPACE_ID", "HAO_EGRESS_CONFIG",
+                    "HAO_ABORT_ALLOW")
+_SAVED_MODULE_ENV = None
+
+
+def setUpModule():
+    global _SAVED_MODULE_ENV
+    _SAVED_MODULE_ENV = {k: os.environ.get(k) for k in _MODULE_ENV_KEYS}
+    for key in _MODULE_ENV_KEYS:
+        os.environ.pop(key, None)
+
+
+def tearDownModule():
+    saved = _SAVED_MODULE_ENV or {}
+    for key, value in saved.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
 ROLES = {"techlead", "orchestrator", "analyst", "developer", "architect",
          "auditor", "reviewer"}
 

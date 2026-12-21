@@ -169,35 +169,50 @@ def herdr_error_rc(stderr, fallback=8):
         _set_error(stderr.strip())
     return ERR.get(code, fallback) if code else fallback
 
-def _resolve_target_ex(target, machine=None):
-    """Returns (pane, error_rc); error_rc is set on a herdr/JSON failure."""
+def _resolve_target_full(target, machine=None):
+    """Returns (pane, label_hint, error_rc).
+
+    ``label_hint`` comes from the same pane list response already fetched by
+    normal name/label resolution, so boundary checks on ordinary calls do not
+    add a round trip. Direct pane ids keep the original no-call fast path.
+    """
     m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
     if m:
-        return f"{m.group(1)}:{m.group(2)}", None
+        return f"{m.group(1)}:{m.group(2)}", None, None
     if PANE_ID_RE.match(target or ""):
-        return target, None
+        return target, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
-        return target, herdr_error_rc(err, 8)
+        return target, None, herdr_error_rc(err, 8)
     try:
         panes = json.loads(out)["result"]["panes"] if out else []
     except Exception:
-        return target, fail(8, "herdr returned invalid JSON for pane list")
+        return target, None, fail(8, "herdr returned invalid JSON for pane list")
     for p in panes:
         if p.get("label") == target or p.get("agent") == target:
-            return p["pane_id"], None
+            return p["pane_id"], p.get("label"), None
     # R8: pane label/agent-type matching missed; resolve a herdr agent name.
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
-        return target, herdr_error_rc(err, 8)
+        return target, None, herdr_error_rc(err, 8)
     try:
         agents = json.loads(out)["result"]["agents"] if out else []
     except Exception:
-        return target, fail(8, "herdr returned invalid JSON for agent list")
+        return target, None, fail(8, "herdr returned invalid JSON for agent list")
     for a in agents:
         if a.get("name") == target and a.get("pane_id"):
-            return a["pane_id"], None
-    return target, None
+            label = None
+            for p in panes:
+                if p.get("pane_id") == a["pane_id"]:
+                    label = p.get("label")
+                    break
+            return a["pane_id"], label, None
+    return target, None, None
+
+def _resolve_target_ex(target, machine=None):
+    """Returns (pane, error_rc); error_rc is set on a herdr/JSON failure."""
+    pane, _label, rc = _resolve_target_full(target, machine)
+    return pane, rc
 
 def resolve_target(target, machine=None):
     """Normalize w:t:p -> w:p; resolve label / agent name -> pane id."""
@@ -1372,16 +1387,15 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             role = tier = None
     elif herdr_error_rc(lerr, 8) == 8:
         return herdr_error_rc(lerr, 8)
-    caller = _caller_actor()
     b = _boundary()
     if text is not None and b.scan_root_secrets(text):
         return _policy_fail("E_SECRET_REF_ONLY")
-    target_actor, _target_presence = _target_actor_for(label, pane, machine)
     boundary_context = bool(
         classification is not None or as_human or intent is not None
-        or ref is not None or "#" in (label or "")
-        or caller.get("kind") != "human")
+        or ref is not None or "#" in (label or ""))
     if boundary_context:
+        caller = _caller_actor()
+        target_actor, _target_presence = _target_actor_for(label, pane, machine)
         if as_human:
             herr = b.validate_human_invocation(
                 "ask", True, wait, _is_tty_stdin(),
@@ -1422,8 +1436,6 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 pane, label, machine, role, tier, token, shortid, text,
                 caller, wait, timeout, max_lines, as_human,
                 workspace=pane_workspace, text_only=text_only)
-        if text is not None and b.scan_root_secrets(text):
-            return _policy_fail("E_SECRET_REF_ONLY")
     explicit_mode = mode
     target_cols = None
     if explicit_mode is None:
@@ -1491,6 +1503,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         l.write_running(shortid, token=token, target=pane, machine=machine,
                         wake=wake, mode=mode, result_path=result_path,
                         caller=os.environ.get("HERDR_PANE_ID"),
+                        target_label=label,
                         prompt=prompt, submit_seq=submit_seq, submit_state=st)
         wrote = True
     except Exception as e:
@@ -1608,7 +1621,7 @@ def _tidy_cancelled(force=False):
         _ledger_warn(e)
         return 0
 
-def _any_active_protected_records():
+def _any_active_protected_records(active_only=True):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     if not os.path.isdir(base):
@@ -1621,8 +1634,9 @@ def _any_active_protected_records():
                 rec = json.load(fh)
         except Exception:
             continue
-        if (_is_protected_rec(rec)
-                and rec.get("status") not in ("done", "cancelled")):
+        if not _is_protected_rec(rec):
+            continue
+        if not active_only or rec.get("status") not in ("done", "cancelled"):
             return True
     return False
 
@@ -1634,10 +1648,6 @@ def _protected_task_record(rec):
         return True
     if isinstance(rec.get("target_label"), str) and "#" in rec["target_label"]:
         return True
-    if os.environ.get("HERDR_PANE_ID") and rec.get("target"):
-        live = _live_pane_label(rec.get("target"), rec.get("machine"))
-        if "#" in (live or ""):
-            return True
     return False
 
 
@@ -1657,10 +1667,6 @@ def cmd_cancel(shortid, emit_json=True, notify=True):
         return 2
     l = _led.Ledger()
     rec = _safe_get(l, sid)
-    if rec is None and os.environ.get("HERDR_PANE_ID"):
-        caller_probe = _caller_actor()
-        if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
-            return _policy_fail("E_ROUTE_DENIED")
     if _management_protected_deny(rec):
         return _policy_fail("E_ROUTE_DENIED")
     peer_running = False
@@ -1722,10 +1728,6 @@ def cmd_abort(shortid, interrupt):
         return 2
     l = _led.Ledger()
     rec = l.get(sid)
-    if rec is None and os.environ.get("HERDR_PANE_ID"):
-        caller_probe = _caller_actor()
-        if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
-            return _policy_fail("E_ROUTE_DENIED")
     if rec is None:
         return fail(3, f"task {sid} not found")
     if _management_protected_deny(rec):
@@ -1865,20 +1867,24 @@ def _descendant_pids(procs, roots):
 
 
 def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
-    pane, resolve_rc = _resolve_target_ex(target, machine)
+    pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
     if resolve_rc:
         return resolve_rc
     allow = os.environ.get("HAO_ABORT_ALLOW")
     if allow not in (None, "", "1"):
         _set_error("invalid HAO_ABORT_ALLOW; expected 1 or unset")
         return 2
-    if os.environ.get("HERDR_PANE_ID") or (
-            isinstance(target, str) and "#" in target):
+    live_label = label_hint
+    if live_label is None and (os.environ.get("HERDR_PANE_ID")
+                               or (isinstance(target, str) and "#" in target)):
         live_label = _live_pane_label(pane, machine) or ""
-        if "#" in live_label:
-            caller = _caller_actor()
-            if caller.get("kind") not in ("trusted_coordinator", "human"):
-                return _policy_fail("E_ROUTE_DENIED")
+    if (not live_label and isinstance(target, str)
+            and target.startswith("hao-")):
+        live_label = target
+    if "#" in (live_label or ""):
+        caller = _caller_actor()
+        if caller.get("kind") not in ("trusted_coordinator", "human"):
+            return _policy_fail("E_ROUTE_DENIED")
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
         if _herdr_err_code(err) == "agent_not_found":
@@ -2459,26 +2465,26 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
 def cmd_say(target, text, strict=False, machine=None, classification=None):
     if not target and machine:
         return fail(2, "target required when --machine is set")
+    label_hint = None
     if target:
-        pane, resolve_rc = _resolve_target_ex(target, machine)
+        pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
         if resolve_rc:
             return resolve_rc
     else:
         pane = os.environ.get("HERDR_PANE_ID")
     if not pane:
         return fail(3, "target required (or HERDR_PANE_ID)")
-    boundary_needed = bool(
-        classification is not None or os.environ.get("HERDR_PANE_ID")
-        or (isinstance(target, str) and "#" in target))
-    if not boundary_needed:
-        b = _boundary()
-        if b.scan_root_secrets(text or ""):
-            return _policy_fail("E_SECRET_REF_ONLY")
-    if boundary_needed:
-        b = _boundary()
-        caller = _caller_actor()
+    b = _boundary()
+    label = label_hint
+    if label is None and isinstance(target, str) and target.startswith("hao-"):
+        label = target
+    # A direct pane id has no label in the normal fast path.  Resolve it only
+    # when a boundary decision is possible (explicit flag or a labeled caller
+    # environment); ordinary human calls keep the original one-call sequence.
+    if label is None and (classification is not None
+                          or isinstance(target, str) and "#" in target
+                          or os.environ.get("HERDR_PANE_ID")):
         lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
-        label = ""
         if lrc == 0:
             try:
                 label = json.loads(lout)["result"]["pane"].get("label") or ""
@@ -2486,18 +2492,23 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                 label = ""
         else:
             code = _herdr_err_code(lerr)
-            if code and code not in ("pane_not_found", "agent_not_found"):
+            if (classification is not None
+                    and code and code not in ("pane_not_found",
+                                              "agent_not_found")):
                 return herdr_error_rc(lerr, 8)
-            if isinstance(target, str) and target.startswith("hao-"):
-                label = target
+            label = ""
+    label = label or ""
+    boundary_needed = bool(classification is not None or "#" in label)
+    if boundary_needed:
+        caller = _caller_actor()
         target_actor, _presence = _target_actor_for(label, pane, machine)
         route = b.decide_route(caller, target_actor, "say",
                                classification=classification, as_human=False,
                                is_tty=False)
         if not route.get("allowed"):
             return _policy_fail(_route_error_code(route, caller, target_actor))
-        if b.scan_root_secrets(text or ""):
-            return _policy_fail("E_SECRET_REF_ONLY")
+    if b.scan_root_secrets(text or ""):
+        return _policy_fail("E_SECRET_REF_ONLY")
     if strict and current_state(pane, machine) == "working":
         return fail(6, f"agent {pane} is working; --strict refuses")
     rc, _, err = run_herdr(["agent", "prompt", pane, text], machine)
@@ -2530,6 +2541,7 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
             and "#" in rec_early["target_label"]):
         protected_result = True
     if (not protected_result and rec_early
+            and "target_label" not in rec_early
             and os.environ.get("HERDR_PANE_ID") and rec_early.get("target")):
         live_label = _live_pane_label(rec_early.get("target"),
                                       rec_early.get("machine"))
@@ -2537,10 +2549,6 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
             protected_result = True
     if protected_result:
         return _policy_fail("E_ROUTE_DENIED")
-    if rec_early is None and os.environ.get("HERDR_PANE_ID"):
-        caller_probe = _caller_actor()
-        if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
-            return _policy_fail("E_ROUTE_DENIED")
     if file:
         if allow_any_path:
             print(f"hao result: warning: reading arbitrary path {file!r}",
@@ -2987,7 +2995,7 @@ def _clean_results(dry_run=False):
 
 
 def cmd_clean(ttl=86400, all_=False, dry_run=False):
-    if os.environ.get("HERDR_PANE_ID"):
+    if _any_active_protected_records(active_only=False):
         caller = _caller_actor()
         if caller.get("kind") in ("untrusted", "trusted_inactive",
                                   "trusted_handler"):

@@ -90,11 +90,28 @@ class FakeTTY:
         return self.reply + "\n"
 
 
+_ENV_KEYS = ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_ENV",
+             "HERDR_WORKSPACE_ID", "HAO_EGRESS_CONFIG", "HAO_ABORT_ALLOW")
+
+
+def _scrub_env():
+    saved = {k: os.environ.get(k) for k in _ENV_KEYS}
+    for key in _ENV_KEYS:
+        os.environ.pop(key, None)
+    return saved
+
+
+def _restore_env(saved):
+    for key, value in saved.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
 def run_cli(argv, env=None):
     out, err = io.StringIO(), io.StringIO()
-    saved = {k: os.environ.get(k) for k in
-             ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID",
-              "HERDR_ENV", "HAO_EGRESS_CONFIG")}
+    saved = {k: os.environ.get(k) for k in _ENV_KEYS}
     if env:
         for key, value in env.items():
             if value is None:
@@ -357,16 +374,17 @@ class BoundaryCase(unittest.TestCase):
             "HAO_STATE_DIR": self.state,
             "HERDR_PANE_ID": None,
             "HERDR_ENV": None,
+            "HERDR_WORKSPACE_ID": None,
             "HAO_EGRESS_CONFIG": self.conf_path,
+            "HAO_ABORT_ALLOW": None,
         }
-        self.env_patch = mock.patch.dict(
-            os.environ, {"HAO_STATE_DIR": self.state}, clear=False)
-        self.env_patch.start()
+        self._saved_env = _scrub_env()
+        os.environ["HAO_STATE_DIR"] = self.state
         self.led = Ledger()
         self.config = base_config()
 
     def tearDown(self):
-        self.env_patch.stop()
+        _restore_env(self._saved_env)
         self.tmp.cleanup()
         hao._ERROR_DETAIL = None
         hao._POLICY_ERROR = None
@@ -1148,6 +1166,74 @@ class TestRouteGuards(BoundaryCase):
             env={"HERDR_PANE_ID": "w1:p1"})
         self.assertEqual(rc, 0, err)
         self.assertEqual(len(world.prompt_calls()), 1)
+
+        # Ordinary commands called from a labeled low-side pane keep their
+        # baseline behavior and never probe the caller pane.
+        ordinary = World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w2:p9", "label": "hao-moth-developer",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w2:p9", "name": "moth",
+                 "agent_status": "idle"},
+            ],
+            widths={"w2:p9": 120})
+        low_env = {"HERDR_PANE_ID": "w1:p1"}
+        for argv, expect_rc in (
+                (["cancel", "deadbeef0000", "--json"], 3),
+                (["abort", "deadbeef0000", "--json"], 3),
+                (["result", "deadbeef0000"], 3),
+                (["done", "deadbeef0000", "--json"], 3),
+                (["clean", "--all", "--json"], 0)):
+            with self.subTest(ordinary=argv):
+                ordinary.reset_calls()
+                rc, out, err = self.run_world(ordinary, argv, env=low_env)
+                self.assertEqual(rc, expect_rc, (argv, out, err))
+                self.assertEqual(ordinary.calls, [], argv)
+        ordinary.reset_calls()
+        rc, out, err = self.run_world(
+            ordinary, ["say", "moth", "hi", "--json"], env=low_env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([a for _m, a in ordinary.calls],
+                         [("pane", "list"), ("agent", "list"),
+                          ("agent", "prompt", "w2:p9", "hi")])
+        ordinary.reset_calls()
+        rc, out, err = self.run_world(
+            ordinary, ["ask", "w2:p9", "hello", "--json"], env=low_env)
+        self.assertEqual(rc, 0, err)
+        asked = json.loads(out.strip())
+        self.assertFalse(any(
+            a[:3] in (("pane", "get", "w1:p1"),
+                      ("agent", "get", "w1:p1"))
+            for _m, a in ordinary.calls))
+        self.assertEqual(
+            [a for _m, a in ordinary.calls if a[:2] != ("agent", "prompt")],
+            [("pane", "get", "w2:p9"),
+             ("pane", "layout", "--pane", "w2:p9"),
+             ("agent", "get", "w2:p9")])
+        ordinary.reset_calls()
+        rc, out, err = self.run_world(
+            ordinary, ["status", "w2:p9", "--json"], env=low_env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([a for _m, a in ordinary.calls],
+                         [("agent", "get", "w2:p9"),
+                          ("pane", "get", "w2:p9")])
+        ordinary.reset_calls()
+        rc, out, err = self.run_world(
+            ordinary, ["list", "w2", "--json"], env=low_env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([a for _m, a in ordinary.calls],
+                         [("pane", "list", "--workspace", "w2")])
+        ordinary.reset_calls()
+        rc, out, err = self.run_world(
+            ordinary, ["done", asked["token"], "--json"], env=low_env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(ordinary.calls, [])
 
 
 class TestProtectedTokenAndManagement(BoundaryCase):
