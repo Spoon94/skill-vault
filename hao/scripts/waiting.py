@@ -673,6 +673,9 @@ def _finish_done(l, sid, ml, tail=None, tail_note=None, last_line=None):
         summary = rec.get("summary") if rec else None
     except Exception:
         pass
+    guard = _output_payload_secret_rc({"summary": summary, "tail": tail})
+    if guard is not None:
+        return guard
     has_summary = bool(summary)
     try:
         l.write_done(sid, matched_line=ml, wait_consumed=True, create=False)
@@ -1017,6 +1020,10 @@ def _maybe_warn_unresponsive(pane, elapsed, status, observed_working,
 
 def _finish_file(l, sid, rp):
     content = safe_read(sid, rp)
+    if content is not None:
+        guard = _root_secret_output_block(content, "result")
+        if guard is not None:
+            return guard
     try:
         l.write_done(sid, result_path=rp, wait_consumed=True, create=False)
     except Exception as e:
@@ -1512,6 +1519,9 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         else:
             result = _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown)
     if isinstance(result, dict) and result.get("status") == "done":
+        guard = _output_payload_secret_rc(result)
+        if guard is not None:
+            return guard
         try:
             _led = _load_module("hao_ledger", "ledger.py")
             l = _led.Ledger()
@@ -1539,6 +1549,9 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         consume_now = False
         if isinstance(result, dict):
             consume_now = _reply_payload(result, sid)
+            guard = _output_payload_secret_rc(result)
+            if guard is not None:
+                return guard
         if l is not None and consume_now:
             try:
                 l.consume(sid)

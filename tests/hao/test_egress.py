@@ -523,6 +523,94 @@ class TestRelease(EgressCase):
             os.chmod(self.conf_path, 0o600)
             self.write_config(base_config())
 
+    def test_fixed_task_shortid_with_1042_delivers_on_both_exits(self):
+        # deny_terms "10.42." compacts to "1042"; a fixed task id containing
+        # that substring must not be scanned as business payload.
+        self.assertEqual(
+            boundary.deny_term_hits("[TASK ab1042cd5678]", ["10.42."]), [1])
+        fixed = bytes.fromhex("ab1042cd5678ef90")
+        world = structured_local_world()
+        with mock.patch.object(hao.os, "urandom", return_value=fixed):
+            rc, out, err = self.run_world(
+                world, ["release", "formatcheck", "ready"],
+                env=self.coord_env())
+        self.assertEqual(rc, 0, err)
+        calls = world.prompt_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("[TASK ab1042cd5678]", calls[0][2])
+        self.assertNotIn("hao-ab1042cd5678ef90", calls[0][2])
+        self.assertEqual(self.policy(out)["shortid"], "ab1042cd5678")
+        self.reset_state()
+        world = structured_local_world()
+        with mock.patch.object(hao.os, "urandom", return_value=fixed):
+            rc, out, err = self.run_world(
+                world, self.card_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, err)
+        calls = world.prompt_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("[TASK ab1042cd5678]", calls[0][2])
+        self.assertNotIn("hao-ab1042cd5678ef90", calls[0][2])
+        self.assertEqual(self.policy(out)["shortid"], "ab1042cd5678")
+
+    def test_cross_machine_duplicate_recipient_name_rejected(self):
+        def world_with_two_profiles():
+            world = World(
+                local_panes=[
+                    {"pane_id": "w1:p1",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "cedar",
+                     "agent_status": "idle"}],
+            )
+            world.profiles = [
+                {"id": "lab", "label": "lab", "enabled": True},
+                {"id": "other", "label": "other", "enabled": True}]
+            world.panes["lab"] = [
+                {"pane_id": "w2:p2", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"}]
+            world.agents["lab"] = [
+                {"pane_id": "w2:p2", "name": "birch",
+                 "agent_status": "idle"}]
+            world.panes["other"] = [
+                {"pane_id": "w3:p2", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"}]
+            world.agents["other"] = [
+                {"pane_id": "w3:p2", "name": "birch",
+                 "agent_status": "idle"}]
+            orig = world.fake
+
+            def fake(args, machine=None, _orig=orig, _world=world):
+                if args[:3] == ["machine", "list", "--json"]:
+                    return 0, json.dumps(_world.profiles), ""
+                return _orig(args, machine)
+
+            world.fake = fake
+            return world
+        world = world_with_two_profiles()
+        rc, out, err = self.run_world(
+            world, ["release", "formatcheck", "ready"],
+            env=self.coord_env())
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+        # Unique remote destination sends to that exact machine and pane.
+        world = world_with_two_profiles()
+        world.panes["other"] = [
+            {"pane_id": "w3:p2", "label": "hao-alder-developer",
+             "agent": "agent", "cwd": "repo"}]
+        world.agents["other"] = [
+            {"pane_id": "w3:p2", "name": "alder", "agent_status": "idle"}]
+        rc, out, err = self.run_world(
+            world, ["release", "formatcheck", "ready"],
+            env=self.coord_env())
+        self.assertEqual(rc, 0, err)
+        calls = world.prompt_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((calls[0][0], calls[0][1]), ("lab", "w2:p2"))
+
     def test_release_scan_hits_zero_echo_zero_transport(self):
         samples = [
             ("Contact admin@example.com now", "admin@example.com"),

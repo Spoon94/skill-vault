@@ -1462,6 +1462,22 @@ def _egress_audit_precheck(b, state_dir):
     return None
 
 
+def _root_secret_output_block(text, field="output"):
+    if isinstance(text, str) and _boundary().scan_root_secrets(text):
+        return _policy_fail("E_OUTPUT_LEAK", field)
+    return None
+
+
+def _output_payload_secret_rc(result):
+    if not isinstance(result, dict):
+        return None
+    for key in ("summary", "tail", "file", "last_line", "content"):
+        rc = _root_secret_output_block(result.get(key), key)
+        if rc is not None:
+            return rc
+    return None
+
+
 def _load_egress_config_with_prev(b, prev):
     try:
         config = b.load_egress_config()
@@ -1551,45 +1567,104 @@ def _collect_card_pairs(card_fields, stdin_text):
     return pairs
 
 
-def _resolve_recipient_target(recipient):
-    def _by_label_name(machine):
-        rc, out, err = run_herdr(["pane", "list"], machine)
-        if rc != 0:
-            return None, None, herdr_error_rc(err, 8)
-        try:
-            panes = json.loads(out)["result"]["panes"]
-        except Exception:
-            return None, None, fail(8, "herdr returned invalid JSON for pane list")
-        matches = []
-        for p in panes:
-            label = p.get("label") or ""
-            if _parse_label(label).get("name") == recipient:
-                matches.append((p.get("pane_id"), label))
-        if len(matches) == 1:
-            return matches[0][0], matches[0][1], None
-        if len(matches) > 1:
-            return None, None, 6
-        return None, None, 3
+def _recipient_matches_on(recipient, machine):
+    """Return ([(pane_id, label)], error_rc) for one machine."""
+    rc, out, err = run_herdr(["pane", "list"], machine)
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    try:
+        panes = json.loads(out)["result"]["panes"] if out else []
+        if not isinstance(panes, list):
+            raise ValueError("panes")
+    except Exception:
+        return None, fail(8, "herdr returned invalid JSON for pane list")
+    matches = []
+    seen = set()
+    for p in panes:
+        if not isinstance(p, dict):
+            continue
+        label = p.get("label") or ""
+        if _parse_label(label).get("name") == recipient:
+            pid = p.get("pane_id")
+            if pid and (pid, label) not in seen:
+                seen.add((pid, label))
+                matches.append((pid, label))
+    if matches:
+        return matches, None
+    rc, out, err = run_herdr(["agent", "list"], machine)
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    try:
+        agents = json.loads(out)["result"]["agents"] if out else []
+    except Exception:
+        return None, fail(8, "herdr returned invalid JSON for agent list")
+    for a in agents:
+        if (isinstance(a, dict) and a.get("name") == recipient
+                and a.get("pane_id")):
+            label = None
+            for p in panes:
+                if (isinstance(p, dict)
+                        and p.get("pane_id") == a["pane_id"]):
+                    label = p.get("label")
+                    break
+            label = label or ""
+            key = (a["pane_id"], label)
+            if key not in seen:
+                seen.add(key)
+                matches.append(key)
+    return matches, None
 
-    pane, hint, rc = _resolve_target_full(recipient)
+
+def _enabled_machine_profiles_strict():
+    rc, out, err = run_herdr(["machine", "list", "--json"])
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    try:
+        data = json.loads(out) if out else []
+    except Exception:
+        return None, fail(8, "herdr returned invalid JSON for machine list")
+    if isinstance(data, dict):
+        data = ((data.get("result") or {}).get("machines")
+                or data.get("machines") or [])
+    if not isinstance(data, list):
+        return None, fail(8, "herdr returned invalid JSON for machine list")
+    profiles = []
+    for p in data:
+        if not isinstance(p, dict) or p.get("enabled") is False:
+            continue
+        name = p.get("label") or p.get("name") or p.get("id")
+        if name and name not in profiles:
+            profiles.append(name)
+    return profiles, None
+
+
+def _resolve_recipient_target(recipient):
+    """Resolve one approved recipient to exactly one (machine, seat).
+
+    Search the local machine and every enabled profile; duplicate same-name
+    low-side seats across machines are rejected (exit 6) instead of choosing
+    the first match or silently preferring the local machine.
+    """
+    candidates = []
+    matches, rc = _recipient_matches_on(recipient, None)
     if rc:
         return None, None, None, rc
-    if pane != recipient or hint is not None:
-        return pane, hint, None, None
-    pane, hint, rc = _by_label_name(None)
-    if rc is None:
-        return pane, hint, None, None
-    if rc == 6:
+    for pane, hint in matches or []:
+        candidates.append((pane, hint, None))
+    profiles, prc = _enabled_machine_profiles_strict()
+    if prc:
+        return None, None, None, prc
+    for machine in profiles or []:
+        matches, rc = _recipient_matches_on(recipient, machine)
+        if rc:
+            return None, None, None, rc
+        for pane, hint in matches or []:
+            candidates.append((pane, hint, machine))
+    if len(candidates) > 1:
         return None, None, None, 6
-    if rc != 3:
-        return None, None, None, rc
-    for machine in _machine_profiles():
-        p2, h2, r2 = _resolve_target_full(recipient, machine)
-        if not r2 and (p2 != recipient or h2 is not None):
-            return p2, h2, machine, None
-        p2, h2, r2 = _by_label_name(machine)
-        if r2 is None:
-            return p2, h2, machine, None
+    if len(candidates) == 1:
+        pane, hint, machine = candidates[0]
+        return pane, hint, machine, None
     return None, None, None, 3
 
 
@@ -1715,8 +1790,12 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
                               tier=tier, max_lines=None, role=role)
         if token in prompt:
             raise b.PolicyError("E_RELEASE_SCAN", "card", "token")
-        b.check_final_egress_payload(prompt, config.get("deny_terms", []),
+        if f"--- TASK START ---\n{task_text}\n--- TASK END ---" not in prompt:
+            raise b.PolicyError("E_RELEASE_SCAN", "card", "wrapper")
+        b.check_final_egress_payload(task_text, config.get("deny_terms", []),
                                      context="release", field="card")
+        b.check_final_egress_payload(prompt, [], context="release",
+                                     field="card")
         now = time.time()
         if "branches" in ticket:
             group = ticket["group"]
@@ -1881,12 +1960,16 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
         out["followups_used"] = after_followups
         out["followups_left"] = followups_left
         out["release_id"] = release_id
-        prompt = build_prompt(out["card_text"], token, None, text_only=True,
+        card_text = out["card_text"]
+        prompt = build_prompt(card_text, token, None, text_only=True,
                               tier=tier, max_lines=max_lines, role=role)
         if token in prompt:
             raise b.PolicyError("E_OUTPUT_LEAK", "card", "token")
-        b.check_final_egress_payload(prompt, config.get("deny_terms", []),
+        if f"--- TASK START ---\n{card_text}\n--- TASK END ---" not in prompt:
+            raise b.PolicyError("E_OUTPUT_LEAK", "card", "wrapper")
+        b.check_final_egress_payload(card_text, config.get("deny_terms", []),
                                      context="card", field="card")
+        b.check_final_egress_payload(prompt, [], context="card", field="card")
         now = time.time()
         state["scope_usage"][usage_key] = {
             "releases_used": after_releases,
@@ -3317,6 +3400,9 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
             if content is None:
                 _set_error("result file is outside the task result root or unreadable")
                 return 2
+        guard = _root_secret_output_block(content, "result")
+        if guard is not None:
+            return guard
         _mark_result_consumed(_led, sid)
         if _JSON_OUTPUT:
             _json_out({"ok": True, "shortid": sid, "content": content})
@@ -3335,6 +3421,9 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
     if content is None:
         _set_error("result file is missing or unreadable")
         return 2
+    guard = _root_secret_output_block(content, "result")
+    if guard is not None:
+        return guard
     _mark_result_consumed(_led, sid)
     if _JSON_OUTPUT:
         _json_out({"ok": True, "shortid": sid, "content": content})

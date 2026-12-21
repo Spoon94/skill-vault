@@ -1384,6 +1384,86 @@ class TestRouteGuards(BoundaryCase):
         self.assertEqual(ordinary.calls, [])
 
 
+class TestOrdinaryOutputRootSecret(BoundaryCase):
+    secret = "sk-" + "e" * 24
+
+    def test_result_file_root_secret_rejected_before_output(self):
+        sid = "aaaaaaaaaaaa"
+        token = "hao-" + sid + "bbbb"
+        task_dir = os.path.join(self.state, sid)
+        os.makedirs(task_dir, mode=0o700)
+        result_path = os.path.join(task_dir, "result.md")
+        with open(result_path, "w", encoding="utf-8") as fh:
+            fh.write("HEAD\n" + self.secret + "\nTAIL")
+        self.led.write_running(sid, token=token, target="w2:p9",
+                               machine=None, result_path=result_path)
+        self.led.write_done(sid, result_path=result_path)
+        world = World(local_panes=[
+            {"pane_id": "w2:p9", "label": "hao-alder-developer",
+             "agent": "agent", "cwd": "repo"}])
+        for argv in (["result", sid, "--json"],
+                     ["result", sid, "--file", result_path, "--json"]):
+            with self.subTest(argv=argv):
+                rc, out, err = self.run_world(world, argv)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_OUTPUT_LEAK")
+                self.assertNotIn(self.secret, out + err)
+                self.assertNotIn("HEAD", out + err)
+                rec = self.led.get(sid)
+                self.assertIsNotNone(rec)
+                self.assertEqual(rec["status"], "done")
+
+    def test_legacy_ledger_summary_root_secret_rejected(self):
+        sid = "bbbbbbbbbbbb"
+        token = "hao-" + sid + "cccc"
+        self.led.write_running(sid, token=token, target="w2:p9",
+                               machine=None)
+        self.led.write_done(sid, summary="HISTORY\n" + self.secret)
+        world = World(
+            local_panes=[
+                {"pane_id": "w2:p9", "label": "hao-alder-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w2:p9", "name": "alder",
+                 "agent_status": "idle"}])
+        rc, out, err = self.run_world(
+            world, ["wait", "w2:p9", "--token", token, "--timeout", "2",
+                    "--json"])
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_OUTPUT_LEAK")
+        self.assertNotIn(self.secret, out + err)
+        self.assertNotIn("HISTORY", out + err)
+        self.assertIsNotNone(self.led.get(sid))
+
+    def test_screen_tail_root_secret_rejected_before_output(self):
+        sid = "cccccccccccc"
+        token = "hao-" + sid + "dddd"
+        self.led.write_running(sid, token=token, target="w2:p9",
+                               machine=None, mode="sentinel", prompt="")
+        world = World(
+            local_panes=[
+                {"pane_id": "w2:p9", "label": "hao-alder-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w2:p9", "name": "alder",
+                 "agent_status": "idle"}],
+            widths={"w2:p9": 120})
+        text = "BASE\n" + self.secret + "\nHAO_DONE " + token
+        world.read_defaults["w2:p9"] = lambda *a: plain_read(text)
+        with mock.patch.object(hao.time, "sleep", return_value=None):
+            rc, out, err = self.run_world(
+                world, ["wait", "w2:p9", "--token", token, "--timeout", "2",
+                        "--json"])
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_OUTPUT_LEAK")
+        self.assertNotIn(self.secret, out + err)
+        self.assertNotIn("BASE", out + err)
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "running")
+
+
 class TestProtectedTokenAndManagement(BoundaryCase):
     def dispatched(self):
         world = World(
