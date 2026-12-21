@@ -544,6 +544,9 @@ RELEASE_BODY_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 RELEASE_BODY_ABS_PATH_RE = re.compile(
     r"(?:^|[\s\"'`(=])(?:/|[A-Za-z]:\\)[A-Za-z0-9_.-]")
 RELEASE_BODY_FENCE_RE = re.compile(r"^(?:```|~~~)")
+PUBLIC_GUIDE_HINT = (
+    "For the public guide, reply with NEED_PUBLIC_GUIDE on its own line.")
+PUBLIC_GUIDE_REQUEST = "NEED_PUBLIC_GUIDE"
 
 
 def _utcnow():
@@ -674,7 +677,8 @@ def _validate_ticket(ticket, allowed_recipients, deny_terms):
     return ticket
 
 
-def _validate_release_tickets(tickets, allowed_recipients, deny_terms):
+def _validate_release_tickets(tickets, allowed_recipients, deny_terms,
+                              allow_withdrawals=False):
     if not isinstance(tickets, list) or not (1 <= len(tickets) <= 32):
         raise PolicyError("E_CONTRACT_INVALID", "release_tickets", "count")
     validated = []
@@ -702,9 +706,12 @@ def _validate_release_tickets(tickets, allowed_recipients, deny_terms):
                                   "group_branch_limit")
             branch_groups[group] = tid
         validated.append(item)
-    for recipient, slots in slots_by_recipient.items():
-        if sorted(slots) != list(range(1, len(slots) + 1)):
-            raise PolicyError("E_RELEASE_POLICY", "tickets", "slot_gap")
+    if not allow_withdrawals:
+        for recipient, slots in slots_by_recipient.items():
+            if sorted(slots) != list(range(1, len(slots) + 1)):
+                raise PolicyError("E_RELEASE_POLICY", "tickets", "slot_gap")
+    guide_targets = set()
+    guided_originals = set()
     for item in validated:
         if "guide_for" not in item:
             continue
@@ -714,8 +721,18 @@ def _validate_release_tickets(tickets, allowed_recipients, deny_terms):
         if (target["recipient"] != item["recipient"]
                 or target["group"] != item["group"]
                 or "guide_for" in target
-                or target["slot"] >= item["slot"]):
+                or item["slot"] != target["slot"] + 1):
             raise PolicyError("E_RELEASE_POLICY", "tickets", "guide_target")
+        if item["guide_for"] in guide_targets:
+            raise PolicyError("E_RELEASE_POLICY", "tickets", "guide_target")
+        guide_targets.add(item["guide_for"])
+        guided_originals.add(item["guide_for"])
+    for tid in guided_originals:
+        target = by_id[tid]
+        bodies = ([target["body"]] if "body" in target
+                  else list(target["branches"].values()))
+        for body in bodies:
+            _validate_release_body(body + "\n" + PUBLIC_GUIDE_HINT)
     return validated
 
 
@@ -792,7 +809,7 @@ def _validate_slot_contract(sc, allowed_recipients):
     return sc
 
 
-def validate_egress_config(cfg, now=None):
+def validate_egress_config(cfg, now=None, *, allow_withdrawals=False):
     """Validate one egress config object and return a frozen deep copy."""
     if not isinstance(cfg, dict) or set(cfg) != TOP_LEVEL_KEYS:
         raise PolicyError("E_CONTRACT_INVALID", None, "keys")
@@ -832,7 +849,8 @@ def validate_egress_config(cfg, now=None):
         seen_terms.add(term)
     _validate_high_side_inputs(out.get("high_side_inputs"))
     tickets = _validate_release_tickets(out.get("release_tickets"),
-                                        set(recipients), deny_terms)
+                                        set(recipients), deny_terms,
+                                        allow_withdrawals=allow_withdrawals)
     sc = _validate_slot_contract(out.get("slot_contract"), set(recipients))
     ticket_groups = {t["group"] for t in tickets}
     if ticket_groups & set(sc["allowed_scopes"]):
@@ -848,9 +866,9 @@ def validate_egress_revision(prev, new):
     if (prev.get("schema_version") != new.get("schema_version")
             or prev.get("contract_id") != new.get("contract_id")):
         raise PolicyError("E_CONTRACT_INVALID", "contract_id", "changed")
-    if not _is_int(new.get("revision")) or new["revision"] <= prev.get(
-            "revision", 0):
-        raise PolicyError("E_CONTRACT_INVALID", "revision", "not_advancing")
+    for key in TOP_LEVEL_KEYS - {"revision", "expires_at", "release_tickets"}:
+        if prev.get(key) != new.get(key):
+            raise PolicyError("E_CONTRACT_INVALID", key, "frozen")
     prev_exp = _parse_expires(prev.get("expires_at"))
     new_exp = _parse_expires(new.get("expires_at"))
     if new_exp > prev_exp:
@@ -864,6 +882,9 @@ def validate_egress_revision(prev, new):
     for tid, ticket in new_tickets.items():
         if old_tickets.get(tid) != ticket:
             raise PolicyError("E_RELEASE_POLICY", "tickets", "modified")
+    if not _is_int(new.get("revision")) or new["revision"] <= prev.get(
+            "revision", 0):
+        raise PolicyError("E_CONTRACT_INVALID", "revision", "not_advancing")
     return True
 
 
@@ -894,7 +915,8 @@ def default_audit_path(state_dir=None):
     return os.path.join(base, "boundary-audit.jsonl")
 
 
-def load_egress_config(path=None, *, now=None, prev=None):
+def load_egress_config(path=None, *, now=None, prev=None,
+                       allow_withdrawals=False):
     """Load and validate ``$HAO_EGRESS_CONFIG`` under strict permissions.
 
     The file must be a regular non-symlink file with mode 0600 inside a
@@ -943,7 +965,8 @@ def load_egress_config(path=None, *, now=None, prev=None):
         raise
     except Exception:
         raise PolicyError("E_CONTRACT_INVALID", None, "config_json")
-    validated = validate_egress_config(data, now=now)
+    validated = validate_egress_config(
+        data, now=now, allow_withdrawals=allow_withdrawals)
     if prev is not None:
         validate_egress_revision(prev, validated)
     return validated
@@ -1499,21 +1522,21 @@ def validate_slot_card(template, fields, target, config, *, releases_used=0,
     if len(card_text) > contract["max_card_chars"]:
         raise PolicyError("E_CARD_LIMIT", "card", "card_length")
 
-    # Layer 8: final payload recheck on the rendered card.
+    # Layer 8: final payload recheck on the rendered card (shared guard).
     deny_terms = config.get("deny_terms", [])
     hits = _payload_hits(card_text, deny_terms)
+    attributed = None
     if any(hits.values()):
-        attributed = None
         for key in required:
             for render_val in (values[key], vals_for_check.get(key, "")):
                 field_hits = _payload_hits(render_val, deny_terms)
                 if any(field_hits.values()):
                     attributed = key
-                    hits = field_hits
                     break
             if attributed:
                 break
-        _raise_payload_error(hits, context="card", field=attributed)
+    check_final_egress_payload(card_text, deny_terms, context="card",
+                               field=attributed)
 
     return {
         "template": template,
@@ -1531,6 +1554,33 @@ def render_slot_card(template, fields, target, config, **kwargs):
     """Convenience wrapper returning only the canonical card text."""
     return validate_slot_card(template, fields, target, config,
                               **kwargs)["card_text"]
+
+
+def is_public_guide_reply(text, token=None):
+    """True only when the reply body is exactly the public-guide request.
+
+    Trailing protocol lines (the completion sentinel) and trailing blank
+    lines are removed before the exact single-line ASCII comparison.
+    """
+    if not isinstance(text, str):
+        return False
+    lines = text.splitlines()
+    while lines:
+        line = lines[-1]
+        if not line.strip():
+            lines.pop()
+            continue
+        m = re.match(r"^HAO_DONE hao-([0-9a-f]{16})$", line)
+        if m:
+            if token is not None:
+                expected = token[4:] if (isinstance(token, str)
+                                          and token.startswith("hao-")) else token
+                if not isinstance(expected, str) or m.group(1) != expected:
+                    return False
+            lines.pop()
+            continue
+        break
+    return lines == [PUBLIC_GUIDE_REQUEST]
 
 
 # --- remote integrity plaintext frame --------------------------------------

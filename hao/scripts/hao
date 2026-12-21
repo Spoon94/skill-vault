@@ -1353,16 +1353,622 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
     }
 
 
+def _egress_audit_precheck(b, state_dir):
+    import stat as _stat
+    if os.path.exists(state_dir):
+        try:
+            st = os.lstat(state_dir)
+        except OSError:
+            return "E_AUDIT_UNAVAILABLE"
+        if (not _stat.S_ISDIR(st.st_mode) or _stat.S_ISLNK(st.st_mode)
+                or _stat.S_IMODE(st.st_mode) != 0o700):
+            return "E_AUDIT_UNAVAILABLE"
+    audit_path = b.default_audit_path(state_dir=state_dir)
+    if os.path.lexists(audit_path):
+        try:
+            ast = os.lstat(audit_path)
+        except OSError:
+            return "E_AUDIT_UNAVAILABLE"
+        if (not _stat.S_ISREG(ast.st_mode) or _stat.S_ISLNK(ast.st_mode)
+                or _stat.S_IMODE(ast.st_mode) != 0o600):
+            return "E_AUDIT_UNAVAILABLE"
+    return None
+
+
+def _load_egress_config_with_prev(b, prev):
+    try:
+        config = b.load_egress_config()
+    except b.PolicyError as exc:
+        if (isinstance(prev, dict) and exc.error_code == "E_RELEASE_POLICY"
+                and exc.rule_id == "slot_gap"):
+            config = b.load_egress_config(allow_withdrawals=True)
+        else:
+            raise
+    if isinstance(prev, dict) and config != prev:
+        b.validate_egress_revision(prev, config)
+    return config
+
+
+def _load_egress_for_state(b, state):
+    return _load_egress_config_with_prev(b, state.get("config"))
+
+
+def _sync_egress_slots(state, config):
+    state.setdefault("tickets", {})
+    state.setdefault("slots", {})
+    state.setdefault("groups", {})
+    state.setdefault("threads", {})
+    state.setdefault("scope_usage", {})
+    old_cfg = state.get("config")
+    now = time.time()
+    if isinstance(old_cfg, dict):
+        old_tickets = {t.get("id"): t for t in old_cfg.get(
+            "release_tickets", []) if isinstance(t, dict)}
+        new_tickets = {t.get("id") for t in config.get(
+            "release_tickets", []) if isinstance(t, dict)}
+        for tid, oldt in old_tickets.items():
+            if tid in new_tickets or not isinstance(oldt, dict):
+                continue
+            rec = state["tickets"].get(tid)
+            if isinstance(rec, dict) and rec.get("status") == "pending":
+                rec["status"] = "withdrawn"
+                rec["delivery"] = "withdrawn"
+                rec["updated"] = now
+            slots = state["slots"].get(oldt.get("recipient"), {})
+            ent = slots.get(str(oldt.get("slot"))) if isinstance(slots, dict) else None
+            if isinstance(ent, dict) and ent.get("status") == "pending":
+                ent["status"] = "withdrawn"
+                ent["delivery"] = "withdrawn"
+                ent["updated"] = now
+    for item in config.get("release_tickets", []):
+        if not isinstance(item, dict):
+            continue
+        tid = item.get("id")
+        rec = item.get("recipient")
+        slot = str(item.get("slot"))
+        slots = state["slots"].setdefault(rec, {})
+        if slot not in slots:
+            slots[slot] = {"ticket": tid, "status": "pending",
+                           "delivery": "pending"}
+        if tid not in state["tickets"]:
+            state["tickets"][tid] = {
+                "status": slots[slot].get("status", "pending"),
+                "recipient": rec, "slot": item.get("slot"),
+                "delivery": "pending"}
+
+
+def _guide_child(config, ticket_id):
+    for item in config.get("release_tickets", []):
+        if (isinstance(item, dict)
+                and item.get("guide_for") == ticket_id):
+            return item
+    return None
+
+
+def _collect_card_pairs(card_fields, stdin_text):
+    pairs = []
+    for raw in card_fields or []:
+        if not isinstance(raw, str) or "=" not in raw:
+            raise _boundary().PolicyError("E_CARD_SCHEMA", "fields", "format")
+        key, value = raw.split("=", 1)
+        pairs.append((key, value))
+    if stdin_text is not None:
+        for line in stdin_text.splitlines():
+            if not line.strip():
+                continue
+            if ":" not in line:
+                raise _boundary().PolicyError("E_CARD_SCHEMA", "fields",
+                                              "stdin_format")
+            key, value = line.split(":", 1)
+            pairs.append((key.strip(), value.strip()))
+    return pairs
+
+
+def _resolve_recipient_target(recipient):
+    def _by_label_name(machine):
+        rc, out, err = run_herdr(["pane", "list"], machine)
+        if rc != 0:
+            return None, None, herdr_error_rc(err, 8)
+        try:
+            panes = json.loads(out)["result"]["panes"]
+        except Exception:
+            return None, None, fail(8, "herdr returned invalid JSON for pane list")
+        matches = []
+        for p in panes:
+            label = p.get("label") or ""
+            if _parse_label(label).get("name") == recipient:
+                matches.append((p.get("pane_id"), label))
+        if len(matches) == 1:
+            return matches[0][0], matches[0][1], None
+        if len(matches) > 1:
+            return None, None, 6
+        return None, None, 3
+
+    pane, hint, rc = _resolve_target_full(recipient)
+    if rc:
+        return None, None, None, rc
+    if pane != recipient or hint is not None:
+        return pane, hint, None, None
+    pane, hint, rc = _by_label_name(None)
+    if rc is None:
+        return pane, hint, None, None
+    if rc == 6:
+        return None, None, None, 6
+    if rc != 3:
+        return None, None, None, rc
+    for machine in _machine_profiles():
+        p2, h2, r2 = _resolve_target_full(recipient, machine)
+        if not r2 and (p2 != recipient or h2 is not None):
+            return p2, h2, machine, None
+        p2, h2, r2 = _by_label_name(machine)
+        if r2 is None:
+            return p2, h2, machine, None
+    return None, None, None, 3
+
+
+def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
+                 action, route_class, policy_version):
+    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    if rc == 0:
+        try:
+            l.egress_mark(shortid, "sent", delivery="sent",
+                          ticket_id=ticket_id)
+        except Exception:
+            try:
+                l.egress_mark(shortid, "unknown", delivery="uncertain",
+                              ticket_id=ticket_id, block_session=True)
+            except Exception:
+                pass
+            try:
+                audit.write_result("uncertain", policy_version, route_class,
+                                   action, "ledger_failed")
+            except Exception:
+                pass
+            return fail(8, "egress ledger update failed after dispatch")
+        try:
+            audit.write_result("sent", policy_version, route_class, action,
+                               "ok")
+        except b.PolicyError as exc:
+            try:
+                l.egress_mark(shortid, "unknown", delivery="uncertain",
+                              ticket_id=ticket_id, block_session=True)
+            except Exception:
+                pass
+            return _policy_from(exc)
+        except Exception:
+            try:
+                l.egress_mark(shortid, "unknown", delivery="uncertain",
+                              ticket_id=ticket_id, block_session=True)
+            except Exception:
+                pass
+            return _policy_fail("E_AUDIT_UNAVAILABLE")
+        return None
+    timed_out = "timed out" in (err or "").lower()
+    delivery = "uncertain" if timed_out else "failed"
+    try:
+        l.egress_mark(shortid, "unknown", delivery=delivery,
+                      ticket_id=ticket_id)
+    except Exception:
+        pass
+    try:
+        audit.write_result("uncertain" if timed_out else "failed",
+                           policy_version, route_class, action,
+                           "timeout" if timed_out else "send_failed")
+    except Exception:
+        pass
+    if timed_out:
+        return fail(8, "herdr agent prompt timed out; egress delivery "
+                       "uncertain; task retained for manual verification")
+    code = _herdr_err_code(err)
+    return fail(ERR.get(code, 8) if code else 8,
+                "herdr agent prompt failed; egress delivery uncertain")
+
+
+def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
+                             tier, token, shortid, route_class,
+                             workspace=None):
+    b = _boundary()
+    led = _load_module("hao_ledger", "ledger.py")
+    l = led.Ledger()
+    meta = {}
+    fields = {
+        "token": token,
+        "target": pane,
+        "machine": machine,
+        "wake": None,
+        "mode": "sentinel",
+        "result_path": None,
+        "caller": os.environ.get("HERDR_PANE_ID"),
+        "target_label": label,
+        "target_workspace": workspace or (
+            pane.split(":", 1)[0] if ":" in pane else None),
+        "egress_kind": "release",
+    }
+
+    def prepare(state):
+        if state.get("blocked"):
+            raise b.PolicyError("E_RELEASE_STATE", "state", "audit_pending")
+        config = _load_egress_for_state(b, state)
+        rendered = b.render_release_card(config, ticket_id, choice)
+        _sync_egress_slots(state, config)
+        ticket = next((t for t in config.get("release_tickets", [])
+                       if isinstance(t, dict) and t.get("id") == ticket_id),
+                      None)
+        if ticket is None:
+            raise b.PolicyError("E_RELEASE_POLICY", "ticket",
+                                "unknown_ticket")
+        tid = ticket["id"]
+        recipient = ticket["recipient"]
+        slot = ticket["slot"]
+        slot_entry = state["slots"].get(recipient, {}).get(str(slot))
+        if not isinstance(slot_entry, dict) or slot_entry.get("status") != "pending":
+            raise b.PolicyError("E_RELEASE_STATE", "slot", "not_pending")
+        if slot_entry.get("ticket") != tid:
+            raise b.PolicyError("E_RELEASE_STATE", "slot", "mismatch")
+        for key, ent in state["slots"].get(recipient, {}).items():
+            try:
+                prev_slot = int(key)
+            except Exception:
+                continue
+            if prev_slot < slot and isinstance(ent, dict):
+                if ent.get("status") not in ("sent", "skipped", "withdrawn"):
+                    raise b.PolicyError("E_RELEASE_STATE", "slot", "order")
+        if "guide_for" in ticket:
+            orig = state["tickets"].get(ticket["guide_for"])
+            if (not isinstance(orig, dict) or orig.get("status") != "sent"
+                    or orig.get("guide_requested") is not True):
+                raise b.PolicyError("E_RELEASE_STATE", "slot",
+                                    "guide_not_requested")
+        task_text = rendered["card_text"]
+        child = _guide_child(config, tid)
+        if child is not None:
+            task_text = task_text + "\n" + b.PUBLIC_GUIDE_HINT
+            b._validate_release_body(task_text)
+        prompt = build_prompt(task_text, token, None, text_only=True,
+                              tier=tier, max_lines=None, role=role)
+        if token in prompt:
+            raise b.PolicyError("E_RELEASE_SCAN", "card", "token")
+        b.check_final_egress_payload(prompt, config.get("deny_terms", []),
+                                     context="release", field="card")
+        now = time.time()
+        if "branches" in ticket:
+            group = ticket["group"]
+            existing = state["groups"].get(group)
+            if isinstance(existing, dict) and existing.get("used"):
+                raise b.PolicyError("E_RELEASE_STATE", "group", "used")
+            state["groups"][group] = {
+                "used": True, "ticket": tid, "shortid": shortid,
+                "status": "reserved", "delivery": "pending", "updated": now}
+        state["slots"][recipient][str(slot)] = {
+            "ticket": tid, "status": "reserved", "shortid": shortid,
+            "delivery": "pending", "updated": now}
+        state["tickets"][tid] = {
+            "status": "reserved", "recipient": recipient, "slot": slot,
+            "shortid": shortid, "delivery": "pending", "updated": now,
+            "guide_requested": False}
+        state["config"] = config
+        meta["config"] = config
+        meta["policy_version"] = config.get("contract_id") or "contract"
+        fields["prompt"] = prompt
+        fields["egress_ticket"] = tid
+        fields["egress_recipient"] = recipient
+        fields["egress_group"] = ticket["group"]
+        return {"prompt": prompt, "config": config, "ticket_id": tid}
+
+    def busy_check():
+        seq, st, snap_rc = _agent_snapshot(pane, machine)
+        if snap_rc:
+            raise led.EgressTransport(snap_rc, "target snapshot failed")
+        if st == "working":
+            raise led.EgressBusy("working")
+        fields["submit_seq"] = seq
+        fields["submit_state"] = st
+
+    state_dir = led.state_dir()
+    perr = _egress_audit_precheck(b, state_dir)
+    if perr:
+        return _policy_fail(perr)
+    audit = b.SessionAudit(state_dir=state_dir)
+
+    def before_write():
+        try:
+            audit.write_intent(meta.get("policy_version", "contract"),
+                               route_class, "release", "ok")
+        except b.PolicyError:
+            raise
+        except Exception:
+            raise b.PolicyError("E_AUDIT_UNAVAILABLE", "audit", "write")
+
+    try:
+        ctx = l.egress_reserve(shortid, pane, machine, fields, prepare,
+                               before_write=before_write,
+                               busy_check=busy_check)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    except led.EgressBusy:
+        return fail(6, f"target {pane} is busy; egress release refused")
+    except led.EgressTransport as exc:
+        if exc.message:
+            _set_error(exc.message)
+        return exc.rc
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    except Exception:
+        return fail(8, "egress ledger reservation failed")
+    policy_version = ctx["config"].get("contract_id") or "contract"
+    failed = _send_egress(l, b, audit, shortid, pane, machine, ctx["prompt"],
+                          ctx["ticket_id"], "release", route_class,
+                          policy_version)
+    if failed is not None:
+        return failed
+    cap = _effective_cap(tier, None)
+    return {
+        "token": token,
+        "shortid": shortid,
+        "next": _wait_next_text(pane, shortid, 1800, "sentinel", machine),
+        "role": role,
+        "tier": tier,
+        "max_lines": cap,
+        "mode": "sentinel",
+    }
+
+
+def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
+                          card, card_fields, card_stdin, thread, wait, timeout,
+                          max_lines, route_class, workspace=None):
+    b = _boundary()
+    led = _load_module("hao_ledger", "ledger.py")
+    l = led.Ledger()
+    parsed = b.parse_label(label or "", _roles())
+    recipient = parsed.get("name")
+    if not recipient or parsed.get("trusted"):
+        return _policy_fail("E_CONTRACT_SCOPE" if not recipient
+                            else "E_ROUTE_DENIED")
+    if parsed.get("trust_state") not in ("absent",):
+        return _policy_fail("E_ROUTE_DENIED")
+    stdin_text = None
+    if card_stdin:
+        try:
+            stdin_text = sys.stdin.read()
+        except Exception:
+            stdin_text = ""
+    meta = {}
+    fields = {
+        "token": token,
+        "target": pane,
+        "machine": machine,
+        "wake": None,
+        "mode": "sentinel",
+        "result_path": None,
+        "caller": os.environ.get("HERDR_PANE_ID"),
+        "target_label": label,
+        "target_workspace": workspace or (
+            pane.split(":", 1)[0] if ":" in pane else None),
+        "egress_kind": "card",
+    }
+
+    def prepare(state):
+        if state.get("blocked"):
+            raise b.PolicyError("E_RELEASE_STATE", "state", "audit_pending")
+        config = _load_egress_for_state(b, state)
+        _sync_egress_slots(state, config)
+        pairs = _collect_card_pairs(card_fields, stdin_text)
+        contract = config.get("slot_contract") or {}
+        pre = b.validate_slot_card(
+            card, pairs, recipient, config, releases_used=0,
+            followups_used=0, is_followup=bool(thread),
+            release_id="rel-00",
+            followups_left=int(contract.get("max_followups", 0)))
+        scope = pre["scope"]
+        usage_key = recipient + ":" + scope
+        usage = state["scope_usage"].get(usage_key)
+        if not isinstance(usage, dict):
+            usage = {"releases_used": 0, "followups_used": 0}
+        existing_releases = int(usage.get("releases_used", 0))
+        existing_followups = int(usage.get("followups_used", 0))
+        if thread is not None:
+            release_id = thread
+            is_followup = True
+        else:
+            seq = 1
+            release_id = f"rel-{seq:02d}"
+            while release_id in state["threads"]:
+                seq += 1
+                release_id = f"rel-{seq:02d}"
+            is_followup = False
+        after_releases = existing_releases + 1
+        after_followups = existing_followups + (1 if is_followup else 0)
+        followups_left = max(0, int(contract.get("max_followups", 0))
+                             - after_followups)
+        out = b.validate_slot_card(
+            card, pairs, recipient, config, releases_used=existing_releases,
+            followups_used=existing_followups, is_followup=is_followup,
+            release_id=release_id, followups_left=followups_left)
+        if thread is not None:
+            tinfo = state["threads"].get(thread)
+            if not isinstance(tinfo, dict):
+                raise b.PolicyError("E_RELEASE_STATE", "thread", "unknown")
+            if (tinfo.get("recipient") != recipient
+                    or tinfo.get("scope") != scope):
+                raise b.PolicyError("E_RELEASE_STATE", "thread", "mismatch")
+        out["followups_used"] = after_followups
+        out["followups_left"] = followups_left
+        out["release_id"] = release_id
+        prompt = build_prompt(out["card_text"], token, None, text_only=True,
+                              tier=tier, max_lines=max_lines, role=role)
+        if token in prompt:
+            raise b.PolicyError("E_OUTPUT_LEAK", "card", "token")
+        b.check_final_egress_payload(prompt, config.get("deny_terms", []),
+                                     context="card", field="card")
+        now = time.time()
+        state["scope_usage"][usage_key] = {
+            "releases_used": after_releases,
+            "followups_used": after_followups,
+            "updated": now}
+        existing_thread = state["threads"].get(release_id)
+        if isinstance(existing_thread, dict):
+            existing_thread["updated"] = now
+        else:
+            state["threads"][release_id] = {
+                "recipient": recipient, "scope": scope,
+                "created": now, "updated": now}
+        state["config"] = config
+        meta["config"] = config
+        meta["policy_version"] = config.get("contract_id") or "contract"
+        fields["prompt"] = prompt
+        fields["egress_release_id"] = release_id
+        fields["egress_recipient"] = recipient
+        fields["egress_scope"] = scope
+        fields["egress_template"] = card
+        return {"prompt": prompt, "config": config, "card": out}
+
+    def busy_check():
+        seq, st, snap_rc = _agent_snapshot(pane, machine)
+        if snap_rc:
+            raise led.EgressTransport(snap_rc, "target snapshot failed")
+        if st == "working":
+            raise led.EgressBusy("working")
+        fields["submit_seq"] = seq
+        fields["submit_state"] = st
+
+    state_dir = led.state_dir()
+    perr = _egress_audit_precheck(b, state_dir)
+    if perr:
+        return _policy_fail(perr)
+    audit = b.SessionAudit(state_dir=state_dir)
+
+    def before_write():
+        try:
+            audit.write_intent(meta.get("policy_version", "contract"),
+                               route_class, "card", "ok")
+        except b.PolicyError:
+            raise
+        except Exception:
+            raise b.PolicyError("E_AUDIT_UNAVAILABLE", "audit", "write")
+
+    try:
+        ctx = l.egress_reserve(shortid, pane, machine, fields, prepare,
+                               before_write=before_write,
+                               busy_check=busy_check)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    except led.EgressBusy:
+        return fail(6, f"target {pane} is busy; egress card refused")
+    except led.EgressTransport as exc:
+        if exc.message:
+            _set_error(exc.message)
+        return exc.rc
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    except Exception:
+        return fail(8, "egress ledger reservation failed")
+    policy_version = ctx["config"].get("contract_id") or "contract"
+    failed = _send_egress(l, b, audit, shortid, pane, machine, ctx["prompt"],
+                          None, "card", route_class, policy_version)
+    if failed is not None:
+        return failed
+    cap = _effective_cap(tier, max_lines)
+    card_meta = {
+        "card_type": card,
+        "scope": ctx["card"]["scope"],
+        "release_id": ctx["card"]["release_id"],
+        "contract_id": ctx["card"]["contract_id"],
+        "followups_used": ctx["card"]["followups_used"],
+        "followups_left": ctx["card"]["followups_left"],
+    }
+    if wait:
+        result = cmd_wait(pane, token, timeout, "sentinel", machine)
+        if isinstance(result, dict):
+            result = dict(result)
+            result.update({"role": role, "tier": tier, "max_lines": cap,
+                           "mode": "sentinel"})
+            result.update(card_meta)
+        return result
+    out = {
+        "token": token,
+        "shortid": shortid,
+        "next": _wait_next_text(pane, shortid, timeout, "sentinel", machine),
+        "role": role,
+        "tier": tier,
+        "max_lines": cap,
+        "mode": "sentinel",
+    }
+    out.update(card_meta)
+    cols = pane_width(pane, machine)
+    if cols is not None:
+        out["target_cols"] = cols
+    return out
+
+
+def cmd_release(ticket_id, choice=None):
+    b = _boundary()
+    caller = _caller_actor()
+    if caller.get("kind") != "trusted_coordinator":
+        return _policy_fail("E_ROUTE_DENIED")
+    led = _load_module("hao_ledger", "ledger.py")
+    l = led.Ledger()
+    try:
+        prev = l.egress_peek_config()
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    try:
+        config = _load_egress_config_with_prev(b, prev)
+        rendered = b.render_release_card(config, ticket_id, choice)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    recipient = rendered["recipient"]
+    pane, hint, machine, rrc = _resolve_recipient_target(recipient)
+    if rrc:
+        return fail(rrc, f"recipient {recipient} not found") if rrc == 3 else rrc
+    lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
+    if lrc != 0:
+        code = _herdr_err_code(lerr)
+        if code in ("pane_not_found", "agent_not_found"):
+            return fail(3, f"recipient {recipient} not found")
+        return herdr_error_rc(lerr, 8)
+    try:
+        pane_obj = json.loads(lout)["result"]["pane"]
+        label = pane_obj.get("label") or ""
+        pane_workspace = pane_obj.get("workspace_id")
+    except Exception:
+        return fail(8, "herdr returned invalid JSON for pane get")
+    parsed = b.parse_label(label, _roles())
+    if (parsed.get("name") != recipient or parsed.get("trusted")
+            or parsed.get("trust_state") != "absent"):
+        return _policy_fail("E_ROUTE_DENIED")
+    target_actor = b.classify_actor(label, _roles())
+    route = b.decide_route(caller, target_actor, "release", release=True)
+    if not route.get("allowed"):
+        return _policy_fail(_route_error_code(route, caller, target_actor))
+    nm = _load_module("names", "names.py")
+    role = label_role(label)
+    tier = nm.tier_of(role)
+    hexpart = os.urandom(8).hex()
+    token = "hao-" + hexpart
+    shortid = hexpart[:12]
+    return _dispatch_egress_release(
+        ticket_id, choice, pane, label, machine, role, tier, token, shortid,
+        route.get("route_class") or "coord_to_untrusted_release",
+        workspace=pane_workspace)
+
+
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
             strict_ledger=False, text_only=False, max_lines=None,
-            classification=None, as_human=False, intent=None, ref=None):
+            classification=None, as_human=False, intent=None, ref=None,
+            card=None, card_fields=None, card_stdin=False, thread=None):
     if max_lines is not None and max_lines < 0:
         return fail(2, "--max-lines must be 0 or a positive number")
-    if text is not None and (classification == "sensitive"
+    card_mode = card is not None
+    if not card_mode and (card_fields is not None or card_stdin
+                          or thread is not None):
+        return _ask_usage_error()
+    if card_mode and (intent is not None or ref is not None):
+        return _ask_usage_error()
+    if text is not None and (card_mode or classification == "sensitive"
                              or intent is not None or ref is not None):
         return _ask_usage_error()
     if (text is None and classification != "sensitive"
-            and intent is None and ref is None):
+            and intent is None and ref is None and not card_mode):
         return _ask_usage_error()
     _led = _load_module("hao_ledger", "ledger.py")
     hexpart = os.urandom(8).hex()          # exactly 16 hex
@@ -1392,10 +1998,28 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         return _policy_fail("E_SECRET_REF_ONLY")
     boundary_context = bool(
         classification is not None or as_human or intent is not None
-        or ref is not None or "#" in (label or ""))
+        or ref is not None or card_mode or card_stdin
+        or card_fields is not None or thread is not None
+        or "#" in (label or ""))
     if boundary_context:
         caller = _caller_actor()
         target_actor, _target_presence = _target_actor_for(label, pane, machine)
+        if card_mode:
+            route = b.decide_route(
+                caller, target_actor, "ask", classification=classification,
+                card=card, release=False, as_human=as_human, wait=wait,
+                is_tty=_is_tty_stdin(), wake=bool(wake))
+            if not route.get("allowed"):
+                return _policy_fail(_route_error_code(route, caller, target_actor))
+            if caller.get("kind") != "trusted_coordinator":
+                return _policy_fail("E_ROUTE_DENIED")
+            if classification is not None and classification != "ordinary":
+                return _policy_fail("E_ROUTE_DENIED")
+            return _dispatch_egress_card(
+                pane, label, machine, role, tier, token, shortid, card,
+                card_fields, card_stdin, thread, wait, timeout, max_lines,
+                route.get("route_class") or "coord_to_untrusted_card",
+                workspace=pane_workspace)
         if as_human:
             herr = b.validate_human_invocation(
                 "ask", True, wait, _is_tty_stdin(),
@@ -3168,7 +3792,7 @@ def build_parser():
     def add(name, func, aliases=(), desc=None):
         sp = sub.add_parser(name, aliases=list(aliases), description=desc, help=desc)
         sp.set_defaults(func=func)
-        if name in ("ask", "wait"):
+        if name in ("ask", "wait", "release"):
             def _safe_error(message, _sp=sp):
                 _sp.print_usage(sys.stderr)
                 _sp.exit(2, f"{_sp.prog}: error: usage error\n")
@@ -3203,7 +3827,7 @@ def build_parser():
 
     sp = add("restore", lambda a: cmd_restore(a.workspace or a.workspace_opt, a.all,
                                                 a.adopt, a.dry_run, a.pick, a.machine), ["r"],
-             "Restore agent names from hao- pane labels after restart.")
+             "Restore names from hao- pane labels.")
     sp.add_argument("workspace", nargs="?", default=None,
                     help="workspace id (positional alternative to --workspace)")
     sp.add_argument("--workspace", dest="workspace_opt", metavar="WORKSPACE",
@@ -3222,7 +3846,8 @@ def build_parser():
                                        a.timeout, a.machine, a.strict_ledger,
                                        a.text_only, a.max_lines,
                                        a.classification, a.as_human, a.intent,
-                                       a.ref), ["a"],
+                                       a.ref, a.card, a.card_fields,
+                                       a.card_stdin, a.thread), ["a"],
              "Dispatch a task to an agent, optionally waiting for completion.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("text", nargs="?", help="task text to send")
@@ -3233,6 +3858,15 @@ def build_parser():
                     help="approved high-side intent id from the egress config")
     sp.add_argument("--ref", metavar="URI",
                     help="non-secret high-side reference from an approved domain")
+    sp.add_argument("--card", metavar="TEMPLATE",
+                    help="egress slot card template (task or explain)")
+    sp.add_argument("-f", dest="card_fields", action="append",
+                    metavar="KEY=VALUE",
+                    help="egress slot card field (repeatable)")
+    sp.add_argument("--card-stdin", dest="card_stdin", action="store_true",
+                    help="read egress slot card fields as key: value lines")
+    sp.add_argument("--thread", metavar="RELEASE_ID",
+                    help="original card release id for follow-up budget")
     sp.add_argument("--as-human", dest="as_human", action="store_true",
                     help="unlabeled interactive human terminal direct dispatch; "
                          "requires --wait (sensitive #trusted targets)")
@@ -3250,6 +3884,13 @@ def build_parser():
     sp.add_argument("--max-lines", type=int, default=None, metavar="N",
                     help="max lines of the peer's reply; default by tier (top 15, mid 40, low unlimited), 0 = unlimited")
     sp.add_argument("--json", action="store_true", help="accepted; ask always emits JSON")
+
+    sp = add("release", lambda a: cmd_release(a.ticket, a.choice), [],
+             "Release a pre-approved egress ticket.")
+    sp.add_argument("ticket", help="pre-approved ticket id")
+    sp.add_argument("choice", nargs="?", default=None,
+                    help="branch choice for a two-option ticket")
+    sp.add_argument("--json", action="store_true", help="accepted; release emits JSON")
 
     def _wait_run(a):
         tok = a.token or a.token_opt
@@ -3423,8 +4064,8 @@ def build_parser():
 
     return p
 
-_STATE_CHANGE_COMMANDS = {"name", "clear", "restore", "ask", "done",
-                          "result", "say"}
+_STATE_CHANGE_COMMANDS = {"name", "clear", "restore", "ask", "release",
+                          "done", "result", "say"}
 
 def _machine_preflight(machine):
     """Return an error code or None before a --machine command touches state."""
@@ -3457,7 +4098,7 @@ def main(argv=None):
         return 0
     cmd0_hint = _CMD_ALIASES.get(argv[0], argv[0]) if argv else None
     try:
-        if (cmd0_hint in ("ask", "wait") and "--help" not in argv
+        if (cmd0_hint in ("ask", "wait", "release") and "--help" not in argv
                 and "-h" not in argv):
             import contextlib
             import io
@@ -3477,7 +4118,7 @@ def main(argv=None):
         # their promise of JSON on every failure path and never echo input.
         if exc.code and argv:
             cmd0 = _CMD_ALIASES.get(argv[0], argv[0])
-            if cmd0 in ("ask", "wait"):
+            if cmd0 in ("ask", "wait", "release"):
                 print(json.dumps({"ok": False, "error": "usage error",
                                   "exit": exc.code}, ensure_ascii=False))
         raise
@@ -3510,7 +4151,7 @@ def main(argv=None):
         return 11
     if isinstance(result, int) and result:
         reason = _error_reason(cmd, result)
-        always_json = cmd in ("ask", "wait")
+        always_json = cmd in ("ask", "wait", "release")
         if ((always_json or (_JSON_OUTPUT and cmd in _JSON_COMMANDS))
                 and not _JSON_HANDLED):
             dest = sys.stderr if cmd == "done" else sys.stdout

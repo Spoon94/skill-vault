@@ -12,7 +12,9 @@ import fcntl
 import json
 import os
 import re
+import copy
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -89,6 +91,26 @@ class ProtectedConflict(Exception):
         super().__init__(shortid or "protected_conflict")
 
 
+class EgressBusy(Exception):
+    """The egress recipient is busy or already owns an active task."""
+
+
+class EgressTransport(Exception):
+    """Transport failure while preparing an egress reservation."""
+
+    def __init__(self, rc, message=""):
+        self.rc = rc
+        self.message = message
+        super().__init__(message or f"egress transport failure {rc}")
+
+
+class EgressStateError(Exception):
+    """The session-temporary egress state is unreadable or corrupt."""
+
+
+EGRESS_STATE_NAME = ".boundary-egress"
+
+
 def _is_protected_rec(rec):
     if not isinstance(rec, dict):
         return False
@@ -131,6 +153,50 @@ def _unlock(lf):
         lf.close()
     except OSError:
         pass
+
+
+def _egress_path():
+    return os.path.join(state_dir(), EGRESS_STATE_NAME)
+
+
+def _read_egress_state(base):
+    path = os.path.join(base, EGRESS_STATE_NAME)
+    if not os.path.lexists(path):
+        return {}
+    try:
+        st = os.lstat(path)
+        if (not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)
+                or stat.S_IMODE(st.st_mode) != 0o600):
+            raise EgressStateError("egress state permissions")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except EgressStateError:
+        raise
+    except Exception as exc:
+        raise EgressStateError(f"egress state unreadable: {exc}")
+    if not isinstance(data, dict):
+        raise EgressStateError("egress state type")
+    return data
+
+
+def _write_json_atomic(path, obj):
+    tmp = path + ".tmp"
+    data = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        raw = data.encode("ascii")
+        written = 0
+        while written < len(raw):
+            written += os.write(fd, raw[written:])
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def _write_egress_state(base, state):
+    _write_json_atomic(os.path.join(base, EGRESS_STATE_NAME), state)
 
 
 class Ledger:
@@ -501,6 +567,202 @@ class Ledger:
             except OSError:
                 break
             parent = os.path.dirname(parent)
+
+    def egress_peek_config(self):
+        """Read the active frozen config snapshot without creating state."""
+        base = state_dir()
+        path = os.path.join(base, EGRESS_STATE_NAME)
+        if not os.path.lexists(path):
+            return None
+        lf = _boundary_lock(base)
+        try:
+            return copy.deepcopy(_read_egress_state(base).get("config"))
+        finally:
+            _unlock(lf)
+
+    def egress_reserve(self, shortid, target, machine, fields, prepare,
+                       before_write=None, busy_check=None):
+        """Atomically validate, reserve, audit-intent, and write one egress task.
+
+        ``prepare(new_state)`` runs inside the boundary lock on a deep copy of
+        the session egress state and returns a caller context after mutating
+        the reservation.  The target busy scan runs before the audit intent
+        callback; any exception leaves the stored state untouched.
+        """
+        p = _path(shortid)
+        base = _ensure_dir()
+        lf = _boundary_lock(base)
+        try:
+            old_state = _read_egress_state(base)
+            new_state = copy.deepcopy(old_state)
+            ctx = prepare(new_state)
+            for fn in os.listdir(base):
+                if not fn.endswith(".json") or fn == shortid + ".json":
+                    continue
+                try:
+                    with open(os.path.join(base, fn), encoding="utf-8") as fh:
+                        old = json.load(fh)
+                except Exception:
+                    continue
+                if (old.get("status") == "running"
+                        and old.get("target", old.get("target_pane")) == target
+                        and (old.get("machine", old.get("target_machine")) or None)
+                        == (machine or None)):
+                    raise EgressBusy(fn[:-5])
+            if busy_check is not None:
+                busy_check()
+            if before_write is not None:
+                before_write()
+            rec = dict(fields)
+            rec["status"] = "running"
+            rec.setdefault("delivery", "pending")
+            now = time.time()
+            rec.setdefault("created", now)
+            rec["updated"] = now
+            old_rec = None
+            if os.path.exists(p):
+                try:
+                    with open(p, encoding="utf-8") as fh:
+                        old_rec = fh.read()
+                except Exception:
+                    old_rec = None
+            _write_json_atomic(p, rec)
+            try:
+                _write_egress_state(base, new_state)
+            except Exception:
+                try:
+                    if old_rec is None:
+                        _remove(p)
+                    else:
+                        with open(p, "w", encoding="utf-8") as fh:
+                            fh.write(old_rec)
+                        os.chmod(p, 0o600)
+                except Exception:
+                    pass
+                raise
+            return ctx
+        finally:
+            _unlock(lf)
+
+    def egress_mark(self, shortid, status, delivery=None, ticket_id=None,
+                    block_session=False):
+        """Update reservation delivery state and the task record atomically."""
+        base = _ensure_dir()
+        lf = _boundary_lock(base)
+        try:
+            state = _read_egress_state(base)
+            now = time.time()
+            delivery = delivery or status
+            if ticket_id:
+                ticket = state.get("tickets", {}).get(ticket_id)
+                if isinstance(ticket, dict):
+                    ticket["status"] = status
+                    ticket["delivery"] = delivery
+                    ticket["updated"] = now
+                slots = state.get("slots", {})
+                if isinstance(slots, dict):
+                    for slot_map in slots.values():
+                        if not isinstance(slot_map, dict):
+                            continue
+                        for entry in slot_map.values():
+                            if (isinstance(entry, dict)
+                                    and entry.get("ticket") == ticket_id
+                                    and entry.get("status") not in (
+                                        "skipped", "withdrawn")):
+                                entry["status"] = status
+                                entry["delivery"] = delivery
+                                entry["updated"] = now
+                groups = state.get("groups", {})
+                for entry in groups.values() if isinstance(groups, dict) else []:
+                    if isinstance(entry, dict) and entry.get("ticket") == ticket_id:
+                        entry["status"] = status
+                        entry["delivery"] = delivery
+                        entry["updated"] = now
+            if block_session:
+                state["blocked"] = "audit_pending"
+            _write_egress_state(base, state)
+            p = _path(shortid)
+            if os.path.exists(p):
+                try:
+                    with open(p, encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    if isinstance(rec, dict):
+                        rec["delivery"] = delivery
+                        rec["egress_status"] = status
+                        rec["updated"] = now
+                        _write_json_atomic(p, rec)
+                except Exception:
+                    pass
+        finally:
+            _unlock(lf)
+
+    def egress_note_reply(self, shortid, requested):
+        """Record a completed release reply's public-guide request or skip."""
+        base = state_dir()
+        path = os.path.join(base, EGRESS_STATE_NAME)
+        if not os.path.exists(path):
+            return False
+        lf = _boundary_lock(base)
+        try:
+            state = _read_egress_state(base)
+            p = _path(shortid)
+            if not os.path.exists(p):
+                return False
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except Exception:
+                return False
+            if not isinstance(rec, dict) or rec.get("egress_kind") != "release":
+                return False
+            tid = rec.get("egress_ticket")
+            ticket = state.get("tickets", {}).get(tid)
+            if not isinstance(ticket, dict):
+                return False
+            config = state.get("config") or {}
+            guide = None
+            for item in config.get("release_tickets", []):
+                if (isinstance(item, dict)
+                        and item.get("guide_for") == tid):
+                    guide = item
+                    break
+            if guide is None:
+                return False
+            now = time.time()
+            if requested:
+                if ticket.get("guide_requested") is True:
+                    return False
+                ticket["guide_requested"] = True
+                ticket["updated"] = now
+            else:
+                if ticket.get("guide_requested") is True:
+                    return False
+                if ticket.get("guide_skipped") is True:
+                    return False
+                ticket["guide_skipped"] = True
+                ticket["updated"] = now
+                gid = guide.get("id")
+                gt = state.get("tickets", {}).get(gid)
+                if isinstance(gt, dict) and gt.get("status") == "pending":
+                    gt["status"] = "skipped"
+                    gt["delivery"] = "skipped"
+                    gt["updated"] = now
+                slots = state.get("slots", {})
+                if isinstance(slots, dict):
+                    for slot_map in slots.values():
+                        if not isinstance(slot_map, dict):
+                            continue
+                        for entry in slot_map.values():
+                            if (isinstance(entry, dict)
+                                    and entry.get("ticket") == guide.get("id")
+                                    and entry.get("status") == "pending"):
+                                entry["status"] = "skipped"
+                                entry["delivery"] = "skipped"
+                                entry["updated"] = now
+            _write_egress_state(base, state)
+            return True
+        finally:
+            _unlock(lf)
 
     def cleanup(self, ttl_s=86400, dry_run=False, all_=False, is_running=None):
         stats = {"removed": 0, "locks_removed": 0,

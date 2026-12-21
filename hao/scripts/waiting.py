@@ -1473,6 +1473,19 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                 l.write_done(sid, wait_consumed=True, create=False)
             except Exception as e:
                 _ledger_warn(e)
+        if l is not None and isinstance(result, dict):
+            reply_text = None
+            for key in ("summary", "tail", "file"):
+                if isinstance(result.get(key), str):
+                    reply_text = result[key]
+                    break
+            if reply_text is not None:
+                try:
+                    exact = _boundary().is_public_guide_reply(
+                        reply_text, token=token)
+                    l.egress_note_reply(sid, exact)
+                except Exception:
+                    pass
         consume_now = False
         if isinstance(result, dict):
             consume_now = _reply_payload(result, sid)
@@ -1591,6 +1604,13 @@ def cmd_done(token, summary, final=False):
         # r8#3: the sentinel printed below is the fallback evidence —
         # a ledger failure must never swallow it
         _ledger_warn(e)
+    if l is not None and rec is not None and summary is not None:
+        try:
+            exact = _boundary().is_public_guide_reply(
+                summary, token=rec.get("token") or token)
+            l.egress_note_reply(sid, exact)
+        except Exception:
+            pass
     # same-machine wake: fixed template, no peer summary injection;
     # wake caller missing -> exit3 (ledger done + sentinel still stand)
     wake = rec.get("wake") if rec else None
