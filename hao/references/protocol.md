@@ -14,13 +14,14 @@
 | 8 | herdr/server error (agent_prompt_stalled, remote connection failure, agent_not_ready, agent_pane_not_found, stale_pane_target, invalid_agent_timeout, watch failure, ledger corrupt/unwritable, done not in pane) |
 | 9 | Protocol error (old baseline token, lifecycle did not observe a working transition, stop on unknown agent) |
 | 10 | Cancelled |
+| 11 | Policy blocked (boundary refusal: fixed redacted JSON error with `error_code`; zero raw echo) |
 
 Parse herdr's JSON `error.code` / stderr and **never pass through herdr's exit code**. The mapping is in `ERR` (scripts/hao). Plain-text `unknown machine` also maps to exit 7; `--machine` commands first run the `herdr machine status <m>` preflight, and an unknown machine executes no further action; unreachable herdr or non-JSON output returns exit 8 with no Traceback (doctor keeps its own report format).
 Mutating commands (ask/name/clear/restore) **do not retry blindly** (a connection failure does not mean the mutation did not execute).
 
 ## say
 
-- `say <target> "<text>" [--strict] [--machine MACHINE]` sends `agent prompt` directly; it creates no task and does not read or write the ledger. The target may be a pane id (`w2:p9`), a label, or an agent name.
+- `say <target> "<text>" [--strict] [--classification ordinary] [--machine MACHINE]` sends `agent prompt` directly; it creates no task and does not read or write the ledger. The target may be a pane id (`w2:p9`), a label, or an agent name. `--classification` applies boundary routing; only `ordinary` is accepted.
 - With `--machine`, run the shared preflight `herdr machine status <m>` first: an unknown machine executes no further action (exit 7), and unreachable herdr returns exit 8; `--machine` requires an explicit target, otherwise exit 2 (do not fall back to the local `HERDR_PANE_ID`).
 - herdr round trips for one cross-machine call: 2 for a pane id (preflight + prompt), 3 for a label (one extra `pane list`), 4 for an agent name (one more `agent list`); `--strict` adds one `agent get` each, and returns exit 6 without sending the prompt when the peer is working (one fewer call).
 - No remote machine profile is stored on this machine; cross-machine paths are stub-verified only and have not been tested end to end on real machines.
@@ -98,7 +99,7 @@ Mutating commands (ask/name/clear/restore) **do not retry blindly** (a connectio
 | ask / wait | Always JSON (success and error alike) | Always JSON; `--json` is a no-op |
 | done | Sentinel on the last stdout line | Sentinel still last; JSON goes to stderr |
 | say | Silent success | stdout `{"ok":true,"pane_id"}` |
-| doctor | Check lines text (including TTL cleanup) | stdout `{"ok":bool,"checks":[...]}` |
+| doctor | Check lines text (including TTL cleanup) | stdout `{"ok":bool,"checks":[...]}`; with `--boundary` adds `"boundary":{...}` |
 | clean | Cleanup summary | stdout `{"ok":true,"removed","locks_removed","dirs_removed","kept_running"}` |
 
 `ask` and `doctor` include pane width when `pane layout` is available (`target_cols` / `pane width` check); a width <40 only warns and does not change the exit code.
@@ -125,3 +126,31 @@ All commands accept `--json`; `ask`/`wait` are always JSON (even on failure with
 | `matched_line` | Original line of the matched sentinel (the `HAO_DONE <token>` line), also written to the ledger |
 | `result_path` | Result file path (pane-named `results/<pane>.md` in file mode); still returned after the task record is consumed |
 | `result_consumed` | `true` means result.md was read into `tail` or `file` and then deleted, marked consumed; absent on read failure with `tail_note` |
+
+## Information boundary
+
+Full normative specification: `references/boundary.md`. The core rules are:
+
+- **Labels**: untrusted labels use `^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$` and always yield `trust_marker: null`. Trusted labels must strictly match `hao-([a-z]{4,6})-([a-z]{7,20})-#trusted` with a valid role from `references/roles.md` and live `presence == "online"`; missing role, unknown role, wrong case, duplicate marker, `unadopted`, and `offline` fail closed as untrusted. Shell examples always single-quote complete labels such as `'hao-raven-analyst-#trusted'`.
+- **Trust fields** (`--show-trust` on `list`/`status`, and `name --trusted/--untrusted` responses): `trust_marker` (`"trusted"` or `null`), `effective_trust` (`"trusted"` or `"untrusted"`), `trust_state` (`"active"`, `"absent"`, `"unadopted"`, `"stale"`, `"invalid"`).
+- **Exit 11**: every boundary refusal prints `{"ok":false,"error":"policy_blocked","exit":11,"error_code":"E_..."}`; card rejections may add safe `field` and `rule_id` tokens. No raw input, matched fragment, secret, path, or scanner detail is echoed. Exit `7`/`8` remain connection/machine failures; exit `6` remains busy conflict; exit `2` remains pure usage error (card mode or high-side intent mode with positional text exits 2 without echoing the extra input).
+- **Error codes**: `E_ROUTE_DENIED`, `E_CALLER_UNKNOWN`, `E_TRUST_AUTHORITY`, `E_TRUST_BINDING`, `E_CLASSIFICATION_REQUIRED`, `E_CHANNEL_DENIED`, `E_REMOTE_FRAME`, `E_SECRET_REF_ONLY`, `E_OUTPUT_LEAK`, `E_AUDIT_UNAVAILABLE`, `E_RELEASE_POLICY`, `E_RELEASE_CHOICE`, `E_RELEASE_SCAN`, `E_RELEASE_STATE`, `E_CARD_REQUIRED`, `E_CONTRACT_INVALID`, `E_CARD_SCHEMA`, `E_CONTRACT_SCOPE`, `E_CARD_LIMIT`, `E_BAD_CHARS`, `E_CONTRACT_DENY_TERM`, `E_RAW_VALUE_DENIED`, `E_BUDGET_EXHAUSTED`.
+- **Classification**: `hao ask ... --classification ordinary|sensitive` is required when a dispatch involves a `#trusted` pane. `sensitive` accepts no free text, only an approved `--intent` and non-secret `--ref` from `high_side_inputs` in `$HAO_EGRESS_CONFIG`; root secrets never enter any channel. `--as-human --wait` is limited to an unlabeled real interactive terminal and never bypasses a check; standalone `wait --as-human` is refused.
+- **Session config and audit**: `$HAO_EGRESS_CONFIG` is a mode 0600 file in a mode 0700 directory; strict UTF-8 JSON with `schema_version`, `revision`, `contract_id`, `expires_at`, `allowed_recipients`, `deny_terms`, `high_side_inputs`, `release_tickets`, and `slot_contract` (including `recipient_scopes`). After activation, a revision may only shorten expiry and withdraw tickets; quota never resets across exits, threads, or revisions. The session audit is append-only mode 0600 in a mode 0700 state directory with exactly six fields (`ts`, `policy_version`, `route_class`, `action`, `decision`, `reason_code`); intent is written and fsynced before transport, and failure exits 11 (`E_AUDIT_UNAVAILABLE`) with zero send.
+- **Remote frame**: protected cross-machine dispatch/reads require width >= 80 columns and structured `recent-unwrapped` JSON reads (200 lines, at most one 400-line expansion, no stdout fallback). The trusted sender emits `<<<HAO-B <sid12> <lines> <bytes> <crc32hex8>>>`, LF-normalized UTF-8 plaintext (1-16384 bytes), `<<<HAO-E <sid12>>>`, then `HAO_DONE hao-<16hex>`. Lines, bytes, and CRC32 are recomputed; metadata stays in memory and never enters audit. Cross-machine protected paths are `stub-verified only` on machines without a real remote profile.
+
+### Boundary command contracts
+
+- `hao name <target> <name> --role <role> --trusted [--machine MACHINE] [--dry-run] [--json]` and `--untrusted`: mutually exclusive (exit 2); `--trusted` requires an unlabeled real interactive human terminal and remote width >= 80 columns; an active trusted pane rejects rename/re-role/`clear`/`formation` until `--untrusted`.
+- `hao ask <target> (text | --intent ID --ref URI | --card task|explain -f KEY=VALUE ... [--card-stdin] [--thread RELEASE_ID])` with `--classification ordinary|sensitive`, `--as-human`, `--wait`, `--machine MACHINE`: card mode requires no positional text; raw card values are validated and discarded after canonical rerender.
+- `hao release <ticket> [choice] [--json]`: no target, text, or `--machine` free parameters; target is bound by the frozen ticket. Success JSON reuses the `ask` keys `token`, `shortid`, `next`, `role`, `tier`, `max_lines`, `mode`.
+- `hao doctor [--machine MACHINE] --boundary [--json]`: read-only self-check (no pane body read, no dispatch, no ledger cleanup in boundary mode); existing `ok` and exit semantics are unchanged.
+- `hao list --show-trust` / `hao status --show-trust`: add the three trust fields; malformed `#` labels are listed by `list` for human audit and hidden from untrusted management views where required.
+
+### Boundary JSON increments
+
+- `ask --card` success JSON adds `card_type` (`task` or `explain`), `scope`, `release_id`, `contract_id`, `followups_used`, and `followups_left`, in addition to the existing `ask` fields.
+- `release` success JSON contains `token`, `shortid`, `next`, `role`, `tier`, `max_lines`, and `mode`.
+- `doctor --boundary --json` adds:
+  `{"boundary": {"state": "inactive"|"valid"|"blocked", "scope": "hao_only_remote_disk_isolated_not_pane_acl", "trusted_pane_count": int, "checks": [{"name": str, "status": "pass"|"fail"|"unverified"}]}}`.
+  Check names are `profile_reachable`, `trusted_labels_and_presence`, `trusted_pane_width_ge_80`, `read_source_recent_unwrapped`, `egress_config_valid`, `session_audit_writable`, and `os_profile_isolation` (always `unverified`).

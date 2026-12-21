@@ -2,6 +2,14 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
+## 2026-12-22 · #TBD Information boundary for hao and hao-team (pending merge)
+
+- Added the `#trusted` pane-label boundary: a third label segment `-#trusted` (for example `'hao-raven-analyst-#trusted'`) is parsed fail-closed against the live presence and valid roles; only a human in an interactive terminal grants or revokes it through `hao name --trusted`/`--untrusted`; `restore` strips the marker first and never restores trust. `list`/`status --show-trust` expose `trust_marker`, `effective_trust`, and `trust_state`.
+- Added boundary routing guards across `ask`, `say`, `wait`, `done`, `result`, and management commands, two-level `ordinary`/`sensitive` classification, approved high-side `--intent`/`--ref` inputs, `--as-human --wait` direct dispatch from an unlabeled interactive terminal, 80-column gate, structured `recent-unwrapped` reads, and sender integrity frames.
+- Added fused egress: `hao release <ticket> [choice]` with frozen session config, group quota, sequential slots, `NEED_PUBLIC_GUIDE`, and `fcntl` reservation; `hao ask <target> --card <task|explain> -f key=value` with required `scope`, `recipient_scopes` pair checks, canonical rerendering, and `--thread` follow-up budget. Both share the final payload guard, fixed exit 11 redacted errors, zero bypass switches, and two-phase six-field session audit.
+- Added read-only `hao doctor [--machine MACHINE] --boundary` self-check and the authoritative `references/boundary.md`; updated `protocol.md`, `workflow.md`, `remote.md`, `restore.md`, `SKILL.md`, and `README.md`. Remote protected paths are `stub-verified only` without a real profile, and `herdr` v0.9.5 has no pane-level access control.
+- Added `hao-team` Boundary Gate references and rules for boundary-aware mode selection, layout width floor, CLI launch verification, and teardown; synced the root README index and changelog. (`#TBD`)
+
 ## 2026-12-14 · #36 Wait scroll-loop and missing-ledger dead-wait fixes (pending merge)
 
 - `_ReadGate` now gates on `(state_change_seq, pane.revision)`: in steady-state idle, each round performs only 1 `pane get` and 0 `pane read`; `note_read` moved after the screen read and absorbs revision increments caused by `--lines 200` paging, while same-`seq` rescans are capped by `(2, 8, 30)`-second backoff and a retry ceiling.

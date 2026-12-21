@@ -3673,7 +3673,200 @@ def _print_remote_reminder(names):
           + "; use hao list --all-machines --project <name> --status --json")
 
 
-def cmd_doctor(machine=None):
+BOUNDARY_DOCTOR_SCOPE = "hao_only_remote_disk_isolated_not_pane_acl"
+
+
+def _doctor_audit_check(b):
+    """Read-only check that the session audit target is writable."""
+    import stat
+    path = b.default_audit_path()
+    parent = os.path.dirname(path)
+    try:
+        if os.path.lexists(path):
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                return "fail"
+            if stat.S_IMODE(st.st_mode) != 0o600:
+                return "fail"
+        if os.path.lexists(parent):
+            pst = os.lstat(parent)
+            if not stat.S_ISDIR(pst.st_mode) or stat.S_ISLNK(pst.st_mode):
+                return "fail"
+            if stat.S_IMODE(pst.st_mode) != 0o700:
+                return "fail"
+            if not os.access(parent, os.W_OK | os.X_OK):
+                return "fail"
+            if os.path.lexists(path) and not os.access(path, os.W_OK):
+                return "fail"
+            return "pass"
+        cur = parent
+        while cur and not os.path.lexists(cur):
+            nxt = os.path.dirname(cur)
+            if nxt == cur:
+                return "fail"
+            cur = nxt
+        st = os.lstat(cur)
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            return "fail"
+        if not os.access(cur, os.W_OK | os.X_OK):
+            return "fail"
+        return "pass"
+    except OSError:
+        return "fail"
+
+
+def _doctor_read_source_check(machine):
+    """Check recent-unwrapped support from --help only (never pane body)."""
+    try:
+        rc, out, _err = run_herdr(["pane", "read", "--help"], machine)
+    except Exception:
+        return "unverified"
+    if rc != 0 or not (out or "").strip():
+        return "unverified"
+    return "pass" if "recent-unwrapped" in out else "fail"
+
+
+def _doctor_boundary(machine=None, machine_ok=None):
+    """Read-only boundary self-check; never reads pane text or dispatches."""
+    b = _boundary()
+    roles = _roles()
+    checks = []
+    if machine:
+        reachable = bool(machine_ok)
+        if not reachable:
+            checks.append({"name": "profile_reachable", "status": "fail"})
+            checks.append({"name": "trusted_labels_and_presence",
+                           "status": "fail"})
+            checks.append({"name": "trusted_pane_width_ge_80",
+                           "status": "fail"})
+            checks.append({"name": "read_source_recent_unwrapped",
+                           "status": "unverified"})
+            trusted_count = 0
+            config_path = os.environ.get("HAO_EGRESS_CONFIG")
+            if not config_path:
+                config_status = "pass" if trusted_count == 0 else "fail"
+            else:
+                try:
+                    b.load_egress_config(config_path)
+                    config_status = "pass"
+                except Exception:
+                    config_status = "fail"
+            checks.append({"name": "egress_config_valid",
+                           "status": config_status})
+            checks.append({"name": "session_audit_writable",
+                           "status": _doctor_audit_check(b)})
+            checks.append({"name": "os_profile_isolation",
+                           "status": "unverified"})
+            return {
+                "state": "blocked",
+                "scope": BOUNDARY_DOCTOR_SCOPE,
+                "trusted_pane_count": 0,
+                "checks": checks,
+            }
+        pane_rc, pane_out, _pane_err = run_herdr(["pane", "list"], machine)
+        reachable = pane_rc == 0
+    else:
+        pane_rc, pane_out, _pane_err = run_herdr(["pane", "list"])
+        reachable = pane_rc == 0
+    checks.append({"name": "profile_reachable",
+                   "status": "pass" if reachable else "fail"})
+
+    panes = None
+    if pane_rc == 0:
+        try:
+            rows = json.loads(pane_out)["result"]["panes"]
+            if isinstance(rows, list):
+                panes = rows
+        except Exception:
+            panes = None
+    agent_rc, agent_out, _agent_err = run_herdr(["agent", "list"], machine)
+    agents = None
+    if agent_rc == 0:
+        try:
+            arows = json.loads(agent_out)["result"]["agents"]
+            if isinstance(arows, list):
+                agents = {a.get("pane_id"): a for a in arows
+                          if isinstance(a, dict) and a.get("pane_id")}
+        except Exception:
+            agents = None
+
+    trusted_panes = []
+    labels_ok = panes is not None and agents is not None
+    if panes is not None:
+        for p in panes:
+            if not isinstance(p, dict):
+                labels_ok = False
+                continue
+            label = p.get("label") or ""
+            if "#" not in label:
+                continue
+            syntax = b.parse_label(label, roles, "online")
+            if syntax["trust_state"] != "active":
+                labels_ok = False
+                continue
+            trusted_panes.append(p.get("pane_id"))
+            if agents is not None:
+                presence = _member_presence(label, agents.get(p.get("pane_id")))
+                parsed = b.parse_label(label, roles, presence)
+                if not parsed["trusted"] or presence != "online":
+                    labels_ok = False
+            else:
+                labels_ok = False
+    checks.append({"name": "trusted_labels_and_presence",
+                   "status": "pass" if labels_ok else "fail"})
+
+    if panes is None:
+        width_status = "fail"
+    else:
+        width_status = "pass"
+        for pane_id in trusted_panes:
+            cols = pane_width(pane_id, machine)
+            if cols is None or cols < 80:
+                width_status = "fail"
+                break
+    checks.append({"name": "trusted_pane_width_ge_80",
+                   "status": width_status})
+
+    checks.append({"name": "read_source_recent_unwrapped",
+                   "status": _doctor_read_source_check(machine)})
+
+    trusted_count = len(trusted_panes)
+    config_path = os.environ.get("HAO_EGRESS_CONFIG")
+    if not config_path:
+        config_status = "pass" if trusted_count == 0 else "fail"
+    else:
+        try:
+            b.load_egress_config(config_path)
+            config_status = "pass"
+        except Exception:
+            config_status = "fail"
+    checks.append({"name": "egress_config_valid", "status": config_status})
+    checks.append({"name": "session_audit_writable",
+                   "status": _doctor_audit_check(b)})
+    checks.append({"name": "os_profile_isolation", "status": "unverified"})
+
+    if any(c["status"] == "fail" for c in checks):
+        state = "blocked"
+    elif trusted_count == 0 and not config_path:
+        state = "inactive"
+    else:
+        state = "valid"
+    return {
+        "state": state,
+        "scope": BOUNDARY_DOCTOR_SCOPE,
+        "trusted_pane_count": trusted_count,
+        "checks": checks,
+    }
+
+
+def _print_doctor_boundary(boundary):
+    print(f"boundary: {boundary['state']} "
+          f"(trusted_pane_count={boundary['trusted_pane_count']})")
+    for check in boundary["checks"]:
+        print(f"  {check['name']}: {check['status']}")
+
+
+def cmd_doctor(machine=None, boundary=False):
     global _JSON_HANDLED
     remote_machines = _enabled_remote_machines()
     ledger_stats = {"removed": 0, "kept_running": 0}
@@ -3684,8 +3877,14 @@ def cmd_doctor(machine=None):
         state = led.state_dir()
         state_check["ok"] = (not os.path.exists(state)
                              or (os.path.isdir(state) and os.access(state, os.W_OK)))
-        ledger_stats = led.Ledger().cleanup(is_running=_record_peer_active)
-        ledger_stats["removed"] += _tidy_cancelled()
+        if boundary:
+            if os.path.exists(state) and not (
+                    os.path.isdir(state)
+                    and os.access(state, os.R_OK | os.X_OK)):
+                ledger_ok = False
+        else:
+            ledger_stats = led.Ledger().cleanup(is_running=_record_peer_active)
+            ledger_stats["removed"] += _tidy_cancelled()
     except Exception:
         ledger_ok = False
     ledger_check = {"name": "ledger", "ok": ledger_ok,
@@ -3699,6 +3898,10 @@ def cmd_doctor(machine=None):
         payload = {"ok": all_ok, "checks": checks}
         if remote_machines:
             payload["remote_machines"] = remote_machines
+        boundary_payload = None
+        if boundary:
+            boundary_payload = _doctor_boundary(machine, ok)
+            payload["boundary"] = boundary_payload
         if _JSON_OUTPUT:
             _json_out(payload)
             _JSON_HANDLED = True
@@ -3708,6 +3911,8 @@ def cmd_doctor(machine=None):
             return fail(8, "ledger cleanup failed")
         if not _JSON_OUTPUT:
             print(out)
+            if boundary_payload is not None:
+                _print_doctor_boundary(boundary_payload)
             if remote_machines:
                 _print_remote_reminder(remote_machines)
         return 0
@@ -3736,6 +3941,10 @@ def cmd_doctor(machine=None):
     payload = {"ok": ok, "checks": checks}
     if remote_machines:
         payload["remote_machines"] = remote_machines
+    boundary_payload = None
+    if boundary:
+        boundary_payload = _doctor_boundary(None, True)
+        payload["boundary"] = boundary_payload
     if _JSON_OUTPUT:
         _json_out(payload)
         _JSON_HANDLED = True
@@ -3747,6 +3956,8 @@ def cmd_doctor(machine=None):
             if c["name"] == "pane width":
                 print(f"  cols={c['cols']}" + (" warn: <40 columns"
                                                 if c["warn"] else ""))
+        if boundary_payload is not None:
+            _print_doctor_boundary(boundary_payload)
         if remote_machines:
             _print_remote_reminder(remote_machines)
 
@@ -4057,9 +4268,11 @@ def build_parser():
     sp.add_argument("--dry-run", action="store_true", help="show what would be removed")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
-    sp = add("doctor", lambda a: cmd_doctor(a.machine), [],
+    sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary), [],
              "Check python3, herdr, HERDR_ENV, XDG state, and optional machine.")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    sp.add_argument("--boundary", action="store_true",
+                    help="read-only information-boundary self-check")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
 
     return p

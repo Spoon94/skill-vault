@@ -58,7 +58,7 @@ hao formation standard coordinator=w2:p9 architect=w2:p10 techlead=w2:p11 worker
 | `hao status [TARGET] [--text] [--machine MACHINE] [--show-trust] [--json]` | Pane/agent/task overview (role, tier, group, `presence`, `machine`; running tasks carry `suspected_missing_done`; `processes`/`waiters` list leftover processes and waiters), defaults to the current pane; `--machine` queries a remote pane (does not report remote processes); `--show-trust` adds `trust_marker`, `effective_trust`, and `trust_state` |
 | `hao say TEXT... [--strict] [--classification ordinary] [--machine MACHINE] [--json]` | Send a plain prompt without creating a task; add `--machine` for cross-machine; with `--machine` a target is required (otherwise exit 2); `--classification` applies boundary routing (only ordinary is allowed) |
 | `hao result <shortid> [--target PANE] [--file PATH] [--allow-any-path] [--json]` | Read the result or an explicitly allowed file |
-| `hao doctor [--machine MACHINE] [--json]` | Environment/machine self-check |
+| `hao doctor [--machine MACHINE] [--boundary] [--json]` | Environment/machine self-check; `--boundary` adds a read-only information-boundary check (`boundary.state`, trusted pane count, per-check `pass`/`fail`/`unverified`, no pane body read or dispatch) |
 | `hao clean [--all] [--ttl SECONDS] [--dry-run] [--json]` | Clean terminal/orphan ledger records and result directories |
 
 Short aliases: `n` name, `c` clear, `r` restore, `a` ask, `w` wait, `d` done, `l` list, `s` suggest, `st` status, `sy` say, `rs` result, `fm` formation. All commands accept `--json`; `ask`/`wait` are always JSON and the flag is a no-op.
@@ -112,7 +112,7 @@ The task ledger is a runtime cache: by default at `hao-<uid>/tasks` under the sy
 - Task cards must state the absolute paths of the working directory and branch, so the peer does not land in the default main checkout.
 - **Task text must be self-contained, bounded, and carry `--timeout`.** The peer sees only the text you send and its own working directory. Observed: sending "review PR 7" to pi whose working directory was `/tmp` made it spend minutes finding which repo and which PR, then actually review a merged PR and even create a worktree in the repo.
 - The peer's input box must be empty; unsubmitted text gets submitted together with the prompt or lost.
-- Inside a team, always use `--mode file`: result file, ledger `done`, or screen sentinel - any one completes the task (`via` names the source); it does not depend on the peer retelling the task id and is unaffected by pane width.
+- Inside a team, ordinary tasks always use `--mode file`: result file, ledger `done`, or screen sentinel - any one completes the task (`via` names the source); it does not depend on the peer retelling the task id and is unaffected by pane width. Boundary egress (`hao release` and `hao ask --card`) uses its own text-only sentinel delivery instead.
 - One pane runs one task at a time: dispatching again to the same pane cancels the old running task on it, and the old waiter gets exit 10 (the message names which task replaced it); use multiple panes for parallelism.
 - On a narrow pane (<40 columns), omitting `--mode` automatically uses file mode and prints a one-line hint to stderr; only explicit sentinel/lifecycle gets the old text sentinel warning; when the layout can be read, the return carries `target_cols`.
 - Put waits in an agent in the background (foreground commands are subject to tool timeouts, default 120 seconds); `--wake` is only a supplement when the peer calls `hao done`.
@@ -127,6 +127,15 @@ The task ledger is a runtime cache: by default at `hao-<uid>/tasks` under the sy
 ## Naming and restore
 
 Names match `^[a-z]{4,6}$`, unique per machine; the label has the form `hao-<name>-<role>` and is the only persistent carrier for name and role (zero registry). A non-role segment in an old label is preserved as-is (tier is null). A trusted pane carries the third label segment `-#trusted` (for example `'hao-raven-analyst-#trusted'`); without an active marker the pane is untrusted. Only an interactive human terminal can grant the marker; a pane carrying it cannot be renamed, re-roled, cleared, or swept into a formation batch until `--untrusted` revokes it. `restore` recovers names and roles from labels, strips the marker first from every trusted pane in range, and supports `--workspace` / `--all` / `--pick` / `--dry-run` / `--adopt`; see `references/restore.md` for the algorithm.
+
+## Information boundary
+
+Sensitive handling can use a `#trusted` boundary around an existing role: a trusted pane label has the third segment `-#trusted` (for example `'hao-raven-analyst-#trusted'`), and agent names stay plain. Without the marker a pane is untrusted. Full rules, route matrix, exit 11 error codes, JSON increments, and honest limits are in `references/boundary.md`.
+
+- **Authorization**: only a human in an unlabeled interactive terminal grants `--trusted` or revokes `--untrusted` through `hao name`; remote grants need width >= 80 columns. An active trusted pane must be revoked before rename/re-role/`clear`/`formation`. `restore` strips the marker before restoring names and never restores trust. Audit with `hao list --all-machines --status --show-trust --json` and `hao status <pane> --show-trust --json`.
+- **Approved egress**: the human approves a session-temporary file at `$HAO_EGRESS_CONFIG` (mode 0600 in a mode 0700 directory). A trusted coordinator delivers conclusions or fixed cards with `hao release <ticket> [choice]` and engineering/explanation cards with `hao ask <target> --classification ordinary --card <task|explain> -f key=value ... [--card-stdin] [--thread RELEASE_ID]`. Both share final payload scanning, `recipient_scopes` binding, exit 11 redacted errors, and session quota that never resets across exits, threads, or revisions.
+- **High side**: `--classification sensitive` accepts only approved `--intent` and non-secret `--ref` values; root secrets never enter any channel. `--as-human --wait` works only from an unlabeled real interactive terminal and never bypasses a check. The session audit file has exactly six contentless fields and is written in two phases; an intent write failure blocks sending, and a post-send failure blocks retries.
+- **Remote and limits**: protected cross-machine dispatch and reads require width >= 80 columns and a verified plaintext integrity frame over `recent-unwrapped`; failures are `stub-verified only` without a real profile. Self-check with `hao doctor --machine <profile> --boundary --json`. `herdr` v0.9.5 has no pane-level access control: remote isolation separates disk placement, not pane read access; same-user processes can bypass `hao` directly. Apply the checklist in `references/remote.md` before real sensitive data.
 
 ## Control commands
 
@@ -170,11 +179,13 @@ hao/
 │   ├── hao                     # main CLI file
 │   ├── waiting.py              # wait kernel; exec-merged into the hao namespace on load, not a standalone module
 │   ├── ledger.py               # task ledger (per-shortid lock + field merge)
-│   └── names.py                # word list and role catalog parser
+│   ├── names.py                # word list and role catalog parser
+│   └── boundary.py             # boundary core: labels, scanners, egress validation, frame, audit
 └── references/
     ├── names.md                # 40 groups x 40 names with English/Chinese keywords
     ├── roles.md                # 28 roles, tiers, and default formations
     ├── protocol.md             # wait protocol, error codes, JSON schema
+    ├── boundary.md             # information boundary: labels, route matrix, exit 11, fused egress, frames, limits
     ├── restore.md              # label parsing, pre-flight, adopt, cleanup
     ├── evidence-review.md      # G3 review: proof ladder and adversarial defect threshold
     ├── decision-log.md         # autonomous mode: append-only decision ledger and handoff checks

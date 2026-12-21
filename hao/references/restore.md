@@ -27,6 +27,13 @@ For `hao-` panes in the workspace scope, rename a non-empty, non-equivalent agen
 
 List success/failure/skip; never leave a silent half-restored state. Handle `agent name cannot change while startup is pending` by waiting/retrying/reporting. `--dry-run` prints only the renames it would perform.
 
+## Trusted labels and `restore`
+
+- A trusted pane label is `'hao-<name>-<role>-#trusted'` (strict regex `hao-([a-z]{4,6})-([a-z]{7,20})-#trusted` with a valid role; full rules in `boundary.md`). Complete labels in shell commands are always single-quoted.
+- When `restore` actually executes, every `#trusted` pane in the selected workspace scope, including `online` and `unadopted` panes, first has the marker stripped to the ordinary `hao-<name>[-<role>]` label; only then is a plain name restored. Restoring names never restores trust; a human must re-verify and run `hao name ... --trusted` again from an interactive terminal.
+- `--dry-run` only previews the planned strip and restore and writes nothing. If stripping the marker fails, `restore` must not report success (the pane is counted in `failed` and the command returns exit 6 while other panes may already be restored).
+- A pane with an active trusted marker cannot be renamed, re-roled, or cleared by `hao name`/`hao clear` until `hao name ... --untrusted` revokes the marker; `hao formation` rejects a whole batch that touches a `#` label.
+
 ## orphan / TTL cleanup
 
 - **Live waiter**: `hao wait`'s short loop refreshes `updated` every round (heartbeat); running liveness is judged by updated freshness (not waiter_pid, avoiding PID reuse/staleness).

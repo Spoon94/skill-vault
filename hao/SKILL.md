@@ -7,7 +7,7 @@ compatibility: "Requires herdr >= 0.9.5 with HERDR_ENV=1, python3 >= 3.9, POSIX 
 
 # hao
 
-Use `hao` to manage naming, persistence, and task collaboration for herdr agents; roles and tiers decide how work is dispatched.
+Use `hao` to manage naming, persistence, and task collaboration for herdr agents; roles and tiers decide how work is dispatched. When a task crosses a sensitive-information boundary, use the `#trusted` marker and fused egress in `references/boundary.md`.
 
 ## Prerequisites
 
@@ -30,6 +30,7 @@ Never rely on a variable left by a previous shell command; set it again inside e
 
 - `scripts/hao`: the only CLI entry; `python3 scripts/hao <command>`. **Always invoke through the interpreter; never run it directly** (do not rely on the executable bit).
 - `references/roles.md`: role catalog; `references/workflow.md`: team collaboration process, gates, handoff formats, and coordinator startup brief.
+- `references/boundary.md`: authoritative information-boundary rules (`#trusted` labels, routing, exit 11, fused egress, integrity frames, honest limits); `references/protocol.md`: CLI/JSON contracts; `references/remote.md`: cross-machine protected path.
 
 `hao` always stays inside the skill; do not copy, link, or install it elsewhere. Run the entry first (read-only preview):
 
@@ -75,7 +76,15 @@ The following `python3 scripts/hao` commands are all relative to the SKILL.md di
 1. **Naming**: `python3 scripts/hao name <target> <name> [--role R]` (omit `--role` to keep the existing role; `--role ""` clears it), or `python3 scripts/hao suggest "<task>" [--custom NAME]`; attach a formation at once with `python3 scripts/hao formation standard coordinator=<pane> architect=<pane> techlead=<pane> worker=<pane> --names a,b,c,d` (`--dry-run` previews).
 2. **Persistence/recovery**: `python3 scripts/hao restore [--workspace W|--all]` (defaults to the current workspace).
 3. **Dispatch and waiting**: `python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--timeout S] [--text-only] [--max-lines N] [--machine M]`; `--max-lines` overrides the tier default (`0` unlimited, negative exit 2); when `--mode` is omitted, a narrow pane (<40 columns) automatically uses file. `python3 scripts/hao wait <target> --token <t> [--timeout S]`; `python3 scripts/hao done --summary "<result payload>"` (omit token to use the newest running task on the caller pane); `python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`. **cancel only cancels waiting, it does not stop the peer**; `stop` stops only the current turn and does not read or write the ledger; when the target is working, cancel suggests `abort --interrupt`.
-4. **Other**: `python3 scripts/hao list [--status|--all-machines [--project NAME]] [--tab TAB] [--tabs]` / `status [target] [--machine M]` / `say [--machine M]` / `result` / `doctor` / `clean [--all] [--ttl S] [--dry-run]`; cross-machine management in `references/remote.md`.
+4. **Other**: `python3 scripts/hao list [--status|--all-machines [--project NAME]] [--tab TAB] [--tabs] [--show-trust]` / `status [target] [--machine M] [--show-trust]` / `say [--machine M]` / `result` / `doctor [--machine M] [--boundary]` / `clean [--all] [--ttl S] [--dry-run]`; cross-machine management in `references/remote.md`.
+
+## Information boundary
+
+- A pane is trusted only when its live label carries the third segment `-#trusted` (for example `'hao-raven-analyst-#trusted'`), its role is valid, and its presence is online. Always single-quote complete labels in shell commands. Without the marker a pane is untrusted.
+- Only a human in an unlabeled interactive terminal grants or revokes trust with `hao name <pane> <name> --role <role> --trusted` / `--untrusted`; a remote grant needs pane width >= 80 columns. Agents never self-grant `--trusted` or rename a pane to add `-#trusted`. `restore` strips the marker first and never restores trust.
+- In a boundary session a trusted coordinator does not send plain `ask`/`say` or `--classification sensitive` to a low-side pane. Deliver conclusions or fixed cards with `hao release <ticket> [choice]` and engineering or explanation cards with `hao ask <target> --classification ordinary --card <task|explain> -f key=value ...`; both use `$HAO_EGRESS_CONFIG`, the shared final payload scan, exit 11 fixed redacted errors, and session quota that never resets.
+- High-side sensitive dispatch accepts only an approved `--intent` and non-secret `--ref`; root secrets never enter any channel. Session audit records exactly six contentless fields; an audit write failure blocks sending. Remote paths need width >= 80 and a verified integrity frame.
+- Self-check with `hao doctor [--machine <profile>] --boundary --json`; input `#trusted` labels are audited with `hao list --all-machines --status --show-trust --json`. Remote profile isolation is `stub-verified only`; `herdr` has no pane ACL, so apply the checklist in `references/remote.md` before real sensitive data.
 
 ## Long tasks: put the wait in the background after dispatch
 
@@ -95,11 +104,11 @@ Foreground commands inside agents are subject to tool timeouts (Claude Code defa
 
 The notification carries a directly executable full command (`<python> <skill-dir>/scripts/hao` is the full hao invocation resolved by the caller at ask time). It depends on the peer calling `hao done`, and is only for when the peer is a model that will call it. Use `python3 scripts/hao status <target>` at any time to check the task; when the peer has finished but the task is still running, that task carries `suspected_missing_done`.
 
-Full commands, error codes, and wait protocol in `references/protocol.md`. Cross-machine management in `references/remote.md`. restore algorithm in `references/restore.md`. Word list in `references/names.md`. G3 evidence review in `references/evidence-review.md`. Long-task decision ledger in `references/decision-log.md`. G4 report and recovery handoff in `references/handoff-brief.md`. Architect design principles in `references/architect-principles.md`.
+Full commands, error codes, and wait protocol in `references/protocol.md`. Information boundary in `references/boundary.md`. Cross-machine management in `references/remote.md`. restore algorithm in `references/restore.md`. Word list in `references/names.md`. G3 evidence review in `references/evidence-review.md`. Long-task decision ledger in `references/decision-log.md`. G4 report and recovery handoff in `references/handoff-brief.md`. Architect design principles in `references/architect-principles.md`.
 
 ## Conventions
 
-- Inside a team, always use `--mode file`: result file, ledger `done`, or screen sentinel - any one completes the task (`via` in the return names the source); it does not depend on the peer calling `hao done` and is unaffected by pane width; only a settled peer idle is tail-scanned.
+- Inside a team, ordinary tasks (no `#trusted` boundary) always use `--mode file`: result file, ledger `done`, or screen sentinel - any one completes the task (`via` in the return names the source); it does not depend on the peer calling `hao done` and is unaffected by pane width; only a settled peer idle is tail-scanned. Boundary egress (`release` and `ask --card`) uses its own text-only sentinel delivery and must not switch to file mode.
 - Put waits inside agents in the background; `--wake` is only a supplement for when the peer calls `hao done`.
 - The coordinator hands off without retelling; the architect does not wait.
 - `done` may omit the token: use the newest running task on `HERDR_PANE_ID`; one in-flight task per pane at a time is the convention.

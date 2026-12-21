@@ -1,0 +1,70 @@
+# hao information boundary
+
+Authoritative specification for the `#trusted` marker, boundary routing, fused egress, integrity frames, audit, and honest limits. Commands below use `hao` as shorthand for `python3 <skill-dir>/scripts/hao`.
+
+## Labels, trust, and authorization
+
+- A trusted pane carries a third label segment: `hao-<name>-<role>-#trusted` (agent name stays `<name>`). Without `-#trusted`, a pane is untrusted. Always single-quote a complete label in shell commands, for example `'hao-raven-analyst-#trusted'`; in Python use a string literal.
+- Dual-branch parsing is the only entry point: no `#` uses the historical `^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$`; with `#` requires strict `hao-([a-z]{4,6})-([a-z]{7,20})-#trusted` and a role from `references/roles.md`.
+- `trust_marker` is `"trusted"` only when parsing succeeds and live `presence == "online"`; otherwise the pane fails closed as untrusted. `trust_state` is one of `active`, `absent`, `unadopted`, `stale`, `invalid`. Trust is recomputed from live pane data on every protected operation (no cache). `$HAO_EGRESS_CONFIG` and the audit file never grant trust.
+- Only a trusted pane with role `techlead` or `orchestrator` is a coordinator. Any other valid role with `-#trusted` is a trusted handler; it gains no coordinator permissions and its tier does not change.
+- Grant or revoke only through `hao name`: `hao name <pane> <name> --role <role> --trusted [--machine <profile>]`, `hao name <pane> <name> --untrusted [--machine <profile>]`. The flags are mutually exclusive (exit 2). Granting requires an unlabeled interactive human terminal (no managed agent pane, TTY stdin/stderr, confirmation at `/dev/tty`); a remote grant also requires pane width >= 80 columns. Agents must never grant `--trusted` or rename a pane to inject `-#trusted`.
+- An active trusted pane cannot be renamed, re-roled, cleared, or included in a formation batch until `--untrusted`. `formation` never grants trust and rejects the whole batch on any `#` label. `restore` strips the marker first from every trusted pane in range (online and unadopted) and never restores trust; humans re-verify and re-grant explicitly.
+- The gate prevents mistakes and non-interactive impersonation only. Humans audit labels with `hao list --all-machines --status --show-trust --json` and `hao status <pane> --show-trust --json`.
+
+## Route matrix
+
+| Caller \ receiver | Untrusted pane | Trusted coordinator | Trusted handler |
+|---|---|---|---|
+| Untrusted pane | ordinary `ask`/`say`/`wait` unchanged | ordinary `say`/`ask` request only; no protected reads | denied (`E_ROUTE_DENIED`), `--as-human` included |
+| Trusted coordinator | boundary session: plain `ask`/`say`/`--wake` and `sensitive` denied; only `release` or `ask --card` | peer coordinator `sensitive` `ask`/`wait`; no `say`/`--wake` | approved `sensitive` `ask`/`wait` only |
+| Trusted handler | denied (`E_ROUTE_DENIED`) | protected completion channel only; no proactive `say` | denied (`E_ROUTE_DENIED`) |
+| Unlabeled terminal | ordinary compatibility | ordinary request; `sensitive` needs `--as-human --wait` on a real TTY | denied by default; only explicit `--as-human --wait` on a real TTY |
+
+- `--classification ordinary|sensitive` is required when a dispatch involves a `#trusted` pane; otherwise exit 11 (`E_CLASSIFICATION_REQUIRED`).
+- `sensitive` dispatch accepts no free text: only an approved `--intent` and a non-secret `--ref` from `high_side_inputs` in `$HAO_EGRESS_CONFIG`. Root secrets (keys, tokens, private keys, credentials, credential URLs) never enter any channel, including high-side replies and egress cards.
+- `--as-human --wait` is only for an unlabeled interactive terminal; a labeled agent cannot escalate with it. Standalone `wait --as-human` is refused. `--as-human` does not bypass any scan or policy check, and no flag or environment variable disables scanning.
+- Management commands (`cancel`, `abort`, `stop`, `clean`, `status`, `list`) hide or refuse protected tasks for untrusted callers; `done --summary` and arbitrary `result --file` reads are refused for protected tasks.
+
+## Exit 11 and fixed error codes
+
+Policy refusals exit `11` and print one fixed JSON object: `{"ok":false,"error":"policy_blocked","exit":11,"error_code":"E_..."}`. Card rejections may add safe `field` and `rule_id` tokens. Output never echoes raw input, matched fragments, secrets, paths, or scanner details. Connection and machine failures keep exit `7`/`8`; busy conflicts keep exit `6`; pure usage errors keep exit `2` and never echo extra arguments.
+
+Error codes: `E_ROUTE_DENIED`, `E_CALLER_UNKNOWN`, `E_TRUST_AUTHORITY`, `E_TRUST_BINDING`, `E_CLASSIFICATION_REQUIRED`, `E_CHANNEL_DENIED`, `E_REMOTE_FRAME`, `E_SECRET_REF_ONLY`, `E_OUTPUT_LEAK`, `E_AUDIT_UNAVAILABLE`, `E_RELEASE_POLICY`, `E_RELEASE_CHOICE`, `E_RELEASE_SCAN`, `E_RELEASE_STATE`, `E_CARD_REQUIRED`, `E_CONTRACT_INVALID`, `E_CARD_SCHEMA`, `E_CONTRACT_SCOPE`, `E_CARD_LIMIT`, `E_BAD_CHARS`, `E_CONTRACT_DENY_TERM`, `E_RAW_VALUE_DENIED`, `E_BUDGET_EXHAUSTED`.
+
+## Fused egress: shared foundation
+
+- The session-temporary JSON file at `$HAO_EGRESS_CONFIG` must be a regular file with mode 0600 in a mode 0700 directory, strict UTF-8 JSON, not expired, with `schema_version`, `revision`, `contract_id`, `expires_at`, `allowed_recipients`, `deny_terms`, `high_side_inputs`, `release_tickets`, and `slot_contract` (including `recipient_scopes`). Missing, malformed, expired, or wrong-permission config rejects `E_CONTRACT_INVALID`.
+- After activation, a revision may only shorten `expires_at` and withdraw release tickets (leaving slot tombstones); it cannot add or edit tickets or change other fields. Session quota never resets across exits, threads, or revisions.
+- Both exits use the same final payload guard `check_final_egress_payload` at the last point before delivery: Tier-1 root secrets, Tier-2 PII, and shared `deny_terms` under NFKC lowercase plus whitespace/punctuation-compacted views. Any hit exits 11 with zero transport and zero echo.
+
+## Exit A: `hao release <ticket> [choice] [--json]`
+
+- Delivers a pre-approved fixed body or one approved branch verbatim. Bodies are 1-768 ASCII bytes, 1-8 lines, printable ASCII plus LF only; protocol markers, URLs, absolute paths, code fences, CR, tabs, and padding reject.
+- Tickets bind `id`, `recipient` (in `allowed_recipients`), `group`, and sequential per-recipient `slot` (1-32). Each group allows at most one branch card across all low-side members; its branch quota is consumed once per session. Missing or wrong choice rejects `E_RELEASE_CHOICE`.
+- A `fcntl` critical section atomically reserves the ticket and group quota. A busy recipient never has its old task auto-cancelled (exit 6). A transport timeout or failure marks delivery `unknown` and keeps quota occupied; never resend automatically.
+- A guide ticket (`guide_for` pointing to the prior same-recipient, same-group ticket in the directly adjacent slot, no chaining) opens only when the original task's exact normalized reply is the single line `NEED_PUBLIC_GUIDE`. Any other reply skips the guide slot.
+- Success JSON includes `token`, `shortid`, `next`, `role`, `tier`, `max_lines`, and `mode`.
+
+## Exit B: `hao ask <target> --classification ordinary --card <task|explain>`
+
+- Required slots are `task`: `scope`, `goal`, `target_files`, `constraints`, `fixture`; and `explain`: `scope`, `symptom`, `root_cause_class`, `mechanism`, `expected_fix`. `scope` is mandatory. Fields come from repeated `-f key=value` or `--card-stdin` (`key: value` lines); `--thread <id>` continues an earlier release. Positional text in card mode is exit 2 and is never echoed.
+- Validation runs eight layers: recipient binding; exact template/key schema (no duplicate/unknown/missing keys); `scope` in `allowed_scopes`, disjoint from release groups, and the pair in `recipient_scopes[target]`; root-cause enum, normalized relative `target_files` under `allowed_paths`, and `SYNTHETIC:` fixture; length/character limits (NFKC, no controls, zero-width, or bidi); no raw numbers/URLs/IPs/domains/emails/paths unless whitelisted; follow-up budget; canonical rerender from validated values only; then the shared final payload guard.
+- Rendered header: `[EGRESS CARD | type=<task|explain> | scope=<scope> | release=<id> | contract=<id> | followups_left=<n>]`. Raw input is discarded after validation. Success JSON adds `card_type`, `scope`, `release_id`, `contract_id`, `followups_used`, and `followups_left`.
+- Follow-up and release counts are held in the session ledger and never reset by switching exit, switching `--thread`, or updating config revision. Exhausted budget rejects `E_BUDGET_EXHAUSTED`.
+
+## Remote frames, audit, and self-check
+
+- Protected dispatch and reads require a live `#trusted` pane with width >= 80 columns; `< 80` or unknown width exits 11 (`E_CHANNEL_DENIED`) with no narrow-pane file fallback. Reads use structured JSON `pane read <pane> --source recent-unwrapped` (200 lines, at most one expansion to 400); raw stdout fallback is forbidden.
+- The trusted sender emits one integrity plaintext frame after the non-sensitive echo boundary `[TASK <sid12>]` ... `--- TASK END ---`: `<<<HAO-B <sid12> <lines> <bytes> <crc32hex8>>>`, the LF-normalized UTF-8 body (1-16384 bytes), `<<<HAO-E <sid12>>>`, then `HAO_DONE hao-<16hex>`. The reader recomputes lines, bytes, and CRC32 and requires exactly one matching frame. Missing/ambiguous frames, bad `sid12`, token mismatch, width drop, or a Tier-1 hit reject with `E_REMOTE_FRAME` / `E_OUTPUT_LEAK` / `E_TRUST_BINDING`, zero body echo, and no auto redispatch; unreachable machines remain exit 7/8. CRC32 detects accidental loss or corruption only; it does not authenticate the author.
+- The session audit is an append-only mode 0600 file in a mode 0700 session temporary state directory. Each record has exactly six fields: `ts`, `policy_version`, `route_class`, `action`, `decision`, `reason_code`. Intent is fsynced before transport; failure exits 11 (`E_AUDIT_UNAVAILABLE`) with zero send. A failed post-send record keeps the intent open and blocks retries. No body, length, hash, CRC, token, or model name is stored.
+- `hao doctor [--machine <profile>] --boundary [--json]` is a read-only self-check: it reads no pane body and dispatches nothing. Its incremental `boundary` object contains `state` (`inactive`/`valid`/`blocked`), `scope` (`hao_only_remote_disk_isolated_not_pane_acl`), `trusted_pane_count`, and `checks` with status `pass`/`fail`/`unverified` for profile reachability, trusted labels and presence, width >= 80, `recent-unwrapped` support, egress config, session audit writability, and OS/profile isolation (always `unverified`). Existing `ok` and exit semantics stay unchanged.
+- Cross-machine paths are `stub-verified only` until exercised on a real remote profile; see `references/remote.md` for preparation and the pre-real-data acceptance checklist.
+
+## Honest limits
+
+- `herdr` v0.9.5 has no per-pane access control by caller pane, role, or label. With a shared remote profile, a low-side agent can bypass `hao` and read a high-side pane directly with `herdr --machine <profile> pane read` or rename it. Remote isolation separates where data is stored, not who can read a remote pane. Real sensitive data requires the OS/profile isolation checklist in `references/remote.md`.
+- Same-user local processes can bypass `hao` with direct `herdr pane rename`, forged `HERDR_PANE_ID`, a pseudo-terminal that fools `isatty()`, or by editing same-UID temporary config or audit files.
+- A compromised high-side or coordinator can still use unseen synonyms, steganography, covert timing, or a direct channel outside `hao`.
+- Binary release cards and limited follow-ups do not eliminate 1-2 bit inference, physical timing, absence signals, or cross-session correlation.
+- `hao` does not control third-party CLI or model provider logs, local session history, caches, telemetry, terminal recordings, or old clients.
