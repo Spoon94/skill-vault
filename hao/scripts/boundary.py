@@ -1591,6 +1591,45 @@ FRAME_HEADER_RE = re.compile(
 FRAME_TAIL_RE = re.compile(r"^<<<HAO-E ([0-9a-f]{12})>>>$")
 SENTINEL_FULL_RE = re.compile(r"^HAO_DONE hao-([0-9a-f]{16})$")
 FRAME_MAX_BYTES = 16384
+TUI_BOX_CHARS = "│┃║▕▎▏"
+_TUI_BOX_RE = "[" + re.escape(TUI_BOX_CHARS) + "]"
+_TUI_LEFT_RE = re.compile(r"^[ \t]*(?:" + _TUI_BOX_RE + r"[ \t]*)?")
+_TUI_RIGHT_RE = re.compile(r"[ \t]*(?:" + _TUI_BOX_RE + r"[ \t]*)?$")
+_TUI_PREFIX_RE = re.compile(r"^([ \t]*" + _TUI_BOX_RE + r"[ \t]*)")
+
+
+def _strip_tui_border(line):
+    """Strip at most one TUI box border on each side plus horizontal space."""
+    s = _TUI_LEFT_RE.sub("", line, count=1)
+    return _TUI_RIGHT_RE.sub("", s, count=1)
+
+
+def _strip_right_tui_border(line):
+    """Strip trailing horizontal space and at most one TUI box border."""
+    return _TUI_RIGHT_RE.sub("", line, count=1)
+
+
+def _validate_frame_body(body_lines, expected_lines, expected_bytes,
+                         expected_crc):
+    if not body_lines:
+        raise _frame_error("frame", "empty_body")
+    body = "\n".join(body_lines)
+    if not body or body.endswith("\n"):
+        raise _frame_error("frame", "trailing_lf")
+    try:
+        body_bytes = body.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _frame_error("frame", "utf8")
+    if len(body_bytes) < 1 or len(body_bytes) > FRAME_MAX_BYTES:
+        raise _frame_error("frame", "bytes_range")
+    if len(body_lines) != expected_lines:
+        raise _frame_error("frame", "lines_mismatch")
+    if len(body_bytes) != expected_bytes:
+        raise _frame_error("frame", "bytes_mismatch")
+    actual_crc = f"{zlib.crc32(body_bytes) & 0xFFFFFFFF:08x}"
+    if actual_crc != expected_crc:
+        raise _frame_error("frame", "crc_mismatch")
+    return body
 
 
 def frame_digest(text):
@@ -1623,14 +1662,14 @@ def extract_remote_frame(text, sid12, *, token=None, require_echo=True):
     if require_echo:
         start = None
         for i, line in enumerate(lines):
-            if line.strip() == f"[TASK {sid12}]":
+            if _strip_tui_border(line) == f"[TASK {sid12}]":
                 start = i
                 break
         if start is None:
             raise _frame_error("echo", "missing_start")
         end = None
         for i in range(start + 1, len(lines)):
-            if lines[i].strip() == "--- TASK END ---":
+            if _strip_tui_border(lines[i]) == "--- TASK END ---":
                 end = i
         if end is None:
             raise _frame_error("echo", "missing_end")
@@ -1641,9 +1680,10 @@ def extract_remote_frame(text, sid12, *, token=None, require_echo=True):
         raise _frame_error("frame", "bad_newline")
     if any(">>>>" in line for line in region):
         raise _frame_error("frame", "bad_marker")
+    protocol_region = [_strip_tui_border(line) for line in region]
     header_matches = []
-    for i, line in enumerate(region):
-        m = FRAME_HEADER_RE.match(line)
+    for i, line in enumerate(protocol_region):
+        m = FRAME_HEADER_RE.fullmatch(line)
         if m:
             header_matches.append((i, m))
     if len(header_matches) == 0:
@@ -1661,8 +1701,8 @@ def extract_remote_frame(text, sid12, *, token=None, require_echo=True):
     if not (1 <= expected_lines <= expected_bytes):
         raise _frame_error("frame", "lines_range")
     tail_matches = []
-    for i, line in enumerate(region):
-        m = FRAME_TAIL_RE.match(line)
+    for i, line in enumerate(protocol_region):
+        m = FRAME_TAIL_RE.fullmatch(line)
         if m:
             tail_matches.append((i, m))
     if len(tail_matches) == 0:
@@ -1673,29 +1713,26 @@ def extract_remote_frame(text, sid12, *, token=None, require_echo=True):
     if t_idx <= h_idx or tm.group(1) != sid12:
         raise _frame_error("frame", "tail_mismatch")
     body_lines = region[h_idx + 1:t_idx]
-    if not body_lines:
-        raise _frame_error("frame", "empty_body")
-    body = "\n".join(body_lines)
-    if not body or body.endswith("\n"):
-        raise _frame_error("frame", "trailing_lf")
     try:
-        body_bytes = body.encode("utf-8")
-    except UnicodeEncodeError:
-        raise _frame_error("frame", "utf8")
-    if len(body_bytes) < 1 or len(body_bytes) > FRAME_MAX_BYTES:
-        raise _frame_error("frame", "bytes_range")
-    if len(body_lines) != expected_lines:
-        raise _frame_error("frame", "lines_mismatch")
-    if len(body_bytes) != expected_bytes:
-        raise _frame_error("frame", "bytes_mismatch")
-    actual_crc = f"{zlib.crc32(body_bytes) & 0xFFFFFFFF:08x}"
-    if actual_crc != expected_crc:
-        raise _frame_error("frame", "crc_mismatch")
+        body = _validate_frame_body(
+            body_lines, expected_lines, expected_bytes, expected_crc)
+    except PolicyError as exc:
+        if exc.rule_id not in ("bytes_mismatch", "crc_mismatch"):
+            raise
+        cleaned = [_strip_right_tui_border(line) for line in body_lines]
+        prefix_match = _TUI_PREFIX_RE.match(region[h_idx])
+        if prefix_match:
+            prefix = prefix_match.group(1)
+            if all(line.startswith(prefix) for line in body_lines):
+                cleaned = [_strip_right_tui_border(line[len(prefix):])
+                           for line in body_lines]
+        body = _validate_frame_body(
+            cleaned, expected_lines, expected_bytes, expected_crc)
     sentinel_idx = t_idx + 1
     if sentinel_idx >= len(region):
         raise _frame_error("frame", "missing_sentinel")
-    sentinel_line = region[sentinel_idx]
-    sm = SENTINEL_FULL_RE.match(sentinel_line)
+    sentinel_line = protocol_region[sentinel_idx]
+    sm = SENTINEL_FULL_RE.fullmatch(sentinel_line)
     if not sm:
         raise _frame_error("frame", "sentinel_mismatch")
     sent_hex = sm.group(1)
@@ -1713,10 +1750,10 @@ def extract_remote_frame(text, sid12, *, token=None, require_echo=True):
     elif sent_hex[:12] != sid12:
         raise _frame_error("frame", "token_mismatch")
     # Reject duplicate complete sentinels anywhere else in this region.
-    for i, line in enumerate(region):
+    for i, line in enumerate(protocol_region):
         if i == sentinel_idx:
             continue
-        if SENTINEL_FULL_RE.match(line):
+        if SENTINEL_FULL_RE.fullmatch(line):
             raise _frame_error("frame", "multi_frame")
     if tier1_hits(body):
         raise PolicyError("E_OUTPUT_LEAK", "body", "secret_hit")

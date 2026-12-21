@@ -1116,6 +1116,76 @@ class TestFrameExtractor(unittest.TestCase):
         header = f"<<<HAO-B {self.SID} 1 20000 f659b546>>>"
         self.assert_frame_error(self.make_text(body="x", header=header))
 
+    def test_tui_single_layer_borders_accepted(self):
+        right_lines = [
+            f"[TASK {self.SID}]",
+            "--- TASK END ---",
+            self.HEADER + "  │",
+            "alpha │",
+            "beta │ ",
+            "gamma│  ",
+            self.TAIL + " │ ",
+            f"HAO_DONE hao-{self.TOKEN}" + "  │",
+        ]
+        out = boundary.extract_remote_frame(
+            "\n".join(right_lines), self.SID, token=self.TOKEN)
+        self.assertEqual(out["body"], self.BODY)
+        self.assertEqual(out["lines"], 3)
+        self.assertEqual(out["bytes"], 16)
+        self.assertEqual(out["crc32hex8"], "f659b546")
+        left_lines = ["│ " + line + " │" for line in [
+            f"[TASK {self.SID}]",
+            "--- TASK END ---",
+            self.HEADER,
+            "alpha",
+            "beta",
+            "gamma",
+            self.TAIL,
+            f"HAO_DONE hao-{self.TOKEN}",
+        ]]
+        out = boundary.extract_remote_frame(
+            "\n".join(left_lines), self.SID, token=self.TOKEN)
+        self.assertEqual(out["body"], self.BODY)
+        self.assertEqual(out["sentinel"], f"HAO_DONE hao-{self.TOKEN}")
+
+    def test_tui_protocol_trailing_junk_rejected(self):
+        self.assert_frame_error(self.make_text(header=self.HEADER + " trailing"))
+        self.assert_frame_error(self.make_text(header=self.HEADER + " │ junk"))
+        self.assert_frame_error(self.make_text(header=self.HEADER + " ││"))
+        self.assert_frame_error(self.make_text(tail=self.TAIL + " !"))
+        self.assert_frame_error(self.make_text(
+            sentinel=f"HAO_DONE hao-{self.TOKEN} extra"))
+
+    def test_tui_strip_preserves_real_trailing_box_content(self):
+        body = "alpha\nbeta\ngamma│"
+        digest = boundary.frame_digest(body)
+        header = (f"<<<HAO-B {self.SID} {digest['lines']} "
+                  f"{digest['bytes']} {digest['crc32hex8']}>>>")
+        text = "\n".join([
+            f"[TASK {self.SID}]",
+            "--- TASK END ---",
+            header,
+            "alpha │",
+            "beta │",
+            "gamma│",
+            self.TAIL,
+            f"HAO_DONE hao-{self.TOKEN}",
+        ])
+        self.assert_frame_error(text)
+
+    def test_tui_strip_still_rejects_missing_or_changed_body(self):
+        for body in ("alpha\ngamma", "alpha\nbetx\ngamma"):
+            with self.subTest(body=body):
+                lines = [
+                    f"[TASK {self.SID}]",
+                    "--- TASK END ---",
+                    self.HEADER + " │",
+                ]
+                lines += [ln + " │" for ln in body.split("\n")]
+                lines += [self.TAIL + " │",
+                          f"HAO_DONE hao-{self.TOKEN} │"]
+                self.assert_frame_error("\n".join(lines))
+
     def test_token_and_sentinel_matching(self):
         self.assert_frame_error(self.make_text(), token="0000000000000000")
         self.assert_frame_error(self.make_text(

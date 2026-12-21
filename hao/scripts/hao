@@ -938,10 +938,14 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None,
             f"When done, concatenate the two token halves into one token: first half {h[:half]}, second half {h[half:]} (concatenate directly with no separator).",
         ]
         if text_only:
-            lines += [
-                "Completion order: after outputting the full final reply, print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
-                "Do not call any command; output only the final reply and the sentinel on the last line.",
-            ]
+            lines.append(
+                "Completion order: after outputting the full final reply, print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.")
+            if boundary_anchor:
+                lines.append(
+                    "Do not call hao done or any herdr command. You may run only the local read-only Python stdin helper above to compute the frame integrity metadata (never pass reply text in command arguments or temp files), then output only the single integrity frame and the completion sentinel on the last line.")
+            else:
+                lines.append(
+                    "Do not call any command; output only the final reply and the sentinel on the last line.")
         else:
             lines += [
                 "Completion order: output the full final reply first; then print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
@@ -1083,6 +1087,14 @@ def _route_error_code(route, caller, target):
 
 
 def _sensitive_task_text(intent, ref, sid12):
+    helper = (
+        "python3 -c 'import sys,zlib; "
+        's=sys.stdin.read().replace("\\r\\n","\\n").rstrip("\\n"); '
+        'b=s.encode("utf-8"); assert b; '
+        'print(len(s.split("\\n")), len(b), '
+        'f"{zlib.crc32(b)&0xffffffff:08x}")'
+        "' <<'EOF'"
+    )
     return "\n".join([
         "High-side sensitive dispatch (approved intent and non-secret "
         "reference only).",
@@ -1099,7 +1111,16 @@ def _sensitive_task_text(intent, ref, sid12):
         f"<<<HAO-E {sid12}>>>",
         "Then print the completion sentinel on its own line. Compute "
         "<lines>, <bytes>, and <crc32hex8> from the exact body bytes "
-        "(zlib.crc32, lowercase 8-hex). Do not include any other frame.",
+        "(zlib.crc32, lowercase 8-hex) by piping the exact reply body via "
+        "stdin (never pass body text in command arguments or temp files) "
+        "into this read-only Python helper:",
+        helper,
+        "<reply body>",
+        "EOF",
+        "Use the three printed values to output exactly one integrity frame "
+        "in your final reply (do not print <<<HAO-B or <<<HAO-E inside tool "
+        "output), followed immediately by the completion sentinel on its own "
+        "line. Do not include any other frame.",
     ])
 
 

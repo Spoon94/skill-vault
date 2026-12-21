@@ -3,6 +3,8 @@ import io
 import json
 import os
 import stat
+import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -266,6 +268,8 @@ class World:
                 val = self.read_responses[key]
                 if callable(val):
                     val = val(self, machine, a[2], lines, source)
+                if isinstance(val, str):
+                    return 0, val, ""
                 return val
             val = self.read_defaults.get((machine, a[2]))
             if val is None:
@@ -276,7 +280,7 @@ class World:
                 return 0, val, ""
             if isinstance(val, tuple):
                 return val
-            return 0, json.dumps({"result": {"read": {}}}), ""
+            return 0, "", ""
         if a[:2] == ["pane", "rename"]:
             pane = self.pane(a[2], machine)
             if pane is not None:
@@ -310,24 +314,9 @@ class World:
         self.prompts = []
 
 
-def structured_read(world, machine, pane, lines, source,
-                    text, truncated=False, workspace_id=None,
-                    pane_id=None, field="read"):
-    if workspace_id is None:
-        workspace_id = (world.pane(pane, machine) or {}).get(
-            "workspace_id", world.ws)
-    if pane_id is None:
-        pane_id = pane
-    rd = {"text": text, "pane_id": pane_id,
-          "workspace_id": workspace_id, "source": source,
-          "truncated": truncated}
-    if field == "read":
-        return json.dumps({"result": {"read": rd}})
-    return json.dumps({"result": {"read": {"text": text},
-                                  "pane_id": pane_id,
-                                  "workspace_id": workspace_id,
-                                  "source": source,
-                                  "truncated": truncated}})
+def plain_read(text):
+    """herdr v0.9.5 pane read returns plain text to non-TTY callers."""
+    return text
 
 
 def frame_text(sid, token_hex, body="alpha\nbeta\ngamma",
@@ -534,6 +523,57 @@ class TestSensitiveDispatch(BoundaryCase):
         for forbidden in ("crc", "f659b546", "alpha", "beta",
                           "inspect_failure", "ref://"):
             self.assertNotIn(forbidden, raw)
+
+    def test_sensitive_prompt_allows_stdin_helper_and_forbids_commands(self):
+        world = self.remote_world()
+        token_hex = "9a4f2c18b301abcd"
+        with mock.patch.object(hao.os, "urandom",
+                               return_value=bytes.fromhex(token_hex)):
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "raven", "--machine", "lab",
+                 "--classification", "sensitive",
+                 "--intent", "inspect_failure",
+                 "--ref", "ref://lab-readonly/demo-batch-07", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, err)
+        prompt = world.prompt_calls()[0][2]
+        self.assertNotIn("Do not call any command", prompt)
+        self.assertIn("Do not call hao done or any herdr command", prompt)
+        self.assertIn("sys.stdin.read()", prompt)
+        self.assertIn("zlib.crc32", prompt)
+        self.assertIn("never pass body text in command arguments or temp "
+                      "files", prompt)
+        full_token = "hao-" + token_hex
+        self.assertNotIn(full_token, prompt)
+        helper = next(ln for ln in prompt.splitlines()
+                      if ln.startswith("python3 -c '"))
+        self.assertTrue(helper.endswith("<<'EOF'"))
+        code = helper[len("python3 -c '"):-len("' <<'EOF'")]
+        for body, expected in (
+                ("alpha\nbeta\ngamma", "3 16 f659b546"),
+                ("No source access.", "1 17 6523e4eb")):
+            with self.subTest(body=body):
+                proc = subprocess.run(
+                    [sys.executable, "-c", code],
+                    input=body.encode("utf-8"),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.decode("utf-8").strip(),
+                                 expected)
+        sid = token_hex[:12]
+        text = "\n".join([
+            f"[TASK {sid}]", "--- TASK START ---", "task",
+            "--- TASK END ---",
+            "3 16 f659b546",
+            f"<<<HAO-B {sid} 3 16 f659b546>>>",
+            "alpha", "beta", "gamma",
+            f"<<<HAO-E {sid}>>>",
+            f"HAO_DONE {full_token}",
+        ])
+        frame = hao._boundary().extract_remote_frame(
+            text, sid, token=full_token, require_echo=True)
+        self.assertEqual(frame["body"], "alpha\nbeta\ngamma")
 
     def test_high_side_input_policy_refusals_zero_send(self):
         cases = [
@@ -755,8 +795,7 @@ class TestHumanDirectDispatch(BoundaryCase):
             body = "alpha\nbeta\ngamma"
             text = prompt + "\n" + frame_text(sid, token, body=body,
                                                prefix_echo=False)
-            world.read_defaults[pane] = lambda *a: structured_read(
-                world, "local", pane, 200, "recent-unwrapped", text)
+            world.read_defaults[pane] = lambda *a: plain_read(text)
         world.on_prompt = on_prompt
         return world
 
@@ -828,8 +867,7 @@ class TestHumanDirectDispatch(BoundaryCase):
             token = halves.group(1) + halves.group(2)
             text = prompt + "\n" + frame_text(
                 sid, token, prefix_echo=False)
-            world.read_defaults[pane] = lambda *a: structured_read(
-                world, "lab", pane, 200, "recent-unwrapped", text)
+            world.read_defaults[pane] = lambda *a: plain_read(text)
         world.on_prompt = on_prompt
         rc, out, err = self.run_world(
             world,
@@ -1518,8 +1556,7 @@ class TestRemoteFrame(BoundaryCase):
                    **kw):
         sid = token_hex[:12]
         text = frame_text(sid, token_hex, body=body, **kw)
-        world.read_fn = lambda w, m, p, lines, source: structured_read(
-            w, m, p, lines, source, text)
+        world.read_fn = lambda w, m, p, lines, source: plain_read(text)
         return text
 
     def wait(self, world, token, extra=None):
@@ -1541,12 +1578,11 @@ class TestRemoteFrame(BoundaryCase):
             self.assertNotIn(needle, out + err)
         self.assertEqual(len(world.prompt_calls()), 1)
 
-    def test_structured_response_accepts_result_level_meta(self):
+    def test_plain_text_pane_read_accepts_frame(self):
         world = self.setup_world()
         token, sid = self.dispatch(world)
-        text = frame_text(sid, "9a4f2c18b301abcd")
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text, field="result")
+        text = frame_text(sid, "9a4f2c18b301abcd") + "\n"
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         rc, out, err = self.wait(world, token)
         self.assertEqual(rc, 0, err)
         self.assertEqual(json.loads(out)["tail"], "alpha\nbeta\ngamma")
@@ -1584,8 +1620,9 @@ class TestRemoteFrame(BoundaryCase):
 
         def read_fn(w, machine, pane, lines, source):
             calls.append(lines)
-            return structured_read(w, machine, pane, lines, source, text,
-                                   truncated=(lines == 200))
+            if lines == 200:
+                return plain_read("\n".join(["pad"] * 200))
+            return plain_read(text)
         world.read_fn = read_fn
         rc, out, err = self.wait(world, token)
         self.assertEqual(rc, 0, err)
@@ -1595,11 +1632,93 @@ class TestRemoteFrame(BoundaryCase):
     def test_truncated_at_400_rejected(self):
         world = self.setup_world()
         token, sid = self.dispatch(world)
-        text = frame_text(sid, "9a4f2c18b301abcd")
-        world.read_fn = lambda w, m, p, lines, s: structured_read(
-            w, m, p, lines, s, text, truncated=True)
+        calls = []
+
+        def read_fn(w, machine, pane, lines, source):
+            calls.append(lines)
+            return plain_read("\n".join(["pad"] * lines))
+        world.read_fn = read_fn
         rc, out, err = self.wait(world, token)
         self.assert_bad_frame(world, rc, out, err)
+        self.assertEqual(calls, [200, 400])
+        self.assertIsNotNone(self.led.get(sid))
+
+    def test_expansion_rechecks_width_and_target(self):
+        for case in ("width", "label"):
+            with self.subTest(case=case):
+                world = self.setup_world()
+                token, sid = self.dispatch(world)
+                if case == "width":
+                    world.widths[("lab", "w2:p3")] = [112, 38]
+
+                def read_fn(w, machine, pane, lines, source, _case=case):
+                    if _case == "label" and lines == 200:
+                        w.pane(pane, machine)["label"] = (
+                            "hao-raven-analyst")
+                    return plain_read("\n".join(["pad"] * 200))
+                world.read_fn = read_fn
+                rc, out, err = self.wait(world, token)
+                code = ("E_CHANNEL_DENIED" if case == "width"
+                        else "E_TRUST_BINDING")
+                self.assert_bad_frame(world, rc, out, err, code=code)
+                self.assertEqual(
+                    [c[1][c[1].index("--lines") + 1]
+                     for c in world.read_calls()],
+                    ["200"])
+
+    def test_pane_read_empty_or_error_json_rejected(self):
+        variants = {
+            "empty": "",
+            "whitespace_only": " \n\t",
+            "error_json": '{"error":{"code":"internal"}}',
+            "error_json_leading_ws": ' \n {"error":"boom"}',
+        }
+        for name, text in variants.items():
+            with self.subTest(name=name):
+                world = self.setup_world()
+                token, sid = self.dispatch(world)
+                world.read_fn = lambda w, m, p, l, s, _t=text: plain_read(_t)
+                rc, out, err = self.wait(world, token)
+                self.assert_bad_frame(
+                    world, rc, out, err,
+                    forbidden=("alpha", "beta", "gamma", "internal",
+                               "boom"))
+                self.assertIsNotNone(self.led.get(sid))
+
+    def test_pane_get_coordinate_mismatch_binding_error(self):
+        for case in ("missing_workspace", "pane_id_mismatch",
+                     "workspace_mismatch", "not_json"):
+            with self.subTest(case=case):
+                world = self.setup_world()
+                token, sid = self.dispatch(world)
+                self.read_reply(world, "9a4f2c18b301abcd")
+                base = dict(world.pane("w2:p3", "lab"))
+                base.setdefault("workspace_id", world.ws)
+                orig = world.fake
+
+                def fake(args, machine=None, _case=case, _base=base,
+                         _orig=orig):
+                    if args[:2] == ["pane", "get"] and machine == "lab":
+                        pane_obj = dict(_base)
+                        if _case == "missing_workspace":
+                            pane_obj.pop("workspace_id", None)
+                        elif _case == "pane_id_mismatch":
+                            pane_obj["pane_id"] = "w2:p9"
+                        elif _case == "workspace_mismatch":
+                            pane_obj["workspace_id"] = "w9"
+                        elif _case == "not_json":
+                            return 0, "NOT-JSON", ""
+                        return 0, json.dumps(
+                            {"result": {"pane": pane_obj}}), ""
+                    return _orig(args, machine)
+
+                world.fake = fake
+                rc, out, err = self.wait(world, token)
+                self.assert_bad_frame(
+                    world, rc, out, err, code="E_TRUST_BINDING",
+                    forbidden=("alpha", "beta", "gamma", "NOT-JSON"))
+                self.assertEqual(world.read_calls(), [])
+                self.assertIsNotNone(self.led.get(sid))
 
     def test_true_red_a_missing_middle_line(self):
         world = self.setup_world()
@@ -1608,12 +1727,15 @@ class TestRemoteFrame(BoundaryCase):
                           body="alpha\ngamma",
                           header_lines=3, header_bytes=16,
                           header_crc="f659b546")
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         rc, out, err = self.wait(world, token)
         self.assert_bad_frame(world, rc, out, err)
         self.assertIsNotNone(self.led.get(sid))
         self.assertEqual(self.led.get(sid)["status"], "running")
+        self.assertEqual(
+            [c[1][c[1].index("--lines") + 1]
+             for c in world.read_calls()],
+            ["200"])
 
     def test_true_red_b_same_length_content_change(self):
         world = self.setup_world()
@@ -1622,8 +1744,7 @@ class TestRemoteFrame(BoundaryCase):
                           body="alpha\nbetx\ngamma",
                           header_lines=3, header_bytes=16,
                           header_crc="f659b546")
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         rc, out, err = self.wait(world, token)
         self.assert_bad_frame(world, rc, out, err,
                               forbidden=("alpha", "betx", "gamma"))
@@ -1644,8 +1765,7 @@ class TestRemoteFrame(BoundaryCase):
             return orig_fake(args, machine)
         world.fake = fake
         text = frame_text(sid, "9a4f2c18b301abcd")
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         with mock.patch.object(hao.time, "sleep", return_value=None):
             rc, out, err = self.wait(world, token)
         self.assertEqual(rc, 0, err)
@@ -1656,8 +1776,7 @@ class TestRemoteFrame(BoundaryCase):
         token, sid = self.dispatch(world)
         world.widths[("lab", "w2:p3")] = 38
         text = frame_text(sid, "9a4f2c18b301abcd")
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         rc, out, err = self.wait(world, token)
         self.assert_bad_frame(world, rc, out, err,
                               code="E_CHANNEL_DENIED")
@@ -1669,8 +1788,7 @@ class TestRemoteFrame(BoundaryCase):
         # echo contains the integrity instruction placeholders and a
         # sentinel-like line, but no concrete valid frame.
         text = (prompt + "\nHAO_DONE hao-9a4f2c18b301abcd")
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         rc, out, err = self.wait(world, token)
         self.assert_bad_frame(world, rc, out, err)
 
@@ -1686,50 +1804,32 @@ class TestRemoteFrame(BoundaryCase):
             f"<<<HAO-E {sid}>>>",
             "HAO_DONE hao-9a4f2c18b301abcd",
         ])
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         rc, out, err = self.wait(world, token)
         self.assert_bad_frame(world, rc, out, err)
 
     def test_bad_frame_flavors_reject_without_echo(self):
         variants = {
-            "null_text": lambda w, m, p, l, s, sid: json.dumps(
-                {"result": {"read": {"text": None, "pane_id": p,
-                                     "workspace_id": "w2",
-                                     "source": s, "truncated": False}}}),
-            "empty_screen": lambda w, m, p, l, s, sid: structured_read(
-                w, m, p, l, s, ""),
-            "dialog_cover": lambda w, m, p, l, s, sid: structured_read(
-                w, m, p, l, s, "approval dialog covers screen"),
-            "non_json": lambda w, m, p, l, s, sid: "RAW-NOT-JSON-DIAG",
-            "missing_header": lambda w, m, p, l, s, sid: structured_read(
-                w, m, p, l, s, "\n".join([
-                    f"[TASK {sid}]", "--- TASK END ---",
-                    "alpha", "<<<HAO-E " + sid + ">>>",
-                    "HAO_DONE hao-9a4f2c18b301abcd"])),
-            "multi_frame": lambda w, m, p, l, s, sid: structured_read(
-                w, m, p, l, s,
+            "dialog_cover": lambda w, m, p, l, s, sid: (
+                "approval dialog covers screen"),
+            "missing_header": lambda w, m, p, l, s, sid: "\n".join([
+                f"[TASK {sid}]", "--- TASK END ---",
+                "alpha", "<<<HAO-E " + sid + ">>>",
+                "HAO_DONE hao-9a4f2c18b301abcd"]),
+            "multi_frame": lambda w, m, p, l, s, sid: (
                 frame_text(sid, "9a4f2c18b301abcd") + "\n" +
                 frame_text(sid, "9a4f2c18b301abcd", prefix_echo=False)),
-            "wrong_sid": lambda w, m, p, l, s, sid: structured_read(
-                w, m, p, l, s, frame_text("000000000000",
-                                          "9a4f2c18b301abcd")),
-            "wrong_schema": lambda w, m, p, l, s, sid: json.dumps(
-                {"result": {"read": {"text": "x"}}}),
-            "wrong_workspace": lambda w, m, p, l, s, sid: json.dumps(
-                {"result": {"read": {
-                    "text": frame_text(sid, "9a4f2c18b301abcd"),
-                    "pane_id": p, "workspace_id": "w9",
-                    "source": s, "truncated": False}}}),
+            "wrong_sid": lambda w, m, p, l, s, sid: frame_text(
+                "000000000000", "9a4f2c18b301abcd"),
         }
         for name, build in variants.items():
             with self.subTest(name=name):
                 world = self.setup_world()
                 token, sid = self.dispatch(world)
                 world.read_fn = lambda w, m, p, l, s, _b=build, _sid=sid: \
-                    _b(w, m, p, l, s, sid)
+                    plain_read(_b(w, m, p, l, s, sid))
                 rc, out, err = self.wait(world, token)
-                forbidden = ["alpha", "beta", "gamma", "RAW-NOT-JSON-DIAG",
+                forbidden = ["alpha", "beta", "gamma",
                              "approval dialog covers screen"]
                 self.assert_bad_frame(world, rc, out, err, forbidden=forbidden)
                 self.assertIsNotNone(self.led.get(sid))
@@ -1740,8 +1840,7 @@ class TestRemoteFrame(BoundaryCase):
         secret = "sk-" + "c" * 24
         body = "alpha\n" + secret + "\ngamma"
         text = frame_text(sid, "9a4f2c18b301abcd", body=body)
-        world.read_fn = lambda w, m, p, l, s: structured_read(
-            w, m, p, l, s, text)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
         rc, out, err = self.wait(world, token)
         self.assert_bad_frame(world, rc, out, err, code="E_OUTPUT_LEAK",
                               forbidden=("alpha", secret, "gamma"))
@@ -1753,8 +1852,7 @@ class TestRemoteFrame(BoundaryCase):
                 world = self.setup_world()
                 token, sid = self.dispatch(world)
                 text = frame_text(sid, "9a4f2c18b301abcd")
-                world.read_fn = lambda w, m, p, l, s: structured_read(
-                    w, m, p, l, s, text)
+                world.read_fn = lambda w, m, p, l, s: plain_read(text)
                 if mutation == "revoked":
                     world.pane("w2:p3", "lab")["label"] = \
                         "hao-raven-analyst"

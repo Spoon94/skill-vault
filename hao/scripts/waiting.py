@@ -359,6 +359,7 @@ _PROTOCOL_ECHO_PREFIXES_EN = (
     "Only when you confirm", "If the command cannot run",
     "Ledger side effects", "First write the final result",
     "Output requirement:", "Do not call any command",
+    "Do not call hao done or any herdr command",
     "Completion rule (protocol step", "After printing the sentinel",
 )
 _PROTOCOL_ECHO_PREFIXES_LEGACY_ZH = (
@@ -1203,11 +1204,13 @@ def _reply_payload(result, sid):
     return not result.get("result_path")
 
 
-def _structured_pane_read(pane, machine, lines, expected_ws):
-    """Read and strictly validate one remote structured recent-unwrapped pane read.
+def _protected_pane_read(pane, machine, lines):
+    """Read one protected recent-unwrapped pane snapshot as plain text.
 
-    Returns (text, truncated, error_rc).  A malformed JSON response or schema
-    mismatch is a policy rejection (exit 11); transport failures retain 7/8.
+    herdr v0.9.5 pane read returns plain text to non-TTY callers.  Empty
+    output and a stdout error JSON object fail closed; transport failures
+    retain exit 7/8.  Returns (text, maybe_truncated, error_rc), where
+    maybe_truncated means the returned line count reached the request.
     """
     rc, out, err = run_herdr(
         ["pane", "read", pane, "--source", "recent-unwrapped",
@@ -1217,42 +1220,16 @@ def _structured_pane_read(pane, machine, lines, expected_ws):
         if code in ("pane_not_found", "agent_not_found"):
             return None, None, _policy_fail("E_TRUST_BINDING")
         return None, None, herdr_error_rc(err, 8)
-    try:
-        data = json.loads(out)
-        if not isinstance(data, dict):
-            raise ValueError("response")
-        res = data.get("result")
-        if not isinstance(res, dict):
-            raise ValueError("result")
-        read = res.get("read")
-        if not isinstance(read, dict):
-            raise ValueError("read")
-        text = read.get("text")
-        if not isinstance(text, str):
-            raise ValueError("text")
-
-        def meta(key):
-            if key in read:
-                return read[key]
-            if key in res:
-                return res[key]
-            raise ValueError(key)
-
-        pane_id = meta("pane_id")
-        workspace_id = meta("workspace_id")
-        source = meta("source")
-        truncated = meta("truncated")
-        if pane_id != pane or source != "recent-unwrapped":
-            raise ValueError("coordinates")
-        if not isinstance(workspace_id, str) or not workspace_id:
-            raise ValueError("workspace")
-        if expected_ws and workspace_id != expected_ws:
-            raise ValueError("workspace")
-        if not isinstance(truncated, bool):
-            raise ValueError("truncated")
-        return text, truncated, None
-    except Exception:
+    if not isinstance(out, str) or not out.strip():
         return None, None, _policy_fail("E_REMOTE_FRAME")
+    if out.lstrip().startswith("{"):
+        try:
+            data = json.loads(out)
+        except Exception:
+            data = None
+        if isinstance(data, dict) and "error" in data:
+            return None, None, _policy_fail("E_REMOTE_FRAME")
+    return out, len(out.splitlines()) >= lines, None
 
 
 def _protected_target_check(pane, machine, rec):
@@ -1269,6 +1246,14 @@ def _protected_target_check(pane, machine, rec):
         if not isinstance(pane_obj, dict):
             raise ValueError("pane")
         label = pane_obj.get("label") or ""
+        if pane_obj.get("pane_id") != pane:
+            raise ValueError("pane_id")
+        workspace_id = pane_obj.get("workspace_id")
+        if not isinstance(workspace_id, str) or not workspace_id:
+            raise ValueError("workspace")
+        expected_ws = rec.get("target_workspace")
+        if expected_ws and workspace_id != expected_ws:
+            raise ValueError("workspace")
     except Exception:
         return None, None, None, _policy_fail("E_TRUST_BINDING")
     rec_label = rec.get("target_label")
@@ -1299,10 +1284,17 @@ def _protected_target_check(pane, machine, rec):
     return actor, presence, status, None
 
 
+_PROTECTED_FRAME_EXPAND_RULES = frozenset({
+    "missing_start", "missing_end", "missing_header", "missing_tail",
+    "lines_mismatch", "bytes_mismatch", "missing_sentinel",
+})
+
+
 def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
                     as_human_direct=False, target_label=None):
-    """Protected wait/read path: raw structured recent-unwrapped 200->400,
-    integrity frame extraction, no raw stdout fallback, no re-dispatch."""
+    """Protected wait/read path: plain recent-unwrapped 200->400 expansion on
+    a recoverable truncated frame, integrity frame extraction, no raw stdout
+    fallback, no re-dispatch."""
     _led = _load_module("hao_ledger", "ledger.py")
     l = _led.Ledger()
     if rec is None:
@@ -1355,24 +1347,34 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
         cols = pane_width(pane, machine)
         if cols is None or cols < 80:
             return _policy_fail("E_CHANNEL_DENIED")
-        expected_ws = rec.get("target_workspace") or (
-            pane.split(":", 1)[0] if ":" in pane else None)
-        text, truncated, rerr = _structured_pane_read(
-            pane, machine, 200, expected_ws)
+        text, maybe_truncated, rerr = _protected_pane_read(
+            pane, machine, 200)
         if rerr is not None:
             return rerr
-        if truncated:
-            text, truncated2, rerr = _structured_pane_read(
-                pane, machine, 400, expected_ws)
-            if rerr is not None:
-                return rerr
-            if truncated2:
-                return _policy_fail("E_REMOTE_FRAME")
         try:
             frame = b.extract_remote_frame(
                 text, sid, token=token, require_echo=True)
         except b.PolicyError as exc:
-            return _policy_from(exc)
+            expand = (exc.error_code == "E_REMOTE_FRAME"
+                      and getattr(exc, "rule_id", None)
+                      in _PROTECTED_FRAME_EXPAND_RULES
+                      and maybe_truncated)
+            if not expand:
+                return _policy_from(exc)
+            cols = pane_width(pane, machine)
+            if cols is None or cols < 80:
+                return _policy_fail("E_CHANNEL_DENIED")
+            _, _, _, err2 = _protected_target_check(pane, machine, rec)
+            if err2 is not None:
+                return err2
+            text, _, rerr = _protected_pane_read(pane, machine, 400)
+            if rerr is not None:
+                return rerr
+            try:
+                frame = b.extract_remote_frame(
+                    text, sid, token=token, require_echo=True)
+            except b.PolicyError as exc2:
+                return _policy_from(exc2)
         body = frame["body"]
         body_lines = body.split("\n")
         return {
