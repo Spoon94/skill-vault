@@ -1186,6 +1186,89 @@ class TestFrameExtractor(unittest.TestCase):
                           f"HAO_DONE hao-{self.TOKEN} │"]
                 self.assert_frame_error("\n".join(lines))
 
+    def pad_frame(self, lines, width=120, border=True, gutter=" "):
+        rendered = []
+        for line in lines:
+            left = gutter + line
+            fill = width - len(left) - (1 if border else 0)
+            self.assertGreaterEqual(fill, 0, line)
+            rendered.append(left + " " * fill + ("│" if border else ""))
+        return rendered
+
+    def test_pi_padded_fill_line_accepted(self):
+        body = "No source access."
+        digest = boundary.frame_digest(body)
+        self.assertEqual(
+            digest, {"lines": 1, "bytes": 17, "crc32hex8": "6523e4eb"})
+        header = (f"<<<HAO-B {self.SID} {digest['lines']} "
+                  f"{digest['bytes']} {digest['crc32hex8']}>>>")
+        lines = self.pad_frame([
+            f"[TASK {self.SID}]", "--- TASK END ---", header, body,
+            self.TAIL, f"HAO_DONE hao-{self.TOKEN}",
+        ], width=120, border=True)
+        self.assertTrue(all(len(line) == 120 for line in lines))
+        out = boundary.extract_remote_frame(
+            "\n".join(lines), self.SID, token=self.TOKEN)
+        self.assertEqual(out["body"], body)
+        self.assertEqual(out["sentinel"], f"HAO_DONE hao-{self.TOKEN}")
+
+    def test_pi_padded_indentation_preserved_with_and_without_border(self):
+        body = "alpha\n  indented\ngamma"
+        digest = boundary.frame_digest(body)
+        header = (f"<<<HAO-B {self.SID} {digest['lines']} "
+                  f"{digest['bytes']} {digest['crc32hex8']}>>>")
+        for border in (True, False):
+            with self.subTest(border=border):
+                lines = self.pad_frame([
+                    f"[TASK {self.SID}]", "--- TASK END ---", header,
+                ] + body.split("\n") + [
+                    self.TAIL, f"HAO_DONE hao-{self.TOKEN}",
+                ], width=120, border=border)
+                if not border:
+                    self.assertTrue(all(not line.endswith("│")
+                                        for line in lines))
+                out = boundary.extract_remote_frame(
+                    "\n".join(lines), self.SID, token=self.TOKEN)
+                self.assertEqual(out["body"], body)
+
+    def test_pi_padded_gutter_mismatch_rejected(self):
+        for bad_index in (4, 6, 7):
+            with self.subTest(bad_index=bad_index):
+                rows = self.pad_frame([
+                    f"[TASK {self.SID}]", "--- TASK END ---",
+                    self.HEADER, "alpha", "beta", "gamma", self.TAIL,
+                    f"HAO_DONE hao-{self.TOKEN}",
+                ])
+                self.assertTrue(rows[bad_index].startswith(" "))
+                rows[bad_index] = rows[bad_index][1:]
+                self.assert_frame_error("\n".join(rows))
+
+    def test_pi_padded_extra_indent_not_stripped(self):
+        for border in (True, False):
+            with self.subTest(border=border):
+                lines = self.pad_frame([
+                    f"[TASK {self.SID}]", "--- TASK END ---",
+                    self.HEADER, "alpha", "  beta", "gamma", self.TAIL,
+                    f"HAO_DONE hao-{self.TOKEN}",
+                ], border=border)
+                self.assert_frame_error("\n".join(lines))
+
+    def test_pi_padded_missing_or_changed_line_rejected(self):
+        cases = {
+            "missing": ["alpha", "gamma"],
+            "changed": ["alpha", "betx", "gamma"],
+        }
+        for name, body_lines in cases.items():
+            for border in (True, False):
+                with self.subTest(name=name, border=border):
+                    lines = self.pad_frame([
+                        f"[TASK {self.SID}]", "--- TASK END ---",
+                        self.HEADER,
+                    ] + body_lines + [
+                        self.TAIL, f"HAO_DONE hao-{self.TOKEN}",
+                    ], border=border)
+                    self.assert_frame_error("\n".join(lines))
+
     def test_token_and_sentinel_matching(self):
         self.assert_frame_error(self.make_text(), token="0000000000000000")
         self.assert_frame_error(self.make_text(

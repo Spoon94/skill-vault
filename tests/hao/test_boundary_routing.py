@@ -1587,6 +1587,22 @@ class TestRemoteFrame(BoundaryCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(json.loads(out)["tail"], "alpha\nbeta\ngamma")
 
+    def test_padded_tui_pane_read_accepted(self):
+        world = self.setup_world()
+        token, sid = self.dispatch(world)
+        body = "No source access."
+        raw = frame_text(sid, "9a4f2c18b301abcd", body=body)
+        padded = []
+        for line in raw.split("\n"):
+            left = " " + line
+            fill = 120 - len(left) - 1
+            self.assertGreaterEqual(fill, 0, line)
+            padded.append(left + " " * fill + "│")
+        world.read_fn = lambda w, m, p, l, s: plain_read("\n".join(padded))
+        rc, out, err = self.wait(world, token)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out)["tail"], body)
+
     def test_success_vector_and_audit_no_digest(self):
         world = self.setup_world()
         token, sid = self.dispatch(world)

@@ -1596,6 +1596,7 @@ _TUI_BOX_RE = "[" + re.escape(TUI_BOX_CHARS) + "]"
 _TUI_LEFT_RE = re.compile(r"^[ \t]*(?:" + _TUI_BOX_RE + r"[ \t]*)?")
 _TUI_RIGHT_RE = re.compile(r"[ \t]*(?:" + _TUI_BOX_RE + r"[ \t]*)?$")
 _TUI_PREFIX_RE = re.compile(r"^([ \t]*" + _TUI_BOX_RE + r"[ \t]*)")
+_TUI_LEAD_WS_RE = re.compile(r"^[ \t]*")
 
 
 def _strip_tui_border(line):
@@ -1605,8 +1606,32 @@ def _strip_tui_border(line):
 
 
 def _strip_right_tui_border(line):
-    """Strip trailing horizontal space and at most one TUI box border."""
+    """Strip trailing whitespace, at most one TUI box char, then whitespace."""
     return _TUI_RIGHT_RE.sub("", line, count=1)
+
+
+def _frame_gutter(header_line):
+    """Return the frame gutter: a single left box border prefix if present,
+    otherwise the header line's leading horizontal whitespace."""
+    m = _TUI_PREFIX_RE.match(header_line)
+    if m:
+        return m.group(1)
+    return _TUI_LEAD_WS_RE.match(header_line).group(0)
+
+
+def _normalize_frame_line(line, gutter):
+    """Normalize one frame line and enforce the shared left gutter.
+
+    Order: strip trailing whitespace, remove at most one trailing TUI box
+    character, strip trailing whitespace again, require and remove the
+    header-derived gutter prefix.  Indentation after the gutter is kept.
+    """
+    s = _strip_right_tui_border(line)
+    if s == gutter.rstrip(" \t"):
+        return ""
+    if not s.startswith(gutter):
+        raise _frame_error("frame", "gutter_mismatch")
+    return s[len(gutter):]
 
 
 def _validate_frame_body(body_lines, expected_lines, expected_bytes,
@@ -1691,6 +1716,11 @@ def extract_remote_frame(text, sid12, *, token=None, require_echo=True):
     if len(header_matches) > 1:
         raise _frame_error("frame", "multi_frame")
     h_idx, hm = header_matches[0]
+    gutter = _frame_gutter(region[h_idx])
+    header_line = _normalize_frame_line(region[h_idx], gutter)
+    hm = FRAME_HEADER_RE.fullmatch(header_line)
+    if not hm:
+        raise _frame_error("frame", "missing_header")
     if hm.group(1) != sid12:
         raise _frame_error("frame", "sid_mismatch")
     expected_lines = int(hm.group(2))
@@ -1710,28 +1740,20 @@ def extract_remote_frame(text, sid12, *, token=None, require_echo=True):
     if len(tail_matches) > 1:
         raise _frame_error("frame", "multi_frame")
     t_idx, tm = tail_matches[0]
-    if t_idx <= h_idx or tm.group(1) != sid12:
+    if t_idx <= h_idx:
         raise _frame_error("frame", "tail_mismatch")
-    body_lines = region[h_idx + 1:t_idx]
-    try:
-        body = _validate_frame_body(
-            body_lines, expected_lines, expected_bytes, expected_crc)
-    except PolicyError as exc:
-        if exc.rule_id not in ("bytes_mismatch", "crc_mismatch"):
-            raise
-        cleaned = [_strip_right_tui_border(line) for line in body_lines]
-        prefix_match = _TUI_PREFIX_RE.match(region[h_idx])
-        if prefix_match:
-            prefix = prefix_match.group(1)
-            if all(line.startswith(prefix) for line in body_lines):
-                cleaned = [_strip_right_tui_border(line[len(prefix):])
-                           for line in body_lines]
-        body = _validate_frame_body(
-            cleaned, expected_lines, expected_bytes, expected_crc)
+    tail_line = _normalize_frame_line(region[t_idx], gutter)
+    tm = FRAME_TAIL_RE.fullmatch(tail_line)
+    if not tm or tm.group(1) != sid12:
+        raise _frame_error("frame", "tail_mismatch")
+    body_lines = [_normalize_frame_line(line, gutter)
+                  for line in region[h_idx + 1:t_idx]]
+    body = _validate_frame_body(
+        body_lines, expected_lines, expected_bytes, expected_crc)
     sentinel_idx = t_idx + 1
     if sentinel_idx >= len(region):
         raise _frame_error("frame", "missing_sentinel")
-    sentinel_line = protocol_region[sentinel_idx]
+    sentinel_line = _normalize_frame_line(region[sentinel_idx], gutter)
     sm = SENTINEL_FULL_RE.fullmatch(sentinel_line)
     if not sm:
         raise _frame_error("frame", "sentinel_mismatch")
