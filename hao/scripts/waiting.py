@@ -1203,8 +1203,192 @@ def _reply_payload(result, sid):
     return not result.get("result_path")
 
 
+def _structured_pane_read(pane, machine, lines, expected_ws):
+    """Read and strictly validate one remote structured recent-unwrapped pane read.
+
+    Returns (text, truncated, error_rc).  A malformed JSON response or schema
+    mismatch is a policy rejection (exit 11); transport failures retain 7/8.
+    """
+    rc, out, err = run_herdr(
+        ["pane", "read", pane, "--source", "recent-unwrapped",
+         "--lines", str(lines)], machine)
+    if rc != 0:
+        code = _herdr_err_code(err)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, None, _policy_fail("E_TRUST_BINDING")
+        return None, None, herdr_error_rc(err, 8)
+    try:
+        data = json.loads(out)
+        if not isinstance(data, dict):
+            raise ValueError("response")
+        res = data.get("result")
+        if not isinstance(res, dict):
+            raise ValueError("result")
+        read = res.get("read")
+        if not isinstance(read, dict):
+            raise ValueError("read")
+        text = read.get("text")
+        if not isinstance(text, str):
+            raise ValueError("text")
+
+        def meta(key):
+            if key in read:
+                return read[key]
+            if key in res:
+                return res[key]
+            raise ValueError(key)
+
+        pane_id = meta("pane_id")
+        workspace_id = meta("workspace_id")
+        source = meta("source")
+        truncated = meta("truncated")
+        if pane_id != pane or source != "recent-unwrapped":
+            raise ValueError("coordinates")
+        if not isinstance(workspace_id, str) or not workspace_id:
+            raise ValueError("workspace")
+        if expected_ws and workspace_id != expected_ws:
+            raise ValueError("workspace")
+        if not isinstance(truncated, bool):
+            raise ValueError("truncated")
+        return text, truncated, None
+    except Exception:
+        return None, None, _policy_fail("E_REMOTE_FRAME")
+
+
+def _protected_target_check(pane, machine, rec):
+    """Re-check live target trust, presence, and binding for protected reads."""
+    b = _boundary()
+    rc, out, err = run_herdr(["pane", "get", pane], machine)
+    if rc != 0:
+        code = _herdr_err_code(err)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, None, None, _policy_fail("E_TRUST_BINDING")
+        return None, None, None, herdr_error_rc(err, 8)
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict):
+            raise ValueError("pane")
+        label = pane_obj.get("label") or ""
+    except Exception:
+        return None, None, None, _policy_fail("E_TRUST_BINDING")
+    rec_label = rec.get("target_label")
+    if rec_label and label != rec_label:
+        return None, None, None, _policy_fail("E_TRUST_BINDING")
+    arc, aout, aerr = run_herdr(["agent", "get", pane], machine)
+    status = None
+    if arc != 0:
+        code = _herdr_err_code(aerr)
+        if code in ("agent_not_found", "pane_not_found"):
+            ag = None
+        else:
+            return None, None, None, herdr_error_rc(aerr, 8)
+    else:
+        try:
+            ag = json.loads(aout)["result"]["agent"]
+        except Exception:
+            return None, None, None, _policy_fail("E_TRUST_BINDING")
+        if isinstance(ag, dict):
+            status = ag.get("agent_status")
+        elif ag is not None:
+            return None, None, None, _policy_fail("E_TRUST_BINDING")
+    presence = _presence_for_boundary(label, ag)
+    actor = b.classify_actor(label, _roles(), presence)
+    if (not actor.get("trusted") or actor.get("trust_state") != "active"
+            or presence != "online"):
+        return None, None, None, _policy_fail("E_TRUST_BINDING")
+    return actor, presence, status, None
+
+
+def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
+                    as_human_direct=False, target_label=None):
+    """Protected wait/read path: raw structured recent-unwrapped 200->400,
+    integrity frame extraction, no raw stdout fallback, no re-dispatch."""
+    _led = _load_module("hao_ledger", "ledger.py")
+    l = _led.Ledger()
+    if rec is None:
+        rec = _safe_get(l, sid) or {}
+    if not rec:
+        return 3
+    b = _boundary()
+    if caller is None:
+        caller = _caller_actor()
+    ck = caller.get("kind")
+    if as_human_direct:
+        if ck != "human":
+            return _policy_fail("E_ROUTE_DENIED")
+    elif ck not in ("trusted_coordinator", "trusted_handler"):
+        return _policy_fail("E_ROUTE_DENIED")
+    if rec.get("status") == "cancelled":
+        return 10
+    rec_pane = rec.get("target_pane") if "target_pane" in rec else rec.get("target")
+    rec_machine = (rec.get("target_machine")
+                   if "target_machine" in rec else rec.get("machine"))
+    if rec_pane and rec_pane != pane:
+        return _policy_fail("E_ROUTE_DENIED")
+    if (rec_machine or None) != (machine or None):
+        return _policy_fail("E_ROUTE_DENIED")
+    deadline = None if timeout == 0 else time.time() + (timeout or 1800)
+    while True:
+        rec_now = _safe_get(l, sid)
+        if rec_now is None:
+            return 3
+        if rec_now.get("status") == "cancelled":
+            return 10
+        actor, presence, status, err = _protected_target_check(
+            pane, machine, rec)
+        if err is not None:
+            return err
+        if not as_human_direct:
+            route = b.decide_route(caller, actor, "wait")
+            if not route.get("allowed"):
+                return _policy_fail("E_ROUTE_DENIED")
+        if status == "working":
+            if deadline is not None and time.time() >= deadline:
+                _set_error(f"timeout after {timeout}s")
+                return 4
+            delay = 0.2
+            if deadline is not None:
+                delay = max(0.0, min(0.2, deadline - time.time()))
+            if delay > 0:
+                time.sleep(delay)
+            continue
+        cols = pane_width(pane, machine)
+        if cols is None or cols < 80:
+            return _policy_fail("E_CHANNEL_DENIED")
+        expected_ws = rec.get("target_workspace") or (
+            pane.split(":", 1)[0] if ":" in pane else None)
+        text, truncated, rerr = _structured_pane_read(
+            pane, machine, 200, expected_ws)
+        if rerr is not None:
+            return rerr
+        if truncated:
+            text, truncated2, rerr = _structured_pane_read(
+                pane, machine, 400, expected_ws)
+            if rerr is not None:
+                return rerr
+            if truncated2:
+                return _policy_fail("E_REMOTE_FRAME")
+        try:
+            frame = b.extract_remote_frame(
+                text, sid, token=token, require_echo=True)
+        except b.PolicyError as exc:
+            return _policy_from(exc)
+        body = frame["body"]
+        body_lines = body.split("\n")
+        return {
+            "status": "done",
+            "tail": body,
+            "last_line": body_lines[-1] if body_lines else None,
+            "matched_line": frame["sentinel"],
+            "via": "frame",
+        }
+
+
 def cmd_wait(target, token, timeout, mode=None, machine=None,
-             no_agent=False, accept_unknown=False):
+             no_agent=False, accept_unknown=False, as_human=False,
+             _direct_human=False):
+    if as_human and not _direct_human:
+        return _policy_fail("E_ROUTE_DENIED")
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
         return resolve_rc
@@ -1216,16 +1400,71 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     global _WAIT_DIAG, _WAIT_MISSING_DONE
     _WAIT_DIAG = None
     _WAIT_MISSING_DONE = False
-    if mode is None:
-        _led = _load_module("hao_ledger", "ledger.py")
-        rec = _safe_get(_led.Ledger(), sid) or {}
-        mode = rec.get("mode") or "sentinel"
-    if mode == "file":
-        result = _wait_file(pane, sid, token, timeout, machine)
-    elif mode == "lifecycle":
-        result = _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown)
+    _led = _load_module("hao_ledger", "ledger.py")
+    l = _led.Ledger()
+    try:
+        rec0 = _safe_get(l, sid)
+    except Exception:
+        rec0 = None
+    if _is_protected_rec(rec0):
+        if (pane == target and rec0.get("target_pane")
+                and rec0.get("target_label")):
+            _parsed_target = _parse_label(rec0.get("target_label") or "")
+            if target in (_parsed_target.get("name"),
+                          rec0.get("target_label")):
+                pane = rec0["target_pane"]
+        if mode == "file" or no_agent or accept_unknown:
+            return _policy_fail("E_ROUTE_DENIED")
+        caller = _caller_actor()
+        rec_target_pane = (rec0.get("target_pane")
+                           if "target_pane" in rec0 else rec0.get("target"))
+        rec_target_machine = (rec0.get("target_machine")
+                              if "target_machine" in rec0
+                              else rec0.get("machine"))
+        if rec_target_pane and rec_target_pane != pane:
+            return _policy_fail("E_ROUTE_DENIED")
+        if (rec_target_machine or None) != (machine or None):
+            return _policy_fail("E_ROUTE_DENIED")
+        if _direct_human:
+            if caller.get("kind") != "human":
+                return _policy_fail("E_ROUTE_DENIED")
+            result = _wait_protected(pane, sid, token, timeout, machine,
+                                     caller=caller, rec=rec0,
+                                     as_human_direct=True)
+        else:
+            if caller.get("kind") not in ("trusted_coordinator",
+                                          "trusted_handler"):
+                return _policy_fail("E_ROUTE_DENIED")
+            result = _wait_protected(pane, sid, token, timeout, machine,
+                                     caller=caller, rec=rec0)
     else:
-        result = _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown)
+        if rec0 is None and os.environ.get("HERDR_PANE_ID"):
+            caller_probe = _caller_actor()
+            if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
+                return _policy_fail("E_ROUTE_DENIED")
+        old_trusted = bool(
+            rec0 and isinstance(rec0.get("target_label"), str)
+            and "#" in rec0["target_label"])
+        if (not old_trusted and rec0 and os.environ.get("HERDR_PANE_ID")
+                and rec0.get("target")):
+            live_label = _live_pane_label(rec0.get("target"),
+                                          rec0.get("machine"))
+            if "#" in (live_label or ""):
+                old_trusted = True
+        if old_trusted:
+            caller = _caller_actor()
+            if caller.get("kind") not in ("trusted_coordinator",
+                                          "trusted_handler"):
+                return _policy_fail("E_ROUTE_DENIED")
+        if mode is None:
+            rec = rec0 or {}
+            mode = rec.get("mode") or "sentinel"
+        if mode == "file":
+            result = _wait_file(pane, sid, token, timeout, machine)
+        elif mode == "lifecycle":
+            result = _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown)
+        else:
+            result = _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown)
     if isinstance(result, dict) and result.get("status") == "done":
         try:
             _led = _load_module("hao_ledger", "ledger.py")
@@ -1283,6 +1522,11 @@ def cmd_done(token, summary, final=False):
         except Exception as e:
             return fail(8, f"ledger unavailable: {e}")
         if not recs:
+            caller_probe = _caller_actor()
+            if (caller_probe.get("kind") in ("untrusted",
+                                              "trusted_inactive")
+                    and _any_active_protected_records()):
+                return _policy_fail("E_ROUTE_DENIED")
             return fail(3, f"no running task on {pane}")
         if stale:
             return fail(6, f"ambiguous done on {pane}: a superseded task "
@@ -1306,8 +1550,36 @@ def cmd_done(token, summary, final=False):
             rec = None
             ledger_readable = False
             _ledger_warn(e)
+    if rec is None and ledger_readable and token is not None and os.environ.get("HERDR_PANE_ID"):
+        caller_probe = _caller_actor()
+        if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
+            return _policy_fail("E_ROUTE_DENIED")
     if rec is None and ledger_readable:
         return fail(3, f"task {sid} not found")
+    protected_done = _is_protected_rec(rec)
+    if (not protected_done and rec
+            and isinstance(rec.get("target_label"), str)
+            and "#" in rec["target_label"]):
+        protected_done = True
+    if (not protected_done and rec and os.environ.get("HERDR_PANE_ID")
+            and rec.get("target")):
+        live_label = _live_pane_label(rec.get("target"),
+                                      rec.get("machine"))
+        if "#" in (live_label or ""):
+            protected_done = True
+    if protected_done:
+        caller = _caller_actor()
+        ck = caller.get("kind")
+        if ck not in ("trusted_coordinator", "trusted_handler"):
+            return _policy_fail("E_ROUTE_DENIED")
+        if ck == "trusted_handler":
+            if not (rec and caller.get("pane") == rec.get("target_pane")):
+                return _policy_fail("E_ROUTE_DENIED")
+        if summary is not None:
+            return _policy_fail("E_ROUTE_DENIED")
+    if (summary is not None and not protected_done
+            and _boundary().scan_root_secrets(summary)):
+        return _policy_fail("E_SECRET_REF_ONLY")
     if rec and rec.get("status") == "cancelled":
         return fail(6, f"task {sid} was cancelled; refusing to mark done")
     if final and (not rec or rec.get("status") != "done"):
@@ -1319,7 +1591,10 @@ def cmd_done(token, summary, final=False):
                 return fail(5, f"agent {target} is {st}; --final requires idle or done")
     try:
         if l is not None:
-            l.write_done(sid, summary=summary, create=False)
+            if protected_done:
+                l.write_done(sid, create=False)
+            else:
+                l.write_done(sid, summary=summary, create=False)
     except Exception as e:
         # r8#3: the sentinel printed below is the fallback evidence —
         # a ledger failure must never swallow it
@@ -1327,6 +1602,12 @@ def cmd_done(token, summary, final=False):
     # same-machine wake: fixed template, no peer summary injection;
     # wake caller missing -> exit3 (ledger done + sentinel still stand)
     wake = rec.get("wake") if rec else None
+    if wake and not protected_done and rec and rec.get("target"):
+        live_target = _live_pane_label(rec.get("target"), rec.get("machine"))
+        if "#" in (live_target or ""):
+            protected_done = True
+    if protected_done:
+        wake = None
     wake_rc = 0
     if wake:
         target = rec.get("target") if rec else None

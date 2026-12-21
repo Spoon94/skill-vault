@@ -81,6 +81,58 @@ def _remove_tree(path):
     return False
 
 
+class ProtectedConflict(Exception):
+    """An active protected task already owns the target pane."""
+
+    def __init__(self, shortid=None):
+        self.shortid = shortid
+        super().__init__(shortid or "protected_conflict")
+
+
+def _is_protected_rec(rec):
+    if not isinstance(rec, dict):
+        return False
+    return (rec.get("boundary_version") is not None
+            or rec.get("protected") is True
+            or rec.get("classification") == "sensitive")
+
+
+_PROTECTED_FORBIDDEN = frozenset({
+    "prompt", "summary", "result_path", "tail", "screen", "last_line",
+    "matched_line", "crc32hex8", "lines", "bytes", "crc",
+})
+
+
+def _boundary_lock(base, timeout=5.0):
+    path = os.path.join(base, ".boundary.lock")
+    lf = open(path, "a+")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    deadline = time.time() + timeout
+    while True:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lf
+        except OSError:
+            if time.time() >= deadline:
+                lf.close()
+                raise TimeoutError("protected ledger lock timeout")
+            time.sleep(0.05)
+
+
+def _unlock(lf):
+    try:
+        fcntl.flock(lf, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        lf.close()
+    except OSError:
+        pass
+
+
 class Ledger:
     def __init__(self):
         # Lazy on purpose: constructing a Ledger must not create anything.
@@ -136,6 +188,85 @@ class Ledger:
             rec.setdefault("created", time.time())
             rec["updated"] = time.time()
         return self._rw(shortid, go)
+
+    def reserve_protected(self, shortid, target=None, machine=None,
+                          fields=None, before_write=None):
+        """Atomically reserve a protected task when no active protected task
+        exists on the same target/machine.
+
+        Protected writes never degrade to best-effort.  ``before_write`` (for
+        example the audit intent writer) runs inside the boundary lock before
+        the record file is created; if it raises, no record is written.
+        """
+        p = _path(shortid)
+        base = _ensure_dir()
+        lf = _boundary_lock(base)
+        try:
+            for fn in os.listdir(base):
+                if not fn.endswith(".json") or fn == shortid + ".json":
+                    continue
+                try:
+                    with open(os.path.join(base, fn)) as f:
+                        old = json.load(f)
+                except Exception:
+                    continue
+                if (old.get("target_pane", old.get("target")) == target
+                        and (old.get("target_machine", old.get("machine"))
+                             or None) == (machine or None)
+                        and old.get("status") == "running"):
+                    raise ProtectedConflict(fn[:-5])
+            if before_write is not None:
+                before_write()
+            rec = {}
+            if isinstance(fields, dict):
+                for key, value in fields.items():
+                    if key in _PROTECTED_FORBIDDEN:
+                        continue
+                    rec[key] = value
+            if target is not None:
+                rec["target"] = target
+                rec["target_pane"] = target
+            rec["machine"] = machine
+            rec["target_machine"] = machine
+            rec["status"] = "running"
+            rec.setdefault("delivery", "pending")
+            now = time.time()
+            rec.setdefault("created", now)
+            rec["updated"] = now
+            tmp = p + ".tmp"
+            with open(tmp, "w") as f:
+                os.chmod(tmp, 0o600)
+                json.dump(rec, f)
+            os.replace(tmp, p)
+            return rec
+        finally:
+            _unlock(lf)
+
+    def mark_protected_delivery(self, shortid, delivery):
+        if delivery not in ("pending", "sent", "uncertain", "failed"):
+            raise ValueError("invalid protected delivery state")
+        p = _path(shortid)
+        base = _ensure_dir()
+        lf = _boundary_lock(base)
+        try:
+            if not os.path.exists(p):
+                return None
+            with open(p) as f:
+                rec = json.load(f)
+            rec["delivery"] = delivery
+            if delivery == "uncertain":
+                rec["uncertain"] = True
+            else:
+                rec.pop("uncertain", None)
+            rec["updated"] = time.time()
+            tmp = p + ".tmp"
+            with open(tmp, "w") as f:
+                os.chmod(tmp, 0o600)
+                json.dump(rec, f)
+            os.replace(tmp, p)
+            return rec
+        finally:
+            _unlock(lf)
 
     def write_done(self, shortid, create=True, **fields):
         def go(rec):
@@ -308,6 +439,8 @@ class Ledger:
                     rec = json.load(f)
             except Exception:
                 continue
+            if _is_protected_rec(rec):
+                continue
             if rec.get("status") != "cancelled":
                 continue
             if rec.get("interrupted"):
@@ -395,6 +528,10 @@ class Ledger:
                         rec = json.load(f)
                 except Exception:
                     continue  # skip bad JSON
+                if _is_protected_rec(rec):
+                    stats["kept_protected"] = stats.get("kept_protected", 0) + 1
+                    stats["kept_running"] += 1
+                    continue
                 status = rec.get("status")
                 aged = now - rec.get("updated", 0) > ttl_s
                 if status == "running":
@@ -460,4 +597,6 @@ class Ledger:
             os.close(dfd)
         if not dry_run:
             self._tidy()
+        if not stats.get("kept_protected"):
+            stats.pop("kept_protected", None)
         return stats
