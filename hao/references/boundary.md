@@ -22,7 +22,7 @@ Authoritative specification for the `#trusted` marker, boundary routing, fused e
 | Unlabeled terminal | ordinary compatibility | ordinary request; `sensitive` needs `--as-human --wait` on a real TTY | denied by default; only explicit `--as-human --wait` on a real TTY |
 
 - `--classification ordinary|sensitive` is required when a dispatch involves a `#trusted` pane; otherwise exit 11 (`E_CLASSIFICATION_REQUIRED`).
-- Every `ask`/`say` checks both endpoints. A trusted coordinator or trusted handler sending a bare dispatch (no `--classification`) to an untrusted pane exits 11 (`E_CARD_REQUIRED` for a coordinator `ask`; `E_ROUTE_DENIED` for coordinator `say` and any trusted-handler dispatch) with zero send, zero cancellation of an existing task, and no result file. Local pane-label or agent-name targets reuse the `pane list` response already fetched for the caller label; a direct pane id has no pane-list result and may perform one read-only `pane get <HERDR_PANE_ID>`. Failed caller metadata is fail-closed (`E_CALLER_UNKNOWN`); in a boundary session malformed target metadata rejects `E_TRUST_BINDING`.
+- Every `ask`/`say` checks both endpoints. A trusted coordinator or trusted handler sending a bare dispatch (no `--classification`) to an untrusted pane exits 11 (`E_CARD_REQUIRED` for a coordinator `ask`; `E_ROUTE_DENIED` for coordinator `say` and any trusted-handler dispatch) with zero send, zero cancellation of an existing task, and no result file. Local pane-label or agent-name targets reuse the local `pane list` response already fetched for the caller label; a direct pane id always performs one target `pane get` (even without `HERDR_PANE_ID`), and one caller `pane get <HERDR_PANE_ID>` is performed when the caller label is not in a local pane-list result (direct target, remote target, or missing caller row). Missing, malformed, or unverified caller metadata fails closed (`E_CALLER_UNKNOWN`); missing, malformed, or unverified target metadata fails closed (`E_TRUST_BINDING`).
 - `sensitive` dispatch accepts no free text: only an approved `--intent` and a non-secret `--ref` from `high_side_inputs` in `$HAO_EGRESS_CONFIG`. Root secrets (keys, tokens, private keys, credentials, credential URLs) never enter any channel, including high-side replies and egress cards.
 - `--as-human --wait` is only for an unlabeled interactive terminal; a labeled agent cannot escalate with it. Standalone `wait --as-human` is refused. `--as-human` does not bypass any scan or policy check, and no flag or environment variable disables scanning.
 - Management commands (`cancel`, `abort`, `stop`, `clean`, `status`, `list`) hide or refuse protected tasks for untrusted callers; `done --summary` and arbitrary `result --file` reads are refused for protected tasks.
@@ -67,18 +67,22 @@ Error codes: `E_ROUTE_DENIED`, `E_CALLER_UNKNOWN`, `E_TRUST_AUTHORITY`, `E_TRUST
 
 ## Ordinary round trips
 
-Measured against `origin/main` on a local 120-column fixture with `HERDR_PANE_ID` set to an untrusted low-side caller pane; successful outputs and exit codes are unchanged. With `HERDR_PANE_ID` unset (human terminal), direct pane ids keep 4/1 and add no read.
+Measured against `origin/main` on a local 120-column fixture with `HERDR_PANE_ID` set to an untrusted low-side caller pane; successful outputs and exit codes are unchanged. Remote rows include the existing `machine status` preflight.
 
 | Case | origin/main | current | Extra read-only `pane get` and reason |
 |---|---:|---:|---|
-| `ask`, direct pane id | 4 | 5 | one `pane get <caller>`: a direct pane id has no pane-list result for the sender check |
-| `say`, direct pane id | 1 | 3 | `pane get <target>` for the target label (existing boundary metadata check) plus `pane get <caller>` for the sender check |
-| `ask` / `say`, pane label | 5 / 2 | 5 / 2 | none: caller label is reused from the same `pane list` result |
-| `ask` / `say`, agent name | 6 / 3 | 6 / 3 | none: caller label is reused from the same `pane list` result |
+| `ask`, direct pane id | 4 | 5 | one caller `pane get <HERDR_PANE_ID>`: a direct pane id has no local pane-list result for the sender check (the target `pane get` already existed) |
+| `say`, direct pane id | 1 | 3 | target `pane get` for the target label plus caller `pane get <HERDR_PANE_ID>` for the sender check |
+| `ask` / `say`, local pane label | 5 / 2 | 5 / 2 | none: caller label is reused from the same local `pane list` response |
+| `ask` / `say`, local agent name | 6 / 3 | 6 / 3 | none: same local `pane list` response |
+| `ask` / `say`, remote `--machine` pane label | 6 / 3 | 7 / 4 | one local caller `pane get`: the remote `pane list` cannot provide the local caller label |
+| `ask` / `say`, remote `--machine` agent name | 7 / 4 | 8 / 5 | same local caller `pane get` (plus the existing remote `agent list`) |
 | `wait` / `done` / `result` on a legacy record without `target_label` | 0 each | 1 each | one `pane get <target>` to read the live label and decide whether the record is protected |
 | same commands on a new record with `target_label` | 0 each | 0 each | none |
 | `cancel` running legacy record | 1 | 1 | none |
 | `list --status` / `status <target>` | 2 / 2 | 2 / 2 | none |
+
+With `HERDR_PANE_ID` unset (human terminal): direct pane id `ask` stays 4 (`4->4`, the target `pane get` already existed), direct pane id `say` is `1->2` because it now reads the target label, and label/agent-name targets stay `ask` `5->5` and `say` `2->2`.
 
 ## Honest limits
 
