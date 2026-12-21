@@ -169,36 +169,52 @@ def herdr_error_rc(stderr, fallback=8):
         _set_error(stderr.strip())
     return ERR.get(code, fallback) if code else fallback
 
-def _resolve_target_full(target, machine=None):
-    """Returns (pane, label_hint, error_rc).
+def _caller_label_from_panes(panes, machine=None):
+    """Reuse the local pane list already fetched for target resolution."""
+    if machine is not None:
+        return None
+    pid = os.environ.get("HERDR_PANE_ID")
+    if not pid:
+        return None
+    for p in panes or []:
+        if isinstance(p, dict) and p.get("pane_id") == pid:
+            return p.get("label") or ""
+    return None
 
-    ``label_hint`` comes from the same pane list response already fetched by
-    normal name/label resolution, so boundary checks on ordinary calls do not
-    add a round trip. Direct pane ids keep the original no-call fast path.
+def _resolve_target_ctx(target, machine=None):
+    """Returns (pane, label_hint, caller_label_hint, error_rc).
+
+    ``label_hint`` and ``caller_label_hint`` come from the same pane list
+    response already fetched by normal name/label resolution, so ordinary
+    local calls do not add a round trip for boundary checks. Direct pane ids
+    keep the original no-call fast path.
     """
     m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
     if m:
-        return f"{m.group(1)}:{m.group(2)}", None, None
+        return f"{m.group(1)}:{m.group(2)}", None, None, None
     if PANE_ID_RE.match(target or ""):
-        return target, None, None
+        return target, None, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
-        return target, None, herdr_error_rc(err, 8)
+        return target, None, None, herdr_error_rc(err, 8)
     try:
         panes = json.loads(out)["result"]["panes"] if out else []
     except Exception:
-        return target, None, fail(8, "herdr returned invalid JSON for pane list")
+        return target, None, None, fail(
+            8, "herdr returned invalid JSON for pane list")
+    caller_label = _caller_label_from_panes(panes, machine)
     for p in panes:
         if p.get("label") == target or p.get("agent") == target:
-            return p["pane_id"], p.get("label"), None
+            return p["pane_id"], p.get("label"), caller_label, None
     # R8: pane label/agent-type matching missed; resolve a herdr agent name.
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
-        return target, None, herdr_error_rc(err, 8)
+        return target, None, caller_label, herdr_error_rc(err, 8)
     try:
         agents = json.loads(out)["result"]["agents"] if out else []
     except Exception:
-        return target, None, fail(8, "herdr returned invalid JSON for agent list")
+        return target, None, caller_label, fail(
+            8, "herdr returned invalid JSON for agent list")
     for a in agents:
         if a.get("name") == target and a.get("pane_id"):
             label = None
@@ -206,8 +222,56 @@ def _resolve_target_full(target, machine=None):
                 if p.get("pane_id") == a["pane_id"]:
                     label = p.get("label")
                     break
-            return a["pane_id"], label, None
-    return target, None, None
+            return a["pane_id"], label, caller_label, None
+    return target, None, caller_label, None
+
+def _resolve_target_full(target, machine=None):
+    """Returns (pane, label_hint, error_rc)."""
+    pane, label, _caller, rc = _resolve_target_ctx(target, machine)
+    return pane, label, rc
+
+def _boundary_strict_context():
+    """True when ordinary dispatch runs inside a boundary session.
+
+    Boundary sessions have an egress config or protected ledger records;
+    malformed metadata is fail-closed inside them.  Outside them, legacy
+    fixtures fall back to the original empty-label behavior, while a valid
+    pane-list or direct caller probe still detects a ``#trusted`` caller.
+    """
+    if os.environ.get("HAO_EGRESS_CONFIG"):
+        return True
+    try:
+        return _any_active_protected_records()
+    except AttributeError:
+        return False
+    except Exception:
+        return True
+
+def _caller_label_lookup(caller_hint, strict=False):
+    """Return (caller_label, error_rc).  Only direct pane ids (or targets
+    resolved without a local pane list) may need the one allowed caller pane
+    read.  A failed query is fail-closed; malformed metadata is also
+    fail-closed in a boundary session and only falls back for legacy
+    non-boundary fixtures."""
+    if caller_hint is not None:
+        return caller_hint, None
+    pid = os.environ.get("HERDR_PANE_ID")
+    if not pid:
+        return None, None
+    rc, out, _err = run_herdr(["pane", "get", pid])
+    if rc != 0:
+        return None, _policy_fail("E_CALLER_UNKNOWN")
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict):
+            raise ValueError("pane")
+        if pane_obj.get("pane_id") not in (None, pid):
+            raise ValueError("pane_id")
+        return pane_obj.get("label") or "", None
+    except Exception:
+        if strict:
+            return None, _policy_fail("E_CALLER_UNKNOWN")
+        return None, None
 
 def _resolve_target_ex(target, machine=None):
     """Returns (pane, error_rc); error_rc is set on a herdr/JSON failure."""
@@ -1012,15 +1076,17 @@ def _fetch_agent_dict(pane, machine=None):
 
 
 def _presence_for_boundary(label, ag):
-    """Presence for boundary checks; explicit name mismatch is unadopted."""
+    """Presence for boundary checks; a named label requires an adopted
+    matching agent name.  A missing agent name is unadopted, not online."""
     if ag is None or ag.get("agent_status") in ("exited", "closed"):
         return "offline"
     expected = _parse_label(label or "").get("name")
     if not expected:
         return "online"
-    if "name" in ag and ag.get("name") is not None:
-        return "online" if ag.get("name") == expected else "unadopted"
-    return "online"
+    name = ag.get("name")
+    if isinstance(name, str) and name == expected:
+        return "online"
+    return "unadopted"
 
 
 def _caller_actor():
@@ -1995,9 +2061,15 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     hexpart = os.urandom(8).hex()          # exactly 16 hex
     token = "hao-" + hexpart
     shortid = hexpart[:12]
-    pane, resolve_rc = _resolve_target_ex(target, machine)
+    pane, _label_hint, caller_hint, resolve_rc = _resolve_target_ctx(
+        target, machine)
     if resolve_rc:
         return resolve_rc
+    strict_boundary = bool(
+        _boundary_strict_context() or classification is not None
+        or as_human or intent is not None or ref is not None or card_mode
+        or card_stdin or card_fields is not None or thread is not None
+        or (isinstance(target, str) and "#" in target))
     nm = _load_module("names", "names.py")
     role = tier = None
     label = ""
@@ -2006,12 +2078,18 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     if lrc == 0:
         try:
             pane_obj = json.loads(lout)["result"]["pane"]
+            if not isinstance(pane_obj, dict):
+                raise ValueError("pane")
             label = pane_obj.get("label") or ""
             pane_workspace = pane_obj.get("workspace_id")
             role = label_role(label)
             tier = nm.tier_of(role)
         except Exception:
+            if strict_boundary:
+                return _policy_fail("E_TRUST_BINDING")
             role = tier = None
+    elif strict_boundary:
+        return _policy_fail("E_TRUST_BINDING")
     elif herdr_error_rc(lerr, 8) == 8:
         return herdr_error_rc(lerr, 8)
     b = _boundary()
@@ -2022,6 +2100,17 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         or ref is not None or card_mode or card_stdin
         or card_fields is not None or thread is not None
         or "#" in (label or ""))
+    if not boundary_context and os.environ.get("HERDR_PANE_ID"):
+        if caller_hint is not None:
+            if "#" in caller_hint:
+                boundary_context = True
+        else:
+            caller_label, cerr = _caller_label_lookup(
+                None, strict=strict_boundary)
+            if cerr is not None:
+                return cerr
+            if caller_label and "#" in caller_label:
+                boundary_context = True
     if boundary_context:
         caller = _caller_actor()
         target_actor, _target_presence = _target_actor_for(label, pane, machine)
@@ -3111,8 +3200,10 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
     if not target and machine:
         return fail(2, "target required when --machine is set")
     label_hint = None
+    caller_hint = None
     if target:
-        pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
+        pane, label_hint, caller_hint, resolve_rc = _resolve_target_ctx(
+            target, machine)
         if resolve_rc:
             return resolve_rc
     else:
@@ -3120,30 +3211,47 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
     if not pane:
         return fail(3, "target required (or HERDR_PANE_ID)")
     b = _boundary()
+    strict_boundary = bool(
+        _boundary_strict_context() or classification is not None
+        or (isinstance(target, str) and "#" in target))
     label = label_hint
     if label is None and isinstance(target, str) and target.startswith("hao-"):
         label = target
-    # A direct pane id has no label in the normal fast path.  Resolve it only
-    # when a boundary decision is possible (explicit flag or a labeled caller
-    # environment); ordinary human calls keep the original one-call sequence.
+    # A direct pane id has no label in the normal fast path.  Resolve it when
+    # a boundary decision is possible; in a boundary session a failed lookup
+    # is fail-closed and never treated as an empty label.  Ordinary unlabeled
+    # human calls keep the original one-call sequence.
     if label is None and (classification is not None
                           or isinstance(target, str) and "#" in target
                           or os.environ.get("HERDR_PANE_ID")):
-        lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
-        if lrc == 0:
-            try:
-                label = json.loads(lout)["result"]["pane"].get("label") or ""
-            except Exception:
-                label = ""
+        lrc, lout, _lerr = run_herdr(["pane", "get", pane], machine)
+        if lrc != 0:
+            return _policy_fail("E_TRUST_BINDING")
         else:
-            code = _herdr_err_code(lerr)
-            if (classification is not None
-                    and code and code not in ("pane_not_found",
-                                              "agent_not_found")):
-                return herdr_error_rc(lerr, 8)
-            label = ""
+            try:
+                pane_obj = json.loads(lout)["result"]["pane"]
+                if not isinstance(pane_obj, dict):
+                    raise ValueError("pane")
+                if pane_obj.get("pane_id") not in (None, pane):
+                    raise ValueError("pane_id")
+                label = pane_obj.get("label") or ""
+            except Exception:
+                if strict_boundary:
+                    return _policy_fail("E_TRUST_BINDING")
+                label = ""
     label = label or ""
     boundary_needed = bool(classification is not None or "#" in label)
+    if not boundary_needed and os.environ.get("HERDR_PANE_ID"):
+        if caller_hint is not None:
+            if "#" in caller_hint:
+                boundary_needed = True
+        else:
+            caller_label, cerr = _caller_label_lookup(
+                None, strict=strict_boundary)
+            if cerr is not None:
+                return cerr
+            if caller_label and "#" in caller_label:
+                boundary_needed = True
     if boundary_needed:
         caller = _caller_actor()
         target_actor, _presence = _target_actor_for(label, pane, machine)

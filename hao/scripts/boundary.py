@@ -339,7 +339,7 @@ def _decide_ask(ck, tk, target_trusted, classification, card, as_human,
     if ck == "trusted_coordinator":
         if not target_trusted:
             if classification is None:
-                return _deny("E_CLASSIFICATION_REQUIRED", "denied")
+                return _deny("E_CARD_REQUIRED", "coord_to_untrusted")
             if classification == "sensitive":
                 return _deny("E_ROUTE_DENIED", "denied")
             if card is not None:

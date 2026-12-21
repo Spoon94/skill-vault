@@ -1290,6 +1290,71 @@ _PROTECTED_FRAME_EXPAND_RULES = frozenset({
 })
 
 
+def _protected_expired(rec):
+    expires = rec.get("expires_at") if isinstance(rec, dict) else None
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+        return True
+    return time.time() >= expires
+
+
+def _protected_claim_check(l, sid, pane, machine, as_human_direct):
+    """Re-verify the live claim and target before reading or delivering.
+
+    The current caller must equal the original dispatcher pane recorded in
+    the ledger (or the same human --as-human --wait invocation), must still
+    be an active trusted coordinator, the task must not be expired, and the
+    target must still be an adopted online #trusted pane.  Returns
+    (rec_now, actor, status, error_rc).
+    """
+    b = _boundary()
+    rec_now = _safe_get(l, sid)
+    if rec_now is None:
+        return None, None, None, 3
+    if rec_now.get("status") == "cancelled":
+        return rec_now, None, None, 10
+    if _protected_expired(rec_now):
+        return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+    caller = _caller_actor()
+    ck = caller.get("kind")
+    rec_caller = rec_now.get("caller_pane")
+    if as_human_direct:
+        if ck != "human" or caller.get("pane") != rec_caller:
+            return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+    else:
+        if ck != "trusted_coordinator":
+            return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+        if not isinstance(rec_caller, str) or not rec_caller:
+            return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+        if caller.get("pane") != rec_caller:
+            return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+    rec_pane = rec_now.get("target_pane") if "target_pane" in rec_now \
+        else rec_now.get("target")
+    rec_machine = rec_now.get("target_machine") \
+        if "target_machine" in rec_now else rec_now.get("machine")
+    if rec_pane and rec_pane != pane:
+        return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+    if (rec_machine or None) != (machine or None):
+        return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+    actor, presence, status, err = _protected_target_check(
+        pane, machine, rec_now)
+    if err is not None:
+        return rec_now, None, None, err
+    if not as_human_direct:
+        route = b.decide_route(caller, actor, "wait")
+        if not route.get("allowed"):
+            return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+    return rec_now, actor, status, None
+
+
+def _protected_status_reject(pane, status):
+    if status == "blocked":
+        return fail(5, f"target {pane} is blocked; refusing protected result")
+    if status == "unknown" or status not in ("idle", "done"):
+        return fail(9, f"target {pane} status is {status or 'unknown'}; "
+                       f"refusing protected result")
+    return None
+
+
 def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
                     as_human_direct=False, target_label=None):
     """Protected wait/read path: plain recent-unwrapped 200->400 expansion on
@@ -1302,38 +1367,12 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
     if not rec:
         return 3
     b = _boundary()
-    if caller is None:
-        caller = _caller_actor()
-    ck = caller.get("kind")
-    if as_human_direct:
-        if ck != "human":
-            return _policy_fail("E_ROUTE_DENIED")
-    elif ck not in ("trusted_coordinator", "trusted_handler"):
-        return _policy_fail("E_ROUTE_DENIED")
-    if rec.get("status") == "cancelled":
-        return 10
-    rec_pane = rec.get("target_pane") if "target_pane" in rec else rec.get("target")
-    rec_machine = (rec.get("target_machine")
-                   if "target_machine" in rec else rec.get("machine"))
-    if rec_pane and rec_pane != pane:
-        return _policy_fail("E_ROUTE_DENIED")
-    if (rec_machine or None) != (machine or None):
-        return _policy_fail("E_ROUTE_DENIED")
     deadline = None if timeout == 0 else time.time() + (timeout or 1800)
     while True:
-        rec_now = _safe_get(l, sid)
-        if rec_now is None:
-            return 3
-        if rec_now.get("status") == "cancelled":
-            return 10
-        actor, presence, status, err = _protected_target_check(
-            pane, machine, rec)
+        rec_now, actor, status, err = _protected_claim_check(
+            l, sid, pane, machine, as_human_direct)
         if err is not None:
             return err
-        if not as_human_direct:
-            route = b.decide_route(caller, actor, "wait")
-            if not route.get("allowed"):
-                return _policy_fail("E_ROUTE_DENIED")
         if status == "working":
             if deadline is not None and time.time() >= deadline:
                 _set_error(f"timeout after {timeout}s")
@@ -1344,6 +1383,9 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
             if delay > 0:
                 time.sleep(delay)
             continue
+        rejected = _protected_status_reject(pane, status)
+        if rejected is not None:
+            return rejected
         cols = pane_width(pane, machine)
         if cols is None or cols < 80:
             return _policy_fail("E_CHANNEL_DENIED")
@@ -1364,7 +1406,7 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
             cols = pane_width(pane, machine)
             if cols is None or cols < 80:
                 return _policy_fail("E_CHANNEL_DENIED")
-            _, _, _, err2 = _protected_target_check(pane, machine, rec)
+            _, _, _, err2 = _protected_target_check(pane, machine, rec_now)
             if err2 is not None:
                 return err2
             text, _, rerr = _protected_pane_read(pane, machine, 400)
@@ -1375,6 +1417,13 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
                     text, sid, token=token, require_echo=True)
             except b.PolicyError as exc2:
                 return _policy_from(exc2)
+        _, _, status2, err3 = _protected_claim_check(
+            l, sid, pane, machine, as_human_direct)
+        if err3 is not None:
+            return err3
+        rejected2 = _protected_status_reject(pane, status2)
+        if rejected2 is not None:
+            return rejected2
         body = frame["body"]
         body_lines = body.split("\n")
         return {
@@ -1434,8 +1483,7 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                                      caller=caller, rec=rec0,
                                      as_human_direct=True)
         else:
-            if caller.get("kind") not in ("trusted_coordinator",
-                                          "trusted_handler"):
+            if caller.get("kind") != "trusted_coordinator":
                 return _policy_fail("E_ROUTE_DENIED")
             result = _wait_protected(pane, sid, token, timeout, machine,
                                      caller=caller, rec=rec0)

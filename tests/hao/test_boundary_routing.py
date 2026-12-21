@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -1182,6 +1183,113 @@ class TestRouteGuards(BoundaryCase):
                                  "E_ROUTE_DENIED")
                 self.assertEqual(world.prompt_calls(), [])
 
+    def test_bare_trusted_dispatch_to_untrusted_denied_zero_send(self):
+        def bare_world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p2", "label": "hao-alder-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w2:p9",
+                     "label": "hao-raven-analyst-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w2:p5",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p2", "name": "alder",
+                     "agent_status": "idle"},
+                    {"pane_id": "w2:p9", "name": "raven",
+                     "agent_status": "idle"},
+                    {"pane_id": "w2:p5", "name": "cedar",
+                     "agent_status": "idle"},
+                ],
+                widths={"w1:p1": 120, "w1:p2": 120},
+            )
+        cases = [
+            ("w2:p9", "ask", None, "E_ROUTE_DENIED"),
+            ("w2:p9", "say", None, "E_ROUTE_DENIED"),
+            ("w2:p5", "ask", None, "E_CARD_REQUIRED"),
+            ("w2:p5", "say", None, "E_ROUTE_DENIED"),
+        ]
+        for target_form in ("birch", "w1:p1"):
+            for caller_pane, cmd, classification, want in cases:
+                with self.subTest(target_form=target_form,
+                                  caller_pane=caller_pane, cmd=cmd):
+                    world = bare_world()
+                    old_sid = "aaaaaaaaaaaa"
+                    old_tok = "hao-" + old_sid + "bbbb"
+                    self.led.write_running(old_sid, token=old_tok,
+                                           target="w1:p1", machine=None)
+                    argv = [cmd, target_form, "plain text", "--json"]
+                    if classification:
+                        argv += ["--classification", classification]
+                    rc, out, err = self.run_world(
+                        world, argv, env={"HERDR_PANE_ID": caller_pane})
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"], want)
+                    self.assertNotIn("plain text", out + err)
+                    self.assertEqual(world.prompt_calls(), [])
+                    rec = self.led.get(old_sid)
+                    self.assertEqual(rec["status"], "running")
+                    self.assertNotIn("superseded_by", rec)
+                    self.assertEqual(
+                        [r for r in self.all_records()
+                         if r["_shortid"] != old_sid], [])
+                    results = os.path.join(os.path.dirname(self.state),
+                                           "results")
+                    self.assertFalse(os.path.isdir(results) and os.listdir(
+                        results))
+
+    def test_caller_or_target_metadata_unavailable_fail_closed(self):
+        def meta_world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p9", "label": "hao-alder-developer",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p9", "name": "alder",
+                     "agent_status": "idle"},
+                ],
+                widths={"w1:p1": 120, "w1:p9": 120},
+            )
+        for cmd in ("ask", "say"):
+            for broken in ("caller", "target", "malformed"):
+                with self.subTest(cmd=cmd, broken=broken):
+                    world = meta_world()
+                    orig = world.fake
+
+                    def fake(args, machine=None, _broken=broken, _orig=orig):
+                        if args[:2] == ["pane", "get"]:
+                            if _broken == "caller" and args[2] == "w1:p9":
+                                return 1, "", "offline"
+                            if _broken == "target" and args[2] == "w1:p1":
+                                return 1, "", "offline"
+                            if _broken == "malformed" and args[2] == "w1:p9":
+                                return 0, "{}", ""
+                        return _orig(args, machine)
+
+                    world.fake = fake
+                    rc, out, err = self.run_world(
+                        world, [cmd, "w1:p1", "plain text", "--json"],
+                        env={"HERDR_PANE_ID": "w1:p9"})
+                    self.assertEqual(rc, 11, (out, err))
+                    payload = self.policy(out)
+                    self.assertFalse(payload["ok"])
+                    self.assertIn(payload["error_code"],
+                                  ("E_CALLER_UNKNOWN", "E_TRUST_BINDING"))
+                    self.assertEqual(world.prompt_calls(), [])
+                    self.assertEqual(world.read_calls(), [])
+
     def test_low_side_say_to_coordinator_ordinary_allowed(self):
         world = World(
             local_panes=[
@@ -1245,13 +1353,15 @@ class TestRouteGuards(BoundaryCase):
             ordinary, ["ask", "w2:p9", "hello", "--json"], env=low_env)
         self.assertEqual(rc, 0, err)
         asked = json.loads(out.strip())
+        # A direct pane id has no pane-list result, so the single allowed
+        # caller metadata probe identifies the untrusted caller.
         self.assertFalse(any(
-            a[:3] in (("pane", "get", "w1:p1"),
-                      ("agent", "get", "w1:p1"))
+            a[:3] == ("agent", "get", "w1:p1")
             for _m, a in ordinary.calls))
         self.assertEqual(
             [a for _m, a in ordinary.calls if a[:2] != ("agent", "prompt")],
             [("pane", "get", "w2:p9"),
+             ("pane", "get", "w1:p1"),
              ("pane", "layout", "--pane", "w2:p9"),
              ("agent", "get", "w2:p9")])
         ordinary.reset_calls()
@@ -1878,6 +1988,92 @@ class TestRemoteFrame(BoundaryCase):
                 self.assert_bad_frame(world, rc, out, err,
                                       code="E_TRUST_BINDING")
                 self.assertEqual(world.read_calls(), [])
+
+    def _mutate_rec(self, sid, **fields):
+        path = os.path.join(self.state, sid + ".json")
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        rec.update(fields)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+
+    def test_second_coordinator_seat_cannot_claim(self):
+        world = self.setup_world()
+        world.panes[None].append(
+            {"pane_id": "w1:p2",
+             "label": "hao-alder-techlead-#trusted",
+             "agent": "agent", "cwd": "repo"})
+        world.agents[None].append(
+            {"pane_id": "w1:p2", "name": "alder", "agent_status": "idle"})
+        token, sid = self.dispatch(world)
+        self.read_reply(world, "9a4f2c18b301abcd")
+        rc, out, err = self.run_world(
+            world,
+            ["wait", "raven", "--machine", "lab", "--token", token,
+             "--timeout", "2", "--json"],
+            env={"HERDR_PANE_ID": "w1:p2"})
+        self.assert_bad_frame(world, rc, out, err, code="E_ROUTE_DENIED")
+        self.assertEqual(world.read_calls(), [])
+
+    def test_caller_or_target_marker_removed_during_wait_rejected(self):
+        for mutation in ("caller", "target"):
+            with self.subTest(mutation=mutation):
+                world = self.setup_world()
+                token, sid = self.dispatch(world)
+                text = frame_text(sid, "9a4f2c18b301abcd")
+                world.read_fn = lambda w, m, p, l, s: plain_read(text)
+                world.agent_status_sequence[("lab", "w2:p3")] = [
+                    "working", "idle"]
+
+                def sleep_side_effect(_s):
+                    if mutation == "caller":
+                        world.pane("w1:p1")["label"] = "hao-cedar-techlead"
+                    else:
+                        world.pane("w2:p3", "lab")["label"] = (
+                            "hao-raven-analyst")
+
+                with mock.patch.object(hao.time, "sleep",
+                                       side_effect=sleep_side_effect):
+                    rc, out, err = self.wait(world, token)
+                want = ("E_ROUTE_DENIED" if mutation == "caller"
+                        else "E_TRUST_BINDING")
+                self.assert_bad_frame(world, rc, out, err, code=want)
+                self.assertEqual(world.read_calls(), [])
+                self.assertEqual(self.led.get(sid)["status"], "running")
+
+    def test_expired_protected_task_rejected_before_read(self):
+        world = self.setup_world()
+        token, sid = self.dispatch(world)
+        self.read_reply(world, "9a4f2c18b301abcd")
+        self._mutate_rec(sid, expires_at=time.time() - 1)
+        rc, out, err = self.wait(world, token)
+        self.assert_bad_frame(world, rc, out, err, code="E_ROUTE_DENIED")
+        self.assertEqual(world.read_calls(), [])
+
+    def test_target_missing_agent_name_rejected(self):
+        world = self.setup_world()
+        token, sid = self.dispatch(world)
+        self.read_reply(world, "9a4f2c18b301abcd")
+        world.agent("w2:p3", "lab").pop("name", None)
+        rc, out, err = self.wait(world, token)
+        self.assert_bad_frame(world, rc, out, err, code="E_TRUST_BINDING")
+        self.assertEqual(world.read_calls(), [])
+
+    def test_blocked_or_unknown_target_never_delivers_candidate(self):
+        for status, want_rc in (("blocked", 5), ("unknown", 9)):
+            with self.subTest(status=status):
+                world = self.setup_world()
+                token, sid = self.dispatch(world)
+                # A valid-looking frame is already on the screen, but the
+                # target is not settled; it must not be delivered.
+                self.read_reply(world, "9a4f2c18b301abcd")
+                world.agent_status_sequence[("lab", "w2:p3")] = [status]
+                rc, out, err = self.wait(world, token)
+                self.assertEqual(rc, want_rc, (out, err))
+                for needle in ("alpha", "beta", "gamma"):
+                    self.assertNotIn(needle, out + err)
+                self.assertEqual(world.read_calls(), [])
+                self.assertEqual(self.led.get(sid)["status"], "running")
 
     def test_concurrent_dispatch_rejects_implicit_supersede(self):
         world = self.setup_world()
