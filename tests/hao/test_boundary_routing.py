@@ -1290,7 +1290,7 @@ class TestRouteGuards(BoundaryCase):
                     self.assertEqual(world.prompt_calls(), [])
                     self.assertEqual(world.read_calls(), [])
 
-    def test_human_direct_trusted_target_no_config_old_session_zero_delivery(self):
+    def test_boundary_session_direct_trusted_target_zero_delivery(self):
         def world():
             return World(
                 local_panes=[
@@ -1323,62 +1323,149 @@ class TestRouteGuards(BoundaryCase):
              "E_CLASSIFICATION_REQUIRED"),
             (["ask", "w2:p9", "plain text", "--classification",
               "ordinary", "--json"], "E_CALLER_UNKNOWN"),
+            (["ask", "w2:p10", "--classification", "sensitive",
+              "--intent", "inspect_failure",
+              "--ref", "ref://local-readonly/demo-batch-07", "--json"],
+             "E_CALLER_UNKNOWN"),
         ]
-        for argv, want in cases:
-            with self.subTest(argv=argv):
-                w = world()
-                old_sid = "aaaaaaaaaaaa"
-                old_tok = "hao-" + old_sid + "bbbb"
-                self.led.write_running(old_sid, token=old_tok,
-                                       target="w2:p9", machine=None)
-                rc, out, err = self.run_world(
-                    w, argv, env={"HERDR_PANE_ID": None,
-                                  "HAO_EGRESS_CONFIG": None})
-                self.assertEqual(rc, 11, (out, err))
-                self.assertEqual(self.policy(out)["error_code"], want)
-                self.assertNotIn("plain text", out + err)
-                self.assertEqual(w.prompt_calls(), [])
-                self.assertEqual(w.read_calls(), [])
-                rec = self.led.get(old_sid)
-                self.assertEqual(rec["status"], "running")
-                self.assertNotIn("superseded_by", rec)
-                self.assertEqual(
-                    [r for r in self.all_records()
-                     if r["_shortid"] != old_sid], [])
-                results = os.path.join(os.path.dirname(self.state),
-                                       "results")
-                self.assertFalse(os.path.isdir(results) and os.listdir(
-                    results))
+        for activation in ("config", "protected"):
+            for argv, want in cases:
+                with self.subTest(activation=activation, argv=argv):
+                    w = world()
+                    old_sid = "aaaaaaaaaaaa"
+                    old_tok = "hao-" + old_sid + "bbbb"
+                    env = {"HERDR_PANE_ID": None}
+                    fields = {"target": "w2:p9", "machine": None}
+                    if activation == "protected":
+                        env["HAO_EGRESS_CONFIG"] = None
+                        fields.update({"boundary_version": 1,
+                                       "classification": "sensitive"})
+                    self.led.write_running(old_sid, token=old_tok, **fields)
+                    rc, out, err = self.run_world(w, argv, env=env)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"], want)
+                    self.assertNotIn("plain text", out + err)
+                    self.assertEqual(w.prompt_calls(), [])
+                    self.assertEqual(w.read_calls(), [])
+                    target = argv[1]
+                    pane_gets = [a for _m, a in w.calls
+                                 if a[:3] == ("pane", "get", target)]
+                    self.assertEqual(len(pane_gets), 1, argv)
+                    rec = self.led.get(old_sid)
+                    self.assertEqual(rec["status"], "running")
+                    self.assertNotIn("superseded_by", rec)
+                    self.assertEqual(
+                        [r for r in self.all_records()
+                         if r["_shortid"] != old_sid], [])
+                    results = os.path.join(os.path.dirname(self.state),
+                                           "results")
+                    self.assertFalse(os.path.isdir(results) and os.listdir(
+                        results))
 
     def test_unset_caller_pane_bare_say_trusted_denied(self):
-        for target in ("w2:p9", "w2:p10"):
-            with self.subTest(target=target):
-                world = World(
-                    local_panes=[
-                        {"pane_id": "w2:p9",
-                         "label": "hao-raven-analyst-#trusted",
-                         "agent": "agent", "cwd": "repo"},
-                        {"pane_id": "w2:p10",
-                         "label": "hao-cedar-techlead-#trusted",
-                         "agent": "agent", "cwd": "repo"},
-                    ],
-                    local_agents=[
-                        {"pane_id": "w2:p9", "name": "raven",
-                         "agent_status": "idle"},
-                        {"pane_id": "w2:p10", "name": "cedar",
-                         "agent_status": "idle"},
-                    ])
-                rc, out, err = self.run_world(
-                    world, ["say", target, "plain text", "--json"],
-                    env={"HERDR_PANE_ID": None})
-                self.assertEqual(rc, 11, (out, err))
-                self.assertEqual(self.policy(out)["error_code"],
-                                 "E_CALLER_UNKNOWN")
-                self.assertEqual(world.prompt_calls(), [])
-                self.assertEqual(world.read_calls(), [])
-                self.assertEqual(self.all_records(), [])
+        for activation in ("config", "protected"):
+            for target in ("w2:p9", "w2:p10"):
+                with self.subTest(activation=activation, target=target):
+                    world = World(
+                        local_panes=[
+                            {"pane_id": "w2:p9",
+                             "label": "hao-raven-analyst-#trusted",
+                             "agent": "agent", "cwd": "repo"},
+                            {"pane_id": "w2:p10",
+                             "label": "hao-cedar-techlead-#trusted",
+                             "agent": "agent", "cwd": "repo"},
+                        ],
+                        local_agents=[
+                            {"pane_id": "w2:p9", "name": "raven",
+                             "agent_status": "idle"},
+                            {"pane_id": "w2:p10", "name": "cedar",
+                             "agent_status": "idle"},
+                        ])
+                    env = {"HERDR_PANE_ID": None}
+                    if activation == "protected":
+                        env["HAO_EGRESS_CONFIG"] = None
+                        self.led.write_running(
+                            "aaaaaaaaaaaa", token="hao-aaaaaaaaaaaabbbb",
+                            target="w2:p9", machine=None,
+                            boundary_version=1,
+                            classification="sensitive")
+                    rc, out, err = self.run_world(
+                        world, ["say", target, "plain text", "--json"],
+                        env=env)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_CALLER_UNKNOWN")
+                    self.assertEqual(world.prompt_calls(), [])
+                    self.assertEqual(world.read_calls(), [])
+                    self.assertEqual(
+                        len(world.calls_for(["pane", "get", target])), 1)
+                    if activation == "config":
+                        self.assertEqual(self.all_records(), [])
+                    else:
+                        rec = self.led.get("aaaaaaaaaaaa")
+                        self.assertEqual(rec["status"], "running")
+        # Ordinary session (no config, no protected ledger): the documented
+        # honest limit keeps baseline compatibility with one prompt call.
+        ordinary = World(
+            local_panes=[
+                {"pane_id": "w2:p9",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w2:p10",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w2:p9", "name": "raven", "agent_status": "idle"},
+                {"pane_id": "w2:p10", "name": "cedar",
+                 "agent_status": "idle"},
+            ])
+        with tempfile.TemporaryDirectory() as td:
+            clean_state = os.path.join(td, "tasks")
+            for target in ("w2:p9", "w2:p10"):
+                with self.subTest(ordinary=target):
+                    ordinary.reset_calls()
+                    rc, out, err = self.run_world(
+                        ordinary, ["say", target, "plain text", "--json"],
+                        env={"HERDR_PANE_ID": None,
+                             "HAO_EGRESS_CONFIG": None,
+                             "HAO_STATE_DIR": clean_state})
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertEqual(len(ordinary.prompt_calls()), 1)
+                    self.assertEqual(ordinary.calls_for(["pane", "get"]), [])
+        # Ordinary malformed endpoint metadata keeps legacy handling.
+        fallback = World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p9", "label": "hao-alder-developer",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p9", "name": "alder",
+                 "agent_status": "idle"},
+            ],
+            widths={"w1:p1": 120})
+        orig = fallback.fake
+        fallback.fake = lambda args, machine=None, _o=orig: (
+            (0, "{}", "") if args[:2] == ["pane", "get"]
+            and args[2] == "w1:p1" else _o(args, machine))
+        with tempfile.TemporaryDirectory() as td:
+            clean_state = os.path.join(td, "tasks")
+            for cmd in ("ask", "say"):
+                with self.subTest(fallback=cmd):
+                    fallback.reset_calls()
+                    rc, out, err = self.run_world(
+                        fallback, [cmd, "w1:p1", "plain text", "--json"],
+                        env={"HERDR_PANE_ID": "w1:p9",
+                             "HAO_EGRESS_CONFIG": None,
+                             "HAO_STATE_DIR": clean_state})
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertEqual(len(fallback.prompt_calls()), 1)
 
-    def test_malformed_metadata_without_config_rejected(self):
+    def test_malformed_metadata_in_boundary_session_rejected(self):
         def world():
             return World(
                 local_panes=[
@@ -1394,41 +1481,117 @@ class TestRouteGuards(BoundaryCase):
                      "agent_status": "idle"},
                 ],
                 widths={"w1:p1": 120})
-        for cmd in ("ask", "say"):
-            for broken, want in (
-                    ("target_empty", "E_TRUST_BINDING"),
-                    ("target_no_label", "E_TRUST_BINDING"),
-                    ("caller_empty", "E_CALLER_UNKNOWN"),
-                    ("caller_no_label", "E_CALLER_UNKNOWN")):
-                with self.subTest(cmd=cmd, broken=broken):
-                    w = world()
-                    orig = w.fake
+        for activation in ("config", "protected"):
+            for cmd in ("ask", "say"):
+                for broken, want in (
+                        ("target_empty", "E_TRUST_BINDING"),
+                        ("target_no_label", "E_TRUST_BINDING"),
+                        ("caller_empty", "E_CALLER_UNKNOWN"),
+                        ("caller_no_label", "E_CALLER_UNKNOWN")):
+                    with self.subTest(activation=activation, cmd=cmd,
+                                      broken=broken):
+                        w = world()
+                        orig = w.fake
 
-                    def fake(args, machine=None, _broken=broken, _orig=orig):
-                        if args[:2] == ["pane", "get"]:
-                            if _broken == "target_empty" and args[2] == "w1:p1":
-                                return 0, "{}", ""
-                            if _broken == "target_no_label" and args[2] == "w1:p1":
-                                return 0, json.dumps({"result": {"pane": {
-                                    "pane_id": "w1:p1"}}}), ""
-                            if _broken == "caller_empty" and args[2] == "w1:p9":
-                                return 0, "{}", ""
-                            if _broken == "caller_no_label" and args[2] == "w1:p9":
-                                return 0, json.dumps({"result": {"pane": {
-                                    "pane_id": "w1:p9"}}}), ""
-                        return _orig(args, machine)
+                        def fake(args, machine=None, _broken=broken,
+                                 _orig=orig):
+                            if args[:2] == ["pane", "get"]:
+                                if (_broken == "target_empty"
+                                        and args[2] == "w1:p1"):
+                                    return 0, "{}", ""
+                                if (_broken == "target_no_label"
+                                        and args[2] == "w1:p1"):
+                                    return 0, json.dumps({"result": {"pane": {
+                                        "pane_id": "w1:p1"}}}), ""
+                                if (_broken == "caller_empty"
+                                        and args[2] == "w1:p9"):
+                                    return 0, "{}", ""
+                                if (_broken == "caller_no_label"
+                                        and args[2] == "w1:p9"):
+                                    return 0, json.dumps({"result": {"pane": {
+                                        "pane_id": "w1:p9"}}}), ""
+                            return _orig(args, machine)
 
-                    w.fake = fake
-                    env = {"HERDR_PANE_ID": "w1:p9",
-                           "HAO_EGRESS_CONFIG": None}
-                    rc, out, err = self.run_world(
-                        w, [cmd, "w1:p1", "plain text", "--json"], env=env)
-                    self.assertEqual(rc, 11, (out, err))
-                    self.assertEqual(self.policy(out)["error_code"], want)
-                    self.assertNotIn("plain text", out + err)
-                    self.assertEqual(w.prompt_calls(), [])
-                    self.assertEqual(w.read_calls(), [])
-                    self.assertEqual(self.all_records(), [])
+                        w.fake = fake
+                        env = {"HERDR_PANE_ID": "w1:p9"}
+                        if activation == "protected":
+                            env["HAO_EGRESS_CONFIG"] = None
+                            self.led.write_running(
+                                "aaaaaaaaaaaa",
+                                token="hao-aaaaaaaaaaaabbbb",
+                                target="w1:p1", machine=None,
+                                boundary_version=1,
+                                classification="sensitive")
+                        rc, out, err = self.run_world(
+                            w, [cmd, "w1:p1", "plain text", "--json"],
+                            env=env)
+                        self.assertEqual(rc, 11, (out, err))
+                        self.assertEqual(self.policy(out)["error_code"], want)
+                        self.assertNotIn("plain text", out + err)
+                        self.assertEqual(w.prompt_calls(), [])
+                        self.assertEqual(w.read_calls(), [])
+                        if activation == "config":
+                            self.assertEqual(self.all_records(), [])
+                        else:
+                            rec = self.led.get("aaaaaaaaaaaa")
+                            self.assertEqual(rec["status"], "running")
+        # Remote --machine endpoints use the same strict checks in a
+        # boundary session.
+        def remote_world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w1:p9", "label": "hao-alder-developer",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w1:p9", "name": "alder",
+                     "agent_status": "idle"}],
+                remote_panes=[
+                    {"pane_id": "w2:p1",
+                     "label": "hao-raven-analyst-#trusted",
+                     "agent": "agent", "cwd": "repo"}],
+                remote_agents=[
+                    {"pane_id": "w2:p1", "name": "raven",
+                     "agent_status": "idle"}],
+                widths={("lab", "w2:p1"): 112})
+        for activation in ("config", "protected"):
+            for cmd in ("ask", "say"):
+                for broken, want in (
+                        ("target", "E_TRUST_BINDING"),
+                        ("caller", "E_CALLER_UNKNOWN")):
+                    with self.subTest(remote=activation, cmd=cmd,
+                                      broken=broken):
+                        w = remote_world()
+                        orig = w.fake
+
+                        def fake(args, machine=None, _broken=broken,
+                                 _orig=orig):
+                            if args[:2] == ["pane", "get"]:
+                                if (_broken == "target" and machine == "lab"
+                                        and args[2] == "w2:p1"):
+                                    return 0, "{}", ""
+                                if (_broken == "caller" and machine is None
+                                        and args[2] == "w1:p9"):
+                                    return 0, "{}", ""
+                            return _orig(args, machine)
+
+                        w.fake = fake
+                        env = {"HERDR_PANE_ID": "w1:p9"}
+                        if activation == "protected":
+                            env["HAO_EGRESS_CONFIG"] = None
+                            self.led.write_running(
+                                "aaaaaaaaaaaa",
+                                token="hao-aaaaaaaaaaaabbbb",
+                                target="w2:p1", machine="lab",
+                                boundary_version=1,
+                                classification="sensitive")
+                        argv = [cmd, "w2:p1", "plain text", "--machine",
+                                "lab", "--json"]
+                        rc, out, err = self.run_world(w, argv, env=env)
+                        self.assertEqual(rc, 11, (out, err))
+                        self.assertEqual(self.policy(out)["error_code"], want)
+                        self.assertNotIn("plain text", out + err)
+                        self.assertEqual(w.prompt_calls(), [])
+                        self.assertEqual(w.read_calls(), [])
 
     def test_low_side_say_to_coordinator_ordinary_allowed(self):
         world = World(
