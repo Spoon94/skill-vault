@@ -21,7 +21,7 @@ Ask in order and stop at the first "yes":
 1. **Does one window fit it, with few steps and mechanical checks as a backstop?** Use a single agent.
 2. **Do you only need to offload heavy reading, run parallel read-only exploration, or do one lightweight review? And no cross-CLI, cross-machine, multi-day, or human process monitoring?** Use a single agent with subagents.
 3. **Do you need any of: independent review from different models; writing and review separated and auditable; a human able to see every pane and take over at any time; multi-day or multi-machine?** Use a team, then choose scale from `hao`'s scenario decision table.
-4. **Do tasks need isolated handling with low-side consumers?** Use a boundary team with human-granted `#trusted` seats and the Boundary Gate in `references/boundary-gate.md`. Subagents have no separately verifiable channel or independent runtime, so they cannot replace a high-side seat; a single agent collapses the trust boundary.
+4. **Do tasks need isolated handling with low-side consumers?** Use a boundary team with `#trusted` seats (first grant from a human interactive terminal; later local delegated grants only as allowed by `hao` boundary rules) and the Boundary Gate in `references/boundary-gate.md`. Subagents have no separately verifiable channel or independent runtime, so they cannot replace a high-side seat; a single agent collapses the trust boundary.
 
 Two upgrade signals: the main window's context nears 60%; the same class of problem needs rework twice.
 

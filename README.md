@@ -110,7 +110,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 |------|------|
 | [tmux](./tmux) | Drive tmux from scripts: background sessions / send-keys / capture-pane |
 | [herdr](./herdr) | Herdr CLI for controlling the terminal multiplexer and coordinating agents |
-| [hao](./hao) | Tiered multi-agent collaboration on herdr — gated formations (`formation`), file/sentinel/ledger waiting, cross-machine `say`, naming & restore, and the `#trusted` information boundary (`release` / `ask --card`, session audit, `doctor --boundary`) |
+| [hao](./hao) | Tiered multi-agent collaboration on herdr — gated formations (`formation`), file/sentinel/ledger waiting, cross-machine `say`, naming & restore, and the `#trusted` information boundary (first grant from an interactive terminal, delegated grants from active trusted agents with local process checks, human-only revocation; `release` / `ask --card`, session audit, `doctor --boundary`) |
 | [hao-team](./hao-team) | Plan-then-apply team formation on herdr: four-question wizard, live hao formation data, CLI/model probing, confirmation before creating resources, single-vs-subagent-vs-team selection, boundary gate for sensitive teams, tab/layout orchestration, teardown and worktree cleanup |
 | [opencli](./opencli) | Turns websites / Electron apps / external CLIs into a unified operating surface |
 | [mcp2cli](./mcp2cli) | Turns MCP / OpenAPI / GraphQL into CLIs |
