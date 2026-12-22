@@ -357,6 +357,14 @@ class Ledger:
             rec["updated"] = time.time()
         return self._rw(shortid, go, create=create)
 
+    def mark_release_failed(self, shortid):
+        """Keep a one-way record occupying its seat after a failed release."""
+        def go(rec):
+            rec["status"] = "running"
+            rec["release_failed"] = True
+            rec["updated"] = time.time()
+        return self._rw(shortid, go, create=False)
+
     def heartbeat(self, shortid):
         # field-level merge of updated only; never creates a stub record.
         if not os.path.exists(_path(shortid)):

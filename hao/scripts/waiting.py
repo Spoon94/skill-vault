@@ -1855,7 +1855,10 @@ def cmd_done(token, summary, final=False):
             st = current_state(target, mach)
             if st not in ("idle", "done"):
                 return fail(5, f"agent {target} is {st}; --final requires idle or done")
+    one_way_done = bool(protected_done and rec
+                        and rec.get("one_way") is True)
     ledger_done_written = False
+    release_failed = False
     try:
         if l is not None:
             if protected_done:
@@ -1867,12 +1870,26 @@ def cmd_done(token, summary, final=False):
         # r8#3: the sentinel printed below is the fallback evidence —
         # a ledger failure must never swallow it
         _ledger_warn(e)
-    if (l is not None and ledger_done_written and rec
-            and rec.get("one_way") is True):
-        try:
-            l.consume(sid)
-        except Exception as e:
-            _ledger_warn(e)
+        if one_way_done:
+            release_failed = True
+    if one_way_done:
+        if l is not None and ledger_done_written:
+            try:
+                l.consume(sid)
+            except Exception as e:
+                _ledger_warn(e)
+                release_failed = True
+                try:
+                    l.mark_release_failed(sid)
+                except Exception:
+                    pass
+        else:
+            release_failed = True
+            if l is not None and not ledger_done_written:
+                try:
+                    l.mark_release_failed(sid)
+                except Exception:
+                    pass
     if l is not None and rec is not None and summary is not None:
         try:
             exact = _boundary().is_public_guide_reply(
@@ -1907,6 +1924,8 @@ def cmd_done(token, summary, final=False):
             if rw != 0:
                 wake_rc = herdr_error_rc(ew, 8)
     token_out = rec.get("token", token) if rec else token
+    if release_failed:
+        wake_rc = 8
     if summary:
         print(summary, flush=True)
     print(f"HAO_DONE {token_out}", flush=True)
@@ -1918,8 +1937,11 @@ def cmd_done(token, summary, final=False):
             payload = {"ok": wake_rc == 0, "token": token_out,
                        "exit": wake_rc}
             if wake_rc:
-                payload["error"] = "wake failed"
+                payload["error"] = ("one-way release failed"
+                                    if release_failed else "wake failed")
         print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
         global _JSON_HANDLED
         _JSON_HANDLED = True
+    if release_failed:
+        _set_error("one-way task release failed")
     return wake_rc

@@ -1480,12 +1480,43 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
     submit_seq, st, snap_rc = _agent_snapshot(pane, machine)
     if snap_rc:
         return snap_rc
+    # A text-only prompt forbids commands and a remote target has no access
+    # to the caller's local ledger: neither receiver can ever run the
+    # body-free `done --token` release.  Deliver those one-way requests
+    # without reserving a running record so they cannot hold the coordinator.
+    ledger_less = bool(one_way and (text_only or machine is not None))
+    if ledger_less:
+        prompt = build_prompt(text, token, None, text_only=True, tier=tier,
+                              max_lines=max_lines, role=role)
+        rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+        if rc != 0:
+            if "timed out" in (err or "").lower():
+                return fail(8, "herdr agent prompt timed out; delivery "
+                               "uncertain")
+            code = _herdr_err_code(err)
+            return fail(ERR.get(code, 8) if code else 8,
+                        "herdr agent prompt failed; delivery uncertain")
+        cap = _effective_cap(tier, max_lines)
+        return {
+            "token": token,
+            "shortid": shortid,
+            "delivery": "one_way",
+            "role": role,
+            "tier": tier,
+            "max_lines": cap,
+            "mode": "one_way",
+        }
     prompt = build_prompt(text, token, None, text_only=text_only, tier=tier,
                           max_lines=max_lines, role=role,
                           done_no_summary=one_way)
     led = _load_module("hao_ledger", "ledger.py")
     try:
         l = led.Ledger()
+        if one_way:
+            for old in l.running_for(pane, machine=machine):
+                if (old.get("one_way") is True
+                        and not old.get("release_failed")):
+                    l.consume(old["shortid"])
         fields = {
             "boundary_version": 1,
             "classification": "ordinary",

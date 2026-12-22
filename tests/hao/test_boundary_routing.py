@@ -3177,6 +3177,157 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(payload["exit"], 8)
         self.assertEqual(payload["token"], token)
 
+    def one_way_coord_world(self):
+        return World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w2:p5",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w2:p5", "name": "cedar",
+                 "agent_status": "idle"},
+            ])
+
+    def test_one_way_text_only_and_remote_do_not_hold_coordinator(self):
+        with self.subTest(case="text_only_local"):
+            world = self.one_way_coord_world()
+            for idx in range(2):
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w2:p5", f"text-only request {idx}",
+                     "--classification", "ordinary", "--text-only",
+                     "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                self.assertNotIn("next", data)
+                self.assertEqual(data["delivery"], "one_way")
+                self.assertEqual(data["mode"], "one_way")
+                self.assertEqual(self.all_records(), [])
+            prompts = world.prompt_calls()
+            self.assertEqual(len(prompts), 2)
+            for _m, pane, prompt in prompts:
+                self.assertEqual(pane, "w2:p5")
+                self.assertNotIn("--summary", prompt)
+                self.assertNotIn("done --token", prompt)
+        with self.subTest(case="remote_target"):
+            world = World(
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"}],
+                remote_panes=[
+                    {"pane_id": "w2:p1",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"}],
+                remote_agents=[
+                    {"pane_id": "w2:p1", "name": "cedar",
+                     "agent_status": "idle"}],
+                widths={("lab", "w2:p1"): 112})
+            for idx in range(2):
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w2:p1", "--machine", "lab",
+                     f"remote request {idx}",
+                     "--classification", "ordinary", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                self.assertNotIn("next", data)
+                self.assertEqual(data["delivery"], "one_way")
+                self.assertEqual(self.all_records(), [])
+            prompts = world.prompt_calls()
+            self.assertEqual(len(prompts), 2)
+            for machine, pane, prompt in prompts:
+                self.assertEqual((machine, pane), ("lab", "w2:p1"))
+                self.assertNotIn("--summary", prompt)
+                self.assertNotIn("done --token", prompt)
+        with self.subTest(case="sentinel_only_replaces_stale_one_way"):
+            world = self.one_way_coord_world()
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "w2:p5", "first request",
+                 "--classification", "ordinary", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc, 0, (out, err))
+            first_sid = json.loads(out.strip())["shortid"]
+            self.assertIsNotNone(self.led.get(first_sid))
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "w2:p5", "second request",
+                 "--classification", "ordinary", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc, 0, (out, err))
+            second = json.loads(out.strip())
+            self.assertIsNone(self.led.get(first_sid))
+            self.assertIsNotNone(self.led.get(second["shortid"]))
+            rc, out, err = self.run_world(
+                world,
+                ["done", second["token"], "--json"],
+                env={"HERDR_PANE_ID": "w2:p5"})
+            self.assertEqual(rc, 0, (out, err))
+            self.assertEqual(self.all_records(), [])
+            self.assertEqual(len(world.prompt_calls()), 2)
+
+    def test_one_way_release_failure_not_reported_released(self):
+        for case in ("write_done", "consume"):
+            with self.subTest(case=case):
+                state = os.path.join(
+                    tempfile.mkdtemp(dir=self.tmp.name), "tasks")
+                world = self.one_way_coord_world()
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w2:p5", "first request",
+                     "--classification", "ordinary", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1",
+                         "HAO_STATE_DIR": state})
+                self.assertEqual(rc, 0, (out, err))
+                token = json.loads(out.strip())["token"]
+                sid = token[4:16]
+                target = ("write_done" if case == "write_done"
+                          else "consume")
+                patch = mock.patch.object(
+                    Ledger, target, side_effect=OSError("ledger failure"))
+                with patch:
+                    rc, out, err = self.run_world(
+                        world,
+                        ["done", token, "--json"],
+                        env={"HERDR_PANE_ID": "w2:p5",
+                             "HAO_STATE_DIR": state})
+                self.assertEqual(rc, 8, (out, err))
+                self.assertIn("HAO_DONE " + token, out)
+                payload = json.loads(
+                    [ln for ln in err.strip().splitlines()
+                     if ln.startswith("{")][-1])
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["error"], "one-way release failed")
+                rec = self.led.get(sid) if not os.path.isdir(state) else None
+                if rec is None:
+                    path = os.path.join(state, sid + ".json")
+                    self.assertTrue(os.path.isfile(path))
+                    with open(path, encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                self.assertEqual(rec["status"], "running")
+                self.assertTrue(rec.get("release_failed"))
+                world.reset_calls()
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w2:p5", "second request",
+                     "--classification", "ordinary", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1",
+                         "HAO_STATE_DIR": state})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_ROUTE_DENIED")
+                self.assertEqual(world.prompt_calls(), [])
+
     def test_sensitive_dispatch_phone_like_shortid_not_pii_hit(self):
         token_hexes = [
             ("13812345678a" + "9900", "13812345678a"),
