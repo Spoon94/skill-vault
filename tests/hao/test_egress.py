@@ -1930,6 +1930,137 @@ class TestReviewRegressions(EgressCase):
         usage = self.egress_state()["scope_usage"]["birch:checkout"]
         self.assertEqual(usage["releases_used"], 1)
 
+    def test_card_final_busy_identity_response_is_checked(self):
+        for case in ("renamed", "new_instance", "agent_missing"):
+            with self.subTest(case=case):
+                self.reset_state()
+                world = structured_local_world()
+                orig_fake = world.fake
+                seen = {"agent_get": 0}
+
+                def fake(args, machine=None, _orig=orig_fake, _case=case,
+                         _seen=seen):
+                    if args[:2] == ["agent", "get"] and args[2] == "w1:p2":
+                        _seen["agent_get"] += 1
+                        if _case == "agent_missing" and \
+                                _seen["agent_get"] == 2:
+                            return 1, "", '{"error":{"code":"agent_not_found"}}'
+                        rc, out, err = _orig(args, machine)
+                        data = json.loads(out)
+                        if _case == "new_instance":
+                            data["result"]["agent"].update(
+                                {"id": "inst-a", "agent_id": "ag-a", "pid": 111})
+                        if _seen["agent_get"] == 2:
+                            if _case == "renamed":
+                                data["result"]["agent"]["name"] = "rowan"
+                            elif _case == "new_instance":
+                                data["result"]["agent"].update(
+                                    {"id": "inst-b", "agent_id": "ag-b",
+                                     "pid": 222})
+                        return rc, json.dumps(data), err
+                    return _orig(args, machine)
+
+                world.fake = fake
+                rc, out, err = self.run_world(
+                    world, self.card_argv(), env=self.coord_env())
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(self.all_records(), [])
+                self.assertEqual(self.audit_records(), [])
+                self.assertEqual(self.egress_state(), {})
+        # The last verified agent response supplies both identity and
+        # seq/status; no extra agent get runs after it.
+        self.reset_state()
+        world = structured_local_world()
+        rc, out, err = self.run_world(
+            world, self.card_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        target_gets = [a for a in world.calls_for(["agent", "get"])
+                       if a[2] == "w1:p2"]
+        self.assertEqual(len(target_gets), 2)
+        self.assertEqual(len(world.prompt_calls()), 1)
+        rec = self.all_records()[0]
+        self.assertEqual(rec["submit_seq"], 1)
+        self.assertEqual(rec["submit_state"], "idle")
+        usage = self.egress_state()["scope_usage"]["birch:checkout"]
+        self.assertEqual(usage["releases_used"], 1)
+
+    def test_card_historical_alias_and_fallback_records_occupy_seat(self):
+        sid = "aaaaaaaaaaaa"
+        token = "hao-" + sid + "bbbb"
+        # Seeded legacy records with either spelling occupy the same seat.
+        for name, stored, card_machine in (
+                ("alias_to_canonical", "display", "lab-id"),
+                ("canonical_to_alias", "lab-id", "display")):
+            with self.subTest(case=name):
+                self.reset_state()
+                world = self.display_selector_world()
+                self.led.write_running(
+                    sid, token=token, target="w9:p2", machine=stored,
+                    mode="sentinel", target_label="hao-birch-developer")
+                path = os.path.join(self.state, sid + ".json")
+                with open(path, "rb") as fh:
+                    before = fh.read()
+                rc, out, err = self.run_world(
+                    world,
+                    self.card_argv(extra=["--machine", card_machine]),
+                    env=self.coord_env())
+                self.assertEqual(rc, 6, (out, err))
+                self.assertIn("busy", (out + err).lower())
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), before)
+                self.assertEqual(self.led.get(sid)["status"], "running")
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(self.audit_records(), [])
+                self.assertEqual(self.egress_state(), {})
+        # A record written by the ordinary compatibility fallback when the
+        # inventory is unavailable also blocks both selector directions once
+        # the inventory is available again.
+        for name, fallback_machine, card_machine in (
+                ("fallback_alias_to_canonical", "display", "lab-id"),
+                ("fallback_canonical_to_alias", "lab-id", "display")):
+            with self.subTest(case=name):
+                self.reset_state()
+                world = self.display_selector_world()
+                orig_fake = world.fake
+
+                def broken(args, machine=None, _orig=orig_fake):
+                    if args[:3] == ["machine", "list", "--json"]:
+                        return 8, "", "herdr unavailable"
+                    return _orig(args, machine)
+
+                world.fake = broken
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w9:p2", "ordinary fallback task",
+                     "--machine", fallback_machine, "--json"],
+                    env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": None})
+                self.assertEqual(rc, 0, (out, err))
+                fallback_sid = json.loads(out.strip())["shortid"]
+                rec = self.led.get(fallback_sid)
+                self.assertEqual(rec["machine"], fallback_machine)
+                self.assertEqual(rec["status"], "running")
+                path = os.path.join(self.state, fallback_sid + ".json")
+                with open(path, "rb") as fh:
+                    before = fh.read()
+                prompts_before = len(world.prompt_calls())
+                world.fake = orig_fake
+                rc, out, err = self.run_world(
+                    world,
+                    self.card_argv(extra=["--machine", card_machine]),
+                    env=self.coord_env())
+                self.assertEqual(rc, 6, (out, err))
+                self.assertIn("busy", (out + err).lower())
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), before)
+                self.assertEqual(self.led.get(fallback_sid)["status"],
+                                 "running")
+                self.assertEqual(len(world.prompt_calls()), prompts_before)
+                self.assertEqual(self.audit_records(), [])
+                self.assertEqual(self.egress_state(), {})
+
     def test_card_machine_reservation_groups_share_seat(self):
         groups = (
             ("id_id", "lab-id", "lab-id"),
@@ -1946,10 +2077,22 @@ class TestReviewRegressions(EgressCase):
                     self.card_argv(extra=["--machine", first]),
                     env=self.coord_env())
                 self.assertEqual(rc, 0, (out, err))
+                first_sid = json.loads(out.strip())["shortid"]
                 recs = self.all_records()
                 running = [r for r in recs if r.get("status") == "running"]
                 self.assertEqual(len(running), 1, recs)
                 self.assertEqual(running[0]["machine"], "lab-id")
+                for query in ("display", "lab-id"):
+                    rc, out, err = self.run_world(
+                        world,
+                        ["status", "w9:p2", "--machine", query, "--json"],
+                        env=self.coord_env())
+                    self.assertEqual(rc, 0, (out, err))
+                    status = json.loads(out.strip())
+                    self.assertEqual(status["machine"], "lab-id")
+                    self.assertIn(first_sid,
+                                  [t["shortid"]
+                                   for t in status["tasks"]["running"]])
                 rc, out, err = self.run_world(
                     world,
                     self.card_argv(extra=["--machine", second]),

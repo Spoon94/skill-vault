@@ -134,6 +134,17 @@ def _record_occupies_seat(rec):
             or rec.get("release_failed") is True)
 
 
+def _same_machine(rec, machine, machine_match=None, target_machine=False):
+    """Compare one record's machine field with the requested selector."""
+    if target_machine:
+        stored = rec.get("target_machine", rec.get("machine")) or None
+    else:
+        stored = rec.get("machine", rec.get("target_machine")) or None
+    if machine_match is not None:
+        return bool(machine_match(stored))
+    return stored == (machine or None)
+
+
 _PROTECTED_FORBIDDEN = frozenset({
     "prompt", "summary", "result_path", "tail", "screen", "last_line",
     "matched_line", "crc32hex8", "lines", "bytes", "crc",
@@ -272,7 +283,8 @@ class Ledger:
         return self._rw(shortid, go)
 
     def reserve_protected(self, shortid, target=None, machine=None,
-                          fields=None, before_write=None, egress_prepare=None):
+                          fields=None, before_write=None, egress_prepare=None,
+                          machine_match=None):
         """Atomically reserve a protected task when no active protected task
         exists on the same target/machine.
 
@@ -296,8 +308,8 @@ class Ledger:
                 except Exception:
                     continue
                 if (old.get("target_pane", old.get("target")) == target
-                        and (old.get("target_machine", old.get("machine"))
-                             or None) == (machine or None)
+                        and _same_machine(
+                            old, machine, machine_match, target_machine=True)
                         and _record_occupies_seat(old)):
                     raise ProtectedConflict(fn[:-5])
             new_egress = None
@@ -403,7 +415,7 @@ class Ledger:
         with open(p) as f:
             return json.load(f)
 
-    def running_for(self, target, machine=None):
+    def running_for(self, target, machine=None, machine_match=None):
         """Running task records whose target pane is `target`, oldest first."""
         base = state_dir()
         out = []
@@ -419,7 +431,7 @@ class Ledger:
                 continue
             if (_record_occupies_seat(rec)
                     and rec.get("target") == target
-                    and (rec.get("machine") or None) == (machine or None)):
+                    and _same_machine(rec, machine, machine_match)):
                 rec = dict(rec)
                 rec["shortid"] = fn[:-5]
                 out.append(rec)
@@ -629,7 +641,7 @@ class Ledger:
             _unlock(lf)
 
     def egress_reserve(self, shortid, target, machine, fields, prepare,
-                       before_write=None, busy_check=None):
+                       before_write=None, busy_check=None, machine_match=None):
         """Atomically validate, reserve, audit-intent, and write one egress task.
 
         ``prepare(new_state)`` runs inside the boundary lock on a deep copy of
@@ -654,8 +666,7 @@ class Ledger:
                     continue
                 if (_record_occupies_seat(old)
                         and old.get("target", old.get("target_pane")) == target
-                        and (old.get("machine", old.get("target_machine")) or None)
-                        == (machine or None)):
+                        and _same_machine(old, machine, machine_match)):
                     raise EgressBusy(fn[:-5])
             if busy_check is not None:
                 busy_check()

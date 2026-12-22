@@ -156,17 +156,19 @@ def _ledger_healthy_and_missing(l, sid):
     except Exception:
         return False
 
-def _superseded_by_newer_running(l, pane, sid, machine=None):
+def _superseded_by_newer_running(l, pane, sid, machine=None,
+                                 machine_match=None):
     """Newest other running shortid on the same pane, or None."""
     try:
-        others = [r for r in l.running_for(pane, machine=machine)
+        others = [r for r in l.running_for(
+                      pane, machine=machine, machine_match=machine_match)
                   if r.get("shortid") != sid]
         return others[-1].get("shortid") if others else None
     except Exception:
         return None
 
 def _missing_record_verdict(l, pane, sid, machine, status, seen_record,
-                            idle_since, scanned):
+                            idle_since, scanned, machine_match=None):
     """H2 verdict for a record that was never seen: 10 or 3, else None.
 
     10 wins immediately when a newer running task owns the pane; a missing
@@ -175,7 +177,8 @@ def _missing_record_verdict(l, pane, sid, machine, status, seen_record,
     cannot kill a legitimate wait."""
     if seen_record or not _ledger_healthy_and_missing(l, sid):
         return None
-    newer = _superseded_by_newer_running(l, pane, sid, machine)
+    newer = _superseded_by_newer_running(
+        l, pane, sid, machine, machine_match=machine_match)
     if newer:
         _set_error(f"task {sid} was superseded by a newer running task "
                    f"({newer}) on {pane}")
@@ -731,7 +734,7 @@ def _finish_done(l, sid, ml, tail=None, tail_note=None, last_line=None):
     return out
 
 def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
-                  mode):
+                  mode, machine_match=None):
     """Shared sentinel/lifecycle wait loop.
 
     mode="sentinel": wait-output fast path, then agent-wait backstop.
@@ -787,7 +790,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
             idle_since = time.time()
         verdict = _missing_record_verdict(
             l, pane, sid, machine, last_status, seen_record,
-            idle_since, scanned)
+            idle_since, scanned, machine_match=machine_match)
         if verdict is not None:
             return verdict
         if gate is not None:
@@ -883,7 +886,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                 if not last:
                     verdict = _missing_record_verdict(
                         l, pane, sid, machine, last_status, seen_record,
-                        idle_since, scanned)
+                        idle_since, scanned, machine_match=machine_match)
                     if verdict is not None:
                         return verdict
                 read_gate.note_read(last_status, seq, machine, deep=did_deep)
@@ -956,7 +959,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                 if not ml:
                     verdict = _missing_record_verdict(
                         l, pane, sid, machine, last_status, seen_record,
-                        idle_since, scanned)
+                        idle_since, scanned, machine_match=machine_match)
                     if verdict is not None:
                         return verdict
                 read_gate.note_read(last_status, seq, machine, deep=did_deep)
@@ -1021,7 +1024,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                 else:
                     verdict = _missing_record_verdict(
                         l, pane, sid, machine, last_status, seen_record,
-                        idle_since, scanned)
+                        idle_since, scanned, machine_match=machine_match)
                     if verdict is not None:
                         return verdict
                     read_gate.note_read(last_status, seq, machine,
@@ -1038,14 +1041,18 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                          seen_record)
 
 
-def _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown):
+def _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown,
+                   machine_match=None):
     return _wait_unified(pane, sid, token, timeout, machine, no_agent,
-                         accept_unknown, "sentinel")
+                         accept_unknown, "sentinel",
+                         machine_match=machine_match)
 
 
-def _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown):
+def _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown,
+                    machine_match=None):
     return _wait_unified(pane, sid, token, timeout, machine, no_agent,
-                         accept_unknown, "lifecycle")
+                         accept_unknown, "lifecycle",
+                         machine_match=machine_match)
 
 
 RESPONSE_WARN_S = 15
@@ -1109,7 +1116,7 @@ def _settled_sentinel(pane, token, sid, machine, no_agent, allow_deep=True):
     return conf, None, did_deep or _CONFIRM_DEEP
 
 
-def _wait_file(pane, sid, token, timeout, machine):
+def _wait_file(pane, sid, token, timeout, machine, machine_match=None):
     """File mode: completion = stable non-empty regular result file, or
     ledger done. Re-reads the ledger every round (result_path may arrive
     late). Tolerates panes without an agent."""
@@ -1165,7 +1172,8 @@ def _wait_file(pane, sid, token, timeout, machine):
               and idle_since is None):
             idle_since = time.time()
         verdict = _missing_record_verdict(
-            l, pane, sid, machine, st, seen_record, idle_since, scanned)
+            l, pane, sid, machine, st, seen_record, idle_since, scanned,
+            machine_match=machine_match)
         if verdict is not None:
             return verdict
         if rc == 0:
@@ -1221,7 +1229,8 @@ def _wait_file(pane, sid, token, timeout, machine):
                     result["via"] = "sentinel"
                 return result
             verdict = _missing_record_verdict(
-                l, pane, sid, machine, st, seen_record, idle_since, scanned)
+                l, pane, sid, machine, st, seen_record, idle_since, scanned,
+                machine_match=machine_match)
             if verdict is not None:
                 return verdict
             read_gate.note_read(st, seq, machine, deep=did_deep)
@@ -1558,10 +1567,11 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     if as_human and not _direct_human:
         return _policy_fail("E_ROUTE_DENIED")
     boundary_for_machine = bool(_boundary_strict_context())
-    machine, machine_rc = _resolve_canonical_machine(
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
         machine, strict=boundary_for_machine)
     if machine_rc:
         return machine_rc
+    machine_match = _machine_record_matcher(machine, machine_entries)
     pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
     if resolve_rc:
         return resolve_rc
@@ -1597,7 +1607,8 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                               else rec0.get("machine"))
         if rec_target_pane and rec_target_pane != pane:
             return _policy_fail("E_ROUTE_DENIED")
-        if (rec_target_machine or None) != (machine or None):
+        if _machine_selector_relation(
+                rec_target_machine, machine, machine_entries) != "same":
             return _policy_fail("E_ROUTE_DENIED")
         if _direct_human:
             if caller.get("kind") != "human":
@@ -1647,13 +1658,16 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         _WAIT_GUARD_RC = None
         try:
             if mode == "file":
-                result = _wait_file(pane, sid, token, timeout, machine)
+                result = _wait_file(pane, sid, token, timeout, machine,
+                                    machine_match=machine_match)
             elif mode == "lifecycle":
                 result = _wait_lifecycle(pane, sid, token, timeout, machine,
-                                         no_agent, accept_unknown)
+                                         no_agent, accept_unknown,
+                                         machine_match=machine_match)
             else:
                 result = _wait_sentinel(pane, sid, token, timeout, machine,
-                                        no_agent, accept_unknown)
+                                        no_agent, accept_unknown,
+                                        machine_match=machine_match)
         finally:
             _WAIT_READ_GUARD = None
             _WAIT_GUARD_RC = None

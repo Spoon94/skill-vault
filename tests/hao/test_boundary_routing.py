@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -3604,6 +3605,62 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(json.loads(out)["tail"], "alpha\nbeta\ngamma")
         self.assertIsNone(self.led.get(sid))
 
+    def test_sensitive_reservation_occupancy_resolves_legacy_alias(self):
+        token_hex = "a1b2" + "c3d4" + "e5f6" + "0718"
+        old_sid = "aaaaaaaaaaaa"
+        old_token = "hao-" + old_sid + "bbbb"
+        sid = old_sid
+        token = old_token
+        for stored, query in (("display", "lab-id"),
+                              ("lab-id", "display")):
+            with self.subTest(stored=stored, query=query):
+                if os.path.isdir(self.state):
+                    shutil.rmtree(self.state)
+                world = World(
+                    local_panes=[
+                        {"pane_id": "w1:p1",
+                         "label": "hao-cedar-techlead-#trusted",
+                         "agent": "agent", "cwd": "repo"}],
+                    local_agents=[
+                        {"pane_id": "w1:p1", "name": "cedar",
+                         "agent_status": "idle"}],
+                    profiles=[{"id": "lab-id", "label": "display",
+                               "enabled": True}],
+                    widths={("lab-id", "w2:p3"): 112})
+                world.panes["lab-id"] = [
+                    {"pane_id": "w2:p3",
+                     "label": "hao-raven-analyst-#trusted",
+                     "agent": "agent", "cwd": "repo"}]
+                world.agents["lab-id"] = [
+                    {"pane_id": "w2:p3", "name": "raven",
+                     "agent_status": "idle"}]
+                self.led.write_running(
+                    sid, token=token, target="w2:p3", machine=stored,
+                    mode="sentinel", target_label="hao-raven-analyst-#trusted")
+                path = os.path.join(self.state, sid + ".json")
+                with open(path, "rb") as fh:
+                    before = fh.read()
+                with mock.patch.object(
+                        hao.os, "urandom",
+                        return_value=bytes.fromhex(token_hex)):
+                    rc, out, err = self.run_world(
+                        world,
+                        ["ask", "raven", "--machine", query,
+                         "--classification", "sensitive",
+                         "--intent", "inspect_failure",
+                         "--ref", "ref://lab-readonly/demo-batch-07",
+                         "--json"],
+                        env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_ROUTE_DENIED")
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), before)
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(self.audit_records(), [])
+                self.assertFalse(os.path.exists(
+                    os.path.join(self.state, ".boundary-egress")))
+
     def test_machine_display_normalization_ordinary_ask_and_stop(self):
         world = World(
             profiles=[{"id": "lab-id", "label": "display",
@@ -3627,6 +3684,17 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(rec["machine"], "lab-id")
         self.assertEqual(world.prompt_calls()[0][0], "lab-id")
         self.assertIn("--machine lab-id", data["next"])
+        for query in ("display", "lab-id"):
+            rc, out, err = self.run_world(
+                world,
+                ["status", "w2:p5", "--machine", query, "--json"],
+                env=env)
+            self.assertEqual(rc, 0, (out, err))
+            status = json.loads(out.strip())
+            self.assertEqual(status["machine"], "lab-id")
+            self.assertIn(data["shortid"],
+                          [t["shortid"]
+                           for t in status["tasks"]["running"]])
         rc, out, err = self.run_world(
             world,
             ["stop", "w2:p5", "--machine", "display", "--waits",

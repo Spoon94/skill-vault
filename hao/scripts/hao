@@ -1279,9 +1279,12 @@ def _wait_next_text(pane, shortid, timeout, mode, machine):
 def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
                             caller, intent, ref, wait, timeout, max_lines,
                             as_human, route_class, workspace=None):
-    machine, machine_rc = _resolve_canonical_machine(machine, strict=True)
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=True)
     if machine_rc:
         return machine_rc
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
     b = _boundary()
     roles = _roles()
     if b.scan_root_secrets(intent or "") or b.scan_root_secrets(ref or ""):
@@ -1393,7 +1396,8 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
         }
         l.reserve_protected(shortid, target=pane, machine=machine,
                             fields=fields, before_write=_before_write,
-                            egress_prepare=_egress_prepare)
+                            egress_prepare=_egress_prepare,
+                            machine_match=machine_match)
     except b.PolicyError as exc:
         return _policy_from(exc)
     except led.ProtectedConflict:
@@ -1477,9 +1481,12 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
                                    text_only=False):
     if wait:
         return _policy_fail("E_ROUTE_DENIED")
-    machine, machine_rc = _resolve_canonical_machine(machine, strict=True)
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=True)
     if machine_rc:
         return machine_rc
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
     b = _boundary()
     if b.scan_root_secrets(text or ""):
         return _policy_fail("E_SECRET_REF_ONLY")
@@ -1496,7 +1503,8 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
     if ledger_less:
         led = _load_module("hao_ledger", "ledger.py")
         try:
-            active = led.Ledger().running_for(pane, machine=machine)
+            active = led.Ledger().running_for(
+                pane, machine=machine, machine_match=machine_match)
         except Exception:
             return fail(8, "protected ledger unavailable")
         if active:
@@ -1546,7 +1554,7 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
         if one_way:
             fields["one_way"] = True
         l.reserve_protected(shortid, target=pane, machine=machine,
-                            fields=fields)
+                            fields=fields, machine_match=machine_match)
     except led.ProtectedConflict:
         return _policy_fail("E_ROUTE_DENIED")
     except Exception:
@@ -1862,31 +1870,100 @@ def _canonical_machine_selector(selector, profiles):
     return matches[0] if len(matches) == 1 else None
 
 
-def _resolve_canonical_machine(machine, strict=False):
-    """Resolve an explicit --machine selector to one canonical profile ID.
+def _resolve_canonical_machine_context(machine, strict=False):
+    """Resolve one selector and keep any verified machine inventory.
 
-    Boundary entries pass ``strict=True`` and reject an incomplete machine
-    inventory or an unknown/ambiguous selector.  Ordinary entries pass
-    ``strict=False`` so older herdr or test stubs without
-    ``machine list --json`` keep the original selector string.
+    Returns ``(selector, error_rc, entries)``.  ``entries`` is ``None`` when
+    the enabled machine inventory could not be read; otherwise it is the
+    enabled ``[(id, label), ...]`` list.  Boundary entries pass
+    ``strict=True`` and reject an incomplete inventory or an unknown or
+    ambiguous selector.  Ordinary entries pass ``strict=False`` so older
+    herdr or test stubs without ``machine list --json`` keep the original
+    selector string, but ``entries`` stays ``None`` so that fallback is never
+    reported as a verified canonical identity.
     """
     if machine is None:
-        return None, None
+        return None, None, []
     entries, prc = _enabled_machine_profiles_strict(details=True)
     if prc:
         if strict:
-            return None, prc
-        return machine, None
+            return None, prc, None
+        return machine, None, None
     canonical = _canonical_machine_selector(machine, entries)
     if canonical is None:
         if strict:
             return None, fail(8, "herdr machine selector did not match one "
-                               "enabled profile")
-        return machine, None
-    return canonical, None
+                               "enabled profile"), entries
+        return machine, None, entries
+    return canonical, None, entries
 
 
-def _resolve_recipient_target(recipient, profiles=None):
+def _resolve_canonical_machine(machine, strict=False):
+    selector, rc, _entries = _resolve_canonical_machine_context(
+        machine, strict=strict)
+    return selector, rc
+
+
+def _machine_selector_relation(stored, requested, entries):
+    """Classify a stored machine field against the requested selector.
+
+    Returns ``"same"``, ``"different"``, or ``"unknown"``.  Legacy records
+    may store a display label while current records store the canonical ID,
+    so both spellings are resolved through the verified enabled inventory.
+    Without inventory, unequal non-local selectors are ``"unknown"``.
+    """
+    stored = stored or None
+    requested = requested or None
+    if stored == requested:
+        return "same"
+    if stored is None or requested is None:
+        return "different"
+    if entries is None:
+        return "unknown"
+
+    def lookup(selector):
+        for pid, _label in entries:
+            if pid == selector:
+                return "id", {pid}
+        matches = {pid for pid, label in entries if label == selector}
+        if len(matches) == 1:
+            return "id", matches
+        if len(matches) > 1:
+            return "ambiguous", matches
+        return "unknown", set()
+
+    rkind, rids = lookup(requested)
+    skind, sids = lookup(stored)
+    if rkind == "id" and skind == "id":
+        return "same" if rids == sids else "different"
+    if skind == "ambiguous" and rkind == "id":
+        return "unknown" if rids & sids else "different"
+    if rkind == "ambiguous" and skind == "id":
+        return "unknown" if rids & sids else "different"
+    if rkind == "ambiguous" and skind == "ambiguous":
+        return "unknown" if rids & sids else "different"
+    return "unknown"
+
+
+def _machine_record_matcher(machine, entries, conservative=False):
+    """Build a predicate matching ledger records to the requested machine.
+
+    With ``conservative=True`` (occupancy locks) ``"unknown"`` also matches:
+    when the relationship cannot be proven to be a different machine, keep
+    the seat occupied.  Read/supersede filters use exact alias equivalence.
+    """
+    requested = machine or None
+
+    def matches(stored):
+        relation = _machine_selector_relation(stored, requested, entries)
+        if conservative:
+            return relation != "different"
+        return relation == "same"
+
+    return matches
+
+
+def _resolve_recipient_target(recipient, profiles=None, entries_out=None):
     """Resolve one approved recipient to exactly one (machine, seat).
 
     Search the local machine and every enabled profile; duplicate same-name
@@ -1900,9 +1977,12 @@ def _resolve_recipient_target(recipient, profiles=None):
     for pane, hint in matches or []:
         candidates.append((pane, hint, None))
     if profiles is None:
-        profiles, prc = _enabled_machine_profiles_strict()
+        entries, prc = _enabled_machine_profiles_strict(details=True)
         if prc:
             return None, None, None, prc
+        profiles = [pid for pid, _label in entries]
+        if entries_out is not None:
+            entries_out["entries"] = entries
     for machine in profiles or []:
         matches, rc = _recipient_matches_on(recipient, machine)
         if rc:
@@ -1968,17 +2048,17 @@ def _check_card_live_identity(recipient, pane, machine, snapshot=None,
                               workspace=None):
     """Verify live pane and agent identity for one card recipient.
 
-    Returns ``(snapshot, policy_code, transport_rc)``.  Missing, corrupt,
-    changed, trusted, or exited targets return a policy code; transport
-    failures return an exit rc.
+    Returns ``(snapshot, policy_code, transport_rc, agent_obj)``.  Missing,
+    corrupt, changed, trusted, or exited targets return a policy code;
+    transport failures return an exit rc.
     """
     b = _boundary()
     rc, out, err = run_herdr(["pane", "get", pane], machine)
     if rc != 0:
         code = _herdr_err_code(err)
         if code in ("pane_not_found", "agent_not_found"):
-            return None, "E_TRUST_BINDING", 0
-        return None, None, herdr_error_rc(err, 8)
+            return None, "E_TRUST_BINDING", 0, None
+        return None, None, herdr_error_rc(err, 8), None
     try:
         pane_obj = json.loads(out)["result"]["pane"]
         if not isinstance(pane_obj, dict):
@@ -1994,33 +2074,33 @@ def _check_card_live_identity(recipient, pane, machine, snapshot=None,
         if workspace and workspace_id != workspace:
             raise ValueError("workspace_changed")
     except Exception:
-        return None, "E_TRUST_BINDING", 0
+        return None, "E_TRUST_BINDING", 0, None
     parsed = b.parse_label(label, _roles())
     if (parsed.get("name") != recipient or parsed.get("trusted")
             or parsed.get("trust_state") != "absent" or "#" in label):
-        return None, "E_TRUST_BINDING", 0
+        return None, "E_TRUST_BINDING", 0, None
     arc, aout, aerr = run_herdr(["agent", "get", pane], machine)
     if arc != 0:
         code = _herdr_err_code(aerr)
         if code in ("pane_not_found", "agent_not_found"):
-            return None, "E_TRUST_BINDING", 0
-        return None, None, herdr_error_rc(aerr, 8)
+            return None, "E_TRUST_BINDING", 0, None
+        return None, None, herdr_error_rc(aerr, 8), None
     try:
         agent_obj = json.loads(aout)["result"]["agent"]
         if not isinstance(agent_obj, dict):
             raise ValueError("agent")
     except Exception:
-        return None, "E_TRUST_BINDING", 0
+        return None, "E_TRUST_BINDING", 0, None
     if agent_obj.get("name") != recipient:
-        return None, "E_TRUST_BINDING", 0
+        return None, "E_TRUST_BINDING", 0, None
     if agent_obj.get("agent_status") in ("exited", "closed"):
-        return None, "E_TRUST_BINDING", 0
+        return None, "E_TRUST_BINDING", 0, None
     current = _card_identity_snapshot(pane_obj, agent_obj)
     if snapshot is not None:
         for key, value in snapshot.items():
             if current.get(key) != value:
-                return None, "E_TRUST_BINDING", 0
-    return current, None, 0
+                return None, "E_TRUST_BINDING", 0, None
+    return current, None, 0, agent_obj
 
 
 def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
@@ -2083,7 +2163,9 @@ def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
 
 def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
                              tier, token, shortid, route_class,
-                             workspace=None):
+                             workspace=None, machine_entries=None):
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
     b = _boundary()
     led = _load_module("hao_ledger", "ledger.py")
     l = led.Ledger()
@@ -2203,7 +2285,8 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
     try:
         ctx = l.egress_reserve(shortid, pane, machine, fields, prepare,
                                before_write=before_write,
-                               busy_check=busy_check)
+                               busy_check=busy_check,
+                               machine_match=machine_match)
     except b.PolicyError as exc:
         return _policy_from(exc)
     except led.EgressBusy:
@@ -2237,9 +2320,12 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
 def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
                           card, card_fields, card_stdin, thread, wait, timeout,
                           max_lines, route_class, workspace=None):
-    machine, machine_rc = _resolve_canonical_machine(machine, strict=True)
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=True)
     if machine_rc:
         return machine_rc
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
     b = _boundary()
     led = _load_module("hao_ledger", "ledger.py")
     l = led.Ledger()
@@ -2253,7 +2339,7 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
     rerr = _verify_egress_recipient_unique(recipient, pane, machine)
     if rerr is not None:
         return rerr
-    snapshot, ident_code, ident_rc = _check_card_live_identity(
+    snapshot, ident_code, ident_rc, _agent_obj = _check_card_live_identity(
         recipient, pane, machine, workspace=workspace)
     if ident_rc:
         return fail(ident_rc, "target identity snapshot failed")
@@ -2272,7 +2358,7 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
             if rerr == 8:
                 return rerr
             return _policy_fail("E_TRUST_BINDING")
-        _, ident_code, ident_rc = _check_card_live_identity(
+        _, ident_code, ident_rc, _agent_obj = _check_card_live_identity(
             recipient, pane, machine, snapshot=snapshot, workspace=workspace)
         if ident_rc:
             return fail(ident_rc, "target identity snapshot failed")
@@ -2380,18 +2466,16 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
                 raise led.EgressTransport(8, "target revalidation failed")
             raise b.PolicyError("E_TRUST_BINDING", "target",
                                 "identity_changed")
-        _, ident_code, ident_rc = _check_card_live_identity(
+        _, ident_code, ident_rc, agent_obj = _check_card_live_identity(
             recipient, pane, machine, snapshot=snapshot, workspace=workspace)
         if ident_rc:
             raise led.EgressTransport(ident_rc, "target snapshot failed")
         if ident_code:
             raise b.PolicyError(ident_code, "target", "identity_changed")
-        seq, st, snap_rc = _agent_snapshot(pane, machine)
-        if snap_rc:
-            raise led.EgressTransport(snap_rc, "target snapshot failed")
+        st = agent_obj.get("agent_status", "unknown")
         if st == "working":
             raise led.EgressBusy("working")
-        fields["submit_seq"] = seq
+        fields["submit_seq"] = agent_obj.get("state_change_seq") or 0
         fields["submit_state"] = st
 
     state_dir = led.state_dir()
@@ -2412,7 +2496,8 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
     try:
         ctx = l.egress_reserve(shortid, pane, machine, fields, prepare,
                                before_write=before_write,
-                               busy_check=busy_check)
+                               busy_check=busy_check,
+                               machine_match=machine_match)
     except b.PolicyError as exc:
         return _policy_from(exc)
     except led.EgressBusy:
@@ -2480,7 +2565,9 @@ def cmd_release(ticket_id, choice=None):
     except b.PolicyError as exc:
         return _policy_from(exc)
     recipient = rendered["recipient"]
-    pane, hint, machine, rrc = _resolve_recipient_target(recipient)
+    entries_box = {}
+    pane, hint, machine, rrc = _resolve_recipient_target(
+        recipient, entries_out=entries_box)
     if rrc:
         return fail(rrc, f"recipient {recipient} not found") if rrc == 3 else rrc
     lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
@@ -2512,7 +2599,8 @@ def cmd_release(ticket_id, choice=None):
     return _dispatch_egress_release(
         ticket_id, choice, pane, label, machine, role, tier, token, shortid,
         route.get("route_class") or "coord_to_untrusted_release",
-        workspace=pane_workspace)
+        workspace=pane_workspace,
+        machine_entries=entries_box.get("entries"))
 
 
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
@@ -2538,10 +2626,11 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     token = "hao-" + hexpart
     shortid = hexpart[:12]
     boundary_session = bool(_boundary_strict_context())
-    machine, machine_rc = _resolve_canonical_machine(
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
         machine, strict=boundary_session)
     if machine_rc:
         return machine_rc
+    machine_match = _machine_record_matcher(machine, machine_entries)
     strict_boundary = bool(
         boundary_session or classification is not None
         or as_human or intent is not None or ref is not None or card_mode
@@ -2712,7 +2801,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     # "superseded by this task" apart from an unrelated earlier cancellation.
     l = _led.Ledger()
     try:
-        for old in l.running_for(pane, machine):
+        for old in l.running_for(pane, machine,
+                                 machine_match=machine_match):
             try:
                 l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
@@ -3114,10 +3204,11 @@ def _descendant_pids(procs, roots):
 
 def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     boundary_for_machine = bool(_boundary_strict_context())
-    machine, machine_rc = _resolve_canonical_machine(
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
         machine, strict=boundary_for_machine)
     if machine_rc:
         return machine_rc
+    machine_match = _machine_record_matcher(machine, machine_entries)
     pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
     if resolve_rc:
         return resolve_rc
@@ -3175,7 +3266,8 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
             led = _led.Ledger()
             cancelled = set()
             # tasks that were waiting on THIS pane ...
-            for rec in led.running_for(pane, machine):
+            for rec in led.running_for(pane, machine,
+                                       machine_match=machine_match):
                 if led.cancel(rec["shortid"]) == 0:
                     cancelled.add(rec["shortid"])
             # ... and the tasks the leftover wait processes were waiting on
@@ -3544,7 +3636,7 @@ def classify_processes(procs, pane, agent_kind):
 
 
 def _status_tasks(pane, agent_status=None, machine=None,
-                  hide_protected=False):
+                  hide_protected=False, machine_match=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     tasks = {"running": [], "done": 0, "cancelled": 0}
@@ -3564,8 +3656,12 @@ def _status_tasks(pane, agent_status=None, machine=None,
         if (rec.get("target") != pane
                 and rec.get("target_pane") != pane):
             continue
-        if ((rec.get("machine") or rec.get("target_machine") or None)
-                != (machine or None)):
+        rec_machine = (rec.get("machine") or rec.get("target_machine")
+                       or None)
+        if machine_match is not None:
+            if not machine_match(rec_machine):
+                continue
+        elif rec_machine != (machine or None):
             continue
         status = rec.get("status")
         shortid = fn[:-5]
@@ -3586,6 +3682,11 @@ def _status_tasks(pane, agent_status=None, machine=None,
 def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     if not target and machine:
         return fail(2, "target required when --machine is set")
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=False)
+    if machine_rc:
+        return machine_rc
+    machine_match = _machine_record_matcher(machine, machine_entries)
     if target:
         pane, resolve_rc = _resolve_target_ex(target, machine)
         if resolve_rc:
@@ -3671,7 +3772,8 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
         "tier": tier,
         "group": group,
         "tasks": _status_tasks(pane, agent_status, machine,
-                               hide_protected=hide_untrusted),
+                               hide_protected=hide_untrusted,
+                               machine_match=machine_match),
         "processes": {"count": len(proc_items), "items": proc_items},
         "waiters": waiters,
     }
