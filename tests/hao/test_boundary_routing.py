@@ -2943,7 +2943,8 @@ class TestReviewRegressions(BoundaryCase):
     def test_wait_unreadable_ledger_live_check_failure_rejects_before_read(self):
         if os.geteuid() == 0:
             self.skipTest("chmod 000 is not enforced for root")
-        for case in ("transport", "malformed", "empty_json", "no_label"):
+        for case in ("transport", "malformed", "empty_json", "no_label",
+                     "revision_only"):
             with self.subTest(case=case):
                 state = tempfile.mkdtemp(dir=self.tmp.name)
                 state = os.path.join(state, "tasks")
@@ -2972,6 +2973,9 @@ class TestReviewRegressions(BoundaryCase):
                                 return 0, "not-json", ""
                             if _case == "empty_json":
                                 return 0, "{}", ""
+                            if _case == "revision_only":
+                                return 0, json.dumps({"result": {"pane": {
+                                    "revision": 100}}}), ""
                             return 0, json.dumps({"result": {"pane": {
                                 "pane_id": "w2:p5"}}}), ""
                         if args[:2] == ["pane", "read"]:
@@ -3280,6 +3284,91 @@ class TestReviewRegressions(BoundaryCase):
                 self.assertEqual(rec["summary"], "ordinary done")
                 payload = self.policy_done(out, err)
                 self.assertEqual(payload["error_code"], "E_TRUST_BINDING")
+
+    def test_wake_coordinate_mismatch_rejected_missing_coordinate_notifies(
+            self):
+        def make_world():
+            return World(
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p2", "name": "rowan",
+                     "agent_status": "idle"},
+                ])
+
+        for case, pane_obj in (
+                ("wrong_pane_id", {"pane_id": "w9:p9",
+                                   "label": "hao-birch-developer"}),
+                ("bad_pane_id_type", {"pane_id": 7,
+                                      "label": "hao-birch-developer"})):
+            with self.subTest(case=case):
+                world = make_world()
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w1:p2", "ordinary request",
+                     "--wake", "w1:p1", "--json"],
+                    env={"HAO_EGRESS_CONFIG": None,
+                         "HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                token, sid = data["token"], data["shortid"]
+                orig = world.fake
+
+                def fake(args, machine=None, _orig=orig, _pane=pane_obj):
+                    if args[:3] == ["pane", "get", "w1:p1"]:
+                        return 0, json.dumps(
+                            {"result": {"pane": _pane}}), ""
+                    return _orig(args, machine)
+                world.fake = fake
+                world.reset_calls()
+                rc, out, err = self.run_world(
+                    world,
+                    ["done", token, "--summary", "ordinary done",
+                     "--json"],
+                    env={"HAO_EGRESS_CONFIG": None,
+                         "HERDR_PANE_ID": "w1:p2"})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertIn("HAO_DONE " + token, out)
+                rec = self.led.get(sid)
+                self.assertIsNotNone(rec)
+                self.assertEqual(rec["status"], "done")
+                self.assertEqual(rec["summary"], "ordinary done")
+                payload = self.policy_done(out, err)
+                self.assertEqual(payload["error_code"], "E_TRUST_BINDING")
+        with self.subTest(case="missing_coordinate_still_notifies"):
+            world = make_world()
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "w1:p2", "ordinary request",
+                 "--wake", "w1:p1", "--json"],
+                env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip())
+            token = data["token"]
+            orig = world.fake
+
+            def fake(args, machine=None, _orig=orig):
+                if args[:3] == ["pane", "get", "w1:p1"]:
+                    return 0, json.dumps({"result": {"pane": {
+                        "label": "hao-birch-developer"}}}), ""
+                return _orig(args, machine)
+            world.fake = fake
+            world.reset_calls()
+            rc, out, err = self.run_world(
+                world,
+                ["done", token, "--summary", "ordinary done", "--json"],
+                env={"HAO_EGRESS_CONFIG": None,
+                     "HERDR_PANE_ID": "w1:p2"})
+            self.assertEqual(rc, 0, (out, err))
+            self.assertEqual(len(world.prompt_calls()), 1)
+            self.assertIn("[HAO_WAKE]", world.prompt_calls()[0][2])
 
     def one_way_coord_world(self):
         return World(

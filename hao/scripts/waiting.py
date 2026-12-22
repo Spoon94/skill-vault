@@ -1519,18 +1519,6 @@ def _wait_live_target_label(pane, machine, boundary_session,
         parsed = _pane_get_metadata(out, pane)
         if parsed is not None:
             return parsed[1], None
-        # Legacy compatibility for the degraded-ledger baseline stub: a
-        # revision-only pane object (no pane identity or label) with no
-        # egress config.  Any identity-bearing pane object must carry a
-        # label in a boundary session.
-        if not os.environ.get("HAO_EGRESS_CONFIG"):
-            try:
-                pane_obj = json.loads(out)["result"]["pane"]
-            except Exception:
-                pane_obj = None
-            if (isinstance(pane_obj, dict)
-                    and set(pane_obj.keys()) == {"revision"}):
-                return None, None
         return None, "E_TRUST_BINDING"
     if rc != 0:
         return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
@@ -1734,7 +1722,8 @@ def _verify_wake_target(wake):
     target, or unverifiable or malformed metadata, is refused before any
     ``agent prompt``; a non-zero live query in an ordinary session returns a
     transport exit code, while the approved minimal stub (empty object or a
-    pane object without a label) still notifies.
+    pane object without a label) still notifies.  When an ordinary response
+    carries ``pane_id``, it must match the resolved target pane.
     """
     wake_pane, wake_label_hint, resolve_rc = _resolve_target_full(wake, None)
     if resolve_rc:
@@ -1764,6 +1753,9 @@ def _verify_wake_target(wake):
                     return wake_pane, "E_TRUST_BINDING", 0
                 pane_obj = result.get("pane")
                 if not isinstance(pane_obj, dict):
+                    return wake_pane, "E_TRUST_BINDING", 0
+                if ("pane_id" in pane_obj
+                        and pane_obj.get("pane_id") != wake_pane):
                     return wake_pane, "E_TRUST_BINDING", 0
                 if "label" not in pane_obj:
                     label = None  # approved pane stub without a label
