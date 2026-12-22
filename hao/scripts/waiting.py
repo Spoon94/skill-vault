@@ -1217,7 +1217,8 @@ def _wait_file(pane, sid, token, timeout, machine):
                     time.sleep(1)
                 result = _finish_sentinel(l, sid, conf, pane, token, machine,
                                           prompt=(rec or {}).get("prompt"))
-                result["via"] = "sentinel"
+                if isinstance(result, dict):
+                    result["via"] = "sentinel"
                 return result
             verdict = _missing_record_verdict(
                 l, pane, sid, machine, st, seen_record, idle_since, scanned)

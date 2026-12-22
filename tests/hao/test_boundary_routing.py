@@ -3035,6 +3035,46 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(world.calls_for(["agent", "wait"]), [])
         self.assertNotIn(body, out + err)
 
+    def test_wait_file_grace_target_upgrade_returns_policy_not_crash(self):
+        token = "hao-" + "ee" * 8
+        sid = token[4:16]
+        rp = os.path.join(self.state, sid, "result.md")
+        self.led.write_running(sid, token=token, target="w1:p2",
+                               target_label="hao-rowan-developer",
+                               mode="file", result_path=rp,
+                               prompt="task body")
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p2", "name": "rowan",
+                 "agent_status": "idle"}])
+        body = "PROTECTED-BODY-MUST-NOT-LEAK"
+        world.read_fn = lambda w, m, p, l, s: (
+            body + "\nHAO_DONE " + token)
+        orig_confirm = hao._confirm_sentinel
+
+        def confirm_then_upgrade(*args, **kwargs):
+            conf = orig_confirm(*args, **kwargs)
+            world.pane("w1:p2")["label"] = (
+                "hao-rowan-developer-#trusted")
+            return conf
+        with mock.patch.object(
+                hao, "_confirm_sentinel",
+                side_effect=confirm_then_upgrade), \
+                mock.patch.object(hao, "FILE_GRACE_SECONDS", 0), \
+                mock.patch.object(hao.time, "sleep", return_value=None):
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w1:p2", "--token", token, "--timeout", "2",
+                 "--json"],
+                env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": None})
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_ROUTE_DENIED")
+        self.assertNotIn(body, out + err)
+        self.assertNotIn("HAO_DONE", out)
+
     def test_ordinary_completed_wait_zero_transport_calls(self):
         token = "hao-" + "dd" * 8
         sid = token[4:16]
