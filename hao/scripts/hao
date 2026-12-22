@@ -1269,8 +1269,16 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
     roles = _roles()
     if b.scan_root_secrets(intent or "") or b.scan_root_secrets(ref or ""):
         return _policy_fail("E_SECRET_REF_ONLY", "ref", "embedded_secret")
+    led = _load_module("hao_ledger", "ledger.py")
     try:
-        config = b.load_egress_config()
+        l = led.Ledger()
+        prev = l.egress_peek_config()
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    except Exception:
+        return fail(8, "protected ledger unavailable")
+    try:
+        config = _load_egress_config_with_prev(b, prev)
         b.validate_high_side_inputs(config, intent, ref)
     except b.PolicyError as exc:
         return _policy_from(exc)
@@ -1296,7 +1304,6 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
         return _policy_from(exc)
     led = _load_module("hao_ledger", "ledger.py")
     try:
-        l = led.Ledger()
         state_dir = led.state_dir()
         import stat as _stat
         if os.path.exists(state_dir):
@@ -1331,6 +1338,15 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
                 raise b.PolicyError("E_AUDIT_UNAVAILABLE", "audit",
                                     "write")
 
+        def _egress_prepare(state):
+            if state.get("blocked"):
+                raise b.PolicyError("E_RELEASE_STATE", "state",
+                                    "audit_pending")
+            cfg = _load_egress_for_state(b, state)
+            b.validate_high_side_inputs(cfg, intent, ref)
+            _sync_egress_slots(state, cfg)
+            state["config"] = cfg
+
         fields = {
             "boundary_version": 1,
             "classification": "sensitive",
@@ -1348,11 +1364,14 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
             "delivery": "pending",
         }
         l.reserve_protected(shortid, target=pane, machine=machine,
-                            fields=fields, before_write=_before_write)
+                            fields=fields, before_write=_before_write,
+                            egress_prepare=_egress_prepare)
     except b.PolicyError as exc:
         return _policy_from(exc)
     except led.ProtectedConflict:
         return _policy_fail("E_ROUTE_DENIED")
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
     except Exception:
         return fail(8, "protected ledger reservation failed")
     rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
@@ -1773,6 +1792,24 @@ def _resolve_recipient_target(recipient):
     return None, None, None, 3
 
 
+def _verify_egress_recipient_unique(recipient, expected_pane,
+                                    expected_machine):
+    """Re-resolve one egress card recipient and bind it to the real target."""
+    rpane, rlabel, rmachine, rrc = _resolve_recipient_target(recipient)
+    if rrc:
+        if rrc == 6:
+            return fail(6, f"recipient {recipient} is ambiguous across machines")
+        if rrc == 3:
+            return fail(3, f"recipient {recipient} not found")
+        return rrc
+    if (rpane != expected_pane
+            or (rmachine or None) != (expected_machine or None)):
+        return fail(6, f"recipient {recipient} target mismatch")
+    if isinstance(rlabel, str) and "#" in rlabel:
+        return _policy_fail("E_ROUTE_DENIED")
+    return None
+
+
 def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
                  action, route_class, policy_version):
     rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
@@ -1997,6 +2034,9 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
                             else "E_ROUTE_DENIED")
     if parsed.get("trust_state") not in ("absent",):
         return _policy_fail("E_ROUTE_DENIED")
+    rerr = _verify_egress_recipient_unique(recipient, pane, machine)
+    if rerr is not None:
+        return rerr
     stdin_text = None
     if card_stdin:
         try:

@@ -1712,5 +1712,240 @@ else:
         self.assertEqual(len([c for c in calls if c["cmd"] == "prompt"]), 1)
 
 
+class TestReviewRegressions(EgressCase):
+    def recipient_card_world(self, local_birch=True, machine_raw=None):
+        world = structured_local_world()
+        if not local_birch:
+            world.panes[None] = [p for p in world.panes[None]
+                                 if p["pane_id"] != "w1:p2"]
+            world.agents[None] = [a for a in world.agents[None]
+                                  if a["pane_id"] != "w1:p2"]
+        world.profiles = [{"id": "lab", "label": "lab", "enabled": True}]
+        world.panes["lab"] = [
+            {"pane_id": "w9:p2", "label": "hao-birch-developer",
+             "agent": "agent", "cwd": "repo"}]
+        world.agents["lab"] = [
+            {"pane_id": "w9:p2", "name": "birch",
+             "agent_status": "idle"}]
+        orig = world.fake
+
+        def fake(args, machine=None, _orig=orig, _world=world):
+            if args[:3] == ["machine", "list", "--json"]:
+                if machine_raw is not None:
+                    return 0, machine_raw, ""
+                return 0, json.dumps(_world.profiles), ""
+            return _orig(args, machine)
+
+        world.fake = fake
+        return world
+
+    def test_card_recipient_resolution_matches_release_uniqueness(self):
+        cases = [
+            ("ambiguous_local_name", True, []),
+            ("ambiguous_machine_name", True, ["--machine", "lab"]),
+            ("ambiguous_local_pane", True, ["target_pane"]),
+            ("unique_remote", False, ["--machine", "lab"]),
+        ]
+        for name, local_birch, extra in cases:
+            with self.subTest(case=name):
+                self.reset_state()
+                world = self.recipient_card_world(local_birch=local_birch)
+                if extra == ["target_pane"]:
+                    argv = self.card_argv(target="w1:p2")
+                else:
+                    argv = self.card_argv(extra=extra)
+                rc, out, err = self.run_world(
+                    world, argv, env=self.coord_env())
+                if name == "unique_remote":
+                    self.assertEqual(rc, 0, (out, err))
+                    calls = world.prompt_calls()
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual((calls[0][0], calls[0][1]),
+                                     ("lab", "w9:p2"))
+                else:
+                    self.assertEqual(rc, 6, (out, err))
+                    self.assertEqual(world.prompt_calls(), [])
+                    self.assertEqual(self.all_records(), [])
+                    self.assertEqual(self.audit_records(), [])
+                    self.assertEqual(self.egress_state(), {})
+        with self.subTest(case="machine_list_malformed"):
+            self.reset_state()
+            world = self.recipient_card_world(
+                local_birch=True, machine_raw="{bad json")
+            rc, out, err = self.run_world(
+                world, self.card_argv(), env=self.coord_env())
+            self.assertEqual(rc, 8, (out, err))
+            self.assertEqual(world.prompt_calls(), [])
+            self.assertEqual(self.all_records(), [])
+            self.assertEqual(self.audit_records(), [])
+            self.assertEqual(self.egress_state(), {})
+
+    def sensitive_world(self):
+        return structured_local_world(extra_panes=[
+            {"pane_id": "w1:p5",
+             "label": "hao-raven-analyst-#trusted",
+             "agent": "agent", "cwd": "repo"}], extra_agents=[
+            {"pane_id": "w1:p5", "name": "raven",
+             "agent_status": "idle"}])
+
+    def initial_frozen_config(self):
+        cfg = base_config()
+        cfg["high_side_inputs"]["allowed_intents"] = ["inspect_failure"]
+        cfg["release_tickets"].append({
+            "id": "secondcard", "recipient": "birch",
+            "group": "secondgroup", "slot": 2,
+            "body": "Second approved body."})
+        return cfg
+
+    def sensitive_argv(self, intent="inspect_failure"):
+        return ["ask", "w1:p5", "--classification", "sensitive",
+                "--intent", intent,
+                "--ref", "ref://lab-readonly/demo-batch-07", "--json"]
+
+    def activate_with_release(self):
+        self.reset_state()
+        cfg = self.initial_frozen_config()
+        self.write_config(cfg)
+        world = self.sensitive_world()
+        rc, out, err = self.run_world(
+            world, ["release", "formatcheck", "ready"],
+            env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        tok = json.loads(out.strip())["token"]
+        self.finish_task(world, tok, "Done.")
+        return cfg, world
+
+    def activate_with_sensitive(self):
+        self.reset_state()
+        cfg = self.initial_frozen_config()
+        self.write_config(cfg)
+        world = self.sensitive_world()
+        rc, out, err = self.run_world(
+            world, self.sensitive_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        tok = json.loads(out.strip())["token"]
+        rc, out, err = self.run_world(
+            world, ["done", tok, "--json"], env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        return cfg, world
+
+    def test_sensitive_dispatch_checks_frozen_session_config_revision(self):
+        with self.subTest(case="release_expanded_intents"):
+            cfg, world = self.activate_with_release()
+            prompts_before = len(world.prompt_calls())
+            records_before = len(self.all_records())
+            audit_before = len(self.audit_records())
+            new = json.loads(json.dumps(cfg))
+            new["revision"] = 2
+            new["high_side_inputs"]["allowed_intents"].append(
+                "analyze_duplicate_writes")
+            self.write_config(new)
+            for intent in ("inspect_failure", "analyze_duplicate_writes"):
+                with self.subTest(intent=intent):
+                    rc, out, err = self.run_world(
+                        world, self.sensitive_argv(intent),
+                        env=self.coord_env())
+                    self.assertEqual(rc, 11, (out, err))
+                    payload = self.policy(out)
+                    self.assertEqual(payload["error_code"],
+                                     "E_CONTRACT_INVALID")
+                    self.assertEqual(payload.get("rule_id"), "frozen")
+            self.assertEqual(len(world.prompt_calls()), prompts_before)
+            self.assertEqual(len(self.all_records()), records_before)
+            self.assertEqual(len(self.audit_records()), audit_before)
+            self.assertEqual(self.egress_state()["config"]["revision"], 1)
+        for variant in ("expanded_intents", "extended_expiry"):
+            with self.subTest(case="sensitive_first_" + variant):
+                cfg, world = self.activate_with_sensitive()
+                prompts_before = len(world.prompt_calls())
+                records_before = len(self.all_records())
+                audit_before = len(self.audit_records())
+                self.assertEqual(self.egress_state()["config"]["revision"], 1)
+                new = json.loads(json.dumps(cfg))
+                new["revision"] = 2
+                if variant == "expanded_intents":
+                    new["high_side_inputs"]["allowed_intents"].append(
+                        "analyze_duplicate_writes")
+                    ask_intent = "analyze_duplicate_writes"
+                else:
+                    new["expires_at"] = "2099-12-23T00:00:00Z"
+                    ask_intent = "inspect_failure"
+                self.write_config(new)
+                rc, out, err = self.run_world(
+                    world, self.sensitive_argv(ask_intent),
+                    env=self.coord_env())
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_CONTRACT_INVALID")
+                rc, out, err = self.run_world(
+                    world, ["release", "formatcheck", "ready"],
+                    env=self.coord_env())
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(len(world.prompt_calls()), prompts_before)
+                self.assertEqual(len(self.all_records()), records_before)
+                self.assertEqual(len(self.audit_records()), audit_before)
+                self.assertEqual(self.egress_state()["config"]["revision"], 1)
+        with self.subTest(case="withdrawal_shortened"):
+            cfg, world = self.activate_with_release()
+            prompts_before = len(world.prompt_calls())
+            records_before = len(self.all_records())
+            audit_before = len(self.audit_records())
+            new = json.loads(json.dumps(cfg))
+            new["revision"] = 2
+            new["expires_at"] = "2098-01-01T00:00:00Z"
+            new["release_tickets"] = [
+                t for t in new["release_tickets"]
+                if t["id"] == "formatcheck"]
+            self.write_config(new)
+            rc, out, err = self.run_world(
+                world, self.sensitive_argv(), env=self.coord_env())
+            self.assertEqual(rc, 0, (out, err))
+            calls = world.prompt_calls()
+            self.assertEqual(len(calls), prompts_before + 1)
+            self.assertEqual(calls[-1][1], "w1:p5")
+            self.assertEqual(len(self.all_records()), records_before + 1)
+            self.assertEqual(len(self.audit_records()), audit_before + 2)
+            state = self.egress_state()
+            self.assertEqual(state["config"]["revision"], 2)
+            self.assertEqual(state["config"]["expires_at"],
+                             "2098-01-01T00:00:00Z")
+            self.assertEqual(state["tickets"]["secondcard"]["status"],
+                             "withdrawn")
+            self.assertEqual(state["slots"]["birch"]["2"]["status"],
+                             "withdrawn")
+        with self.subTest(case="withdrawal_slot_gap"):
+            cfg, world = self.activate_with_release()
+            new = json.loads(json.dumps(cfg))
+            new["revision"] = 2
+            new["release_tickets"] = [
+                t for t in new["release_tickets"]
+                if t["id"] == "secondcard"]
+            self.write_config(new)
+            rc, out, err = self.run_world(
+                world, self.sensitive_argv(), env=self.coord_env())
+            self.assertEqual(rc, 0, (out, err))
+            self.assertEqual(self.egress_state()["config"]["revision"], 2)
+        with self.subTest(case="blocked_session"):
+            cfg, world = self.activate_with_release()
+            prompts_before = len(world.prompt_calls())
+            records_before = len(self.all_records())
+            audit_before = len(self.audit_records())
+            state_path = os.path.join(self.state, ".boundary-egress")
+            with open(state_path, encoding="utf-8") as fh:
+                state = json.load(fh)
+            state["blocked"] = "audit_pending"
+            with open(state_path, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            os.chmod(state_path, 0o600)
+            rc, out, err = self.run_world(
+                world, self.sensitive_argv(), env=self.coord_env())
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_RELEASE_STATE")
+            self.assertEqual(len(world.prompt_calls()), prompts_before)
+            self.assertEqual(len(self.all_records()), records_before)
+            self.assertEqual(len(self.audit_records()), audit_before)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,7 +179,7 @@ def _read_egress_state(base):
     return data
 
 
-def _write_json_atomic(path, obj):
+def _write_json_atomic(path, obj, sync=True):
     tmp = path + ".tmp"
     data = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -188,15 +188,16 @@ def _write_json_atomic(path, obj):
         written = 0
         while written < len(raw):
             written += os.write(fd, raw[written:])
-        os.fsync(fd)
+        if sync:
+            os.fsync(fd)
     finally:
         os.close(fd)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
-def _write_egress_state(base, state):
-    _write_json_atomic(os.path.join(base, EGRESS_STATE_NAME), state)
+def _write_egress_state(base, state, sync=True):
+    _write_json_atomic(os.path.join(base, EGRESS_STATE_NAME), state, sync=sync)
 
 
 class Ledger:
@@ -256,13 +257,16 @@ class Ledger:
         return self._rw(shortid, go)
 
     def reserve_protected(self, shortid, target=None, machine=None,
-                          fields=None, before_write=None):
+                          fields=None, before_write=None, egress_prepare=None):
         """Atomically reserve a protected task when no active protected task
         exists on the same target/machine.
 
         Protected writes never degrade to best-effort.  ``before_write`` (for
         example the audit intent writer) runs inside the boundary lock before
         the record file is created; if it raises, no record is written.
+        When ``egress_prepare`` is provided, it mutates a deep copy of the
+        egress state inside the lock before ``before_write``; the updated
+        state is written atomically with the record and rolled back together.
         """
         p = _path(shortid)
         base = _ensure_dir()
@@ -281,6 +285,12 @@ class Ledger:
                              or None) == (machine or None)
                         and old.get("status") == "running"):
                     raise ProtectedConflict(fn[:-5])
+            new_egress = None
+            if egress_prepare is not None:
+                old_state = _read_egress_state(base)
+                new_state = copy.deepcopy(old_state)
+                egress_prepare(new_state)
+                new_egress = new_state
             if before_write is not None:
                 before_write()
             rec = {}
@@ -304,6 +314,12 @@ class Ledger:
                 os.chmod(tmp, 0o600)
                 json.dump(rec, f)
             os.replace(tmp, p)
+            if new_egress is not None:
+                try:
+                    _write_egress_state(base, new_egress, sync=False)
+                except Exception:
+                    _remove(p)
+                    raise
             return rec
         finally:
             _unlock(lf)
