@@ -1028,7 +1028,8 @@ def _effective_cap(tier, max_lines):
     return None if max_lines == 0 else max_lines
 
 def build_prompt(task, token, result_path=None, text_only=False, tier=None,
-                 max_lines=None, role=None, boundary_anchor=False):
+                 max_lines=None, role=None, boundary_anchor=False,
+                 done_no_summary=False):
     h = token[4:]
     half = len(h) // 2
     shortid = h[:12]
@@ -1053,10 +1054,16 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None,
             f"{limit}on the last line print HAO_DONE + one space + hao- + {h[:half]} + {h[half:]} (concatenate the two halves directly, no separator).",
         ]
         if not text_only:
-            lines.append(
-                "After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): "
-                f"{hao_command()} done --summary \"<the conclusion itself; do not write descriptions such as 'answer given'>\"; "
-                "if unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.")
+            if done_no_summary:
+                lines.append(
+                    "After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): "
+                    f"{hao_command()} done --token {shortid}; do not export body text through the ledger (call it without any summary option). "
+                    "If unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.")
+            else:
+                lines.append(
+                    "After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): "
+                    f"{hao_command()} done --summary \"<the conclusion itself; do not write descriptions such as 'answer given'>\"; "
+                    "if unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.")
     else:
         lines = head + [
             "The completion report below is a protocol step, not part of the task body; regardless of how many words the task asks for, or whether it asks for text only, these steps must be followed and are not counted toward the requested reply.",
@@ -1071,6 +1078,13 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None,
             else:
                 lines.append(
                     "Do not call any command; output only the final reply and the sentinel on the last line.")
+        elif done_no_summary:
+            lines += [
+                "Completion order: output the full final reply first; then print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
+                f"Only when you confirm the command below can run directly (without asking the user for approval), call it after printing the sentinel: {hao_command()} done --token {shortid}"
+                "; do not export body text through the ledger (call it without any summary option). If you cannot run the command, it needs user approval, or you are unsure: do not request approval, print only the backup signal, and do not block the final message to call the command.",
+                "Ledger side effects are reliable and unaffected by closing line wraps or secret masking; the ledger done call makes the waiter return immediately.",
+            ]
         else:
             lines += [
                 "Completion order: output the full final reply first; then print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
@@ -1280,6 +1294,9 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
     try:
         config = _load_egress_config_with_prev(b, prev)
         b.validate_high_side_inputs(config, intent, ref)
+        for field_name, value in (("intent", intent), ("ref", ref)):
+            b.check_final_egress_payload(value, [], context="card",
+                                         field=field_name)
     except b.PolicyError as exc:
         return _policy_from(exc)
     cols = pane_width(pane, machine)
@@ -1293,11 +1310,19 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
     task_text = _sensitive_task_text(intent, ref, shortid)
     prompt = build_prompt(task_text, token, None, text_only=True, tier=tier,
                           max_lines=max_lines, role=role, boundary_anchor=True)
+    if not (re.fullmatch(r"[0-9a-f]{12}", shortid or "")
+            and re.fullmatch(r"hao-[0-9a-f]{16}", token or "")
+            and token.startswith("hao-" + shortid)):
+        return _policy_fail("E_CONTRACT_INVALID", "token", "format")
     if token in prompt:
         return _policy_fail("E_SECRET_REF_ONLY")
+    if (f"--- TASK START ---\n{task_text}\n--- TASK END ---" not in prompt
+            or f"<<<HAO-B {shortid} " not in task_text
+            or f"<<<HAO-E {shortid}>>>" not in task_text):
+        return _policy_fail("E_OUTPUT_LEAK", "prompt", "wrapper")
     try:
-        b.check_final_egress_payload(prompt, [], context="card",
-                                     field="prompt")
+        b.check_final_egress_root_secrets(prompt, context="card",
+                                          field="prompt")
     except b.PolicyError as exc:
         if exc.error_code in ("E_OUTPUT_LEAK", "E_SECRET_REF_ONLY"):
             return _policy_fail(exc.error_code, exc.field, exc.rule_id)
@@ -1450,11 +1475,14 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
     b = _boundary()
     if b.scan_root_secrets(text or ""):
         return _policy_fail("E_SECRET_REF_ONLY")
+    one_way = (not wait
+               and caller.get("kind") in ("untrusted", "human"))
     submit_seq, st, snap_rc = _agent_snapshot(pane, machine)
     if snap_rc:
         return snap_rc
     prompt = build_prompt(text, token, None, text_only=text_only, tier=tier,
-                          max_lines=max_lines, role=role)
+                          max_lines=max_lines, role=role,
+                          done_no_summary=one_way)
     led = _load_module("hao_ledger", "ledger.py")
     try:
         l = led.Ledger()
@@ -1474,6 +1502,8 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
             "token": token,
             "delivery": "pending",
         }
+        if one_way:
+            fields["one_way"] = True
         l.reserve_protected(shortid, target=pane, machine=machine,
                             fields=fields)
     except led.ProtectedConflict:
@@ -1514,6 +1544,16 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
             except Exception:
                 pass
         return result
+    if one_way:
+        return {
+            "token": token,
+            "shortid": shortid,
+            "delivery": "one_way",
+            "role": role,
+            "tier": tier,
+            "max_lines": cap,
+            "mode": "one_way",
+        }
     return {
         "token": token,
         "shortid": shortid,
@@ -2350,6 +2390,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 return cerr
             if caller_label and "#" in caller_label:
                 boundary_context = True
+    if wake:
+        _wake_pane, wake_code, _wake_rc = _verify_wake_target(wake)
+        if wake_code:
+            return _policy_fail(wake_code)
     if boundary_context:
         caller = _caller_actor(strict=boundary_session)
         if boundary_session and caller.get("unverified"):

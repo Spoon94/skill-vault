@@ -1655,6 +1655,45 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         _set_error(_WAIT_DIAG or f"timeout after {timeout}s")
     return result
 
+def _verify_wake_target(wake):
+    """Resolve and live-verify one same-machine wake recipient.
+
+    Returns ``(resolved_pane, policy_error_code, transport_rc)``.  A trusted
+    or unverifiable wake target is refused before any ``agent prompt``.
+    """
+    wake_pane, wake_label_hint, resolve_rc = _resolve_target_full(wake, None)
+    if resolve_rc:
+        return None, None, resolve_rc
+    if "#" in str(wake) or "#" in (wake_label_hint or ""):
+        return wake_pane, "E_ROUTE_DENIED", 0
+    boundary_session = bool(_boundary_strict_context())
+    rc, out, _err = run_herdr(["pane", "get", wake_pane])
+    if rc == 0:
+        if boundary_session:
+            parsed = _pane_get_metadata(out, wake_pane)
+            if parsed is None:
+                return wake_pane, "E_TRUST_BINDING", 0
+            label = parsed[1]
+        else:
+            label = None
+            try:
+                pane_obj = json.loads(out)["result"]["pane"]
+                if isinstance(pane_obj, dict):
+                    value = pane_obj.get("label")
+                    if isinstance(value, str):
+                        label = value
+            except Exception:
+                label = None
+        if isinstance(label, str) and "#" in label:
+            if _parse_label(label).get("trust_state") == "invalid":
+                return wake_pane, "E_TRUST_BINDING", 0
+            return wake_pane, "E_ROUTE_DENIED", 0
+        return wake_pane, None, 0
+    if boundary_session:
+        return wake_pane, "E_TRUST_BINDING", 0
+    return wake_pane, None, 0
+
+
 def cmd_done(token, summary, final=False):
     _led = _load_module("hao_ledger", "ledger.py")
     if token is None:
@@ -1723,6 +1762,10 @@ def cmd_done(token, summary, final=False):
         if ck == "trusted_handler":
             if not (rec and caller.get("pane") == rec.get("target_pane")):
                 return _policy_fail("E_ROUTE_DENIED")
+        if rec and rec.get("one_way") is True:
+            if (ck != "trusted_coordinator"
+                    or caller.get("pane") != rec.get("target_pane")):
+                return _policy_fail("E_ROUTE_DENIED")
         if summary is not None:
             return _policy_fail("E_ROUTE_DENIED")
     if (summary is not None and not protected_done
@@ -1737,16 +1780,24 @@ def cmd_done(token, summary, final=False):
             st = current_state(target, mach)
             if st not in ("idle", "done"):
                 return fail(5, f"agent {target} is {st}; --final requires idle or done")
+    ledger_done_written = False
     try:
         if l is not None:
             if protected_done:
                 l.write_done(sid, create=False)
             else:
                 l.write_done(sid, summary=summary, create=False)
+            ledger_done_written = True
     except Exception as e:
         # r8#3: the sentinel printed below is the fallback evidence —
         # a ledger failure must never swallow it
         _ledger_warn(e)
+    if (l is not None and ledger_done_written and rec
+            and rec.get("one_way") is True):
+        try:
+            l.consume(sid)
+        except Exception as e:
+            _ledger_warn(e)
     if l is not None and rec is not None and summary is not None:
         try:
             exact = _boundary().is_public_guide_reply(
@@ -1757,35 +1808,42 @@ def cmd_done(token, summary, final=False):
     # same-machine wake: fixed template, no peer summary injection;
     # wake caller missing -> exit3 (ledger done + sentinel still stand)
     wake = rec.get("wake") if rec else None
-    if wake and not protected_done and rec:
-        if "target_label" not in rec:
-            live_wake = _live_pane_label(wake, rec.get("machine"))
-            if "#" in (live_wake or ""):
-                protected_done = True
-        elif isinstance(wake, str) and "#" in wake:
-            protected_done = True
     if protected_done:
         wake = None
     wake_rc = 0
+    wake_policy_code = None
     if wake:
-        target = rec.get("target") if rec else None
-        wake_msg = f"[HAO_WAKE] {sid} done"
-        if target:
-            wake_msg += f" — run: {hao_command()} wait {target} --token {sid}"
-            mode = rec.get("mode") if rec else None
-            if mode and mode != "sentinel":
-                wake_msg += f" --mode {mode}"
-        rw, _, ew = run_herdr(["agent", "prompt", wake, wake_msg])
-        if rw != 0:
-            wake_rc = herdr_error_rc(ew, 8)
+        wake_pane, wake_code, wake_resolve_rc = _verify_wake_target(wake)
+        if wake_code:
+            wake_policy_code = wake_code
+            wake_rc = _policy_fail(wake_code)
+        elif wake_resolve_rc:
+            wake_rc = wake_resolve_rc
+        else:
+            target = rec.get("target") if rec else None
+            wake_msg = f"[HAO_WAKE] {sid} done"
+            if target:
+                wake_msg += f" — run: {hao_command()} wait {target} --token {sid}"
+                mode = rec.get("mode") if rec else None
+                if mode and mode != "sentinel":
+                    wake_msg += f" --mode {mode}"
+            rw, _, ew = run_herdr(
+                ["agent", "prompt", wake_pane, wake_msg])
+            if rw != 0:
+                wake_rc = herdr_error_rc(ew, 8)
+    token_out = rec.get("token", token) if rec else token
     if summary:
         print(summary, flush=True)
-    print(f"HAO_DONE {rec.get('token', token) if rec else token}", flush=True)
+    print(f"HAO_DONE {token_out}", flush=True)
     if _JSON_OUTPUT:
-        payload = {"ok": wake_rc == 0, "token": rec.get("token", token) if rec else token,
-                   "exit": wake_rc}
-        if wake_rc:
-            payload["error"] = "wake failed"
+        if wake_policy_code:
+            payload = _policy_payload()
+            payload["token"] = token_out
+        else:
+            payload = {"ok": wake_rc == 0, "token": token_out,
+                       "exit": wake_rc}
+            if wake_rc:
+                payload["error"] = "wake failed"
         print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
         global _JSON_HANDLED
         _JSON_HANDLED = True

@@ -2757,6 +2757,267 @@ class TestReviewRegressions(BoundaryCase):
         self.assertIsNone(self.led.get(sid))
         self.assertFalse(os.path.exists(sid_dir))
 
+    def test_wake_rechecks_live_recipient_trust_and_keeps_done(self):
+        for wake in ("w1:p1", "birch"):
+            with self.subTest(wake=wake, case="upgraded_during_task"):
+                world = World(
+                    local_panes=[
+                        {"pane_id": "w1:p1",
+                         "label": "hao-birch-developer",
+                         "agent": "agent", "cwd": "repo"},
+                        {"pane_id": "w1:p2",
+                         "label": "hao-rowan-developer",
+                         "agent": "agent", "cwd": "repo"},
+                    ],
+                    local_agents=[
+                        {"pane_id": "w1:p1", "name": "birch",
+                         "agent_status": "idle"},
+                        {"pane_id": "w1:p2", "name": "rowan",
+                         "agent_status": "idle"},
+                    ])
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w1:p2", "ordinary request",
+                     "--wake", wake, "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                token, sid = data["token"], data["shortid"]
+                world.pane("w1:p1")["label"] = (
+                    "hao-birch-developer-#trusted")
+                world.reset_calls()
+                rc, out, err = self.run_world(
+                    world,
+                    ["done", token, "--summary", "ordinary done",
+                     "--json"],
+                    env={"HERDR_PANE_ID": "w1:p2"})
+                self.assertEqual(rc, 11, (out, err))
+                payload = self.policy_done(out, err)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["error_code"], "E_ROUTE_DENIED")
+                self.assertEqual(world.prompt_calls(), [])
+                rec = self.led.get(sid)
+                self.assertIsNotNone(rec)
+                self.assertEqual(rec["status"], "done")
+                self.assertEqual(rec["summary"], "ordinary done")
+                self.assertIn("HAO_DONE " + token, out)
+        with self.subTest(case="ask_rejects_trusted_wake"):
+            world = World(
+                local_panes=[
+                    {"pane_id": "w1:p1",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p2",
+                     "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w2:p3",
+                     "label": "hao-rowan-developer",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "cedar",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p2", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w2:p3", "name": "rowan",
+                     "agent_status": "idle"},
+                ])
+            records_before = len(self.all_records())
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "w2:p3", "ordinary request",
+                 "--wake", "w1:p1", "--json"],
+                env={"HERDR_PANE_ID": "w1:p2"})
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_ROUTE_DENIED")
+            self.assertEqual(world.prompt_calls(), [])
+            self.assertEqual(len(self.all_records()), records_before)
+        with self.subTest(case="ordinary_wake_still_sent"):
+            world = World(
+                local_panes=[
+                    {"pane_id": "w1:p1",
+                     "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p2",
+                     "label": "hao-rowan-developer",
+                     "agent": "agent", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "birch",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p2", "name": "rowan",
+                     "agent_status": "idle"},
+                ])
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "w1:p2", "ordinary request",
+                 "--wake", "w1:p1", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip())
+            world.reset_calls()
+            rc, out, err = self.run_world(
+                world,
+                ["done", data["token"], "--summary", "ordinary done",
+                 "--json"],
+                env={"HERDR_PANE_ID": "w1:p2"})
+            self.assertEqual(rc, 0, (out, err))
+            calls = world.prompt_calls()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], "w1:p1")
+            self.assertIn("[HAO_WAKE]", calls[0][2])
+
+    def test_low_side_ordinary_request_to_coordinator_completes_twice(self):
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w2:p5",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w2:p5", "name": "cedar",
+                 "agent_status": "idle"},
+            ])
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w2:p5", "first request",
+             "--classification", "ordinary", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        token, sid = data["token"], data["shortid"]
+        self.assertNotIn("next", data)
+        self.assertEqual(data["delivery"], "one_way")
+        self.assertEqual(data["mode"], "one_way")
+        prompt = world.prompt_calls()[-1][2]
+        self.assertNotIn("--summary", prompt)
+        self.assertIn(f"done --token {sid}", prompt)
+        rc, out, err = self.run_world(
+            world,
+            ["wait", "w2:p5", "--token", token,
+             "--timeout", "1", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_ROUTE_DENIED")
+        self.assertEqual(world.read_calls(), [])
+        rc, out, err = self.run_world(
+            world,
+            ["done", token, "--summary", "leak", "--json"],
+            env={"HERDR_PANE_ID": "w2:p5"})
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_done(out, err)["error_code"],
+                         "E_ROUTE_DENIED")
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "running")
+        self.assertNotIn("summary", rec)
+        rc, out, err = self.run_world(
+            world, ["done", token, "--json"],
+            env={"HERDR_PANE_ID": "w2:p5"})
+        self.assertEqual(rc, 0, (out, err))
+        self.assertIsNone(self.led.get(sid))
+        self.assertEqual(self.all_records(), [])
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w2:p5", "second request",
+             "--classification", "ordinary", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data2 = json.loads(out.strip())
+        self.assertEqual(data2["delivery"], "one_way")
+        prompt2 = world.prompt_calls()[-1][2]
+        self.assertNotIn("--summary", prompt2)
+        self.assertIn(f"done --token {data2['shortid']}", prompt2)
+        rc, out, err = self.run_world(
+            world, ["done", "--json"],
+            env={"HERDR_PANE_ID": "w2:p5"})
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(len(world.prompt_calls()), 2)
+
+    def test_sensitive_dispatch_phone_like_shortid_not_pii_hit(self):
+        token_hexes = [
+            ("13812345678a" + "9900", "13812345678a"),
+            ("a13812345678" + "9900", "a13812345678"),
+        ]
+        for idx, (token_hex, shortid) in enumerate(token_hexes):
+            with self.subTest(shortid=shortid):
+                state = os.path.join(self.tmp.name, f"state-{idx}")
+                world = self.remote_world()
+                with mock.patch.object(
+                        hao.os, "urandom",
+                        return_value=bytes.fromhex(token_hex)):
+                    rc, out, err = self.run_world(
+                        world,
+                        ["ask", "raven", "--machine", "lab",
+                         "--classification", "sensitive",
+                         "--intent", "inspect_failure",
+                         "--ref", "ref://lab-readonly/demo-batch-07",
+                         "--json"],
+                        env={"HERDR_PANE_ID": "w1:p1",
+                             "HAO_STATE_DIR": state})
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                self.assertEqual(data["shortid"], shortid)
+                self.assertEqual(data["token"], "hao-" + token_hex)
+                prompts = world.prompt_calls()
+                self.assertEqual(len(prompts), 1)
+                self.assertEqual(prompts[0][0], "lab")
+                self.assertIn(shortid, prompts[0][2])
+                self.assertTrue(os.path.isfile(
+                    os.path.join(state, shortid + ".json")))
+        with self.subTest(case="ref_pii_rejected"):
+            state = os.path.join(self.tmp.name, "state-pii")
+            world = self.remote_world()
+            token_hex = "13812345678a" + "9900"
+            with mock.patch.object(
+                    hao.os, "urandom",
+                    return_value=bytes.fromhex(token_hex)):
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "raven", "--machine", "lab",
+                     "--classification", "sensitive",
+                     "--intent", "inspect_failure",
+                     "--ref", "ref://lab-readonly/13812345678",
+                     "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1",
+                         "HAO_STATE_DIR": state})
+            self.assertEqual(rc, 11, (out, err))
+            payload = self.policy(out)
+            self.assertEqual(payload["error_code"], "E_OUTPUT_LEAK")
+            self.assertEqual(payload.get("field"), "ref")
+            self.assertEqual(world.prompt_calls(), [])
+            self.assertFalse(os.path.isdir(state))
+        with self.subTest(case="prompt_root_secret_rejected"):
+            state = os.path.join(self.tmp.name, "state-secret")
+            world = self.remote_world()
+            orig_build = hao.build_prompt
+
+            def build_with_secret(*args, **kwargs):
+                return orig_build(*args, **kwargs) + "\nsk-" + "s" * 24
+
+            with mock.patch.object(hao, "build_prompt",
+                                   side_effect=build_with_secret):
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "raven", "--machine", "lab",
+                     "--classification", "sensitive",
+                     "--intent", "inspect_failure",
+                     "--ref", "ref://lab-readonly/demo-batch-07",
+                     "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1",
+                         "HAO_STATE_DIR": state})
+            self.assertEqual(rc, 11, (out, err))
+            self.assertIn(self.policy(out)["error_code"],
+                          ("E_SECRET_REF_ONLY", "E_OUTPUT_LEAK"))
+            self.assertEqual(world.prompt_calls(), [])
+            self.assertFalse(os.path.isdir(state))
+
 
 if __name__ == "__main__":
     unittest.main()
