@@ -1370,14 +1370,17 @@ def _protected_expired(rec):
     return time.time() >= expires
 
 
-def _protected_claim_check(l, sid, pane, machine, as_human_direct):
+def _protected_claim_check(l, sid, pane, machine, as_human_direct,
+                           machine_entries=None):
     """Re-verify the live claim and target before reading or delivering.
 
     The current caller must equal the original dispatcher pane recorded in
     the ledger (or the same human --as-human --wait invocation), must still
     be an active trusted coordinator, the task must not be expired, and the
-    target must still be an adopted online #trusted pane.  Returns
-    (rec_now, actor, status, error_rc).
+    target must still be an adopted online #trusted pane.  The stored target
+    machine must resolve to the same machine identity as the query selector,
+    using the verified enabled-profile inventory (or exact equality when no
+    inventory is available).  Returns (rec_now, actor, status, error_rc).
     """
     b = _boundary()
     rec_now = _safe_get(l, sid)
@@ -1406,7 +1409,8 @@ def _protected_claim_check(l, sid, pane, machine, as_human_direct):
         if "target_machine" in rec_now else rec_now.get("machine")
     if rec_pane and rec_pane != pane:
         return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
-    if (rec_machine or None) != (machine or None):
+    if _machine_selector_relation(
+            rec_machine, machine, machine_entries) != "same":
         return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
     actor, presence, status, err = _protected_target_check(
         pane, machine, rec_now)
@@ -1429,7 +1433,8 @@ def _protected_status_reject(pane, status):
 
 
 def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
-                    as_human_direct=False, target_label=None):
+                    as_human_direct=False, target_label=None,
+                    machine_entries=None):
     """Protected wait/read path: plain recent-unwrapped 200->400 expansion on
     a recoverable truncated frame, integrity frame extraction, no raw stdout
     fallback, no re-dispatch."""
@@ -1443,7 +1448,8 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
     deadline = None if timeout == 0 else time.time() + (timeout or 1800)
     while True:
         rec_now, actor, status, err = _protected_claim_check(
-            l, sid, pane, machine, as_human_direct)
+            l, sid, pane, machine, as_human_direct,
+            machine_entries=machine_entries)
         if err is not None:
             return err
         if status == "working":
@@ -1491,7 +1497,8 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
             except b.PolicyError as exc2:
                 return _policy_from(exc2)
         _, _, status2, err3 = _protected_claim_check(
-            l, sid, pane, machine, as_human_direct)
+            l, sid, pane, machine, as_human_direct,
+            machine_entries=machine_entries)
         if err3 is not None:
             return err3
         rejected2 = _protected_status_reject(pane, status2)
@@ -1615,12 +1622,14 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                 return _policy_fail("E_ROUTE_DENIED")
             result = _wait_protected(pane, sid, token, timeout, machine,
                                      caller=caller, rec=rec0,
-                                     as_human_direct=True)
+                                     as_human_direct=True,
+                                     machine_entries=machine_entries)
         else:
             if caller.get("kind") != "trusted_coordinator":
                 return _policy_fail("E_ROUTE_DENIED")
             result = _wait_protected(pane, sid, token, timeout, machine,
-                                     caller=caller, rec=rec0)
+                                     caller=caller, rec=rec0,
+                                     machine_entries=machine_entries)
     else:
         boundary_session = bool(_boundary_strict_context())
         rec_label = rec0.get("target_label") if isinstance(rec0, dict) else None

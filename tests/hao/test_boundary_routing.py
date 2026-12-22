@@ -3605,6 +3605,110 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(json.loads(out)["tail"], "alpha\nbeta\ngamma")
         self.assertIsNone(self.led.get(sid))
 
+    def test_protected_historical_alias_claim_releases_seat(self):
+        token1_hex = "a1b2" + "c3d4" + "e5f6" + "0718"
+        token2_hex = "b2c3" + "d4e5" + "f607" + "1829"
+        body = "alpha\nbeta\ngamma"
+        for stored, query in (("display", "lab-id"),
+                              ("lab-id", "display")):
+            with self.subTest(stored=stored, query=query):
+                if os.path.isdir(self.state):
+                    shutil.rmtree(self.state)
+                world = World(
+                    local_panes=[
+                        {"pane_id": "w1:p1",
+                         "label": "hao-cedar-techlead-#trusted",
+                         "agent": "agent", "cwd": "repo"}],
+                    local_agents=[
+                        {"pane_id": "w1:p1", "name": "cedar",
+                         "agent_status": "idle"}],
+                    profiles=[
+                        {"id": "lab-id", "label": "display",
+                         "enabled": True},
+                        {"id": "other-id", "label": "other",
+                         "enabled": True}],
+                    widths={("lab-id", "w2:p3"): 112})
+                for machine in ("lab-id", "other-id"):
+                    world.panes[machine] = [
+                        {"pane_id": "w2:p3",
+                         "label": "hao-raven-analyst-#trusted",
+                         "agent": "agent", "cwd": "repo"}]
+                    world.agents[machine] = [
+                        {"pane_id": "w2:p3", "name": "raven",
+                         "agent_status": "idle"}]
+                with mock.patch.object(
+                        hao.os, "urandom",
+                        return_value=bytes.fromhex(token1_hex)):
+                    rc, out, err = self.run_world(
+                        world,
+                        ["ask", "raven", "--machine", "lab-id",
+                         "--classification", "sensitive",
+                         "--intent", "inspect_failure",
+                         "--ref", "ref://lab-readonly/demo-batch-07",
+                         "--json"],
+                        env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                token, sid = data["token"], data["shortid"]
+                rec = self.led.get(sid)
+                self.assertIsNotNone(rec)
+                self.assertEqual(rec["machine"], "lab-id")
+                path = os.path.join(self.state, sid + ".json")
+                if stored != "lab-id":
+                    with open(path, encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    rec["machine"] = stored
+                    rec.pop("target_machine", None)
+                    with open(path, "w", encoding="utf-8") as fh:
+                        json.dump(rec, fh)
+                with open(path, "rb") as fh:
+                    before = fh.read()
+                world.reset_calls()
+                text = frame_text(sid, token1_hex)
+                world.read_fn = lambda w, m, p, l, s: plain_read(text)
+                rc, out, err = self.run_world(
+                    world,
+                    ["wait", "raven", "--machine", "other",
+                     "--token", token, "--timeout", "2", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_ROUTE_DENIED")
+                self.assertEqual(world.read_calls(), [])
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), before)
+                self.assertIsNotNone(self.led.get(sid))
+                world.reset_calls()
+                rc, out, err = self.run_world(
+                    world,
+                    ["wait", "raven", "--machine", query,
+                     "--token", token, "--timeout", "2", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 0, (out, err))
+                self.assertEqual(json.loads(out)["tail"], body)
+                self.assertIsNone(self.led.get(sid))
+                self.assertFalse(os.path.exists(path))
+                world.reset_calls()
+                world.read_fn = None
+                with mock.patch.object(
+                        hao.os, "urandom",
+                        return_value=bytes.fromhex(token2_hex)):
+                    rc, out, err = self.run_world(
+                        world,
+                        ["ask", "raven", "--machine", query,
+                         "--classification", "sensitive",
+                         "--intent", "inspect_failure",
+                         "--ref", "ref://lab-readonly/demo-batch-07",
+                         "--json"],
+                        env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 0, (out, err))
+                second = json.loads(out.strip())
+                rec2 = self.led.get(second["shortid"])
+                self.assertIsNotNone(rec2)
+                self.assertEqual(rec2["status"], "running")
+                self.assertEqual(rec2["machine"], "lab-id")
+                self.assertEqual(world.prompt_calls()[0][0], "lab-id")
+
     def test_sensitive_reservation_occupancy_resolves_legacy_alias(self):
         token_hex = "a1b2" + "c3d4" + "e5f6" + "0718"
         old_sid = "aaaaaaaaaaaa"
