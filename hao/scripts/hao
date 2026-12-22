@@ -347,7 +347,7 @@ def _resolve_trust_target(target, machine=None):
         return target, None, fail(2, "target is required")
     m = re.match(r"^(w\w+):(t\w+):(p\w+)$", target)
     if m:
-        return f"{m.group(1)}:{m.group(3)}", m.group(2), None
+        return f"{m.group(1)}:{m.group(3)}", f"{m.group(1)}:{m.group(2)}", None
     if PANE_ID_RE.match(target):
         return target, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)

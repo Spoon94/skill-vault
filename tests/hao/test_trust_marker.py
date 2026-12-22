@@ -2501,7 +2501,7 @@ class TestStrictTrustTargets(TrustCase):
     def test_pane_id_and_tab_qualified_id_make_zero_resolution_calls(self):
         for target, expected in (
                 ("w2:p9", ("w2:p9", None)),
-                ("w2:t1:p9", ("w2:p9", "t1"))):
+                ("w2:t1:p9", ("w2:p9", "w2:t1"))):
             with self.subTest(target=target):
                 with mock.patch.object(
                         hao, "run_herdr",
@@ -2536,7 +2536,7 @@ class TestStrictTrustTargets(TrustCase):
                 world = World(
                     panes=[{"pane_id": "w2:p9", "label": "",
                             "agent": "claude", "cwd": "repo",
-                            "tab_id": "t1"}],
+                            "tab_id": "w2:t1"}],
                     agents=[{"pane_id": "w2:p9", "name": "alder",
                              "agent_status": "idle"}])
                 rc, out, err, gate = self.run_resolution(
@@ -2547,6 +2547,28 @@ class TestStrictTrustTargets(TrustCase):
                     world._pane("w2:p9")["label"],
                     "hao-birch-analyst-#trusted" if trusted
                     else "hao-birch-analyst")
+
+    def test_tab_qualified_pane_id_grants_and_revokes(self):
+        world = World(
+            panes=[{"pane_id": "w2:p9", "label": "",
+                    "agent": "claude", "cwd": "repo",
+                    "tab_id": "w2:t1"}],
+            agents=[{"pane_id": "w2:p9", "name": "alder",
+                     "agent_status": "idle"}])
+        gate = mock.Mock(return_value=None)
+        rc, out, err = self.run_world(
+            world, self.argv(True, "w2:t1:p9"), patch_gate=gate)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(world._pane("w2:p9")["label"],
+                         "hao-birch-analyst-#trusted")
+        self.assertEqual(world._agent("w2:p9")["name"], "birch")
+        rc, out, err = self.run_world(
+            world, self.argv(False, "w2:t1:p9"), patch_gate=gate)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(world._pane("w2:p9")["label"],
+                         "hao-birch-analyst")
+        self.assertEqual(world._agent("w2:p9")["name"], "birch")
+        self.assertEqual(gate.call_count, 2)
 
     def test_resolution_rejections_for_both_flags(self):
         for trusted in (True, False):
@@ -2628,7 +2650,7 @@ class TestStrictTrustTargets(TrustCase):
                 world = World(
                     panes=[{"pane_id": "w2:p9", "label": "",
                             "agent": "claude", "cwd": "repo",
-                            "tab_id": "t2"}],
+                            "tab_id": "w2:t2"}],
                     agents=[{"pane_id": "w2:p9", "name": "alder",
                              "agent_status": "idle"}])
                 rc, out, err, gate = self.run_resolution(
