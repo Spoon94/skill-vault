@@ -348,24 +348,33 @@ def _validate_trust_bindings_table(data):
 def load_trust_bindings():
     """Read the binding table without taking a lock.
 
-    Returns None when the table does not exist.  Any present table that
-    fails validation raises TrustBindingError so callers fail closed.
+    Returns None when the table does not exist.  Only ENOENT counts as
+    absence; unreadable, untraversable, non-directory or unsafe paths raise
+    TrustBindingError so callers fail closed.
     """
     base = state_dir()
-    path = os.path.join(base, TRUST_BINDINGS_NAME)
-    if not os.path.lexists(path):
-        return None
     try:
         dst = os.lstat(base)
-        if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
-                or dst.st_uid != os.geteuid()
-                or stat.S_IMODE(dst.st_mode) != 0o700):
-            raise TrustBindingError("trust binding directory permissions")
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        raise TrustBindingError("trust binding directory unreadable") from exc
+    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+            or dst.st_uid != os.geteuid()
+            or stat.S_IMODE(dst.st_mode) != 0o700):
+        raise TrustBindingError("trust binding directory permissions")
+    path = os.path.join(base, TRUST_BINDINGS_NAME)
+    try:
         st = os.lstat(path)
-        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
-                or st.st_uid != os.geteuid()
-                or stat.S_IMODE(st.st_mode) != 0o600):
-            raise TrustBindingError("trust binding file permissions")
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        raise TrustBindingError("trust binding file unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600):
+        raise TrustBindingError("trust binding file permissions")
+    try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle, object_pairs_hook=_trust_binding_pairs)
     except TrustBindingError:
@@ -375,10 +384,52 @@ def load_trust_bindings():
     return _validate_trust_bindings_table(data)
 
 
+def _trust_binding_write_dir():
+    """Return the verified 0700 state directory for writing, creating it safely."""
+    base = state_dir()
+    try:
+        st = os.lstat(base)
+    except FileNotFoundError:
+        parent = os.path.dirname(base)
+        try:
+            try:
+                pst = os.lstat(parent)
+            except FileNotFoundError:
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+                try:
+                    if os.path.basename(parent).startswith("hao"):
+                        os.chmod(parent, 0o700)
+                except OSError:
+                    pass
+            else:
+                if (stat.S_ISLNK(pst.st_mode)
+                        or not stat.S_ISDIR(pst.st_mode)):
+                    raise TrustBindingWriteError(
+                        "trust binding directory permissions")
+            try:
+                os.mkdir(base, 0o700)
+            except FileExistsError:
+                pass
+            st = os.lstat(base)
+        except TrustBindingWriteError:
+            raise
+        except Exception as exc:
+            raise TrustBindingWriteError(
+                "trust binding directory create failed") from exc
+    except Exception as exc:
+        raise TrustBindingWriteError(
+            "trust binding directory unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        raise TrustBindingWriteError("trust binding directory permissions")
+    return base
+
+
 def write_trust_bindings(data):
     """Atomically replace the binding table; caller holds the write lock."""
     _validate_trust_bindings_table(data)
-    base = _ensure_dir()
+    base = _trust_binding_write_dir()
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
                      separators=(",", ":")).encode("ascii")
@@ -431,6 +482,16 @@ def write_trust_bindings(data):
 def remove_trust_bindings_file():
     """Remove the binding table and sync its directory."""
     base = state_dir()
+    try:
+        dst = os.lstat(base)
+    except FileNotFoundError:
+        return
+    except Exception as exc:
+        raise TrustBindingError("trust binding directory unreadable") from exc
+    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+            or dst.st_uid != os.geteuid()
+            or stat.S_IMODE(dst.st_mode) != 0o700):
+        raise TrustBindingError("trust binding directory permissions")
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     try:
         os.remove(path)

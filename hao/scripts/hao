@@ -1396,13 +1396,33 @@ def _trust_digest(salt, key, field, value):
 
 def _trust_binding_scope(machine):
     """Return (record_machine, error_rc) for a machine selector."""
+    if machine is None:
+        return "local", None
     canonical, rc, _entries = _resolve_canonical_machine_context(
         machine, strict=True)
     if rc:
+        _set_error("herdr trust read failed")
         return None, rc
     if canonical is None:
-        return "local", None
+        _set_error("herdr trust read failed")
+        return None, fail(
+            8, "herdr machine selector did not match one enabled profile")
     return "machine:" + canonical, None
+
+
+def _trust_binding_record_machine(machine):
+    """Map an already canonical selector (None or profile ID) to a key prefix."""
+    if machine is None:
+        return "local"
+    return "machine:" + machine
+
+
+def _trust_canonical_machine(record_machine):
+    if record_machine == "local":
+        return None
+    if isinstance(record_machine, str) and record_machine.startswith("machine:"):
+        return record_machine[len("machine:"):]
+    return None
 
 
 def _trust_binding_key(record_machine, pane):
@@ -1527,11 +1547,16 @@ def _trust_instance_snapshot(pane_obj, agent_obj):
 def _build_trust_target_snapshot(pane, meta, agent_obj):
     if _trust_identity_conflict(meta["pane_obj"], agent_obj):
         return None
+    if not _trust_agent_coords_match(agent_obj, pane, meta["workspace_id"]):
+        return None
     kind = _target_agent_kind(meta["pane_obj"], agent_obj)
     if not kind:
         return None
     anchor = _trust_anchor_from_identity(meta["pane_obj"], agent_obj)
     if anchor is None:
+        return None
+    if (anchor["kind"] == "session"
+            and anchor["session"]["agent"] != kind):
         return None
     return {
         "pane_id": pane,
@@ -1614,6 +1639,9 @@ def _trust_target_recheck(snapshot, expected_name, machine, roles,
     agent_obj = _parse_trust_agent_obj(out, pane)
     if agent_obj is None:
         return "E_TRUST_BINDING", None
+    if not _trust_agent_coords_match(
+            agent_obj, pane, snapshot["workspace_id"]):
+        return "E_TRUST_BINDING", None
     if agent_obj.get("name") != expected_name:
         return "E_TRUST_BINDING", None
     if _target_agent_kind(meta["pane_obj"], agent_obj) != \
@@ -1665,12 +1693,55 @@ def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles):
     return status
 
 
-def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles):
+def _invalidate_terminal_grant(record_machine, pane, grant_id, led,
+                               in_trust_lock):
+    if not isinstance(grant_id, str) or not grant_id:
+        return
+
+    def _apply():
+        try:
+            table = led.load_trust_bindings()
+            if table is None:
+                return
+            bindings = table.get("bindings")
+            key = _trust_binding_key(record_machine, pane)
+            record = bindings.get(key) if isinstance(bindings, dict) else None
+            if not isinstance(record, dict):
+                return
+            if record.get("grant_id") != grant_id:
+                return
+            if record.get("anchor_kind") != "terminal":
+                return
+            del bindings[key]
+            if bindings:
+                led.write_trust_bindings(table)
+            else:
+                led.remove_trust_bindings_file()
+                try:
+                    led.Ledger()._tidy()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    if in_trust_lock:
+        _apply()
+        return
+    try:
+        with _trust_mutation_lock():
+            _apply()
+    except Exception:
+        pass
+
+
+def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
+                                 record_machine=None, in_trust_lock=False):
     """Return ``(status, record)`` for the live identity check."""
     led = _load_module("hao_ledger", "ledger.py")
-    record_machine, scope_rc = _trust_binding_scope(machine)
-    if scope_rc or record_machine is None:
-        return "invalid", None
+    if record_machine is None:
+        record_machine, scope_rc = _trust_binding_scope(machine)
+        if scope_rc or record_machine is None:
+            return "invalid", None
     if not isinstance(pane_obj, dict) or not isinstance(agent_obj, dict):
         return "invalid", None
     if pane_obj.get("pane_id") != pane:
@@ -1732,6 +1803,7 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles):
             return "invalid", record
         kind = saved.get("kind")
         if (live_session.get("agent") != saved.get("agent")
+                or live_session.get("agent") != record.get("agent_kind")
                 or live_session.get("kind") != kind
                 or live_session.get("source") != saved.get("source")):
             return "changed", record
@@ -1758,6 +1830,9 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles):
         return "active", record
     if anchor_kind == "terminal":
         if live_session is not None:
+            _invalidate_terminal_grant(
+                record_machine, pane, record.get("grant_id"), led,
+                in_trust_lock)
             return "changed", record
         if live_terminal is None:
             return "suspended", record
@@ -1769,7 +1844,8 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles):
 
 
 def _caller_trust_observation(hint_pane, roles, snapshot=None,
-                              expected_binding=None, binding_first=False):
+                              expected_binding=None, binding_first=False,
+                              in_trust_lock=False):
     binding = None
     if binding_first:
         if snapshot is None or not isinstance(snapshot.get("agent_kind"), str):
@@ -1809,7 +1885,8 @@ def _caller_trust_observation(hint_pane, roles, snapshot=None,
     if not kind:
         return None, "E_TRUST_AUTHORITY"
     status, record = _verify_trust_binding_record(
-        None, hint_pane, meta["pane_obj"], agent_obj, roles)
+        None, hint_pane, meta["pane_obj"], agent_obj, roles,
+        in_trust_lock=in_trust_lock)
     if status != "active":
         message = _TRUST_BINDING_MESSAGES.get(status)
         if message:
@@ -1890,7 +1967,8 @@ def _recheck_trust_endpoints(snapshot, caller_snapshot, expected_name,
             caller_snapshot["pane_id"], roles,
             snapshot=caller_snapshot,
             expected_binding=caller_snapshot["binding"],
-            binding_first=caller_binding_first)
+            binding_first=caller_binding_first,
+            in_trust_lock=True)
         if call_err:
             return "E_TRUST_AUTHORITY", None
     if check_width and machine is not None:
@@ -2014,11 +2092,18 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
     nm = _load_module("names", "names.py")
     b = _boundary()
     roles = set(nm.ROLES)
+    hint_pane = os.environ.get("HERDR_PANE_ID") or None
+    managed = bool(hint_pane)
+    hint_machine = machine
+    record_machine = None
+    if machine is not None and not managed and not dry_run:
+        record_machine, scope_rc = _trust_binding_scope(machine)
+        if scope_rc:
+            return scope_rc
+        machine = _trust_canonical_machine(record_machine)
     pane, expected_tab, resolve_rc = _resolve_trust_target(target, machine)
     if resolve_rc:
         return resolve_rc
-    hint_pane = os.environ.get("HERDR_PANE_ID") or None
-    managed = bool(hint_pane)
     if managed:
         if machine is not None:
             # This version does not offer cross-machine automatic grants:
@@ -2093,9 +2178,10 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         return 0
     if cur and not _is_hao_label(cur) and not force:
         return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
-    record_machine, scope_rc = _trust_binding_scope(machine)
-    if scope_rc:
-        return scope_rc
+    if record_machine is None:
+        record_machine, scope_rc = _trust_binding_scope(machine)
+        if scope_rc:
+            return scope_rc
     snapshot, snap_err = _capture_trust_target_snapshot(pane, machine, meta)
     if snap_err is not None:
         return _trust_recheck_result(snap_err)
@@ -2131,7 +2217,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
             _led.load_trust_bindings()
         except _led.TrustBindingError:
             return _policy_fail("E_TRUST_BINDING")
-        gate_code = _trust_gate(machine or "local", pane, name, role,
+        gate_code = _trust_gate(hint_machine or "local", pane, name, role,
                                 cur or "-", action="grant")
         if gate_code:
             return _policy_fail(gate_code)
@@ -2157,7 +2243,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
             if table is not None and binding_key in table["bindings"]:
                 print("hao name: warning: a session binding record already "
                       "exists for this pane; clean it up with "
-                      f"{_trust_revoke_hint(machine, pane, name, role)} "
+                      f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
                       "before granting again", file=sys.stderr)
                 return _policy_fail("E_TRUST_BINDING")
             rc_ar, _out_ar, err_ar = run_herdr(
@@ -2185,9 +2271,10 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                     8, f"pane rename failed or its response was lost; actual "
                        f"permissions unknown; the trust marker may already be "
                        f"active; verify with "
-                       f"{_trust_status_hint(machine, pane)} and revoke with "
-                       f"{_trust_revoke_hint(machine, pane, name, role)} if "
-                       f"needed")
+                       f"{_trust_status_hint(hint_machine, pane)} and revoke "
+                       f"with "
+                       f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
+                       f"if needed")
             readback_err, _agent = _trust_target_recheck(
                 snapshot, name, machine, roles, expect_label=label,
                 require_active_trusted=True)
@@ -2202,9 +2289,10 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                 print("hao name: warning: the trust marker was written, but "
                       "post-marker verification failed; actual permissions "
                       "unknown; the target may already be active; verify with "
-                      f"{_trust_status_hint(machine, pane)} and revoke with "
-                      f"{_trust_revoke_hint(machine, pane, name, role)} if "
-                      f"needed", file=sys.stderr)
+                      f"{_trust_status_hint(hint_machine, pane)} and revoke "
+                      f"with "
+                      f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
+                      f"if needed", file=sys.stderr)
                 return _policy_fail("E_TRUST_BINDING")
             try:
                 if table is None:
@@ -2246,10 +2334,10 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                 return fail(
                     8, "the trust marker was written, but the session binding "
                        "could not be recorded; actual permissions unknown; "
-                       f"verify with {_trust_status_hint(machine, pane)} and "
-                       f"revoke with "
-                       f"{_trust_revoke_hint(machine, pane, name, role)} if "
-                       "needed")
+                       f"verify with {_trust_status_hint(hint_machine, pane)} "
+                       f"and revoke with "
+                       f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
+                       f"if needed")
             if _JSON_OUTPUT:
                 payload = {"ok": True, "pane_id": pane, "name": name,
                            "role": role, "tier": tier, "label": label,
@@ -2283,7 +2371,13 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
     if trusted:
         return _cmd_name_trusted(target, name, role, clear_role, force,
                                  dry_run, machine)
+    display_machine = machine
+    record_machine = None
     if untrusted:
+        record_machine, scope_rc = _trust_binding_scope(machine)
+        if scope_rc:
+            return scope_rc
+        machine = _trust_canonical_machine(record_machine)
         pane, expected_tab, resolve_rc = _resolve_trust_target(
             target, machine)
     else:
@@ -2291,11 +2385,6 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
         pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
         return resolve_rc
-    record_machine = None
-    if untrusted:
-        record_machine, scope_rc = _trust_binding_scope(machine)
-        if scope_rc:
-            return scope_rc
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
         return (_trust_read_error_rc(err) if untrusted
@@ -2339,9 +2428,17 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
             pane_obj = json.loads(outg)["result"]["pane"]
             if not isinstance(pane_obj, dict):
                 raise ValueError("pane")
-            cur = pane_obj.get("label") or ""
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane get")
+        if untrusted:
+            if ("label" not in pane_obj
+                    or not isinstance(pane_obj.get("label"), str)):
+                return _policy_fail("E_TRUST_BINDING")
+            cur = pane_obj["label"]
+        else:
+            cur = pane_obj.get("label") or ""
+    elif untrusted:
+        return _policy_fail("E_TRUST_BINDING")
     pane_snapshot = pane_obj if isinstance(pane_obj, dict) else {}
     if untrusted and pane_snapshot.get("pane_id") != pane:
         return _policy_fail("E_TRUST_BINDING")
@@ -2376,11 +2473,12 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
     initial_marker = parsed_cur.get("trust_marker") == "trusted"
     cleanup_mode = False
     if untrusted and not initial_marker:
-        lookup = _trust_binding_lookup(record_machine, pane)
-        cleanup_mode = lookup in ("present", "unreadable")
+        cleanup_mode = _trust_binding_lookup(record_machine, pane) == "present"
     def write_rename(emit_json=True):
         rc1, _, err1 = run_herdr(["pane", "rename", pane, label], machine)
         if rc1 != 0:
+            if untrusted:
+                return _trust_read_error_rc(err1, 8)
             return herdr_error_rc(err1)
         rc2, _, err2 = run_herdr(["agent", "get", pane], machine)
         if rc2 != 0:
@@ -2444,8 +2542,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                 _trust_identity_malformed(revoke_agent):
             return _policy_fail("E_TRUST_BINDING")
         revoke_instance = _trust_instance_snapshot(pane_obj, revoke_agent)
-        gate_code = _trust_gate(machine or "local", pane, name, role or "-",
-                                cur or "-", action="revoke")
+        gate_code = _trust_gate(display_machine or "local", pane, name,
+                                role or "-", cur or "-", action="revoke")
         if gate_code:
             return _policy_fail(gate_code)
         try:
@@ -2476,7 +2574,10 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                 if ("workspace_id" in pane_obj2,
                         pane_obj2.get("workspace_id")) != revoke_workspace:
                     return _policy_fail("E_TRUST_BINDING")
-                label2 = pane_obj2.get("label") or ""
+                if ("label" not in pane_obj2
+                        or not isinstance(pane_obj2.get("label"), str)):
+                    return _policy_fail("E_TRUST_BINDING")
+                label2 = pane_obj2["label"]
                 parsed2 = b.parse_label(label2, roles)
                 if initial_marker:
                     marker_ok = (parsed2.get("trust_marker") == "trusted"
@@ -2509,6 +2610,9 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                     return _policy_fail("E_TRUST_BINDING")
                 if _trust_instance_snapshot(pane_obj2, agent2) != \
                         revoke_instance:
+                    return _policy_fail("E_TRUST_BINDING")
+                if cleanup_mode and _trust_binding_lookup(
+                        record_machine, pane) != "present":
                     return _policy_fail("E_TRUST_BINDING")
                 cleared = _trust_binding_remove(record_machine, pane)
                 if cleanup_mode:
@@ -2761,40 +2865,33 @@ def preflight(panes, agents, workspace):
         plan.append((role, ps))
     return {"conflicts": sorted(conflicts), "ambiguous": ambiguous, "plan": plan}
 
-def _cmd_restore_locked(workspace=None, all_=False, adopt=True, dry_run=False,
-                        pick=None, machine=None):
-    global _JSON_HANDLED
-    _led = _load_module("hao_ledger", "ledger.py")
-    record_machine, scope_rc = _trust_binding_scope(machine)
-    if scope_rc:
-        return scope_rc
-    ws = workspace or default_workspace()
+def _restore_load_plan(machine, ws, all_, pick):
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
-        return herdr_error_rc(err, 8)
+        return None, _trust_read_error_rc(err, 8)
     try:
         agents = json.loads(out)["result"]["agents"]
     except Exception:
-        return fail(8, "herdr returned invalid JSON for agent list")
+        return None, fail(8, "herdr returned invalid JSON for agent list")
     # names are per-machine unique: conflict/ambiguity check scans ALL workspaces
     rca, outa, erra = run_herdr(["pane", "list"], machine)
     if rca != 0:
-        return herdr_error_rc(erra, 8)
+        return None, _trust_read_error_rc(erra, 8)
     try:
         all_panes = json.loads(outa)["result"]["panes"]
     except Exception:
-        return fail(8, "herdr returned invalid JSON for pane list")
+        return None, fail(8, "herdr returned invalid JSON for pane list")
     full = preflight(all_panes, agents, ws)
     if full["conflicts"]:
         if not _JSON_OUTPUT:
             print("name conflicts (per-machine):", full["conflicts"])
         _set_error("name conflicts (per-machine): " + ", ".join(full["conflicts"]))
-        return 6
+        return None, 6
     if full["ambiguous"] and not pick:
         if not _JSON_OUTPUT:
             print("ambiguous names across workspaces; rerun with --pick <pane>")
         _set_error("ambiguous names across workspaces")
-        return 6
+        return None, 6
     if all_:
         panes = all_panes
     else:
@@ -2803,24 +2900,60 @@ def _cmd_restore_locked(workspace=None, all_=False, adopt=True, dry_run=False,
             if _herdr_err_code(err2) == "workspace_not_found":
                 panes = []
             else:
-                return herdr_error_rc(err2, 8)
+                return None, _trust_read_error_rc(err2, 8)
         else:
             try:
                 panes = json.loads(out2)["result"]["panes"]
             except Exception:
-                return fail(8, "herdr returned invalid JSON for pane list")
+                return None, fail(8, "herdr returned invalid JSON for pane list")
     plan = preflight(panes, agents, ws)
     if plan["ambiguous"] and not pick:
         if not _JSON_OUTPUT:
             print("ambiguous names; rerun with --pick <pane>")
         _set_error("ambiguous names")
-        return 6
+        return None, 6
+    return (agents, all_panes, panes, plan), None
+
+
+def _cmd_restore_locked(workspace=None, all_=False, adopt=True, dry_run=False,
+                        pick=None, machine=None):
+    global _JSON_HANDLED
+    _led = _load_module("hao_ledger", "ledger.py")
+    ws = workspace or default_workspace()
+    loaded, load_rc = _restore_load_plan(machine, ws, all_, pick)
+    if load_rc is not None:
+        return load_rc
+    agents, all_panes, panes, plan = loaded
+    b = _boundary()
+    valid_roles = _roles()
+    has_marked = False
+    if not dry_run:
+        for _name, ps in plan["plan"]:
+            for p in ps:
+                if pick and p["pane_id"] != pick:
+                    continue
+                if (b.parse_label(p.get("label") or "", valid_roles)
+                        ["trust_marker"] == "trusted"):
+                    has_marked = True
+                    break
+            if has_marked:
+                break
+    record_machine = None
+    if has_marked:
+        record_machine, scope_rc = _trust_binding_scope(machine)
+        if scope_rc:
+            return scope_rc
+        canonical = _trust_canonical_machine(record_machine)
+        if canonical != machine:
+            machine = canonical
+            loaded, load_rc = _restore_load_plan(machine, ws, all_, pick)
+            if load_rc is not None:
+                return load_rc
+            agents, all_panes, panes, plan = loaded
     agent_names = {a.get("pane_id"): a.get("name") for a in agents if a.get("name")}
     stats = {"restored": 0, "skipped": 0, "shell_only": 0,
              "named": 0, "failed": 0}
     failures = []
-    b = _boundary()
-    valid_roles = _roles()
     for name, ps in plan["plan"]:
         for p in ps:
             if pick and p["pane_id"] != pick:
@@ -3184,6 +3317,66 @@ def _presence_for_boundary(label, ag):
     return "unadopted"
 
 
+def _trust_binding_message(caller):
+    status = caller.get("binding") if isinstance(caller, dict) else None
+    message = _TRUST_BINDING_MESSAGES.get(status)
+    if message is None:
+        message = _TRUST_BINDING_MESSAGES["unbound"]
+    return message
+
+
+def _trusted_caller_allowed(caller, kinds):
+    """True only for a trusted caller kind whose live binding is active."""
+    if not isinstance(caller, dict):
+        return False
+    if caller.get("kind") not in kinds:
+        return False
+    if caller.get("binding") == "active":
+        return True
+    print(_trust_binding_message(caller), file=sys.stderr)
+    return False
+
+
+def _verify_trusted_target_identity(pane, machine, record_machine=None):
+    """Fresh target pane get + agent get checked against its binding.
+
+    Returns ``(agent_obj, record, error_rc)``.  Any inactive or unreadable
+    binding rejects with ``E_TRUST_BINDING``.
+    """
+    if record_machine is None:
+        record_machine = _trust_binding_record_machine(machine)
+    rc, out, err = run_herdr(["pane", "get", pane], machine)
+    if rc != 0:
+        code = _herdr_err_code(err)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, None, _policy_fail("E_TRUST_BINDING")
+        return None, None, herdr_error_rc(err, 8)
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict) or pane_obj.get("pane_id") != pane:
+            raise ValueError("pane")
+    except Exception:
+        return None, None, _policy_fail("E_TRUST_BINDING")
+    rc, out, err = run_herdr(["agent", "get", pane], machine)
+    if rc != 0:
+        code = _herdr_err_code(err)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, None, _policy_fail("E_TRUST_BINDING")
+        return None, None, herdr_error_rc(err, 8)
+    try:
+        agent_obj = json.loads(out)["result"]["agent"]
+        if not isinstance(agent_obj, dict):
+            raise ValueError("agent")
+    except Exception:
+        return None, None, _policy_fail("E_TRUST_BINDING")
+    status, record = _verify_trust_binding_record(
+        None, pane, pane_obj, agent_obj, _roles(),
+        record_machine=record_machine)
+    if status != "active":
+        return None, None, _policy_fail("E_TRUST_BINDING")
+    return agent_obj, record, None
+
+
 def _caller_actor(strict=None):
     if strict is None:
         strict = _boundary_strict_context()
@@ -3197,16 +3390,20 @@ def _caller_actor(strict=None):
         return actor
     rc, out, _err = run_herdr(["pane", "get", pid])
     label = None
+    pane_obj = None
     if rc == 0:
         if strict:
             parsed = _pane_get_metadata(out, pid)
             if parsed is not None:
-                label = parsed[1]
+                pane_obj, label = parsed
         else:
             try:
                 pane_obj = json.loads(out)["result"]["pane"]
+                if not isinstance(pane_obj, dict):
+                    raise ValueError("pane")
                 label = pane_obj.get("label") or ""
             except Exception:
+                pane_obj = None
                 label = None
     if label is None:
         actor = b.classify_actor("hao-xxxx", roles)
@@ -3220,12 +3417,20 @@ def _caller_actor(strict=None):
         actor["label"] = label
         return actor
     presence = "online"
+    agent_obj = None
     if "#" in label:
-        ag, _arc, _aerr = _fetch_agent_dict(pid)
-        presence = _presence_for_boundary(label, ag)
+        agent_obj, _arc, _aerr = _fetch_agent_dict(pid)
+        presence = _presence_for_boundary(label, agent_obj)
     actor = b.classify_actor(label, roles, presence)
     actor["pane"] = pid
     actor["label"] = label
+    if "#" in label:
+        status, record = _verify_trust_binding_record(
+            None, pid, pane_obj if isinstance(pane_obj, dict) else {},
+            agent_obj if isinstance(agent_obj, dict) else {}, roles)
+        actor["binding"] = status
+        if status == "active" and isinstance(record, dict):
+            actor["grant_id"] = record.get("grant_id")
     return actor
 
 
@@ -3303,6 +3508,7 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
         machine, strict=True)
     if machine_rc:
         return machine_rc
+    record_machine = _trust_binding_record_machine(machine)
     machine_match = _machine_record_matcher(
         machine, machine_entries, conservative=True)
     b = _boundary()
@@ -3377,6 +3583,10 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
                     or _stat.S_IMODE(ast.st_mode) != 0o600):
                 return _policy_fail("E_AUDIT_UNAVAILABLE")
         audit = b.SessionAudit(state_dir=state_dir)
+        _target_agent, target_record, target_err = \
+            _verify_trusted_target_identity(pane, machine, record_machine)
+        if target_err is not None:
+            return target_err
         policy_version = config.get("contract_id") or "contract"
         action = "dispatch"
 
@@ -4183,7 +4393,8 @@ def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
 
 def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
                              tier, token, shortid, route_class,
-                             workspace=None, machine_entries=None):
+                             workspace=None, machine_entries=None,
+                             caller=None):
     machine_match = _machine_record_matcher(
         machine, machine_entries, conservative=True)
     b = _boundary()
@@ -4291,6 +4502,8 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
     perr = _egress_audit_precheck(b, state_dir)
     if perr:
         return _policy_fail(perr)
+    if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
+        return _policy_fail("E_TRUST_AUTHORITY")
     audit = b.SessionAudit(state_dir=state_dir)
 
     def before_write():
@@ -4384,6 +4597,14 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
             return fail(ident_rc, "target identity snapshot failed")
         if ident_code:
             return _policy_fail(ident_code)
+        fresh_caller = _caller_actor()
+        if fresh_caller.get("kind") == "trusted_coordinator":
+            if not _trusted_caller_allowed(
+                    fresh_caller, ("trusted_coordinator",)):
+                return _policy_fail("E_TRUST_AUTHORITY")
+        else:
+            print(_trust_binding_message(fresh_caller), file=sys.stderr)
+            return _policy_fail("E_TRUST_AUTHORITY")
     meta = {}
     fields = {
         "token": token,
@@ -4620,7 +4841,7 @@ def cmd_release(ticket_id, choice=None):
         ticket_id, choice, pane, label, machine, role, tier, token, shortid,
         route.get("route_class") or "coord_to_untrusted_release",
         workspace=pane_workspace,
-        machine_entries=entries_box.get("entries"))
+        machine_entries=entries_box.get("entries"), caller=caller)
 
 
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
@@ -4728,7 +4949,11 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 is_tty=_is_tty_stdin(), wake=bool(wake))
             if not route.get("allowed"):
                 return _policy_fail(_route_error_code(route, caller, target_actor))
-            if caller.get("kind") != "trusted_coordinator":
+            if caller.get("kind") == "trusted_coordinator":
+                if not _trusted_caller_allowed(
+                        caller, ("trusted_coordinator",)):
+                    return _policy_fail("E_TRUST_AUTHORITY")
+            else:
                 return _policy_fail("E_ROUTE_DENIED")
             if classification is not None and classification != "ordinary":
                 return _policy_fail("E_ROUTE_DENIED")
@@ -4764,6 +4989,11 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                               else None))
             if herr:
                 return _policy_fail(herr)
+            if caller.get("kind") in ("trusted_coordinator",
+                                      "trusted_handler"):
+                if not _trusted_caller_allowed(
+                        caller, ("trusted_coordinator", "trusted_handler")):
+                    return _policy_fail("E_TRUST_AUTHORITY")
             return _dispatch_sensitive_ask(
                 pane, label, machine, role, tier, token, shortid, caller,
                 intent, ref, wait, timeout, max_lines, as_human,
@@ -5009,9 +5239,16 @@ def _protected_task_record(rec):
 
 def _management_protected_deny(rec):
     if not _protected_task_record(rec):
-        return False
+        return None
     caller = _caller_actor()
-    return caller.get("kind") not in ("trusted_coordinator", "human")
+    ck = caller.get("kind")
+    if ck == "human":
+        return None
+    if ck == "trusted_coordinator":
+        if _trusted_caller_allowed(caller, ("trusted_coordinator",)):
+            return None
+        return "E_TRUST_AUTHORITY"
+    return "E_ROUTE_DENIED"
 
 
 def cmd_cancel(shortid, emit_json=True, notify=True):
@@ -5023,8 +5260,9 @@ def cmd_cancel(shortid, emit_json=True, notify=True):
         return 2
     l = _led.Ledger()
     rec = _safe_get(l, sid)
-    if _management_protected_deny(rec):
-        return _policy_fail("E_ROUTE_DENIED")
+    deny = _management_protected_deny(rec)
+    if deny:
+        return _policy_fail(deny)
     peer_running = False
     if notify:
         peer_running, peer_err = _peer_is_working_ex(rec)
@@ -5086,8 +5324,9 @@ def cmd_abort(shortid, interrupt):
     rec = l.get(sid)
     if rec is None:
         return fail(3, f"task {sid} not found")
-    if _management_protected_deny(rec):
-        return _policy_fail("E_ROUTE_DENIED")
+    deny = _management_protected_deny(rec)
+    if deny:
+        return _policy_fail(deny)
     target = rec.get("target")
     if not interrupt:
         peer_running, peer_err = _peer_is_working_ex(rec)
@@ -5245,7 +5484,11 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
         live_label = target
     if "#" in (live_label or ""):
         caller = _caller_actor()
-        if caller.get("kind") not in ("trusted_coordinator", "human"):
+        ck = caller.get("kind")
+        if ck == "trusted_coordinator":
+            if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
+                return _policy_fail("E_TRUST_AUTHORITY")
+        elif ck != "human":
             return _policy_fail("E_ROUTE_DENIED")
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
@@ -6407,8 +6650,11 @@ def _clean_results(dry_run=False):
 def cmd_clean(ttl=86400, all_=False, dry_run=False):
     if _any_active_protected_records(active_only=False):
         caller = _caller_actor()
-        if caller.get("kind") in ("untrusted", "trusted_inactive",
-                                  "trusted_handler"):
+        ck = caller.get("kind")
+        if ck == "trusted_coordinator":
+            if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
+                return _policy_fail("E_TRUST_AUTHORITY")
+        elif ck in ("untrusted", "trusted_inactive", "trusted_handler"):
             return _policy_fail("E_ROUTE_DENIED")
     _led = _load_module("hao_ledger", "ledger.py")
     stats = _led.Ledger().cleanup(ttl_s=0 if all_ else ttl,

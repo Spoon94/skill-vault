@@ -71,7 +71,7 @@ DEFAULT_PROFILES = [
      "enabled": True},
     {"id": "lab2", "label": "lab2", "target": "lab2host", "session": "lab2",
      "enabled": True},
-    {"id": "build", "label": "Build machine", "target": "buildhost",
+    {"id": "Build machine", "label": "Build machine", "target": "buildhost",
      "session": "build", "enabled": True},
 ]
 
@@ -1137,18 +1137,21 @@ class TestDelegatedTrustGrant(TrustCase):
                  caller_fields=None, target_fields=None,
                  caller_foreground=None, target_foreground=None):
         world = FullWorld()
+        seed_status = (caller_status if caller_status in
+                       ("idle", "working", "done", "blocked") else "idle")
         caller = world.add_pane(
             "w1:p1", label=f"hao-{caller_name}-{caller_role}-#trusted",
             workspace="w1", kind=caller_kind, name=caller_name,
-            status=caller_status, agent_fields=caller_fields,
+            status=seed_status, agent_fields=caller_fields,
             foreground=caller_foreground)
         target = world.add_pane(
             "w2:p9", label=target_label, workspace="w2",
             kind=target_kind, name=target_name, status=target_status,
             agent_fields=target_fields, foreground=target_foreground)
         world.connect_caller(caller["agent_pid"], tool_comm="sh")
-        if caller_status in ("idle", "working", "done", "blocked"):
-            self.seed_human_grant(world, "w1:p1", caller_name, caller_role)
+        self.seed_human_grant(world, "w1:p1", caller_name, caller_role)
+        if caller_status != seed_status:
+            caller["agent"]["agent_status"] = caller_status
         return world, caller, target
 
     def grant_args(self, name="birch", role="analyst", extra=()):

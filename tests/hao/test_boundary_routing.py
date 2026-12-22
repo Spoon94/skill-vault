@@ -148,7 +148,7 @@ class World:
 
     def __init__(self, local_panes=None, local_agents=None,
                  remote_panes=None, remote_agents=None,
-                 profiles=None, widths=None, ws="w2"):
+                 profiles=None, widths=None, ws="w2", seed_fixture=False):
         self.panes = {None: [dict(p) for p in (local_panes or [])],
                       "lab": [dict(p) for p in (remote_panes or [])]}
         self.agents = {None: [dict(a) for a in (local_agents or [])],
@@ -166,6 +166,10 @@ class World:
         self.prompt_result = (0, '{"result":{}}', "")
         self.machine_status = {}
         self.agent_status_sequence = {}
+        self.seed_fixture = seed_fixture
+        self._fixture_bindings_seeded = False
+        if seed_fixture:
+            _seed_fixture_bindings(self)
 
     def pane(self, pane_id, machine=None):
         m = machine if machine in self.panes else None
@@ -236,9 +240,11 @@ class World:
                     return 0, json.dumps({"result": {"agent": {
                         "pane_id": a[2], "agent_status": status}}}), ""
                 return 1, "", '{"error":{"code":"agent_not_found"}}'
-            out = {"name": ag.get("name"),
-                   "agent_status": status or ag.get("agent_status", "idle"),
-                   "state_change_seq": ag.get("state_change_seq", 1)}
+            out = dict(ag)
+            out.update({"name": ag.get("name"),
+                        "agent_status": status or ag.get("agent_status",
+                                                         "idle"),
+                        "state_change_seq": ag.get("state_change_seq", 1)})
             return 0, json.dumps({"result": {"agent": out}}), ""
         if a[:2] == ["pane", "layout"]:
             pane_id = a[a.index("--pane") + 1] if "--pane" in a else None
@@ -316,6 +322,155 @@ class World:
         self.prompts = []
 
 
+def _ensure_fixture_identities(world):
+    for machine, panes in world.panes.items():
+        agents = world.agents.setdefault(machine, [])
+        pane_by_id = {p.get("pane_id"): p for p in panes
+                      if isinstance(p, dict)}
+        agent_by_id = {a.get("pane_id"): a for a in agents
+                       if isinstance(a, dict)}
+        for pid, pane in pane_by_id.items():
+            if not isinstance(pid, str) or not pid:
+                continue
+            agent = agent_by_id.get(pid)
+            pane_kind = (pane.get("agent")
+                         if isinstance(pane.get("agent"), str)
+                         and pane.get("agent") else None)
+            agent_kind = (agent.get("agent")
+                          if isinstance(agent, dict)
+                          and isinstance(agent.get("agent"), str)
+                          and agent.get("agent") else None)
+            kind = pane_kind or agent_kind or "claude"
+            term = "term-" + pid.replace(":", "_")
+            sess = {"source": "herdr:" + kind, "agent": kind, "kind": "id",
+                    "value": "sess-" + pid.replace(":", "_")}
+            pane_term = pane.get("terminal_id")
+            agent_term = (agent.get("terminal_id")
+                          if isinstance(agent, dict) else None)
+            term_val = (pane_term if isinstance(pane_term, str) and pane_term
+                        else agent_term if isinstance(agent_term, str)
+                        and agent_term else term)
+            pane_sess = pane.get("agent_session")
+            agent_sess = (agent.get("agent_session")
+                          if isinstance(agent, dict) else None)
+            sess_val = (pane_sess if isinstance(pane_sess, dict) and pane_sess
+                        else agent_sess if isinstance(agent_sess, dict)
+                        and agent_sess else sess)
+            if "terminal_id" not in pane:
+                pane["terminal_id"] = term_val
+            if "agent_session" not in pane:
+                pane["agent_session"] = dict(sess_val)
+            if isinstance(agent, dict):
+                if "agent" not in agent:
+                    agent["agent"] = kind
+                if "terminal_id" not in agent:
+                    agent["terminal_id"] = term_val
+                if "agent_session" not in agent:
+                    agent["agent_session"] = dict(sess_val)
+
+
+def _fixture_state_writable():
+    state = os.environ.get("HAO_STATE_DIR")
+    if not state:
+        return True
+    if not os.path.lexists(state):
+        return True
+    try:
+        st = os.lstat(state)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+            and stat.S_IMODE(st.st_mode) == 0o700
+            and os.access(state, os.R_OK | os.W_OK | os.X_OK))
+
+
+def _seed_fixture_bindings(world):
+    if not getattr(world, "seed_fixture", False):
+        return
+    _ensure_fixture_identities(world)
+    if not _fixture_state_writable():
+        return
+    saved_calls = world.calls
+    world.calls = []
+    saved_globals = (hao._JSON_OUTPUT, hao._JSON_HANDLED, hao._ERROR_DETAIL,
+                     hao._POLICY_ERROR)
+    try:
+        for machine_key, panes in list(world.panes.items()):
+            agents = world.agents.get(machine_key, [])
+            for pane in panes:
+                if not isinstance(pane, dict):
+                    continue
+                label = pane.get("label")
+                if not isinstance(label, str) or "#" not in label:
+                    continue
+                parsed = hao._boundary().parse_label(label, hao._roles())
+                if parsed.get("trust_marker") != "trusted":
+                    continue
+                name = parsed.get("name")
+                role = parsed.get("role")
+                pid = pane.get("pane_id")
+                if not name or not role or not isinstance(pid, str):
+                    continue
+                agent = next((a for a in agents
+                              if isinstance(a, dict)
+                              and a.get("pane_id") == pid), {})
+                with mock.patch.object(hao, "run_herdr",
+                                       side_effect=world.fake):
+                    record_machine, scope_rc = hao._trust_binding_scope(
+                        machine_key)
+                if scope_rc:
+                    raise AssertionError(f"seed scope failed: {machine_key}")
+                if hao._trust_binding_lookup(record_machine, pid) == "present":
+                    continue
+                canonical = hao._trust_canonical_machine(record_machine)
+                seed_pane = dict(pane)
+                seed_pane["label"] = ""
+                seed_agent = dict(agent)
+                seed_world = World(seed_fixture=False,
+                                   profiles=[dict(p) for p in world.profiles],
+                                   ws=world.ws)
+                key = canonical
+                seed_world.panes = {key: [seed_pane]}
+                seed_world.agents = {key: [seed_agent]}
+                seed_orig = seed_world.fake
+
+                def seed_fake(args, machine=None, _orig=seed_orig):
+                    if list(args)[:2] == ["pane", "layout"]:
+                        pane_id = (args[args.index("--pane") + 1]
+                                   if "--pane" in args else None)
+                        return 0, json.dumps({"result": {"layout": {
+                            "panes": [{"pane_id": pane_id,
+                                       "rect": {"width": 112}}]}}}), ""
+                    return _orig(args, machine)
+
+                with tempfile.TemporaryDirectory() as lock_root:
+                    os.chmod(lock_root, 0o700)
+                    seed_out, seed_err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(hao, "run_herdr",
+                                           side_effect=seed_fake), \
+                            mock.patch.object(
+                                hao, "_trust_gate",
+                                mock.Mock(return_value=None)), \
+                            mock.patch.object(
+                                hao, "_trust_lock_root",
+                                return_value=lock_root), \
+                            contextlib.redirect_stdout(seed_out), \
+                            contextlib.redirect_stderr(seed_err):
+                        rc = hao._cmd_name_trusted(
+                            pid, name, role, False, False, False, canonical)
+                if rc != 0:
+                    raise AssertionError(
+                        f"seed binding failed for {machine_key} {pid}: {rc} "
+                        f"detail={hao._ERROR_DETAIL!r} "
+                        f"policy={hao._POLICY_ERROR!r} "
+                        f"out={seed_out.getvalue()!r} "
+                        f"err={seed_err.getvalue()!r}")
+    finally:
+        world.calls = saved_calls
+        (hao._JSON_OUTPUT, hao._JSON_HANDLED, hao._ERROR_DETAIL,
+         hao._POLICY_ERROR) = saved_globals
+
+
 def plain_read(text):
     """herdr v0.9.5 pane read returns plain text to non-TTY callers."""
     return text
@@ -386,6 +541,22 @@ class BoundaryCase(unittest.TestCase):
         e = dict(self.base_env)
         if env:
             e.update(env)
+        saved_state = os.environ.get("HAO_STATE_DIR")
+        saved_pane = os.environ.get("HERDR_PANE_ID")
+        state_path = e.get("HAO_STATE_DIR")
+        state_existed = bool(state_path) and os.path.isdir(state_path)
+        try:
+            if state_path is not None:
+                os.environ["HAO_STATE_DIR"] = state_path
+            os.environ.pop("HERDR_PANE_ID", None)
+            _seed_fixture_bindings(world)
+        finally:
+            if saved_state is None:
+                os.environ.pop("HAO_STATE_DIR", None)
+            else:
+                os.environ["HAO_STATE_DIR"] = saved_state
+            if saved_pane is not None:
+                os.environ["HERDR_PANE_ID"] = saved_pane
         patches = [mock.patch.object(hao, "run_herdr",
                                      side_effect=world.fake)]
         if stdin_tty is not None:
@@ -398,6 +569,14 @@ class BoundaryCase(unittest.TestCase):
         finally:
             for p in reversed(patches):
                 p.stop()
+            if (state_path and not state_existed
+                    and os.path.isdir(state_path)):
+                try:
+                    if os.listdir(state_path) == [".trust-bindings"]:
+                        os.remove(os.path.join(state_path, ".trust-bindings"))
+                        os.rmdir(state_path)
+                except OSError:
+                    pass
 
     def policy(self, out):
         lines = [ln for ln in out.strip().splitlines() if ln.strip()]
@@ -436,12 +615,12 @@ class BoundaryCase(unittest.TestCase):
     def world_with(self, **kw):
         local_panes = kw.pop("local_panes", [])
         local_agents = kw.pop("local_agents", [])
-        return World(local_panes=local_panes, local_agents=local_agents, **kw)
+        return World(seed_fixture=True, local_panes=local_panes, local_agents=local_agents, **kw)
 
 
 class TestSensitiveDispatch(BoundaryCase):
     def remote_world(self):
-        return World(
+        return World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -764,7 +943,7 @@ class TestSensitiveDispatch(BoundaryCase):
 
 class TestHumanDirectDispatch(BoundaryCase):
     def make_world(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "",
                  "agent": "agent", "cwd": "repo"},
@@ -847,7 +1026,7 @@ class TestHumanDirectDispatch(BoundaryCase):
         self.assertEqual(len(self.audit_records()), 2)
 
     def test_human_direct_positive_remote_target(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[{"pane_id": "w1:p1", "label": "",
                           "agent": "agent", "cwd": "repo"}],
             remote_panes=[
@@ -1081,7 +1260,7 @@ class TestHumanDirectDispatch(BoundaryCase):
         self.assertEqual(records_in(state), [])
 
     def test_done_json_wake_policy_rejection_outputs_one_json(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1129,7 +1308,7 @@ class TestHumanDirectDispatch(BoundaryCase):
 
 class TestRouteGuards(BoundaryCase):
     def low_world(self):
-        return World(
+        return World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1219,7 +1398,7 @@ class TestRouteGuards(BoundaryCase):
                 self.assertEqual(world.prompt_calls(), [])
 
     def test_low_side_ask_to_coordinator_ordinary_allowed(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1289,7 +1468,7 @@ class TestRouteGuards(BoundaryCase):
 
     def test_bare_trusted_dispatch_to_untrusted_denied_zero_send(self):
         def bare_world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1", "label": "hao-birch-developer",
                      "agent": "agent", "cwd": "repo"},
@@ -1351,7 +1530,7 @@ class TestRouteGuards(BoundaryCase):
 
     def test_caller_or_target_metadata_unavailable_fail_closed(self):
         def meta_world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1", "label": "hao-birch-developer",
                      "agent": "agent", "cwd": "repo"},
@@ -1396,7 +1575,7 @@ class TestRouteGuards(BoundaryCase):
 
     def test_boundary_session_direct_trusted_target_zero_delivery(self):
         def world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1", "label": "hao-birch-developer",
                      "agent": "agent", "cwd": "repo"},
@@ -1470,7 +1649,7 @@ class TestRouteGuards(BoundaryCase):
         for activation in ("config", "protected"):
             for target in ("w2:p9", "w2:p10"):
                 with self.subTest(activation=activation, target=target):
-                    world = World(
+                    world = World(seed_fixture=True, 
                         local_panes=[
                             {"pane_id": "w2:p9",
                              "label": "hao-raven-analyst-#trusted",
@@ -1510,7 +1689,7 @@ class TestRouteGuards(BoundaryCase):
                         self.assertEqual(rec["status"], "running")
         # Ordinary session (no config, no protected ledger): the documented
         # honest limit keeps baseline compatibility with one prompt call.
-        ordinary = World(
+        ordinary = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w2:p9",
                  "label": "hao-raven-analyst-#trusted",
@@ -1538,7 +1717,7 @@ class TestRouteGuards(BoundaryCase):
                     self.assertEqual(len(ordinary.prompt_calls()), 1)
                     self.assertEqual(ordinary.calls_for(["pane", "get"]), [])
         # Ordinary malformed endpoint metadata keeps legacy handling.
-        fallback = World(
+        fallback = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1571,7 +1750,7 @@ class TestRouteGuards(BoundaryCase):
 
     def test_malformed_metadata_in_boundary_session_rejected(self):
         def world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1", "label": "hao-birch-developer",
                      "agent": "agent", "cwd": "repo"},
@@ -1642,7 +1821,7 @@ class TestRouteGuards(BoundaryCase):
         # Remote --machine endpoints use the same strict checks in a
         # boundary session.
         def remote_world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p9", "label": "hao-alder-developer",
                      "agent": "agent", "cwd": "repo"}],
@@ -1699,7 +1878,7 @@ class TestRouteGuards(BoundaryCase):
 
     def test_boundary_name_without_authoritative_label_zero_delivery(self):
         def world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1", "label": "hao-birch-developer",
                      "agent": "agent", "cwd": "repo"},
@@ -1744,7 +1923,7 @@ class TestRouteGuards(BoundaryCase):
 
     def test_corrupt_or_unreadable_record_activates_strict_branch(self):
         def world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w2:p9",
                      "label": "hao-raven-analyst-#trusted",
@@ -1795,7 +1974,7 @@ class TestRouteGuards(BoundaryCase):
                             os.chmod(bad, 0o600)
 
     def test_low_side_say_to_coordinator_ordinary_allowed(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1819,7 +1998,7 @@ class TestRouteGuards(BoundaryCase):
 
         # Ordinary commands called from a labeled low-side pane keep their
         # baseline behavior and never probe the caller pane.
-        ordinary = World(
+        ordinary = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1902,7 +2081,7 @@ class TestOrdinaryOutputRootSecret(BoundaryCase):
         self.led.write_running(sid, token=token, target="w2:p9",
                                machine=None, result_path=result_path)
         self.led.write_done(sid, result_path=result_path)
-        world = World(local_panes=[
+        world = World(seed_fixture=True, local_panes=[
             {"pane_id": "w2:p9", "label": "hao-alder-developer",
              "agent": "agent", "cwd": "repo"}])
         for argv in (["result", sid, "--json"],
@@ -1924,7 +2103,7 @@ class TestOrdinaryOutputRootSecret(BoundaryCase):
         self.led.write_running(sid, token=token, target="w2:p9",
                                machine=None)
         self.led.write_done(sid, summary="HISTORY\n" + self.secret)
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w2:p9", "label": "hao-alder-developer",
                  "agent": "agent", "cwd": "repo"}],
@@ -1946,7 +2125,7 @@ class TestOrdinaryOutputRootSecret(BoundaryCase):
         self.led.write_running(sid, token=token, target="w2:p9",
                                machine=None)
         self.led.write_done(sid, matched_line="HISTORY\n" + self.secret)
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w2:p9", "label": "hao-alder-developer",
                  "agent": "agent", "cwd": "repo"}],
@@ -1984,7 +2163,7 @@ class TestOrdinaryOutputRootSecret(BoundaryCase):
         token = "hao-" + sid + "dddd"
         self.led.write_running(sid, token=token, target="w2:p9",
                                machine=None, mode="sentinel", prompt="")
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w2:p9", "label": "hao-alder-developer",
                  "agent": "agent", "cwd": "repo"}],
@@ -2009,7 +2188,7 @@ class TestOrdinaryOutputRootSecret(BoundaryCase):
 
 class TestProtectedTokenAndManagement(BoundaryCase):
     def dispatched(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -2082,7 +2261,7 @@ class TestProtectedTokenAndManagement(BoundaryCase):
         self.assertEqual(world.prompt_calls(), [])
 
     def test_ask_wake_denied_for_trusted_boundary(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -2110,7 +2289,7 @@ class TestProtectedTokenAndManagement(BoundaryCase):
         self.assertEqual(self.all_records(), [])
 
     def test_cmd_done_injected_old_wake_blocks_send(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -2192,7 +2371,7 @@ class TestProtectedTokenAndManagement(BoundaryCase):
         self.assertEqual(self.led.get(sid)["status"], "running")
 
     def test_old_ordinary_record_cannot_access_trusted_target(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p2", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -2249,7 +2428,7 @@ class TestProtectedTokenAndManagement(BoundaryCase):
 
 class TestRemoteFrame(BoundaryCase):
     def setup_world(self, width=112):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
                  "agent": "agent", "cwd": "repo"},
@@ -2737,7 +2916,7 @@ class TestRemoteFrame(BoundaryCase):
 
 class TestReviewRegressions(BoundaryCase):
     def remote_world(self, width=112):
-        return World(
+        return World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1",
                  "label": "hao-cedar-techlead-#trusted",
@@ -2864,7 +3043,7 @@ class TestReviewRegressions(BoundaryCase):
     def test_wake_rechecks_live_recipient_trust_and_keeps_done(self):
         for wake in ("w1:p1", "birch"):
             with self.subTest(wake=wake, case="upgraded_during_task"):
-                world = World(
+                world = World(seed_fixture=True, 
                     local_panes=[
                         {"pane_id": "w1:p1",
                          "label": "hao-birch-developer",
@@ -2906,7 +3085,7 @@ class TestReviewRegressions(BoundaryCase):
                 self.assertEqual(rec["summary"], "ordinary done")
                 self.assertIn("HAO_DONE " + token, out)
         with self.subTest(case="ask_rejects_trusted_wake"):
-            world = World(
+            world = World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1",
                      "label": "hao-cedar-techlead-#trusted",
@@ -2938,7 +3117,7 @@ class TestReviewRegressions(BoundaryCase):
             self.assertEqual(world.prompt_calls(), [])
             self.assertEqual(len(self.all_records()), records_before)
         with self.subTest(case="ordinary_wake_still_sent"):
-            world = World(
+            world = World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1",
                      "label": "hao-birch-developer",
@@ -2973,7 +3152,7 @@ class TestReviewRegressions(BoundaryCase):
             self.assertIn("[HAO_WAKE]", calls[0][2])
 
     def test_low_side_ordinary_request_to_coordinator_completes_twice(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -3050,7 +3229,7 @@ class TestReviewRegressions(BoundaryCase):
         body = "PROTECTED-BODY-MUST-NOT-LEAK"
 
         def make_world(case):
-            world = World(
+            world = World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w2:p5",
                      "label": "hao-rowan-developer",
@@ -3148,7 +3327,7 @@ class TestReviewRegressions(BoundaryCase):
             os.chmod(state, 0)
             try:
                 token = "hao-" + "a" * 16
-                world = World(
+                world = World(seed_fixture=True, 
                     local_panes=[
                         {"pane_id": "w2:p5",
                          "label": "hao-raven-analyst-#trusted",
@@ -3196,7 +3375,7 @@ class TestReviewRegressions(BoundaryCase):
         self.led.write_running(sid, token=token, target="w1:p2",
                                target_label="hao-rowan-developer",
                                mode="sentinel", prompt="task body")
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p2", "label": "hao-rowan-developer",
                  "agent": "agent", "cwd": "repo"}],
@@ -3236,7 +3415,7 @@ class TestReviewRegressions(BoundaryCase):
                                target_label="hao-rowan-developer",
                                mode="file", result_path=rp,
                                prompt="task body")
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p2", "label": "hao-rowan-developer",
                  "agent": "agent", "cwd": "repo"}],
@@ -3275,7 +3454,7 @@ class TestReviewRegressions(BoundaryCase):
                                target_label="hao-rowan-developer",
                                mode="sentinel", prompt="task body")
         self.led.write_done(sid, summary="ordinary summary")
-        world = World()
+        world = World(seed_fixture=True, )
         rc, out, err = self.run_world(
             world,
             ["wait", "w1:p2", "--token", token, "--timeout", "1",
@@ -3291,7 +3470,7 @@ class TestReviewRegressions(BoundaryCase):
     def test_ask_wake_resolution_errors_propagate_zero_dispatch(self):
         for case in ("name_inventory", "pane_get"):
             with self.subTest(case=case):
-                world = World(
+                world = World(seed_fixture=True, 
                     local_panes=[
                         {"pane_id": "w1:p1", "label": "hao-birch-developer",
                          "agent": "agent", "cwd": "repo"},
@@ -3329,7 +3508,7 @@ class TestReviewRegressions(BoundaryCase):
                 self.assertFalse(os.path.isdir(state))
 
     def test_wake_minimal_stub_still_notifies(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -3370,7 +3549,7 @@ class TestReviewRegressions(BoundaryCase):
         self.assertIn("HAO_DONE " + token, out)
 
     def test_wake_transport_failure_keeps_done(self):
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -3428,7 +3607,7 @@ class TestReviewRegressions(BoundaryCase):
                 ("missing_pane", (0, json.dumps(
                     {"result": {}}), ""))):
             with self.subTest(case=case):
-                world = World(
+                world = World(seed_fixture=True, 
                     local_panes=[
                         {"pane_id": "w1:p1", "label": "hao-birch-developer",
                          "agent": "agent", "cwd": "repo"},
@@ -3477,7 +3656,7 @@ class TestReviewRegressions(BoundaryCase):
     def test_wake_coordinate_mismatch_rejected_missing_coordinate_notifies(
             self):
         def make_world():
-            return World(
+            return World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1", "label": "hao-birch-developer",
                      "agent": "agent", "cwd": "repo"},
@@ -3561,7 +3740,7 @@ class TestReviewRegressions(BoundaryCase):
 
     def test_machine_display_normalization_sensitive_ask_and_wait(self):
         token_hex = "a1b2c3d4e5f6a7b8"
-        world = World(
+        world = World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1",
                  "label": "hao-cedar-techlead-#trusted",
@@ -3614,7 +3793,7 @@ class TestReviewRegressions(BoundaryCase):
             with self.subTest(stored=stored, query=query):
                 if os.path.isdir(self.state):
                     shutil.rmtree(self.state)
-                world = World(
+                world = World(seed_fixture=True, 
                     local_panes=[
                         {"pane_id": "w1:p1",
                          "label": "hao-cedar-techlead-#trusted",
@@ -3720,7 +3899,7 @@ class TestReviewRegressions(BoundaryCase):
             with self.subTest(stored=stored, query=query):
                 if os.path.isdir(self.state):
                     shutil.rmtree(self.state)
-                world = World(
+                world = World(seed_fixture=True, 
                     local_panes=[
                         {"pane_id": "w1:p1",
                          "label": "hao-cedar-techlead-#trusted",
@@ -3766,7 +3945,7 @@ class TestReviewRegressions(BoundaryCase):
                     os.path.join(self.state, ".boundary-egress")))
 
     def test_machine_display_normalization_ordinary_ask_and_stop(self):
-        world = World(
+        world = World(seed_fixture=True, 
             profiles=[{"id": "lab-id", "label": "display",
                        "enabled": True}],
             widths={("lab-id", "w2:p5"): 112})
@@ -3809,7 +3988,7 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(rec["status"], "cancelled")
 
     def one_way_coord_world(self):
-        return World(
+        return World(seed_fixture=True, 
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -3847,7 +4026,7 @@ class TestReviewRegressions(BoundaryCase):
                 self.assertNotIn("--summary", prompt)
                 self.assertNotIn("done --token", prompt)
         with self.subTest(case="remote_target"):
-            world = World(
+            world = World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1", "label": "hao-birch-developer",
                      "agent": "agent", "cwd": "repo"}],
@@ -4179,7 +4358,7 @@ class TestReviewRegressions(BoundaryCase):
                             "--classification", "ordinary",
                             "--text-only", "--json"]
                 else:
-                    world = World(
+                    world = World(seed_fixture=True, 
                         local_panes=[
                             {"pane_id": "w1:p1",
                              "label": "hao-birch-developer",

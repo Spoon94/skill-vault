@@ -43,6 +43,11 @@ class BindingCase(TrustCase):
         return os.path.join(self.state, BINDING_NAME)
 
     def reset_state(self):
+        if os.path.islink(self.state) or os.path.isfile(self.state):
+            try:
+                os.unlink(self.state)
+            except OSError:
+                pass
         shutil.rmtree(self.state, ignore_errors=True)
         parent = os.path.dirname(self.state)
         if os.path.isdir(parent) and not os.listdir(parent):
@@ -269,13 +274,38 @@ class TestBindingStorage(BindingCase):
                          "E_TRUST_AUTHORITY")
         self.assertIn("not the one trust was granted to", err)
         self.assertEqual(world.renames(), [])
-        self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
+        table = self.load_bindings()
+        self.assertTrue(table is None
+                        or "local|w1:p1" not in table["bindings"])
+
+    def test_terminal_anchor_session_burst_is_permanently_invalidated(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="codex", name="alder")
+        a["agent"]["agent_session"] = None
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        roles = hao._roles()
+        first = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], roles)
+        self.assertEqual(first, "active")
+        a["agent"]["agent_session"] = {
+            "source": "herdr:codex", "agent": "codex",
+            "kind": "id", "value": "sess-brief"}
+        second = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], roles)
+        self.assertEqual(second, "changed")
+        a["agent"]["agent_session"] = None
+        third = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], roles)
+        self.assertNotEqual(third, "active")
 
     def test_path_anchor_normalization_and_validation(self):
         for label, value in (
                 ("relative", "session.json"),
-                ("dotdot", "/tmp/../session.json"),
-                ("control", "/tmp/sess\n.json"),
+                ("dotdot", "/var/sessions/../session.json"),
+                ("control", "/var/sessions/sess\n.json"),
                 ("blank", "   ")):
             with self.subTest(case=label):
                 world = self.world()
@@ -302,11 +332,11 @@ class TestBindingStorage(BindingCase):
                                "agent_session": {
                                    "source": "herdr:pi", "agent": "pi",
                                    "kind": "path",
-                                   "value": "/home//u/./session.json"}})
+                                   "value": "/var/sessions//u/./session.json"}})
         rc, out, err, gate = self.grant_human(world, name="raven")
         self.assertEqual(rc, 0, (out, err))
         raw = self.raw_bindings_text()
-        self.assertNotIn("/home/u", raw)
+        self.assertNotIn("/var/sessions/u", raw)
         self.assertNotIn("session.json", raw)
         table = json.loads(raw)
         rec = table["bindings"]["local|w2:p9"]
@@ -315,7 +345,7 @@ class TestBindingStorage(BindingCase):
         expected = hashlib.sha256((
             table["salt"] + "\0" + "hao-trust-binding\0" + "v1" + "\0" +
             "local|w2:p9" + "\0" + "session.value.path" + "\0" +
-            "/home/u/session.json").encode("utf-8")).hexdigest()
+            "/var/sessions/u/session.json").encode("utf-8")).hexdigest()
         self.assertEqual(rec["session"]["value"], expected)
         # path anchor without terminal id is rejected on first grant
         world = self.world()
@@ -325,7 +355,7 @@ class TestBindingStorage(BindingCase):
                            "agent_session": {
                                "source": "herdr:pi", "agent": "pi",
                                "kind": "path",
-                               "value": "/home/u/session.json"}})
+                               "value": "/var/sessions/u/session.json"}})
         gate = mock.Mock(side_effect=AssertionError("gate must not run"))
         rc, out, err = self.run_full(
             world, ["name", "w2:p9", "raven", "--role", "analyst",
@@ -647,10 +677,13 @@ class TestBindingStorage(BindingCase):
             self.write_raw(text[:-1] + ', "schema_version": 1}')
 
         def dup_inner(world, target):
+            data = json.loads(self.raw_bindings_text())
+            grant_id = data["bindings"]["local|w2:p9"]["grant_id"]
             text = self.raw_bindings_text()
-            key = '"local|w2:p9":'
-            pos = text.index(key) + len(key)
-            self.write_raw(text[:pos] + '{' + text[pos:])
+            needle = '"grant_id":"' + grant_id + '"'
+            self.assertTrue(text.count(needle) >= 1)
+            self.write_raw(text.replace(
+                needle, needle + "," + needle, 1))
 
         def missing_field(world, target):
             data = json.loads(self.raw_bindings_text())
@@ -682,7 +715,7 @@ class TestBindingStorage(BindingCase):
                            "agent_session": {
                                "source": "herdr:pi", "agent": "pi",
                                "kind": "path",
-                               "value": "/home/u/session.json"}})
+                               "value": "/var/sessions/u/session.json"}})
         rc, out, err, _gate = self.grant_human(world, name="raven")
         self.assertEqual(rc, 0, (out, err))
         table = self.load_bindings()
@@ -692,14 +725,14 @@ class TestBindingStorage(BindingCase):
         other = hashlib.sha256((
             table["salt"] + "\0" + "hao-trust-binding\0" + "v1" + "\0" +
             "local|w2:p9" + "\0" + "session.value.id" + "\0" +
-            "/home/u/session.json").encode("utf-8")).hexdigest()
+            "/var/sessions/u/session.json").encode("utf-8")).hexdigest()
         self.assertNotEqual(value_digest, other)
 
     def test_remote_binding_key_uses_canonical_machine_id(self):
         world = self.world()
         world.add_pane("w2:p9", label="", workspace="w2",
                        kind="claude", name="alder")
-        world.widths[("lab", "w2:p9")] = 112
+        world.widths[("m1", "w2:p9")] = 112
         rc, out, err, gate = self.grant_human(
             world, name="raven", extra=("--machine", "lab"))
         self.assertEqual(rc, 0, (out, err))
@@ -732,7 +765,7 @@ class TestBindingStorage(BindingCase):
         remote = self.world()
         remote.add_pane("w2:p9", label="", workspace="w2",
                         kind="claude", name="alder")
-        remote.widths[("lab", "w2:p9")] = 112
+        remote.widths[("m1", "w2:p9")] = 112
         rc, out, err, _gate = self.grant_human(
             remote, name="raven", extra=("--machine", "lab"))
         self.assertEqual(rc, 0, (out, err))
@@ -806,7 +839,7 @@ class TestBindingStorage(BindingCase):
         world = self.world()
         secret_value = "sess-LEAK-session-secret"
         secret_terminal = "term-LEAK-terminal-secret"
-        secret_path = "/tmp/LEAK-path/session.json"
+        secret_path = "/var/sessions/LEAK-path/session.json"
         pi = world.add_pane("w2:p9", label="", workspace="w2", kind="pi",
                             name="alder", agent_fields={
                                 "terminal_id": secret_terminal,
@@ -1063,7 +1096,7 @@ class TestDelegatedBindingVerification(BindingCase):
                                "agent_session": {
                                    "source": "herdr:pi", "agent": "pi",
                                    "kind": "path",
-                                   "value": "/home/u/session.json"}})
+                                   "value": "/var/sessions/u/session.json"}})
         world.add_pane("w2:p9", label="", workspace="w2",
                        kind="claude", name="alder")
         world.add_pane("w3:p3", label="", workspace="w3",
@@ -1330,7 +1363,7 @@ class TestDelegatedBindingVerification(BindingCase):
         world = self.world()
         target = world.add_pane("w2:p1", label="", workspace="w2",
                                kind="claude", name="alder")
-        world.widths[("lab", "w2:p1")] = 112
+        world.widths[("m1", "w2:p1")] = 112
         rc, out, err, gate = self.grant_human(
             world, pane="w2:p1", name="raven", role="analyst",
             extra=("--machine", "lab"))
@@ -1342,6 +1375,349 @@ class TestDelegatedBindingVerification(BindingCase):
         self.assertEqual(rc, 0, (out, err))
         self.assertEqual(target["pane"]["label"], "hao-raven-analyst")
         self.assertFalse(os.path.exists(self.binding_path()))
+
+
+class TestReviewRegressionsStep2(BindingCase):
+    def test_session_agent_must_match_agent_kind_on_grant_and_verify(self):
+        world = self.world()
+        world.add_pane("w2:p9", label="", workspace="w2", kind="claude",
+                       name="alder", agent_fields={
+                           "agent_session": {
+                               "source": "herdr:claude", "agent": "codex",
+                               "kind": "id", "value": "sess-w2_p9"}})
+        gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+        rc, out, err = self.run_full(
+            world, ["name", "w2:p9", "raven", "--role", "analyst",
+                    "--trusted", "--json"], patch_gate=gate)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_BINDING")
+        gate.assert_not_called()
+        self.assertFalse(os.path.exists(self.binding_path()))
+        # verification rejects a stored session whose agent differs from
+        # the recorded agent kind even when the live session matches it
+        world = self.world()
+        a = world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(world, name="raven")
+        self.assertEqual(rc, 0, (out, err))
+        table = self.load_bindings()
+        rec = table["bindings"]["local|w2:p9"]
+        rec["session"]["agent"] = "codex"
+        self.ledger().write_trust_bindings(table)
+        a["agent"]["agent_session"]["agent"] = "codex"
+        status = hao._verify_trust_binding(
+            None, "w2:p9", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "changed")
+
+    def test_grant_rejects_agent_coordinate_mismatch(self):
+        cases = (("pane_id", "w2:pX"), ("workspace_id", "w9"))
+        for key, value in cases:
+            with self.subTest(stage="initial", key=key):
+                self.reset_state()
+                world = self.world()
+                target = world.add_pane("w2:p9", label="", workspace="w2",
+                                        kind="claude", name="alder")
+                target["agent"][key] = value
+                gate = mock.Mock(
+                    side_effect=AssertionError("gate must not run"))
+                rc, out, err = self.run_full(
+                    world, ["name", "w2:p9", "raven", "--role", "analyst",
+                            "--trusted", "--json"], patch_gate=gate)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy_payload(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                gate.assert_not_called()
+                self.assertEqual(world.renames(), [])
+            with self.subTest(stage="lock", key=key):
+                self.reset_state()
+                world = self.world()
+                target = world.add_pane("w2:p9", label="", workspace="w2",
+                                        kind="claude", name="alder")
+
+                def mutate(*_a, _t=target, _k=key, _v=value, **_k2):
+                    _t["agent"][_k] = _v
+                    return None
+
+                gate = mock.Mock(side_effect=mutate)
+                rc, out, err = self.run_full(
+                    world, ["name", "w2:p9", "raven", "--role", "analyst",
+                            "--trusted", "--json"], patch_gate=gate)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy_payload(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                gate.assert_called_once()
+                self.assertEqual(world.renames(), [])
+                self.assertFalse(os.path.exists(self.binding_path()))
+
+    def test_binding_storage_directory_safety(self):
+        with self.subTest(case="mode_0000"):
+            world = self.world()
+            a = world.add_pane("w2:p9", label="", workspace="w2",
+                               kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            os.chmod(self.state, 0)
+            try:
+                with self.assertRaises(self.ledger().TrustBindingError):
+                    self.load_bindings()
+                status = hao._verify_trust_binding(
+                    None, "w2:p9", a["pane"], a["agent"], hao._roles())
+                self.assertEqual(status, "invalid")
+            finally:
+                os.chmod(self.state, 0o700)
+        with self.subTest(case="regular_file_state"):
+            self.reset_state()
+            os.makedirs(os.path.dirname(self.state), mode=0o700,
+                        exist_ok=True)
+            with open(self.state, "w", encoding="utf-8") as fh:
+                fh.write("not a directory")
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            with self.assertRaises(self.ledger().TrustBindingError):
+                self.load_bindings()
+            gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "raven", "--role", "analyst",
+                        "--trusted", "--json"], patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            gate.assert_not_called()
+            self.assertEqual(world.renames(), [])
+        with self.subTest(case="unreadable_parent"):
+            self.reset_state()
+            blocked = os.path.join(self.tmp.name, "blocked")
+            os.makedirs(blocked, mode=0o700)
+            base = os.path.join(blocked, "tasks")
+            os.chmod(blocked, 0)
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+            try:
+                rc, out, err = self.run_full(
+                    world, ["name", "w2:p9", "raven", "--role", "analyst",
+                            "--trusted", "--json"], env={
+                                "HAO_STATE_DIR": base}, patch_gate=gate)
+            finally:
+                os.chmod(blocked, 0o700)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            gate.assert_not_called()
+            self.assertEqual(world.renames(), [])
+        with self.subTest(case="symlink_state_dir"):
+            self.reset_state()
+            real = os.path.join(self.tmp.name, "real-state-a")
+            os.makedirs(real, mode=0o700)
+            os.makedirs(os.path.dirname(self.state), mode=0o700)
+            os.symlink(real, self.state)
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "raven", "--role", "analyst",
+                        "--trusted", "--json"], patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            gate.assert_not_called()
+            self.assertEqual(world.renames(), [])
+            self.assertEqual(os.listdir(real), [])
+            self.assertEqual(stat.S_IMODE(os.lstat(real).st_mode), 0o700)
+            # revocation with residue reports failure and leaves the link
+            # target untouched
+            self.reset_state()
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            real = os.path.join(self.tmp.name, "real-state-b")
+            os.rename(self.state, real)
+            os.symlink(real, self.state)
+            before = open(os.path.join(real, BINDING_NAME),
+                          encoding="utf-8").read()
+            rc, out, err, gate = self.revoke_human(world, name="raven")
+            self.assertEqual(rc, 8, (out, err))
+            gate.assert_called_once()
+            self.assertIn("session binding record could not be cleared", err)
+            self.assertEqual(world._pane("w2:p9")["label"],
+                             "hao-raven-analyst")
+            after = open(os.path.join(real, BINDING_NAME),
+                         encoding="utf-8").read()
+            self.assertEqual(before, after)
+            self.assertTrue(os.path.islink(self.state))
+        with self.subTest(case="wrong_owner"):
+            self.reset_state()
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            world.calls = []
+            real_lstat = os.lstat
+            state_path = self.state
+
+            def fake_lstat(path, *args, **kwargs):
+                st = real_lstat(path, *args, **kwargs)
+                if os.fspath(path) == state_path:
+                    return mock.Mock(st_mode=st.st_mode,
+                                     st_uid=os.geteuid() + 1)
+                return st
+
+            with mock.patch.object(self.ledger().os, "lstat",
+                                   side_effect=fake_lstat):
+                with self.assertRaises(self.ledger().TrustBindingError):
+                    self.load_bindings()
+                gate = mock.Mock(
+                    side_effect=AssertionError("gate must not run"))
+                rc, out, err = self.run_full(
+                    world, ["name", "w2:p9", "birch", "--role", "analyst",
+                            "--trusted", "--json"], patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            gate.assert_not_called()
+            self.assertEqual(world.renames(), [])
+
+    def test_machine_list_failure_uses_fixed_text_and_structured_code(self):
+        secret = "term-LEAK-secret sess-LEAK-secret /var/LEAK/path"
+        for raw, expected_rc in (
+                (f"backend dump {secret}", 8),
+                ('{"error":{"code":"timeout","message":"%s"}}' % secret, 4)):
+            with self.subTest(raw=raw[:16]):
+                self.reset_state()
+                world = self.world()
+                world.add_pane("w2:p9", label="", workspace="w2",
+                               kind="claude", name="alder")
+                world.widths[("m1", "w2:p9")] = 112
+                orig = world.fake
+
+                def fake(args, machine=None, _orig=orig, _raw=raw):
+                    if list(args)[:3] == ["machine", "list", "--json"]:
+                        return 1, "", _raw
+                    return _orig(args, machine)
+
+                world.fake = fake
+                gate = mock.Mock(
+                    side_effect=AssertionError("gate must not run"))
+                rc, out, err = self.run_full(
+                    world, ["name", "w2:p9", "raven", "--role", "analyst",
+                            "--trusted", "--machine", "lab", "--json"],
+                    patch_gate=gate)
+                self.assertEqual(rc, expected_rc, (out, err))
+                self.assertIn("herdr trust read failed", err)
+                self.assertNotIn("LEAK", out + err)
+                gate.assert_not_called()
+                self.assertEqual(world.renames(), [])
+
+    def test_revoke_and_restore_read_failures_keep_fixed_text(self):
+        secret = "term-LEAK-secret sess-LEAK-secret /var/LEAK/path"
+        with self.subTest(case="revoke_marker_strip"):
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            orig = world.fake
+
+            def fake(args, machine=None, _orig=orig):
+                if list(args)[:2] == ["pane", "rename"]:
+                    return 1, "", f"backend dump {secret}"
+                return _orig(args, machine)
+
+            world.fake = fake
+            rc, out, err, gate = self.revoke_human(world, name="raven")
+            self.assertEqual(rc, 8, (out, err))
+            self.assertIn("herdr trust read failed", err)
+            self.assertNotIn("LEAK", out + err)
+        with self.subTest(case="restore_inventory"):
+            self.reset_state()
+            world = self.world()
+            world.add_pane("w2:p1", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(
+                world, pane="w2:p1", name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            orig = world.fake
+
+            def fake(args, machine=None, _orig=orig):
+                if list(args)[:2] == ["agent", "list"]:
+                    return 1, "", f"backend dump {secret}"
+                return _orig(args, machine)
+
+            world.fake = fake
+            rc, out, err = self.run_full(
+                world, ["restore", "w2", "--json"])
+            self.assertEqual(rc, 8, (out, err))
+            self.assertIn("herdr trust read failed", err)
+            self.assertNotIn("LEAK", out + err)
+
+    def test_cleanup_mode_rejects_unknown_or_recovered_label_state(self):
+        with self.subTest(case="missing_label"):
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            world._pane("w2:p9").pop("label")
+            world.calls = []
+            gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "raven", "--role", "analyst",
+                        "--untrusted", "--json"], patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertEqual(world.renames(), [])
+            self.assertIn("local|w2:p9", self.load_bindings()["bindings"])
+        with self.subTest(case="non_string_label"):
+            self.reset_state()
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            world._pane("w2:p9")["label"] = 123
+            world.calls = []
+            gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "raven", "--role", "analyst",
+                        "--untrusted", "--json"], patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertEqual(world.renames(), [])
+            self.assertIn("local|w2:p9", self.load_bindings()["bindings"])
+        with self.subTest(case="unreadable_then_recovered"):
+            self.reset_state()
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            world._pane("w2:p9")["label"] = ""
+            world.calls = []
+            os.chmod(self.binding_path(), 0o644)
+
+            def restore_mode(*_a, **_k):
+                os.chmod(self.binding_path(), 0o600)
+                return None
+
+            gate = mock.Mock(side_effect=restore_mode)
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "raven", "--role", "analyst",
+                        "--untrusted", "--json"], patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            gate.assert_called_once()
+            self.assertEqual(world.renames(), [])
+            self.assertIn("local|w2:p9", self.load_bindings()["bindings"])
 
 
 if __name__ == "__main__":

@@ -162,7 +162,7 @@ EXPLAIN_FIELDS = [
 
 class World:
     def __init__(self, local_panes=None, local_agents=None,
-                 widths=None, ws="w1"):
+                 widths=None, ws="w1", seed_fixture=False):
         self.panes = {None: [dict(p) for p in (local_panes or [])]}
         self.agents = {None: [dict(a) for a in (local_agents or [])]}
         self.widths = dict(widths or {})
@@ -171,6 +171,11 @@ class World:
         self.prompts = []
         self.prompt_result = (0, '{"result":{}}', "")
         self.agent_status = {}
+        self.profiles = [{"id": "lab", "label": "lab", "enabled": True}]
+        self.seed_fixture = seed_fixture
+        self._fixture_bindings_seeded = False
+        if seed_fixture:
+            _seed_fixture_bindings(self)
 
     def pane(self, pane_id, machine=None):
         for p in self.panes.get(machine, []):
@@ -190,7 +195,7 @@ class World:
         if a[:2] == ["machine", "status"]:
             return 0, "{}", ""
         if a[:3] == ["machine", "list", "--json"]:
-            return 0, "[]", ""
+            return 0, json.dumps(self.profiles), ""
         if a[:2] == ["pane", "list"]:
             return 0, json.dumps({"result": {"panes": self.panes.get(
                 machine, [])}}), ""
@@ -210,9 +215,10 @@ class World:
                 return 1, "", '{"error":{"code":"agent_not_found"}}'
             status = self.agent_status.get((machine, a[2]),
                                            ag.get("agent_status", "idle"))
-            return 0, json.dumps({"result": {"agent": {
-                "name": ag.get("name"), "agent_status": status,
-                "state_change_seq": 1}}}), ""
+            out = dict(ag)
+            out.update({"name": ag.get("name"), "agent_status": status,
+                        "state_change_seq": ag.get("state_change_seq", 1)})
+            return 0, json.dumps({"result": {"agent": out}}), ""
         if a[:2] == ["pane", "layout"]:
             pane_id = a[a.index("--pane") + 1] if "--pane" in a else None
             width = self.widths.get((machine, pane_id),
@@ -223,6 +229,16 @@ class World:
             self.prompts.append((machine, a[2], a[3]))
             return self.prompt_result
         if a[:2] == ["pane", "read"]:
+            return 0, "", ""
+        if a[:2] == ["pane", "rename"]:
+            pane = self.pane(a[2], machine)
+            if pane is not None:
+                pane["label"] = a[3]
+            return 0, "", ""
+        if a[:2] == ["agent", "rename"]:
+            ag = self.agent(a[2], machine)
+            if ag is not None:
+                ag["name"] = a[3]
             return 0, "", ""
         if a[:2] == ["pane", "wait-output"]:
             return 1, "", '{"error":{"code":"timeout"}}'
@@ -259,7 +275,155 @@ def structured_local_world(extra_panes=None, extra_agents=None):
         panes.extend(dict(p) for p in extra_panes)
     if extra_agents:
         agents.extend(dict(a) for a in extra_agents)
-    return World(local_panes=panes, local_agents=agents)
+    return World(seed_fixture=True, local_panes=panes, local_agents=agents)
+
+
+def _ensure_fixture_identities(world):
+    for machine, panes in world.panes.items():
+        agents = world.agents.setdefault(machine, [])
+        pane_by_id = {p.get("pane_id"): p for p in panes
+                      if isinstance(p, dict)}
+        agent_by_id = {a.get("pane_id"): a for a in agents
+                       if isinstance(a, dict)}
+        for pid, pane in pane_by_id.items():
+            if not isinstance(pid, str) or not pid:
+                continue
+            agent = agent_by_id.get(pid)
+            pane_kind = (pane.get("agent")
+                         if isinstance(pane.get("agent"), str)
+                         and pane.get("agent") else None)
+            agent_kind = (agent.get("agent")
+                          if isinstance(agent, dict)
+                          and isinstance(agent.get("agent"), str)
+                          and agent.get("agent") else None)
+            kind = pane_kind or agent_kind or "claude"
+            term = "term-" + pid.replace(":", "_")
+            sess = {"source": "herdr:" + kind, "agent": kind, "kind": "id",
+                    "value": "sess-" + pid.replace(":", "_")}
+            pane_term = pane.get("terminal_id")
+            agent_term = (agent.get("terminal_id")
+                          if isinstance(agent, dict) else None)
+            term_val = (pane_term if isinstance(pane_term, str) and pane_term
+                        else agent_term if isinstance(agent_term, str)
+                        and agent_term else term)
+            pane_sess = pane.get("agent_session")
+            agent_sess = (agent.get("agent_session")
+                          if isinstance(agent, dict) else None)
+            sess_val = (pane_sess if isinstance(pane_sess, dict) and pane_sess
+                        else agent_sess if isinstance(agent_sess, dict)
+                        and agent_sess else sess)
+            if "terminal_id" not in pane:
+                pane["terminal_id"] = term_val
+            if "agent_session" not in pane:
+                pane["agent_session"] = dict(sess_val)
+            if isinstance(agent, dict):
+                if "agent" not in agent:
+                    agent["agent"] = kind
+                if "terminal_id" not in agent:
+                    agent["terminal_id"] = term_val
+                if "agent_session" not in agent:
+                    agent["agent_session"] = dict(sess_val)
+
+
+def _fixture_state_writable():
+    state = os.environ.get("HAO_STATE_DIR")
+    if not state:
+        return True
+    if not os.path.lexists(state):
+        return True
+    try:
+        st = os.lstat(state)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+            and stat.S_IMODE(st.st_mode) == 0o700
+            and os.access(state, os.R_OK | os.W_OK | os.X_OK))
+
+
+def _seed_fixture_bindings(world):
+    if not getattr(world, "seed_fixture", False):
+        return
+    _ensure_fixture_identities(world)
+    if not _fixture_state_writable():
+        return
+    saved_calls = world.calls
+    world.calls = []
+    saved_globals = (hao._JSON_OUTPUT, hao._JSON_HANDLED, hao._ERROR_DETAIL,
+                     hao._POLICY_ERROR)
+    try:
+        for machine_key, panes in list(world.panes.items()):
+            agents = world.agents.get(machine_key, [])
+            for pane in panes:
+                if not isinstance(pane, dict):
+                    continue
+                label = pane.get("label")
+                if not isinstance(label, str) or "#" not in label:
+                    continue
+                parsed = hao._boundary().parse_label(label, hao._roles())
+                if parsed.get("trust_marker") != "trusted":
+                    continue
+                name = parsed.get("name")
+                role = parsed.get("role")
+                pid = pane.get("pane_id")
+                if not name or not role or not isinstance(pid, str):
+                    continue
+                agent = next((a for a in agents
+                              if isinstance(a, dict)
+                              and a.get("pane_id") == pid), {})
+                with mock.patch.object(hao, "run_herdr",
+                                       side_effect=world.fake):
+                    record_machine, scope_rc = hao._trust_binding_scope(
+                        machine_key)
+                if scope_rc:
+                    raise AssertionError(f"seed scope failed: {machine_key}")
+                if hao._trust_binding_lookup(record_machine, pid) == "present":
+                    continue
+                canonical = hao._trust_canonical_machine(record_machine)
+                seed_pane = dict(pane)
+                seed_pane["label"] = ""
+                seed_agent = dict(agent)
+                seed_world = World(seed_fixture=False, ws=world.ws)
+                seed_world.profiles = [dict(p) for p in world.profiles]
+                key = canonical
+                seed_world.panes = {key: [seed_pane]}
+                seed_world.agents = {key: [seed_agent]}
+                seed_orig = seed_world.fake
+
+                def seed_fake(args, machine=None, _orig=seed_orig):
+                    if list(args)[:2] == ["pane", "layout"]:
+                        pane_id = (args[args.index("--pane") + 1]
+                                   if "--pane" in args else None)
+                        return 0, json.dumps({"result": {"layout": {
+                            "panes": [{"pane_id": pane_id,
+                                       "rect": {"width": 112}}]}}}), ""
+                    return _orig(args, machine)
+
+                with tempfile.TemporaryDirectory() as lock_root:
+                    os.chmod(lock_root, 0o700)
+                    seed_out, seed_err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(hao, "run_herdr",
+                                           side_effect=seed_fake), \
+                            mock.patch.object(
+                                hao, "_trust_gate",
+                                mock.Mock(return_value=None)), \
+                            mock.patch.object(
+                                hao, "_trust_lock_root",
+                                return_value=lock_root), \
+                            contextlib.redirect_stdout(seed_out), \
+                            contextlib.redirect_stderr(seed_err):
+                        rc = hao._cmd_name_trusted(
+                            pid, name, role, False, False, False, canonical)
+                if rc != 0:
+                    raise AssertionError(
+                        f"seed binding failed for {machine_key} {pid}: {rc} "
+                        f"detail={hao._ERROR_DETAIL!r} "
+                        f"policy={hao._POLICY_ERROR!r} "
+                        f"out={seed_out.getvalue()!r} "
+                        f"err={seed_err.getvalue()!r}")
+    finally:
+        world.calls = saved_calls
+        (hao._JSON_OUTPUT, hao._JSON_HANDLED, hao._ERROR_DETAIL,
+         hao._POLICY_ERROR) = saved_globals
 
 
 class EgressCase(unittest.TestCase):
@@ -306,8 +470,34 @@ class EgressCase(unittest.TestCase):
         e = dict(self.base_env)
         if env:
             e.update(env)
-        with mock.patch.object(hao, "run_herdr", side_effect=world.fake):
-            return run_cli(argv, e, stdin_obj=stdin_obj)
+        saved_state = os.environ.get("HAO_STATE_DIR")
+        saved_pane = os.environ.get("HERDR_PANE_ID")
+        state_path = e.get("HAO_STATE_DIR")
+        state_existed = bool(state_path) and os.path.isdir(state_path)
+        try:
+            if state_path is not None:
+                os.environ["HAO_STATE_DIR"] = state_path
+            os.environ.pop("HERDR_PANE_ID", None)
+            _seed_fixture_bindings(world)
+        finally:
+            if saved_state is None:
+                os.environ.pop("HAO_STATE_DIR", None)
+            else:
+                os.environ["HAO_STATE_DIR"] = saved_state
+            if saved_pane is not None:
+                os.environ["HERDR_PANE_ID"] = saved_pane
+        try:
+            with mock.patch.object(hao, "run_herdr", side_effect=world.fake):
+                return run_cli(argv, e, stdin_obj=stdin_obj)
+        finally:
+            if (state_path and not state_existed
+                    and os.path.isdir(state_path)):
+                try:
+                    if os.listdir(state_path) == [".trust-bindings"]:
+                        os.remove(os.path.join(state_path, ".trust-bindings"))
+                        os.rmdir(state_path)
+                except OSError:
+                    pass
 
     def coord_env(self, **extra):
         env = {"HERDR_PANE_ID": "w1:p1"}
@@ -565,7 +755,7 @@ class TestRelease(EgressCase):
 
     def test_cross_machine_duplicate_recipient_name_rejected(self):
         def world_with_two_profiles():
-            world = World(
+            world = World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1",
                      "label": "hao-cedar-techlead-#trusted",
@@ -656,7 +846,7 @@ class TestRelease(EgressCase):
 
     def test_same_display_name_different_profile_ids_still_ambiguous(self):
         def world_with_profiles(profiles):
-            world = World(
+            world = World(seed_fixture=True, 
                 local_panes=[
                     {"pane_id": "w1:p1",
                      "label": "hao-cedar-techlead-#trusted",
@@ -1646,7 +1836,10 @@ def log(obj):
             fh.write(json.dumps(obj) + "\\n")
 panes = {json.dumps([
     {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
-     "agent": "agent", "workspace_id": "w1"},
+     "agent": "agent", "workspace_id": "w1",
+     "terminal_id": "term-w1_p1",
+     "agent_session": {"source": "herdr:agent", "agent": "agent",
+                       "kind": "id", "value": "sess-w1_p1"}},
     {"pane_id": "w1:p2", "label": "hao-birch-developer",
      "agent": "agent", "workspace_id": "w1"},
 ])}
@@ -1696,6 +1889,7 @@ else:
             "HERDR_PANE_ID": "w1:p1",
             "HAO_TEST_CALL_LOG": log_path,
         }
+        structured_local_world()
         procs = [subprocess.Popen(
             [sys.executable, hao_script, "release", "formatcheck", "ready"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

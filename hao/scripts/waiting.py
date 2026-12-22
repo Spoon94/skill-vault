@@ -1354,6 +1354,14 @@ def _protected_target_check(pane, machine, rec):
     if (not actor.get("trusted") or actor.get("trust_state") != "active"
             or presence != "online"):
         return None, None, None, _policy_fail("E_TRUST_BINDING")
+    binding_status, binding_record = _verify_trust_binding_record(
+        None, pane, pane_obj, ag if isinstance(ag, dict) else {}, _roles(),
+        record_machine=_trust_binding_record_machine(machine))
+    if binding_status != "active":
+        return None, None, None, _policy_fail("E_TRUST_BINDING")
+    actor["binding"] = binding_status
+    if isinstance(binding_record, dict):
+        actor["grant_id"] = binding_record.get("grant_id")
     return actor, presence, status, None
 
 
@@ -1399,6 +1407,8 @@ def _protected_claim_check(l, sid, pane, machine, as_human_direct,
     else:
         if ck != "trusted_coordinator":
             return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+        if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
+            return rec_now, None, None, _policy_fail("E_TRUST_AUTHORITY")
         if not isinstance(rec_caller, str) or not rec_caller:
             return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
         if caller.get("pane") != rec_caller:
@@ -1627,6 +1637,9 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         else:
             if caller.get("kind") != "trusted_coordinator":
                 return _policy_fail("E_ROUTE_DENIED")
+            if not _trusted_caller_allowed(
+                    caller, ("trusted_coordinator",)):
+                return _policy_fail("E_TRUST_AUTHORITY")
             result = _wait_protected(pane, sid, token, timeout, machine,
                                      caller=caller, rec=rec0,
                                      machine_entries=machine_entries)
@@ -1875,6 +1888,9 @@ def cmd_done(token, summary, final=False):
         ck = caller.get("kind")
         if ck not in ("trusted_coordinator", "trusted_handler"):
             return _policy_fail("E_ROUTE_DENIED")
+        if not _trusted_caller_allowed(
+                caller, ("trusted_coordinator", "trusted_handler")):
+            return _policy_fail("E_TRUST_AUTHORITY")
         if ck == "trusted_handler":
             if not (rec and caller.get("pane") == rec.get("target_pane")):
                 return _policy_fail("E_ROUTE_DENIED")
