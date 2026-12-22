@@ -2940,6 +2940,114 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(self.all_records(), [])
         self.assertEqual(len(world.prompt_calls()), 2)
 
+    def test_wait_unreadable_ledger_live_check_failure_rejects_before_read(self):
+        if os.geteuid() == 0:
+            self.skipTest("chmod 000 is not enforced for root")
+        for case in ("transport", "malformed"):
+            with self.subTest(case=case):
+                state = tempfile.mkdtemp(dir=self.tmp.name)
+                state = os.path.join(state, "tasks")
+                os.makedirs(state, mode=0o700)
+                os.chmod(state, 0)
+                try:
+                    world = World(
+                        local_panes=[
+                            {"pane_id": "w2:p5",
+                             "label": "hao-rowan-developer",
+                             "agent": "agent", "cwd": "repo"}],
+                        local_agents=[
+                            {"pane_id": "w2:p5", "name": "rowan",
+                             "agent_status": "idle"}])
+                    orig = world.fake
+                    body = "PROTECTED-BODY-MUST-NOT-LEAK"
+
+                    def fake(args, machine=None, _orig=orig, _case=case):
+                        if args[:2] == ["pane", "get"]:
+                            if _case == "transport":
+                                return 1, "", "herdr connection failed"
+                            return 0, "not-json", ""
+                        if args[:2] == ["pane", "read"]:
+                            return 0, body, ""
+                        return _orig(args, machine)
+                    world.fake = fake
+                    token = "hao-" + "a" * 16
+                    rc, out, err = self.run_world(
+                        world,
+                        ["wait", "w2:p5", "--token", token,
+                         "--timeout", "1", "--json"],
+                        env={"HAO_STATE_DIR": state,
+                             "HAO_EGRESS_CONFIG": None,
+                             "HERDR_PANE_ID": None})
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_BINDING")
+                    self.assertEqual(world.read_calls(), [])
+                    self.assertEqual(
+                        world.calls_for(["pane", "wait-output"]), [])
+                    self.assertEqual(
+                        world.calls_for(["agent", "wait"]), [])
+                    self.assertNotIn(body, out + err)
+                finally:
+                    os.chmod(state, 0o700)
+
+    def test_wait_target_upgrade_during_wait_rejected_before_read(self):
+        token = "hao-" + "cc" * 8
+        sid = token[4:16]
+        self.led.write_running(sid, token=token, target="w1:p2",
+                               target_label="hao-rowan-developer",
+                               mode="sentinel", prompt="task body")
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p2", "name": "rowan",
+                 "agent_status": "idle"}])
+        orig = world.fake
+        upgraded = {"done": False}
+        body = "PROTECTED-BODY-MUST-NOT-LEAK"
+        world.read_fn = lambda w, m, p, l, s: body
+
+        def fake(args, machine=None, _orig=orig, _w=world, _up=upgraded):
+            res = _orig(args, machine)
+            if not _up["done"] and args[:2] == ["agent", "get"]:
+                _up["done"] = True
+                _w.pane("w1:p2")["label"] = (
+                    "hao-rowan-developer-#trusted")
+            return res
+        world.fake = fake
+        rc, out, err = self.run_world(
+            world,
+            ["wait", "w1:p2", "--token", token, "--timeout", "1",
+             "--json"],
+            env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": None})
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_ROUTE_DENIED")
+        self.assertEqual(world.read_calls(), [])
+        self.assertEqual(world.calls_for(["pane", "wait-output"]), [])
+        self.assertEqual(world.calls_for(["agent", "wait"]), [])
+        self.assertNotIn(body, out + err)
+
+    def test_ordinary_completed_wait_zero_transport_calls(self):
+        token = "hao-" + "dd" * 8
+        sid = token[4:16]
+        self.led.write_running(sid, token=token, target="w1:p2",
+                               target_label="hao-rowan-developer",
+                               mode="sentinel", prompt="task body")
+        self.led.write_done(sid, summary="ordinary summary")
+        world = World()
+        rc, out, err = self.run_world(
+            world,
+            ["wait", "w1:p2", "--token", token, "--timeout", "1",
+             "--json"],
+            env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": None})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["status"], "done")
+        self.assertEqual(data["summary"], "ordinary summary")
+        self.assertEqual(world.calls, [])
+        self.assertIsNone(self.led.get(sid))
+
     def test_sensitive_dispatch_phone_like_shortid_not_pii_hit(self):
         token_hexes = [
             ("13812345678a" + "9900", "13812345678a"),

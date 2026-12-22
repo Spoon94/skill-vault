@@ -47,6 +47,25 @@ def _rejoin_split_token(line):
 _LEDGER_WARNED = False
 _WAIT_PANE = None
 _WAIT_MISSING_DONE = False
+_WAIT_READ_GUARD = None
+_WAIT_GUARD_RC = None
+
+def _wait_read_guard_rc():
+    """Re-verify target trust immediately before a screen or body read.
+
+    The guard runs on every read site (not once per wait), so a target
+    upgraded to trusted during a long wait rejects before the next read.
+    """
+    global _WAIT_GUARD_RC
+    if _WAIT_GUARD_RC is not None:
+        return _WAIT_GUARD_RC
+    guard = _WAIT_READ_GUARD
+    if guard is None:
+        return None
+    rc = guard()
+    if rc is not None:
+        _WAIT_GUARD_RC = rc
+    return rc
 
 def _timeout_detail(observed_working, last_status, timeout, seen_record=True,
                     pane=None):
@@ -264,6 +283,9 @@ def _sentinel_check(pane, token, sid, machine):
 
     stale=True means wait-output matched a sentinel line that belongs to
     another task; the caller should rescan the tail for the current one."""
+    guard_rc = _wait_read_guard_rc()
+    if guard_rc is not None:
+        return None, guard_rc, False
     rc, out, err = run_herdr(
         ["pane", "wait-output", pane, "--regex", SENTINEL_RE_WIDE.pattern, "--timeout", "1000"],
         machine)
@@ -470,6 +492,9 @@ def _tail_from_pane_text(text, token, sid, prompt=None):
 
 def _read_pane_text(pane, machine, source="recent-unwrapped", lines=200):
     """One pane read; returns (text | None, error_rc | None)."""
+    guard_rc = _wait_read_guard_rc()
+    if guard_rc is not None:
+        return None, guard_rc
     if source == "visible":
         args = ["pane", "read", pane, "--source", "visible"]
     else:
@@ -553,6 +578,9 @@ def _confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True):
     records whether this confirmation actually ran --lines 200."""
     global _CONFIRM_DEEP
     _CONFIRM_DEEP = False
+    guard_rc = _wait_read_guard_rc()
+    if guard_rc is not None:
+        return None
     def _st():
         if no_agent:
             return None
@@ -656,12 +684,17 @@ class _ReadGate:
         self._last_read = time.time()
 
 def _finish_sentinel(l, sid, ml, pane, token, machine, prompt=None):
+    guard_rc = _wait_read_guard_rc()
+    if guard_rc is not None:
+        return guard_rc
     rec = _safe_get(l, sid) or {}
     if rec.get("summary"):
         # summary is the higher-priority payload; skip the pane read
         return _finish_done(l, sid, ml, None, None, None)
     tail, last_line, note = _completion_tail(
         pane, token, sid, machine, prompt=prompt)
+    if _WAIT_GUARD_RC is not None:
+        return _WAIT_GUARD_RC
     return _finish_done(l, sid, ml, tail, note, last_line)
 
 def _finish_done(l, sid, ml, tail=None, tail_note=None, last_line=None):
@@ -698,7 +731,7 @@ def _finish_done(l, sid, ml, tail=None, tail_note=None, last_line=None):
     return out
 
 def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
-                  mode, pre_read_check=None):
+                  mode):
     """Shared sentinel/lifecycle wait loop.
 
     mode="sentinel": wait-output fast path, then agent-wait backstop.
@@ -726,8 +759,9 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
     saw_activity = False
     idle_since = None
     scanned = False
-    pre_read_done = pre_read_check is None
     while deadline is None or time.time() < deadline:
+        if _WAIT_GUARD_RC is not None:
+            return _WAIT_GUARD_RC
         rec = _wait_round_rec(l, sid)
         if rec:
             seen_record = True
@@ -745,11 +779,6 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
             pane, machine,
             False if mode == "lifecycle" else no_agent,
             True if mode == "lifecycle" else accept_unknown)
-        if gate != 8 and not pre_read_done:
-            pre_read_done = True
-            check_rc = pre_read_check()
-            if check_rc is not None:
-                return check_rc
         if last_status == "working":
             observed_working = True
             idle_since = None
@@ -771,6 +800,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
             if mode == "sentinel":
                 # Only status gates (3/5/9) get the pre-give-up rescan.
                 last, _e = _sentinel_scan_tail(pane, token, sid, machine)
+                if _WAIT_GUARD_RC is not None:
+                    return _WAIT_GUARD_RC
                 if last:
                     return _finish_sentinel(
                         l, sid, last, pane, token, machine, prompt=prompt)
@@ -814,6 +845,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                         pane, token, sid, machine, no_agent,
                         allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
+                    if _WAIT_GUARD_RC is not None:
+                        return _WAIT_GUARD_RC
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine, prompt=prompt)
@@ -840,6 +873,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                         pane, token, sid, machine, no_agent,
                         allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
+                    if _WAIT_GUARD_RC is not None:
+                        return _WAIT_GUARD_RC
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine, prompt=prompt)
@@ -912,6 +947,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                         pane, token, sid, machine, no_agent,
                         allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
+                    if _WAIT_GUARD_RC is not None:
+                        return _WAIT_GUARD_RC
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine,
@@ -973,6 +1010,8 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                         pane, token, sid, machine, no_agent,
                         allow_deep=True)
                     did_deep = did_deep or _CONFIRM_DEEP
+                    if _WAIT_GUARD_RC is not None:
+                        return _WAIT_GUARD_RC
                     if conf:
                         return _finish_sentinel(
                             l, sid, conf, pane, token, machine,
@@ -999,18 +1038,14 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                          seen_record)
 
 
-def _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown,
-                   pre_read_check=None):
+def _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown):
     return _wait_unified(pane, sid, token, timeout, machine, no_agent,
-                         accept_unknown, "sentinel",
-                         pre_read_check=pre_read_check)
+                         accept_unknown, "sentinel")
 
 
-def _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown,
-                    pre_read_check=None):
+def _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown):
     return _wait_unified(pane, sid, token, timeout, machine, no_agent,
-                         accept_unknown, "lifecycle",
-                         pre_read_check=pre_read_check)
+                         accept_unknown, "lifecycle")
 
 
 RESPONSE_WARN_S = 15
@@ -1031,6 +1066,9 @@ def _maybe_warn_unresponsive(pane, elapsed, status, observed_working,
 
 
 def _finish_file(l, sid, rp):
+    guard_rc = _wait_read_guard_rc()
+    if guard_rc is not None:
+        return guard_rc
     content = safe_read(sid, rp)
     if content is not None:
         guard = _root_secret_output_block(content, "result")
@@ -1066,10 +1104,12 @@ def _settled_sentinel(pane, token, sid, machine, no_agent, allow_deep=True):
     _CONFIRM_DEEP = False
     conf = _confirm_sentinel(pane, token, sid, machine, no_agent,
                              allow_deep=True)
+    if _WAIT_GUARD_RC is not None:
+        return None, _WAIT_GUARD_RC, did_deep or _CONFIRM_DEEP
     return conf, None, did_deep or _CONFIRM_DEEP
 
 
-def _wait_file(pane, sid, token, timeout, machine, pre_read_check=None):
+def _wait_file(pane, sid, token, timeout, machine):
     """File mode: completion = stable non-empty regular result file, or
     ledger done. Re-reads the ledger every round (result_path may arrive
     late). Tolerates panes without an agent."""
@@ -1081,8 +1121,9 @@ def _wait_file(pane, sid, token, timeout, machine, pre_read_check=None):
     seen_record = False
     idle_since = None
     scanned = False
-    pre_read_done = pre_read_check is None
     while deadline is None or time.time() < deadline:
+        if _WAIT_GUARD_RC is not None:
+            return _WAIT_GUARD_RC
         rec = _wait_round_rec(l, sid)
         if rec:
             seen_record = True
@@ -1118,11 +1159,6 @@ def _wait_file(pane, sid, token, timeout, machine, pre_read_check=None):
             except Exception:
                 st = None
                 seq = None
-        if rc == 0 and not pre_read_done:
-            pre_read_done = True
-            check_rc = pre_read_check()
-            if check_rc is not None:
-                return check_rc
         if st == "working":
             idle_since = None
         elif (not seen_record and st in ("idle", "done")
@@ -1164,6 +1200,8 @@ def _wait_file(pane, sid, token, timeout, machine, pre_read_check=None):
             conf, serr, did_deep = _settled_sentinel(
                 pane, token, sid, machine, False, allow_deep=deep_allowed)
             scanned = True
+            if _WAIT_GUARD_RC is not None:
+                return _WAIT_GUARD_RC
             if serr is not None:
                 read_gate.note_read(st, seq, machine, deep=did_deep)
                 return serr
@@ -1460,12 +1498,16 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
         }
 
 
-def _wait_live_target_label(pane, machine, boundary_session):
+def _wait_live_target_label(pane, machine, boundary_session,
+                            fail_closed=False):
     """Read the target's live pane label before an ordinary wait read.
 
     Returns ``(label, error_code)``.  Boundary sessions require strict
-    metadata and fail closed with ``E_TRUST_BINDING``; ordinary sessions keep
-    the historical loose handling for minimal test stubs without a label.
+    metadata.  In the guarded new-record path (``fail_closed``), a failed or
+    malformed live query rejects with ``E_TRUST_BINDING``; only the accepted
+    minimal test stub that returns a valid pane object without a ``label``
+    key is treated as unlabeled.  Legacy records without ``target_label`` in
+    an ordinary session keep their historical tolerant parse.
     """
     rc, out, _err = run_herdr(["pane", "get", pane], machine)
     if boundary_session:
@@ -1476,15 +1518,35 @@ def _wait_live_target_label(pane, machine, boundary_session):
             return None, "E_TRUST_BINDING"
         return parsed[1], None
     if rc != 0:
-        return None, None
+        return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
     try:
-        pane_obj = json.loads(out)["result"]["pane"]
-        if not isinstance(pane_obj, dict) or "label" not in pane_obj:
-            return None, None
-        label = pane_obj.get("label")
-        return (label, None) if isinstance(label, str) else (None, None)
+        data = json.loads(out)
     except Exception:
+        return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
+    if not isinstance(data, dict):
+        return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
+    if "error" in data:
+        return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
+    if not data:
+        return None, None  # accepted minimal stub without pane metadata
+    result = data.get("result")
+    if result is None:
+        return None, None  # accepted minimal stub without pane metadata
+    if not isinstance(result, dict):
+        return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
+    if "pane" not in result:
+        return None, None  # accepted minimal stub without pane metadata
+    pane_obj = result.get("pane")
+    if not isinstance(pane_obj, dict):
+        return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
+    if "label" not in pane_obj:
         return None, None
+    label = pane_obj.get("label")
+    if label is None:
+        return "", None
+    if not isinstance(label, str):
+        return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
+    return label, None
 
 
 def cmd_wait(target, token, timeout, mode=None, machine=None,
@@ -1567,31 +1629,39 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         if known_labels:
             return _trusted_target_error(known_labels[0])
 
+        live_fail_closed = bool(boundary_session or rec_label is not None)
+
         def check_live_target():
             live_label, live_err = _wait_live_target_label(
-                pane, machine, strict_metadata)
+                pane, machine, strict_metadata, fail_closed=live_fail_closed)
             if live_err:
                 return _policy_fail(live_err)
             if isinstance(live_label, str) and "#" in live_label:
                 return _trusted_target_error(live_label)
             return None
 
-        pre_read_check = check_live_target
-        if rec0 is not None or boundary_session or strict_metadata:
-            check_rc = pre_read_check()
+        if boundary_session or (rec0 is not None and rec_label is None):
+            check_rc = check_live_target()
             if check_rc is not None:
                 return check_rc
-            pre_read_check = None
         if mode is None:
             rec = rec0 or {}
             mode = rec.get("mode") or "sentinel"
-        if mode == "file":
-            result = _wait_file(pane, sid, token, timeout, machine,
-                                pre_read_check=pre_read_check)
-        elif mode == "lifecycle":
-            result = _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown, pre_read_check=pre_read_check)
-        else:
-            result = _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown, pre_read_check=pre_read_check)
+        global _WAIT_READ_GUARD, _WAIT_GUARD_RC
+        _WAIT_READ_GUARD = check_live_target
+        _WAIT_GUARD_RC = None
+        try:
+            if mode == "file":
+                result = _wait_file(pane, sid, token, timeout, machine)
+            elif mode == "lifecycle":
+                result = _wait_lifecycle(pane, sid, token, timeout, machine,
+                                         no_agent, accept_unknown)
+            else:
+                result = _wait_sentinel(pane, sid, token, timeout, machine,
+                                        no_agent, accept_unknown)
+        finally:
+            _WAIT_READ_GUARD = None
+            _WAIT_GUARD_RC = None
     if isinstance(result, dict) and result.get("status") == "done":
         guard = _output_payload_secret_rc(result)
         if guard is not None:
