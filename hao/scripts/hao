@@ -448,7 +448,8 @@ _AGENT_KIND_PROCESS_NAMES = {
 }
 
 
-def _strict_trust_pane_metadata(out, expected_pane, require_workspace=True):
+def _strict_trust_pane_metadata(out, expected_pane, require_workspace=True,
+                                require_label=None):
     """Parse strict `pane get` metadata for a trust operation."""
     if not out:
         return None
@@ -466,12 +467,15 @@ def _strict_trust_pane_metadata(out, expected_pane, require_workspace=True):
         return None
     if pane_obj.get("pane_id") != expected_pane:
         return None
-    if "label" in pane_obj:
+    if require_label is None:
+        require_label = bool(require_workspace)
+    label_present = "label" in pane_obj
+    if label_present:
         label = pane_obj.get("label")
-        if label is None:
-            label = ""
         if not isinstance(label, str):
             return None
+    elif require_label:
+        return None
     else:
         label = ""
     workspace_id = pane_obj.get("workspace_id")
@@ -483,6 +487,7 @@ def _strict_trust_pane_metadata(out, expected_pane, require_workspace=True):
                 not isinstance(workspace_id, str) or not workspace_id):
             return None
     return {"pane_obj": pane_obj, "label": label,
+            "label_present": label_present,
             "workspace_id": workspace_id}
 
 
@@ -758,38 +763,127 @@ def _os_process_info(pid):
     return None
 
 
-def _os_direct_children(parent_pid):
-    """Return live direct children of parent_pid, or None if unobservable."""
-    if not isinstance(parent_pid, int) or isinstance(parent_pid, bool) \
-            or parent_pid <= 0:
+def _linux_proc_child_pids(parent_pid):
+    task_root = os.path.join(PROC_ROOT, str(parent_pid), "task")
+    try:
+        names = os.listdir(task_root)
+    except Exception:
         return None
-    if sys.platform.startswith("linux"):
+    if not names:
+        return None
+    pids = set()
+    read_any = False
+    for name in names:
+        if not name.isdigit():
+            continue
+        path = os.path.join(task_root, name, "children")
+        if not os.path.exists(path):
+            return None
         try:
-            names = os.listdir(PROC_ROOT)
+            with open(path, encoding="utf-8") as fh:
+                raw = fh.read()
         except Exception:
             return None
-        children = []
-        for name in names:
-            if not name.isdigit():
-                continue
-            node = _parse_proc_stat(int(name))
-            if node and node.get("ppid") == parent_pid:
-                children.append(node)
-        return children
+        read_any = True
+        for token in raw.split():
+            try:
+                pid = int(token)
+            except Exception:
+                return None
+            if pid <= 0 or pid == parent_pid:
+                return None
+            pids.add(pid)
+    return sorted(pids) if read_any else None
+
+
+def _pgrep_child_pids(parent_pid):
     try:
         proc = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,ppid=,lstart=,etime=,comm="],
+            ["pgrep", "-P", str(parent_pid)],
+            capture_output=True, text=True, timeout=5,
+            env=_ps_env())
+    except Exception:
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    pids = set()
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if len(line.split()) != 1:
+            return None
+        try:
+            pid = int(line)
+        except Exception:
+            return None
+        if pid <= 0 or pid == parent_pid:
+            return None
+        pids.add(pid)
+    if proc.returncode == 1 and pids:
+        return None
+    return sorted(pids)
+
+
+def _minimal_ps_child_pids(parent_pid):
+    """Enumerate child PIDs with only pid/ppid fields, then sample targets."""
+    try:
+        proc = subprocess.run(
+            ["ps", "-ax", "-o", "pid=,ppid="],
             capture_output=True, text=True, timeout=5,
             env=_ps_env())
     except Exception:
         return None
     if proc.returncode != 0:
         return None
-    children = []
+    pids = set()
     for line in (proc.stdout or "").splitlines():
-        node = _parse_ps_row(line)
-        if node and node.get("ppid") == parent_pid:
-            children.append(node)
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            return None
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+        except Exception:
+            return None
+        if pid <= 0 or ppid < 0:
+            return None
+        if pid == parent_pid and ppid == parent_pid:
+            return None
+        if ppid == parent_pid and pid != parent_pid:
+            pids.add(pid)
+    return sorted(pids)
+
+
+def _os_direct_children(parent_pid):
+    """Return live direct children of parent_pid, or None if unobservable.
+
+    Linux reads only the target shell's per-thread children files (falling
+    back to targeted ``pgrep -P``); other POSIX hosts use a minimal
+    whole-machine pid/ppid scan followed by targeted per-child ps probes.
+    Any partial or inconsistent observation fails closed with None.
+    """
+    if not isinstance(parent_pid, int) or isinstance(parent_pid, bool) \
+            or parent_pid <= 0:
+        return None
+    if sys.platform.startswith("linux"):
+        pids = _linux_proc_child_pids(parent_pid)
+        if pids is None:
+            pids = _pgrep_child_pids(parent_pid)
+    else:
+        pids = _minimal_ps_child_pids(parent_pid)
+    if pids is None:
+        return None
+    children = []
+    for pid in pids:
+        node = _os_process_info(pid)
+        if not node or node.get("pid") != pid:
+            return None
+        if node.get("ppid") != parent_pid:
+            return None
+        children.append(node)
     return children
 
 
@@ -1066,6 +1160,7 @@ def _build_trust_target_snapshot(pane, meta, agent_obj):
         "pane_id": pane,
         "workspace_id": meta["workspace_id"],
         "label": meta["label"],
+        "label_strict": bool(meta.get("label_present", True)),
         "orig_agent_name": agent_obj.get("name"),
         "agent_kind": kind,
         "instance_fields": _trust_instance_snapshot(
@@ -1097,8 +1192,10 @@ def _trust_target_recheck(snapshot, expected_name, machine, roles,
             return "E_TRUST_BINDING", None
         return herdr_error_rc(err, 8), None
     require_workspace = snapshot["workspace_id"] is not None
-    meta = _strict_trust_pane_metadata(out, pane,
-                                       require_workspace=require_workspace)
+    require_label = snapshot.get("label_strict", require_workspace)
+    meta = _strict_trust_pane_metadata(
+        out, pane, require_workspace=require_workspace,
+        require_label=require_label)
     if meta is None:
         return "E_TRUST_BINDING", None
     if meta["workspace_id"] != snapshot["workspace_id"]:
@@ -1194,17 +1291,6 @@ def _caller_trust_observation(hint_pane, roles, snapshot=None,
     }, None
 
 
-def _resolve_trust_endpoint(machine):
-    if machine is None:
-        return {"service_id": "local", "is_local": True}, None
-    canonical, rc, _entries = _resolve_canonical_machine_context(
-        machine, strict=True)
-    if rc:
-        return None, rc
-    return {"service_id": f"machine:{canonical}", "is_local": False,
-            "machine": canonical}, None
-
-
 def _authorize_delegated_trust_grant(hint_pane, target_pane, roles):
     observation, err = _caller_trust_observation(hint_pane, roles)
     if err:
@@ -1258,6 +1344,18 @@ def _trust_recheck_result(code):
     return code
 
 
+def _trust_status_hint(machine, pane):
+    if machine:
+        return f"hao status {pane} --show-trust --machine {machine} --json"
+    return f"hao status {pane} --show-trust --json"
+
+
+def _trust_revoke_hint(machine, pane, name, role):
+    suffix = f" --machine {machine}" if machine else ""
+    return (f"hao name {pane} {name} --role {role} --untrusted"
+            f"{suffix}")
+
+
 def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                       machine):
     nm = _load_module("names", "names.py")
@@ -1270,9 +1368,8 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
     managed = bool(hint_pane)
     if managed:
         if machine is not None:
-            _endpoint, _ep_rc = _resolve_trust_endpoint(machine)
-            # S1: a remote target's process start time cannot be verified
-            # from this machine, so automatic delegation fails closed.
+            # This version does not offer cross-machine automatic grants:
+            # remote target generation evidence cannot be verified locally.
             return _policy_fail("E_TRUST_AUTHORITY")
         if hint_pane == pane:
             return _policy_fail("E_TRUST_AUTHORITY")
@@ -1397,8 +1494,9 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         return fail(
             8, f"pane rename failed or its response was lost; actual "
                f"permissions unknown; the trust marker may already be active; "
-               f"verify with hao status {pane} --show-trust --json "
-               f"and revoke with --untrusted if needed")
+               f"verify with {_trust_status_hint(machine, pane)} and revoke "
+               f"with {_trust_revoke_hint(machine, pane, name, role)} if "
+               f"needed")
     readback_err, _agent = _trust_target_recheck(
         snapshot, name, machine, roles, expect_label=label,
         require_active_trusted=True)
@@ -1411,10 +1509,11 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
             readback_err = "E_TRUST_BINDING"
     if readback_err is not None:
         print("hao name: warning: the trust marker was written, but "
-              "readback failed; actual permissions unknown; the target may "
-              "already be active; verify with hao status "
-              f"{pane} --show-trust --json and revoke with --untrusted if "
-              "needed", file=sys.stderr)
+              "post-marker verification failed; actual permissions unknown; "
+              "the target may already be active; verify with "
+              f"{_trust_status_hint(machine, pane)} and revoke with "
+              f"{_trust_revoke_hint(machine, pane, name, role)} if needed",
+              file=sys.stderr)
         return _policy_fail("E_TRUST_BINDING")
     if _JSON_OUTPUT:
         payload = {"ok": True, "pane_id": pane, "name": name, "role": role,

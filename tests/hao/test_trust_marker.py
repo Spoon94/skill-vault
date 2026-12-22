@@ -1356,7 +1356,9 @@ class TestDelegatedTrustGrant(TrustCase):
                     env=self.MANAGED_ENV)
                 self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
                 self.assertEqual(world.renames(), [])
-                self.assertTrue(any(
+                self.assertEqual(world.call_args(), [
+                    ("machine", "status", selector)])
+                self.assertFalse(any(
                     list(a[:3]) == ["machine", "list", "--json"]
                     for a in world.call_args()))
 
@@ -1953,48 +1955,6 @@ class TestDelegatedTrustGrant(TrustCase):
             for patch in reversed(patches):
                 patch.stop()
 
-    def test_ps_calls_force_c_locale(self):
-        calls = []
-
-        def fake(args, **kw):
-            calls.append((list(args), dict(kw)))
-            env = kw.get("env") or {}
-            if args[:2] == ["ps", "-o"] and "-p" in args:
-                pid = int(args[args.index("-p") + 1])
-                if env.get("LC_ALL") == "C":
-                    ppid = 1 if pid == 321 else 100
-                    row = (f"  {pid} {ppid} Tue Dec 22 19:48:10 2026 "
-                           f"00:05 /usr/bin/fixture\n")
-                else:
-                    row = (f"  {pid} 1 二 12/22 19:48:10 2026 "
-                           f"00:05 /usr/bin/fixture\n")
-                return mock.Mock(returncode=0, stdout=row, stderr="")
-            if args[:2] == ["ps", "-E"]:
-                return mock.Mock(
-                    returncode=0,
-                    stdout="claude HERDR_PANE_ID=w1:p1\n", stderr="")
-            if args[:3] == ["ps", "-ax", "-o"]:
-                return mock.Mock(
-                    returncode=0,
-                    stdout=("  101 100 Tue Dec 22 19:48:10 2026 00:05 "
-                            "/usr/bin/claude\n"
-                            "  100 1 Tue Dec 22 19:48:10 2026 00:05 "
-                            "/bin/zsh\n"), stderr="")
-            return mock.Mock(returncode=0, stdout="", stderr="")
-
-        with mock.patch.dict(os.environ, {"LC_ALL": "zh_CN.UTF-8"}), \
-                mock.patch.object(hao.subprocess, "run", side_effect=fake):
-            node = hao._os_process_info(321)
-            self.assertEqual(node["pid"], 321)
-            self.assertEqual(node["ppid"], 1)
-            self.assertEqual(
-                hao._os_process_pane_env_values(321), {"w1:p1"})
-            children = hao._os_direct_children(100)
-            self.assertEqual([c["pid"] for c in children], [101])
-            hao._ps_run(["-axww", "-o", "pid=,ppid=,pgid=,etime=,command="])
-        for args, kw in calls:
-            self.assertEqual((kw.get("env") or {}).get("LC_ALL"), "C", args)
-
     def test_pane_process_info_parser_shape_and_malformed(self):
         world = FullWorld()
         pane = world.add_pane("w2:p9", label="", workspace="w2",
@@ -2134,6 +2094,223 @@ class TestDelegatedTrustGrant(TrustCase):
         self.assertEqual(rc, 0, (out, err))
         data = json.loads(out.strip().splitlines()[-1])
         self.assertEqual(data["granted_by"], "agent:raven")
+
+    def test_automatic_requires_explicit_label_metadata(self):
+        cases = (
+            ("caller_missing_label",
+             lambda w, c, t: c["pane"].pop("label")),
+            ("caller_null_label",
+             lambda w, c, t: c["pane"].update(label=None)),
+            ("caller_nonstring_label",
+             lambda w, c, t: c["pane"].update(label=123)),
+            ("target_missing_label",
+             lambda w, c, t: t["pane"].pop("label")),
+            ("target_null_label",
+             lambda w, c, t: t["pane"].update(label=None)),
+            ("target_nonstring_label",
+             lambda w, c, t: t["pane"].update(label=["x"])),
+        )
+        for label, mutate in cases:
+            with self.subTest(case=label):
+                world, caller, target = self.standard()
+                mutate(world, caller, target)
+                rc, out, err = self.run_full(
+                    world, self.grant_args(), env=self.MANAGED_ENV)
+                self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
+                self.assertEqual(world.renames(), [])
+
+    def test_human_missing_label_still_grants_explicitly(self):
+        world = FullWorld()
+        target = world.add_pane(
+            "w2:p9", label="", workspace="w2", kind="claude", name="alder")
+        target["pane"].pop("label")
+        gate = mock.Mock(return_value=None)
+        rc, out, err = self.run_full(
+            world, ["name", "w2:p9", "birch", "--role", "analyst",
+                    "--trusted", "--json"], patch_gate=gate)
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["granted_by"], "human")
+        self.assertEqual(target["pane"]["label"],
+                         "hao-birch-analyst-#trusted")
+
+    def test_remote_manual_grant_failure_names_profile_and_pane(self):
+        with self.subTest(case="lost_marker_response"):
+            world = FullWorld()
+            target = world.add_pane(
+                "w2:p9", label="", workspace="w2", kind="claude",
+                name="alder")
+            world.widths[("lab", "w2:p9")] = 112
+            world.pane_rename_mode = "timeout_written"
+            gate = mock.Mock(return_value=None)
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "birch", "--role", "analyst",
+                        "--trusted", "--machine", "lab", "--json"],
+                patch_gate=gate)
+            self.assertEqual(rc, 8, (out, err))
+            payload = json.loads(out.strip().splitlines()[-1])
+            self.assertFalse(payload["ok"])
+            self.assertNotIn('"ok": true', out)
+            self.assertEqual(len(world.renames(("pane", "rename"))), 1)
+            self.assertIn(
+                "hao status w2:p9 --show-trust --machine lab --json",
+                payload["error"])
+            self.assertIn(
+                "hao name w2:p9 birch --role analyst "
+                "--untrusted --machine lab", payload["error"])
+            self.assertEqual(target["pane"]["label"],
+                             "hao-birch-analyst-#trusted")
+
+        with self.subTest(case="remote_readback_failure"):
+            world = FullWorld()
+            target = world.add_pane(
+                "w2:p9", label="", workspace="w2", kind="claude",
+                name="alder")
+            world.widths[("lab2", "w2:p9")] = 112
+
+            def after_hook(w, call, machine):
+                if call[:2] == ["pane", "rename"]:
+                    w.agents.remove(target["agent"])
+            world.after_hooks.append(after_hook)
+            gate = mock.Mock(return_value=None)
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "birch", "--role", "analyst",
+                        "--trusted", "--machine", "lab2", "--json"],
+                patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertNotIn('"ok": true', out)
+            self.assertNotIn("granted_by", out)
+            self.assertEqual(len(world.renames(("pane", "rename"))), 1)
+            self.assertIn(
+                "hao status w2:p9 --show-trust --machine lab2 --json", err)
+            self.assertIn(
+                "hao name w2:p9 birch --role analyst --untrusted "
+                "--machine lab2", err)
+            self.assertIn("actual permissions unknown", err)
+            self.assertIn("may already be active", err)
+
+    def test_ps_calls_force_c_locale_and_use_minimal_child_probe(self):
+        calls = []
+        ppids = {321: 1, 101: 100, 102: 100}
+
+        def fake(args, **kw):
+            calls.append((list(args), dict(kw)))
+            env = kw.get("env") or {}
+            if args[:2] == ["ps", "-o"] and "-p" in args:
+                pid = int(args[args.index("-p") + 1])
+                if env.get("LC_ALL") == "C":
+                    row = (f"  {pid} {ppids[pid]} Tue Dec 22 19:48:10 2026 "
+                           f"00:05 /usr/bin/fixture\n")
+                else:
+                    row = (f"  {pid} {ppids[pid]} 二 12/22 19:48:10 2026 "
+                           f"00:05 /usr/bin/fixture\n")
+                return mock.Mock(returncode=0, stdout=row, stderr="")
+            if args[:2] == ["ps", "-E"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout="claude HERDR_PANE_ID=w1:p1\n", stderr="")
+            if args[:3] == ["ps", "-ax", "-o"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=" 100 1\n 101 100\n 102 100\n", stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.dict(os.environ, {"LC_ALL": "zh_CN.UTF-8"}), \
+                mock.patch.object(hao.subprocess, "run", side_effect=fake):
+            node = hao._os_process_info(321)
+            self.assertEqual(node["pid"], 321)
+            self.assertEqual(node["ppid"], 1)
+            self.assertEqual(
+                hao._os_process_pane_env_values(321), {"w1:p1"})
+            with mock.patch.object(hao.sys, "platform", "darwin"):
+                children = hao._os_direct_children(100)
+            self.assertEqual([c["pid"] for c in children], [101, 102])
+            hao._ps_run(["-axww", "-o", "pid=,ppid=,pgid=,etime=,command="])
+        for args, kw in calls:
+            self.assertEqual((kw.get("env") or {}).get("LC_ALL"), "C", args)
+        self.assertFalse(any(
+            any("lstart" in str(part) for part in args)
+            and "-ax" in args for args, _kw in calls))
+
+    def test_direct_children_fail_closed_on_incomplete_visibility(self):
+        calls = []
+        ppids = {101: 100, 102: 100}
+
+        def fake(args, **kw):
+            calls.append((list(args), dict(kw)))
+            if args[:3] == ["ps", "-ax", "-o"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=" 100 1\n 101 100\n 102 100\n", stderr="")
+            if args[:2] == ["ps", "-o"] and "-p" in args:
+                pid = int(args[args.index("-p") + 1])
+                if pid == 102:
+                    return mock.Mock(returncode=1, stdout="", stderr="")
+                return mock.Mock(
+                    returncode=0,
+                    stdout=(f"  {pid} {ppids[pid]} Tue Dec 22 19:48:10 "
+                            f"2026 00:05 /usr/bin/claude\n"), stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(hao.sys, "platform", "darwin"), \
+                mock.patch.object(hao.subprocess, "run", side_effect=fake):
+            self.assertIsNone(hao._os_direct_children(100))
+        self.assertEqual(calls[0][0], ["ps", "-ax", "-o", "pid=,ppid="])
+
+        def malformed(args, **kw):
+            if args[:3] == ["ps", "-ax", "-o"]:
+                return mock.Mock(
+                    returncode=0, stdout=" 101 100 extra\n", stderr="")
+            raise AssertionError("targeted probe must not run")
+
+        with mock.patch.object(hao.sys, "platform", "darwin"), \
+                mock.patch.object(hao.subprocess, "run",
+                                  side_effect=malformed):
+            self.assertIsNone(hao._os_direct_children(100))
+
+    def test_linux_child_enumeration_is_targeted(self):
+        def write_proc(root, pid, ppid, comm="claude", ticks=100):
+            base = os.path.join(root, str(pid))
+            os.makedirs(base, exist_ok=True)
+            with open(os.path.join(base, "stat"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(
+                    f"{pid} ({comm}) S {ppid} {pid} {pid} 0 -1 "
+                    "0 0 0 0 0 0 0 0 0 0 0 0 0 "
+                    f"{ticks} 0 0\n")
+            with open(os.path.join(base, "comm"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(comm + "\n")
+
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "uptime"), "w",
+                      encoding="utf-8") as fh:
+                fh.write("1000.0 0\n")
+            task_dir = os.path.join(root, "100", "task", "100")
+            os.makedirs(task_dir)
+            with open(os.path.join(task_dir, "children"), "w",
+                      encoding="utf-8") as fh:
+                fh.write("11 12\n")
+            write_proc(root, 11, 100, "zsh", 900)
+            write_proc(root, 12, 100, "claude", 950)
+            with mock.patch.object(hao, "PROC_ROOT", root), \
+                    mock.patch.object(hao.sys, "platform", "linux"), \
+                    mock.patch.object(
+                        hao.subprocess, "run",
+                        side_effect=AssertionError("no whole scan")):
+                children = hao._os_direct_children(100)
+            self.assertEqual([c["pid"] for c in children], [11, 12])
+            self.assertTrue(all(c["ppid"] == 100 for c in children))
+
+            os.remove(os.path.join(root, "12", "stat"))
+            with mock.patch.object(hao, "PROC_ROOT", root), \
+                    mock.patch.object(hao.sys, "platform", "linux"), \
+                    mock.patch.object(
+                        hao.subprocess, "run",
+                        side_effect=AssertionError("no whole scan")):
+                self.assertIsNone(hao._os_direct_children(100))
 
 
 if __name__ == "__main__":
