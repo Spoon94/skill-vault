@@ -15,24 +15,7 @@ MODES = TEAM / "references" / "mode-selection.md"
 LAYOUTS = TEAM / "references" / "layouts.md"
 TEARDOWN = TEAM / "references" / "teardown.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
-ALLOWED_HAO = {
-    "hao/SKILL.md",
-    "hao/README.md",
-    "hao/CHANGELOG.md",
-    "hao/scripts/hao",
-    "hao/scripts/names.py",
-    "hao/scripts/waiting.py",
-    "hao/references/architect-principles.md",
-    "hao/references/decision-log.md",
-    "hao/references/evidence-review.md",
-    "hao/references/handoff-brief.md",
-    "hao/references/names.md",
-    "hao/references/protocol.md",
-    "hao/references/remote.md",
-    "hao/references/restore.md",
-    "hao/references/roles.md",
-    "hao/references/workflow.md",
-}
+ALLOWED_HAO = set()
 
 sys.path.insert(0, str(HAO.parent))
 _loader = SourceFileLoader("hao", str(HAO))
