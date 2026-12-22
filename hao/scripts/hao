@@ -1562,25 +1562,30 @@ class _TrustLockUnavailable(Exception):
 
 def _trust_lock_root():
     import pwd
-    return os.path.realpath(pwd.getpwuid(os.geteuid()).pw_dir)
+    home = pwd.getpwuid(os.geteuid()).pw_dir
+    if not isinstance(home, str) or not home or not os.path.isabs(home):
+        raise _TrustLockUnavailable()
+    return os.path.realpath(home)
 
 
 @contextlib.contextmanager
 def _trust_mutation_lock(timeout=None):
-    limit = _TRUST_LOCK_TIMEOUT if timeout is None else timeout
-    root = _trust_lock_root()
-    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-             | getattr(os, "O_CLOEXEC", 0))
-    try:
-        fd = os.open(root, flags)
-    except OSError as exc:
-        raise _TrustLockUnavailable() from exc
+    fd = None
     locked = False
     try:
+        limit = _TRUST_LOCK_TIMEOUT if timeout is None else timeout
         try:
-            st = os.fstat(fd)
-        except OSError as exc:
+            raw_root = os.fspath(_trust_lock_root())
+        except Exception as exc:
             raise _TrustLockUnavailable() from exc
+        if not isinstance(raw_root, str) or not raw_root or \
+                not os.path.isabs(raw_root):
+            raise _TrustLockUnavailable()
+        root = os.path.realpath(raw_root)
+        flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(root, flags)
+        st = os.fstat(fd)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
             raise _TrustLockUnavailable()
         deadline = time.monotonic() + limit
@@ -1602,6 +1607,21 @@ def _trust_mutation_lock(timeout=None):
                         raise _TrustLockBusy()
                     continue
                 raise _TrustLockUnavailable()
+    except (_TrustLockBusy, _TrustLockUnavailable):
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    except Exception as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise _TrustLockUnavailable() from exc
+    try:
         yield
     finally:
         if locked:
@@ -1609,10 +1629,11 @@ def _trust_mutation_lock(timeout=None):
                 fcntl.flock(fd, fcntl.LOCK_UN)
             except OSError:
                 pass
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _trust_lock_fail(exc):
@@ -1932,7 +1953,11 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
             return herdr_error_rc(err2, 8)
         rc3, _, err3 = run_herdr(["agent", "rename", pane, name], machine)
         if rc3 != 0:
-            return herdr_error_rc(err3, 8)
+            code = herdr_error_rc(err3, 8)
+            if untrusted:
+                _set_error("trust marker was removed, but the ordinary agent "
+                           "name rename failed; the name needs verification")
+            return code
         if _JSON_OUTPUT:
             payload = {"ok": True, "pane_id": pane, "name": name,
                        "role": role, "tier": tier, "label": label,
@@ -1963,6 +1988,12 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                 return fail(8, "herdr returned invalid JSON for agent get")
         elif _herdr_err_code(erra) != "agent_not_found":
             return herdr_error_rc(erra, 8)
+        pane_snapshot = pane_obj if isinstance(pane_obj, dict) else {}
+        revoke_workspace = ("workspace_id" in pane_snapshot,
+                            pane_snapshot.get("workspace_id"))
+        revoke_has_agent = revoke_agent is not None
+        revoke_agent_name = (revoke_agent.get("name")
+                             if revoke_has_agent else None)
         revoke_instance = _trust_instance_snapshot(pane_obj, revoke_agent)
         gate_code = _trust_gate(machine or "local", pane, name, role or "-",
                                 cur or "-", action="revoke")
@@ -1986,6 +2017,11 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                         raise ValueError("pane")
                 except Exception:
                     return _policy_fail("E_TRUST_BINDING")
+                if pane_obj2.get("pane_id") != pane:
+                    return _policy_fail("E_TRUST_BINDING")
+                if ("workspace_id" in pane_obj2,
+                        pane_obj2.get("workspace_id")) != revoke_workspace:
+                    return _policy_fail("E_TRUST_BINDING")
                 label2 = pane_obj2.get("label") or ""
                 parsed2 = b.parse_label(label2, roles)
                 if (label2 != cur
@@ -2004,6 +2040,11 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                         return _policy_fail("E_TRUST_BINDING")
                 elif _herdr_err_code(erra2) != "agent_not_found":
                     return herdr_error_rc(erra2, 8)
+                if (agent2 is not None) != revoke_has_agent:
+                    return _policy_fail("E_TRUST_BINDING")
+                if (revoke_has_agent
+                        and agent2.get("name") != revoke_agent_name):
+                    return _policy_fail("E_TRUST_BINDING")
                 if _trust_instance_snapshot(pane_obj2, agent2) != \
                         revoke_instance:
                     return _policy_fail("E_TRUST_BINDING")
@@ -6609,7 +6650,13 @@ def main(argv=None):
             payload = _policy_payload()
             dest = sys.stderr if cmd == "done" else sys.stdout
             print(json.dumps(payload, ensure_ascii=False), file=dest)
-        print(f"hao {cmd}: policy_blocked (exit 11)", file=sys.stderr)
+        policy_info = _POLICY_ERROR or {}
+        if (policy_info.get("error_code") == "E_TRUST_AUTHORITY"
+                and policy_info.get("field") == "trust_write_lock"
+                and _ERROR_DETAIL):
+            print(f"hao {cmd}: {_ERROR_DETAIL} (exit 11)", file=sys.stderr)
+        else:
+            print(f"hao {cmd}: policy_blocked (exit 11)", file=sys.stderr)
         _POLICY_ERROR = None
         _ERROR_DETAIL = None
         _JSON_OUTPUT = False
