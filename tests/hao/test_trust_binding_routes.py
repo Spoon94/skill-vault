@@ -292,6 +292,131 @@ class TestTargetAuthorityRoutes(RoutesCase):
         self.assertNotIn(body, out + err)
 
 
+class TestTaskGrantGenerations(RoutesCase):
+    def dispatch_record(self, world):
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        sid = data["shortid"]
+        rec = ledger_module().Ledger().get(sid)
+        return data, rec
+
+    def frame_read_fn(self, data, body="alpha\nbeta"):
+        sid = data["shortid"]
+        token_hex = data["token"][4:]
+        return lambda w, m, p, l, s: routing.frame_text(
+            sid, token_hex, body=body)
+
+    def test_dispatch_stores_both_grant_ids_without_identity_values(self):
+        world = self.trusted_pair()
+        table = self.binding_table()
+        caller_grant = table["bindings"]["local|w1:p1"]["grant_id"]
+        target_grant = table["bindings"]["local|w1:p2"]["grant_id"]
+        data, rec = self.dispatch_record(world)
+        self.assertEqual(rec["caller_grant_id"], caller_grant)
+        self.assertEqual(rec["target_grant_id"], target_grant)
+        dumped = json.dumps(rec)
+        for raw in ("sess-w1_p1", "sess-w1_p2", "term-w1_p1",
+                    "term-w1_p2"):
+            self.assertNotIn(raw, dumped)
+        self.assertEqual(rec["status"], "running")
+        world.read_fn = self.frame_read_fn(data)
+        rc, out, err = self.run_world(
+            world,
+            ["wait", "w1:p2", "--token", data["token"], "--timeout", "2",
+             "--json"], env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        payload = json.loads(out.strip())
+        self.assertEqual(payload["status"], "done")
+        self.assertEqual(payload["tail"], "alpha\nbeta")
+
+    def test_wait_rejects_changed_caller_or_target_grant_generation(self):
+        with self.subTest(case="caller_changed_session"):
+            world = self.trusted_pair()
+            data, _rec = self.dispatch_record(world)
+            world.read_fn = self.frame_read_fn(data, "NO-LEAK")
+            self.change_session(world, "w1:p1")
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w1:p2", "--token", data["token"],
+                 "--timeout", "2", "--json"], env=self.coord_env())
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertNotIn("NO-LEAK", out + err)
+        with self.subTest(case="new_caller_grant_id"):
+            self.reset_state()
+            world = self.trusted_pair()
+            data, _rec = self.dispatch_record(world)
+            world.read_fn = self.frame_read_fn(data, "NO-LEAK")
+
+            def new_grant(table):
+                table["bindings"]["local|w1:p1"]["grant_id"] = "b" * 32
+
+            self.edit_bindings(new_grant)
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w1:p2", "--token", data["token"],
+                 "--timeout", "2", "--json"], env=self.coord_env())
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertNotIn("NO-LEAK", out + err)
+        with self.subTest(case="new_target_grant_id"):
+            self.reset_state()
+            world = self.trusted_pair()
+            data, _rec = self.dispatch_record(world)
+            world.read_fn = self.frame_read_fn(data, "NO-LEAK")
+
+            def new_target(table):
+                table["bindings"]["local|w1:p2"]["grant_id"] = "c" * 32
+
+            self.edit_bindings(new_target)
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w1:p2", "--token", data["token"],
+                 "--timeout", "2", "--json"], env=self.coord_env())
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertNotIn("NO-LEAK", out + err)
+        with self.subTest(case="legacy_record_without_grant_ids"):
+            self.reset_state()
+            world = self.trusted_pair()
+            data, _rec = self.dispatch_record(world)
+            world.read_fn = self.frame_read_fn(data, "NO-LEAK")
+            path = os.path.join(self.state, data["shortid"] + ".json")
+            with open(path, encoding="utf-8") as fh:
+                rec = json.load(fh)
+            rec.pop("caller_grant_id", None)
+            rec.pop("target_grant_id", None)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(rec, fh)
+            os.chmod(path, 0o600)
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w1:p2", "--token", data["token"],
+                 "--timeout", "2", "--json"], env=self.coord_env())
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertNotIn("NO-LEAK", out + err)
+
+    def test_protected_done_rejects_changed_handler_session(self):
+        world = self.trusted_pair()
+        data, _rec = self.dispatch_record(world)
+        self.change_session(world, "w1:p2")
+        rc, out, err = self.run_world(
+            world, ["done", data["token"], "--json"],
+            env={"HERDR_PANE_ID": "w1:p2"})
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_done(out, err)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        rec = ledger_module().Ledger().get(data["shortid"])
+        self.assertEqual(rec["status"], "running")
+
+
 class TestManagementRoutes(RoutesCase):
     def test_protected_management_requires_active_coordinator(self):
         world = self.trusted_pair()

@@ -1426,6 +1426,25 @@ def _protected_claim_check(l, sid, pane, machine, as_human_direct,
         pane, machine, rec_now)
     if err is not None:
         return rec_now, None, None, err
+    target_grant = actor.get("grant_id")
+    if as_human_direct:
+        stored_target = rec_now.get("target_grant_id")
+        if (not isinstance(stored_target, str) or not stored_target
+                or not isinstance(target_grant, str)
+                or stored_target != target_grant):
+            return rec_now, None, None, _policy_fail("E_TRUST_BINDING")
+    else:
+        stored_caller = rec_now.get("caller_grant_id")
+        stored_target = rec_now.get("target_grant_id")
+        if (not isinstance(stored_caller, str) or not stored_caller
+                or not isinstance(stored_target, str) or not stored_target):
+            return rec_now, None, None, _policy_fail("E_TRUST_BINDING")
+        caller_grant = caller.get("grant_id")
+        if not isinstance(caller_grant, str) or stored_caller != caller_grant:
+            return rec_now, None, None, _policy_fail("E_TRUST_AUTHORITY")
+        if (not isinstance(target_grant, str)
+                or stored_target != target_grant):
+            return rec_now, None, None, _policy_fail("E_TRUST_BINDING")
     if not as_human_direct:
         route = b.decide_route(caller, actor, "wait")
         if not route.get("allowed"):

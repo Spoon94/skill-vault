@@ -3608,6 +3608,16 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
             _sync_egress_slots(state, cfg)
             state["config"] = cfg
 
+        if caller.get("kind") in ("trusted_coordinator", "trusted_handler"):
+            caller_grant_id = caller.get("grant_id")
+            if not isinstance(caller_grant_id, str) or not caller_grant_id:
+                return _policy_fail("E_TRUST_AUTHORITY")
+        else:
+            caller_grant_id = None
+        target_grant_id = (target_record.get("grant_id")
+                           if isinstance(target_record, dict) else None)
+        if not isinstance(target_grant_id, str) or not target_grant_id:
+            return _policy_fail("E_TRUST_BINDING")
         fields = {
             "boundary_version": 1,
             "classification": "sensitive",
@@ -3624,6 +3634,9 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
             "token": token,
             "delivery": "pending",
         }
+        if caller_grant_id is not None:
+            fields["caller_grant_id"] = caller_grant_id
+        fields["target_grant_id"] = target_grant_id
         l.reserve_protected(shortid, target=pane, machine=machine,
                             fields=fields, before_write=_before_write,
                             egress_prepare=_egress_prepare,
