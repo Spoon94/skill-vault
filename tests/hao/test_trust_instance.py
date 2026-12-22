@@ -348,6 +348,15 @@ class TestTrustInstancePinning(TrustCase):
                                       key=key, case="absent_to_present"):
                         world, pane_obj, agent_obj = make_metadata_world(
                             world_kind, pane_has=False, agent_has=False)
+                        if key == "terminal_id":
+                            anchor_session = _session(
+                                value="sess-present-anchor")
+                            pane_obj["agent_session"] = dict(anchor_session)
+                            agent_obj["agent_session"] = dict(
+                                anchor_session)
+                        else:
+                            pane_obj["terminal_id"] = "term-present-anchor"
+                            agent_obj["terminal_id"] = "term-present-anchor"
                         target_obj = (pane_obj if source == "pane"
                                       else agent_obj)
 
