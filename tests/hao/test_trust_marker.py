@@ -242,10 +242,14 @@ class TrustCase(unittest.TestCase):
             if hasattr(world, world_name):
                 patches.append(mock.patch.object(
                     hao, hao_name, side_effect=getattr(world, world_name)))
-        with contextlib.ExitStack() as stack:
-            for patch in patches:
-                stack.enter_context(patch)
-            rc, out, err = run_cli(argv, e)
+        with tempfile.TemporaryDirectory() as lock_root:
+            os.chmod(lock_root, 0o700)
+            patches.append(mock.patch.object(
+                hao, "_trust_lock_root", return_value=lock_root))
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                rc, out, err = run_cli(argv, e)
         if rc != 0:
             raise AssertionError(
                 f"seed human grant failed: rc={rc} out={out!r} err={err!r}")

@@ -1539,16 +1539,18 @@ class TestReviewRegressionsStep2(BindingCase):
             real = os.path.join(self.tmp.name, "real-state-b")
             os.rename(self.state, real)
             os.symlink(real, self.state)
-            before = open(os.path.join(real, BINDING_NAME),
-                          encoding="utf-8").read()
+            with open(os.path.join(real, BINDING_NAME),
+                      encoding="utf-8") as fh:
+                before = fh.read()
             rc, out, err, gate = self.revoke_human(world, name="raven")
             self.assertEqual(rc, 8, (out, err))
             gate.assert_called_once()
             self.assertIn("session binding record could not be cleared", err)
             self.assertEqual(world._pane("w2:p9")["label"],
                              "hao-raven-analyst")
-            after = open(os.path.join(real, BINDING_NAME),
-                         encoding="utf-8").read()
+            with open(os.path.join(real, BINDING_NAME),
+                      encoding="utf-8") as fh:
+                after = fh.read()
             self.assertEqual(before, after)
             self.assertTrue(os.path.islink(self.state))
         with self.subTest(case="wrong_owner"):
