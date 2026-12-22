@@ -1313,7 +1313,7 @@ def _protected_target_check(pane, machine, rec):
         code = _herdr_err_code(err)
         if code in ("pane_not_found", "agent_not_found"):
             return None, None, None, _policy_fail("E_TRUST_BINDING")
-        return None, None, None, herdr_error_rc(err, 8)
+        return None, None, None, _trust_read_error_rc(err)
     try:
         pane_obj = json.loads(out)["result"]["pane"]
         if not isinstance(pane_obj, dict):
@@ -1339,7 +1339,7 @@ def _protected_target_check(pane, machine, rec):
         if code in ("agent_not_found", "pane_not_found"):
             ag = None
         else:
-            return None, None, None, herdr_error_rc(aerr, 8)
+            return None, None, None, _trust_read_error_rc(aerr)
     else:
         try:
             ag = json.loads(aout)["result"]["agent"]
@@ -1772,7 +1772,10 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         except Exception as e:
             _ledger_warn(e)
     if result == 4 and timeout:
-        _set_error(_WAIT_DIAG or f"timeout after {timeout}s")
+        if _WAIT_DIAG:
+            _set_error(_WAIT_DIAG)
+        elif not _ERROR_DETAIL:
+            _set_error(f"timeout after {timeout}s")
     return result
 
 def _verify_wake_target(wake):
@@ -1838,6 +1841,48 @@ def _verify_wake_target(wake):
     # query is a transport failure: refuse the notification and report its
     # exit code.
     return wake_pane, None, herdr_error_rc(_err, 8)
+
+
+def _protected_done_generation_error(rec, caller):
+    """Return a policy error code when the completing seat's side, machine,
+    or grant generation does not match the sensitive task record."""
+    if not isinstance(rec, dict) or rec.get("classification") != "sensitive":
+        return None
+    caller_pane = caller.get("pane") if isinstance(caller, dict) else None
+    rec_target = (rec.get("target_pane") if "target_pane" in rec
+                  else rec.get("target"))
+    rec_machine = (rec.get("target_machine")
+                   if "target_machine" in rec else rec.get("machine"))
+    rec_caller = rec.get("caller_pane")
+    target_local = rec_machine in (None, "")
+    sides = []
+    if isinstance(caller_pane, str) and caller_pane:
+        if caller_pane == rec_target and target_local:
+            sides.append("target")
+        if caller_pane == rec_caller:
+            sides.append("caller")
+    if not sides:
+        return "E_ROUTE_DENIED"
+    if caller.get("kind") == "trusted_handler" and "target" not in sides:
+        return "E_ROUTE_DENIED"
+    live_grant = caller.get("grant_id")
+    for side in sides:
+        if side == "target":
+            stored = rec.get("target_grant_id")
+            if (not isinstance(stored, str) or not stored
+                    or not isinstance(live_grant, str) or not live_grant):
+                return "E_TRUST_BINDING"
+            if stored != live_grant:
+                return "E_TRUST_BINDING"
+        else:
+            stored = rec.get("caller_grant_id")
+            if not isinstance(stored, str) or not stored:
+                return "E_TRUST_BINDING"
+            if not isinstance(live_grant, str) or not live_grant:
+                return "E_TRUST_AUTHORITY"
+            if stored != live_grant:
+                return "E_TRUST_AUTHORITY"
+    return None
 
 
 def cmd_done(token, summary, final=False):
@@ -1917,6 +1962,9 @@ def cmd_done(token, summary, final=False):
             if (ck != "trusted_coordinator"
                     or caller.get("pane") != rec.get("target_pane")):
                 return _policy_fail("E_ROUTE_DENIED")
+        gen_err = _protected_done_generation_error(rec, caller)
+        if gen_err is not None:
+            return _policy_fail(gen_err)
         if summary is not None:
             return _policy_fail("E_ROUTE_DENIED")
     if (summary is not None and not protected_done

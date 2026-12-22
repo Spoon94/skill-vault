@@ -1722,5 +1722,140 @@ class TestReviewRegressionsStep2(BindingCase):
             self.assertIn("local|w2:p9", self.load_bindings()["bindings"])
 
 
+class TestTerminalInvalidationHardening(BindingCase):
+    def _terminal_world(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="codex", name="alder")
+        a["agent"]["agent_session"] = None
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.add_pane("w2:p9", label="", workspace="w2",
+                       kind="claude", name="alder")
+        world.connect_caller(a["agent_pid"])
+        return world, a
+
+    def _appear(self, a, value="sess-brief"):
+        session = {"source": "herdr:codex", "agent": "codex",
+                   "kind": "id", "value": value}
+        a["pane"]["agent_session"] = dict(session)
+        a["agent"]["agent_session"] = dict(session)
+
+    def test_terminal_invalidation_requires_confirmed_cleanup(self):
+        with self.subTest(case="lock_busy"):
+            self.reset_state()
+            world, a = self._terminal_world()
+            self._appear(a)
+            with self.patched_lock_root():
+                ready = threading.Event()
+                release = threading.Event()
+
+                def holder():
+                    with hao._trust_mutation_lock():
+                        ready.set()
+                        release.wait(5)
+
+                thread = threading.Thread(target=holder, daemon=True)
+                thread.start()
+                self.assertTrue(ready.wait(5))
+                try:
+                    with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                        status = hao._verify_trust_binding(
+                            None, "w1:p1", a["pane"], a["agent"],
+                            hao._roles())
+                        world.calls = []
+                        rc, out, err = self.delegate(
+                            world, caller_pane="w1:p1",
+                            target_pane="w2:p9", name="cedar")
+                finally:
+                    release.set()
+                    thread.join(5)
+                self.assertEqual(status, "cleanup")
+                self.assertIn("local|w1:p1",
+                              self.load_bindings()["bindings"])
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy_payload(out)["error_code"],
+                                 "E_TRUST_AUTHORITY")
+                self.assertIn("needs manual cleanup", err)
+                self.assertEqual(world.renames(), [])
+            # the next verification remains refused, never active
+            status = hao._verify_trust_binding(
+                None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "changed")
+            table = self.load_bindings()
+            self.assertTrue(
+                table is None or "local|w1:p1" not in table["bindings"])
+        with self.subTest(case="delete_failure"):
+            self.reset_state()
+            world, a = self._terminal_world()
+            self._appear(a)
+            with mock.patch.object(self.ledger(),
+                                   "remove_trust_bindings_file",
+                                   side_effect=OSError("disk full")):
+                status = hao._verify_trust_binding(
+                    None, "w1:p1", a["pane"], a["agent"], hao._roles())
+                world.calls = []
+                rc, out, err = self.delegate(
+                    world, caller_pane="w1:p1", target_pane="w2:p9",
+                    name="cedar")
+            self.assertEqual(status, "cleanup")
+            self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("needs manual cleanup", err)
+            self.assertEqual(world.renames(), [])
+            status = hao._verify_trust_binding(
+                None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "changed")
+            table = self.load_bindings()
+            self.assertTrue(
+                table is None or "local|w1:p1" not in table["bindings"])
+        with self.subTest(case="replace_failure_not_last"):
+            self.reset_state()
+            world, a = self._terminal_world()
+            c = world.add_pane("w1:p3", label="", workspace="w1",
+                               kind="codex", name="alder")
+            c["agent"]["agent_session"] = None
+            rc, out, err, _gate = self.grant_human(
+                world, pane="w1:p3", name="clover", role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+            self._appear(a)
+            with mock.patch.object(self.ledger(), "write_trust_bindings",
+                                   side_effect=OSError("disk full")):
+                status = hao._verify_trust_binding(
+                    None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "cleanup")
+            self.assertEqual(
+                sorted(self.load_bindings()["bindings"]),
+                ["local|w1:p1", "local|w1:p3"])
+            status = hao._verify_trust_binding(
+                None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "changed")
+            self.assertEqual(list(self.load_bindings()["bindings"]),
+                             ["local|w1:p3"])
+
+    def test_shared_verification_rejects_agent_coordinate_conflicts(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        roles = hao._roles()
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], roles), "active")
+        bad_pane = dict(a["agent"], pane_id="w9:p9")
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], bad_pane, roles), "invalid")
+        bad_ws = dict(a["agent"], workspace_id="w9")
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], bad_ws, roles), "invalid")
+        good = dict(a["agent"], pane_id="w1:p1", workspace_id="w1")
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], good, roles), "active")
+
+
 if __name__ == "__main__":
     unittest.main()
