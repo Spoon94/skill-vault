@@ -16,6 +16,7 @@ import copy
 import shutil
 import stat
 import sys
+import secrets
 import tempfile
 import time
 
@@ -224,6 +225,218 @@ def _write_json_atomic(path, obj, sync=True):
 
 def _write_egress_state(base, state, sync=True):
     _write_json_atomic(os.path.join(base, EGRESS_STATE_NAME), state, sync=sync)
+
+
+TRUST_BINDINGS_NAME = ".trust-bindings"
+_TRUST_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_TRUST_GRANT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+class TrustBindingError(Exception):
+    """The trust binding table is missing required shape or unreadable."""
+
+
+class TrustBindingWriteError(Exception):
+    """The trust binding table could not be replaced."""
+
+
+class TrustBindingWriteUncertain(TrustBindingWriteError):
+    """The replacement happened, but directory sync failed."""
+
+
+def _fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _trust_binding_pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise TrustBindingError("duplicate key in trust bindings")
+        out[key] = value
+    return out
+
+
+def _valid_trust_hex(value):
+    return isinstance(value, str) and bool(_TRUST_HEX64_RE.fullmatch(value))
+
+
+def _validate_trust_binding_record(key, rec):
+    if not isinstance(rec, dict):
+        raise TrustBindingError("trust binding record type")
+    required = ("grant_id", "machine", "pane_id", "name", "role",
+                "agent_kind", "anchor_kind", "session", "terminal",
+                "granted_by", "granted_at")
+    if any(field not in rec for field in required):
+        raise TrustBindingError("trust binding record fields")
+    grant_id = rec["grant_id"]
+    if not isinstance(grant_id, str) or not _TRUST_GRANT_ID_RE.fullmatch(
+            grant_id):
+        raise TrustBindingError("trust binding grant id")
+    machine = rec["machine"]
+    pane_id = rec["pane_id"]
+    if not isinstance(machine, str) or not machine:
+        raise TrustBindingError("trust binding machine")
+    if machine != "local":
+        if (not machine.startswith("machine:")
+                or len(machine) <= len("machine:")
+                or "|" in machine):
+            raise TrustBindingError("trust binding machine")
+    if not isinstance(pane_id, str) or not pane_id.strip() or "|" in pane_id:
+        raise TrustBindingError("trust binding pane")
+    if not isinstance(key, str) or key != f"{machine}|{pane_id}":
+        raise TrustBindingError("trust binding key mismatch")
+    for field in ("name", "role", "agent_kind", "granted_by", "granted_at"):
+        value = rec[field]
+        if not isinstance(value, str) or not value.strip():
+            raise TrustBindingError("trust binding field type")
+    anchor = rec["anchor_kind"]
+    if anchor not in ("session", "terminal"):
+        raise TrustBindingError("trust binding anchor kind")
+    session = rec["session"]
+    if anchor == "session":
+        if not isinstance(session, dict):
+            raise TrustBindingError("trust binding session type")
+        for field in ("agent", "kind", "source", "value"):
+            if field not in session:
+                raise TrustBindingError("trust binding session fields")
+        if session["kind"] not in ("id", "path"):
+            raise TrustBindingError("trust binding session kind")
+        for field in ("agent", "source"):
+            value = session[field]
+            if not isinstance(value, str) or not value.strip():
+                raise TrustBindingError("trust binding session field type")
+        if not _valid_trust_hex(session["value"]):
+            raise TrustBindingError("trust binding session digest")
+    elif session is not None:
+        raise TrustBindingError("trust binding terminal session")
+    terminal = rec["terminal"]
+    if terminal is not None and not _valid_trust_hex(terminal):
+        raise TrustBindingError("trust binding terminal digest")
+    if anchor == "terminal" and terminal is None:
+        raise TrustBindingError("trust binding terminal missing")
+    if (anchor == "session" and session["kind"] == "path"
+            and terminal is None):
+        raise TrustBindingError("trust binding path terminal missing")
+    return rec
+
+
+def _validate_trust_bindings_table(data):
+    if not isinstance(data, dict):
+        raise TrustBindingError("trust binding table type")
+    if (not isinstance(data.get("schema_version"), int)
+            or isinstance(data.get("schema_version"), bool)
+            or data.get("schema_version") != 1):
+        raise TrustBindingError("trust binding schema")
+    salt = data.get("salt")
+    if not _valid_trust_hex(salt):
+        raise TrustBindingError("trust binding salt")
+    bindings = data.get("bindings")
+    if not isinstance(bindings, dict):
+        raise TrustBindingError("trust binding bindings type")
+    for key, record in bindings.items():
+        if not isinstance(key, str):
+            raise TrustBindingError("trust binding key type")
+        _validate_trust_binding_record(key, record)
+    return data
+
+
+def load_trust_bindings():
+    """Read the binding table without taking a lock.
+
+    Returns None when the table does not exist.  Any present table that
+    fails validation raises TrustBindingError so callers fail closed.
+    """
+    base = state_dir()
+    path = os.path.join(base, TRUST_BINDINGS_NAME)
+    if not os.path.lexists(path):
+        return None
+    try:
+        dst = os.lstat(base)
+        if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+                or dst.st_uid != os.geteuid()
+                or stat.S_IMODE(dst.st_mode) != 0o700):
+            raise TrustBindingError("trust binding directory permissions")
+        st = os.lstat(path)
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600):
+            raise TrustBindingError("trust binding file permissions")
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle, object_pairs_hook=_trust_binding_pairs)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError("trust binding table unreadable") from exc
+    return _validate_trust_bindings_table(data)
+
+
+def write_trust_bindings(data):
+    """Atomically replace the binding table; caller holds the write lock."""
+    _validate_trust_bindings_table(data)
+    base = _ensure_dir()
+    path = os.path.join(base, TRUST_BINDINGS_NAME)
+    raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    tmp = None
+    fd = None
+    replaced = False
+    try:
+        for _ in range(16):
+            candidate = os.path.join(
+                base, f"{TRUST_BINDINGS_NAME}.tmp.{secrets.token_hex(8)}")
+            try:
+                fd = os.open(candidate,
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                tmp = candidate
+                break
+            except FileExistsError:
+                continue
+        if tmp is None or fd is None:
+            raise TrustBindingWriteError("trust binding temp allocation")
+        written = 0
+        while written < len(raw):
+            written += os.write(fd, raw[written:])
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, path)
+        replaced = True
+        tmp = None
+    except Exception as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if isinstance(exc, TrustBindingWriteError):
+            raise
+        raise TrustBindingWriteError("trust binding write failed") from exc
+    try:
+        _fsync_dir(base)
+    except Exception as exc:
+        raise TrustBindingWriteUncertain(
+            "trust binding directory sync failed") from exc
+
+
+def remove_trust_bindings_file():
+    """Remove the binding table and sync its directory."""
+    base = state_dir()
+    path = os.path.join(base, TRUST_BINDINGS_NAME)
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return
+    _fsync_dir(base)
 
 
 class Ledger:
