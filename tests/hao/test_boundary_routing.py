@@ -1023,6 +1023,109 @@ class TestHumanDirectDispatch(BoundaryCase):
         self.assertEqual(self.all_records(), [])
 
 
+    def test_ordinary_request_to_coordinator_rejects_wait(self):
+        def records_in(path):
+            if not os.path.isdir(path):
+                return []
+            return [fn for fn in os.listdir(path) if fn.endswith(".json")]
+
+        for i, extra in enumerate(([], ["--as-human"])):
+            with self.subTest(extra=extra):
+                state = os.path.join(self.tmp.name, f"m4-reject-{i}")
+                world = self.make_world()
+                argv = ["ask", "cedar", "ordinary request",
+                        "--classification", "ordinary", "--wait"]
+                argv += extra
+                argv += ["--json"]
+                rc, out, err = self.run_world(
+                    world, argv,
+                    env={"HERDR_PANE_ID": None, "HAO_STATE_DIR": state},
+                    stdin_tty=True)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_ROUTE_DENIED")
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(records_in(state), [])
+                self.assertFalse(os.path.exists(
+                    os.path.join(state, "boundary-audit.jsonl")))
+        # Legal one-way ordinary request without --wait still dispatches.
+        state = os.path.join(self.tmp.name, "m4-one-way")
+        world = self.make_world()
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "cedar", "ordinary request",
+             "--classification", "ordinary", "--json"],
+            env={"HERDR_PANE_ID": None, "HAO_STATE_DIR": state})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["delivery"], "one_way")
+        self.assertEqual(data["mode"], "one_way")
+        self.assertEqual(len(world.prompt_calls()), 1)
+        self.assertEqual(len(records_in(state)), 1)
+        # Legal human wait path stays on sensitive --as-human --wait.
+        state = os.path.join(self.tmp.name, "m4-human-wait")
+        world = self.make_world()
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "raven", "--classification", "sensitive",
+             "--as-human", "--wait", "--intent", "inspect_failure",
+             "--ref", "ref://local-readonly/demo-batch-07",
+             "--timeout", "5", "--json"],
+            env={"HERDR_PANE_ID": None, "HAO_STATE_DIR": state},
+            stdin_tty=True)
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["status"], "done")
+        self.assertEqual(len(world.prompt_calls()), 1)
+        self.assertEqual(records_in(state), [])
+
+    def test_done_json_wake_policy_rejection_outputs_one_json(self):
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "rowan",
+                 "agent_status": "idle"},
+            ])
+        env = {"HERDR_PANE_ID": "w1:p1", "HAO_EGRESS_CONFIG": None}
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w1:p2", "ordinary request",
+             "--wake", "w1:p1", "--json"],
+            env=env)
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        token, sid = data["token"], data["shortid"]
+        world.pane("w1:p1")["label"] = "hao-birch-developer-#trusted"
+        world.reset_calls()
+        rc, out, err = self.run_world(
+            world,
+            ["done", token, "--summary", "ordinary done", "--json"],
+            env={"HERDR_PANE_ID": "w1:p2", "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc, 11, (out, err))
+        objects = []
+        for line in err.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                objects.append(json.loads(line))
+        self.assertEqual(len(objects), 1, err)
+        self.assertFalse(objects[0]["ok"])
+        self.assertEqual(objects[0]["error_code"], "E_ROUTE_DENIED")
+        self.assertIn("HAO_DONE " + token, out)
+        self.assertIn("ordinary done", out)
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "done")
+        self.assertEqual(rec["summary"], "ordinary done")
+        self.assertEqual(world.prompt_calls(), [])
+
+
 class TestRouteGuards(BoundaryCase):
     def low_world(self):
         return World(
@@ -3590,8 +3693,8 @@ class TestReviewRegressions(BoundaryCase):
             for idx in range(2):
                 rc, out, err = self.run_world(
                     world,
-                    ["ask", "w2:p1", "--machine", "lab",
-                     f"remote request {idx}",
+                    ["ask", "w2:p1", f"remote request {idx}",
+                     "--machine", "lab",
                      "--classification", "ordinary", "--json"],
                     env={"HERDR_PANE_ID": "w1:p1"})
                 self.assertEqual(rc, 0, (out, err))
@@ -3926,8 +4029,8 @@ class TestReviewRegressions(BoundaryCase):
                         "target_label": "hao-cedar-techlead-#trusted",
                         "boundary_version": 1,
                     }
-                    argv = ["ask", "w2:p1", "--machine", "lab",
-                            "remote ledger-less request",
+                    argv = ["ask", "w2:p1", "remote ledger-less request",
+                            "--machine", "lab",
                             "--classification", "ordinary", "--json"]
                 if lock_kind == "release_failed":
                     fields.update({"classification": "ordinary",

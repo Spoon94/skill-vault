@@ -1475,6 +1475,8 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
                                    shortid, text, caller, wait, timeout,
                                    max_lines, as_human, workspace=None,
                                    text_only=False):
+    if wait:
+        return _policy_fail("E_ROUTE_DENIED")
     machine, machine_rc = _resolve_canonical_machine(machine, strict=True)
     if machine_rc:
         return machine_rc
@@ -5015,9 +5017,10 @@ def main(argv=None):
         _JSON_HANDLED = False
         return 0
     if isinstance(result, int) and result == 11:
-        payload = _policy_payload()
-        dest = sys.stderr if cmd == "done" else sys.stdout
-        print(json.dumps(payload, ensure_ascii=False), file=dest)
+        if not _JSON_HANDLED:
+            payload = _policy_payload()
+            dest = sys.stderr if cmd == "done" else sys.stdout
+            print(json.dumps(payload, ensure_ascii=False), file=dest)
         print(f"hao {cmd}: policy_blocked (exit 11)", file=sys.stderr)
         _POLICY_ERROR = None
         _ERROR_DETAIL = None

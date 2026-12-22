@@ -318,6 +318,8 @@ def _decide_ask(ck, tk, target_trusted, classification, card, as_human,
             return _deny("E_CLASSIFICATION_REQUIRED", "denied")
         if classification == "ordinary":
             if tk == "trusted_coordinator":
+                if wait:
+                    return _deny("E_ROUTE_DENIED", "denied")
                 return _allow("human_to_trusted_coord_ordinary")
             return _deny("E_CALLER_UNKNOWN", "denied")
         # sensitive: the human gate requires all three explicit conditions.
