@@ -1,33 +1,37 @@
+import contextlib
+import errno
+import io
+import json
 import os
+import select
+import signal
+import subprocess
+import sys
 import tempfile
-import types
+import threading
+import time
 import unittest
-from importlib.machinery import SourceFileLoader
 from unittest import mock
 
-_loader = SourceFileLoader(
-    "hao", os.path.join(os.path.dirname(__file__), "..", "..", "hao",
-                        "scripts", "hao"))
-hao = types.ModuleType(_loader.name)
-_loader.exec_module(hao)
-from hao_test_guard import install_offline_guard  # noqa: E402
-install_offline_guard(hao)
+import test_trust_marker as base
+
+hao = base.hao
 
 
 class TestProcessProbePlatforms(unittest.TestCase):
     def test_linux_proc_probe_uses_simulated_proc_root(self):
         def write_proc(root, pid, ppid, comm, ticks, environ):
-            base = os.path.join(root, str(pid))
-            os.makedirs(base, exist_ok=True)
-            with open(os.path.join(base, "stat"), "w",
+            base_dir = os.path.join(root, str(pid))
+            os.makedirs(base_dir, exist_ok=True)
+            with open(os.path.join(base_dir, "stat"), "w",
                       encoding="utf-8") as fh:
                 fh.write(
                     f"{pid} ({comm}) S {ppid} " + " ".join(["0"] * 17)
                     + f" {ticks} 0 0\n")
-            with open(os.path.join(base, "comm"), "w",
+            with open(os.path.join(base_dir, "comm"), "w",
                       encoding="utf-8") as fh:
                 fh.write(comm + "\n")
-            with open(os.path.join(base, "environ"), "wb") as fh:
+            with open(os.path.join(base_dir, "environ"), "wb") as fh:
                 fh.write(environ)
 
         with tempfile.TemporaryDirectory() as root, \
@@ -55,6 +59,822 @@ class TestProcessProbePlatforms(unittest.TestCase):
                     side_effect=AssertionError("subprocess.run not allowed")):
             self.assertIsNone(hao._os_process_info(321))
             self.assertIsNone(hao._os_process_pane_env_values(321))
+
+
+def _read_exact(fd, count, timeout):
+    chunks = b""
+    deadline = time.monotonic() + timeout
+    while len(chunks) < count:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(
+                f"timeout reading {count} bytes, got {chunks!r}")
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            raise AssertionError(
+                f"timeout reading {count} bytes, got {chunks!r}")
+        try:
+            chunk = os.read(fd, count - len(chunks))
+        except OSError as exc:
+            if exc.errno in (errno.EIO, errno.EBADF):
+                chunk = b""
+            else:
+                raise
+        if not chunk:
+            raise AssertionError(
+                f"EOF reading {count} bytes, got {chunks!r}")
+        chunks += chunk
+    return chunks
+
+
+def _read_all(fd, timeout):
+    chunks = b""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(
+                f"timeout reading child output, got {chunks!r}")
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            raise AssertionError(
+                f"timeout reading child output, got {chunks!r}")
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError as exc:
+            if exc.errno in (errno.EIO, errno.EBADF):
+                return chunks
+            raise
+        if not chunk:
+            return chunks
+        chunks += chunk
+
+
+def _wait_pid(pid, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done == pid:
+            return status
+        if time.monotonic() >= deadline:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+            raise AssertionError("child did not exit before timeout")
+        time.sleep(0.01)
+
+
+def _pipe_has_data(fd):
+    ready, _, _ = select.select([fd], [], [], 0)
+    return bool(ready)
+
+
+def _spawn_cli_child(argv, env, world, timeout=5.0):
+    start_r, start_w = os.pipe()
+    lock_r, lock_w = os.pipe()
+    done_r, done_w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(start_r)
+        os.close(lock_r)
+        os.close(done_r)
+        try:
+            world.hooks = []
+            world.after_hooks = []
+            world.calls = []
+            hao._trust_gate = lambda *a, **k: None
+            real_lock = hao._trust_mutation_lock
+
+            @contextlib.contextmanager
+            def signaled_lock(lock_timeout=None):
+                os.write(lock_w, b"L")
+                os.close(lock_w)
+                with real_lock(timeout=lock_timeout):
+                    yield
+
+            hao._trust_mutation_lock = signaled_lock
+            os.write(start_w, b"S")
+            os.close(start_w)
+            rc, out, err = base.run_cli(argv, env)
+            payload = json.dumps({
+                "rc": rc,
+                "out": out,
+                "err": err,
+                "renames": [list(call) for call in world.renames()],
+                "labels": {p.get("pane_id"): p.get("label")
+                           for p in world.panes},
+                "names": {a.get("pane_id"): a.get("name")
+                          for a in world.agents},
+            })
+            os.write(done_w, payload.encode("utf-8"))
+        except BaseException as exc:
+            try:
+                os.write(done_w, ("CHILD_ERROR:" + repr(exc)).encode("utf-8"))
+            except Exception:
+                pass
+        finally:
+            try:
+                os.close(done_w)
+            except OSError:
+                pass
+            os._exit(0)
+
+    os.close(start_w)
+    os.close(lock_w)
+    os.close(done_w)
+    try:
+        started = _read_exact(start_r, 1, timeout)
+        if started != b"S":
+            raise AssertionError(f"unexpected child start marker {started!r}")
+        locked = _read_exact(lock_r, 1, timeout)
+        if locked != b"L":
+            raise AssertionError(f"child did not reach lock: {locked!r}")
+    except BaseException:
+        for fd in (start_r, lock_r, done_r):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+        raise
+    os.close(start_r)
+    os.close(lock_r)
+    return {"pid": pid, "done_r": done_r, "done": False}
+
+
+def _finish_child(child, timeout=5.0):
+    try:
+        raw = _read_all(child["done_r"], timeout)
+    finally:
+        try:
+            os.close(child["done_r"])
+        except OSError:
+            pass
+    child["done"] = True
+    _wait_pid(child["pid"], timeout)
+    text = raw.decode("utf-8", "replace")
+    if text.startswith("CHILD_ERROR:"):
+        raise AssertionError(text)
+    return json.loads(text)
+
+
+def _cleanup_child(child):
+    if child is None or child.get("done"):
+        return
+    try:
+        os.close(child["done_r"])
+    except OSError:
+        pass
+    try:
+        os.kill(child["pid"], signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        os.waitpid(child["pid"], 0)
+    except OSError:
+        pass
+    child["done"] = True
+
+
+class TestTrustMutationLock(base.TrustCase):
+    MANAGED_ENV = {"HERDR_PANE_ID": "w1:p1"}
+
+    def managed_world(self):
+        world = base.FullWorld()
+        caller = world.add_pane(
+            "w1:p1", label="hao-raven-analyst-#trusted", workspace="w1",
+            kind="claude", name="raven")
+        target = world.add_pane(
+            "w2:p9", label="", workspace="w2", kind="claude", name="alder")
+        world.connect_caller(caller["agent_pid"], tool_comm="sh")
+        return world, caller, target
+
+    def run_full(self, world, argv, env=None, patch_gate=None):
+        e = dict(self.base_env)
+        if env:
+            e.update(env)
+        if patch_gate is None:
+            gate = mock.Mock(
+                side_effect=AssertionError("human gate must not run"))
+        else:
+            gate = patch_gate
+        with mock.patch.object(hao, "run_herdr", side_effect=world.fake), \
+                mock.patch.object(hao, "_os_process_info",
+                                  side_effect=world.os_info), \
+                mock.patch.object(hao, "_os_direct_children",
+                                  side_effect=world.os_children), \
+                mock.patch.object(hao, "_os_process_pane_env_values",
+                                  side_effect=world.os_env_values), \
+                mock.patch.object(hao, "_trust_gate", gate):
+            return base.run_cli(argv, e)
+
+    def grant_args(self):
+        return ["name", "w2:p9", "birch", "--role", "analyst",
+                "--trusted", "--json"]
+
+    @contextlib.contextmanager
+    def patched_lock_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.chmod(root, 0o700)
+            with mock.patch.object(hao, "_trust_lock_root",
+                                   return_value=root):
+                yield root
+
+    @contextlib.contextmanager
+    def hold_lock(self):
+        ready = threading.Event()
+        release = threading.Event()
+        errors = []
+
+        def worker():
+            try:
+                with hao._trust_mutation_lock():
+                    ready.set()
+                    release.wait(10)
+            except BaseException as exc:
+                errors.append(exc)
+                ready.set()
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        try:
+            if not ready.wait(5):
+                raise AssertionError("lock holder did not start")
+            if errors:
+                raise errors[0]
+            yield
+        finally:
+            release.set()
+            thread.join(5)
+            if thread.is_alive():
+                raise AssertionError("lock holder did not stop")
+        if errors:
+            raise errors[0]
+
+    def assert_lock_busy(self, rc, out, world):
+        self.assertEqual(rc, 11, out)
+        payload = self.policy_payload(out)
+        self.assertEqual(payload["error_code"], "E_TRUST_AUTHORITY")
+        self.assertEqual(payload["field"], "trust_write_lock")
+        self.assertNotIn("granted_by", out)
+        self.assertNotIn('"ok": true', out)
+        self.assertEqual(world.renames(), [])
+
+    def assert_lock_unavailable(self, rc, out, world):
+        self.assertEqual(rc, 8, out)
+        self.assertNotIn('"ok": true', out)
+        self.assertEqual(world.renames(), [])
+
+    def test_lock_busy_timeout_for_grant_revoke_and_restore(self):
+        with self.patched_lock_root():
+            with self.hold_lock(), \
+                    mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.05):
+                world, _caller, _target = self.managed_world()
+                rc, out, _err = self.run_full(
+                    world, self.grant_args(), env=self.MANAGED_ENV)
+                self.assert_lock_busy(rc, out, world)
+            with self.hold_lock(), \
+                    mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.05):
+                world = base.World(
+                    panes=[{"pane_id": "w2:p9",
+                            "label": "hao-raven-analyst-#trusted",
+                            "agent": "agent", "cwd": "repo"}],
+                    agents=[{"pane_id": "w2:p9", "name": "raven",
+                             "agent_status": "idle"}])
+                gate = mock.Mock(return_value=None)
+                rc, out, _err = self.run_world(
+                    world, ["name", "w2:p9", "birch", "--role", "analyst",
+                            "--untrusted", "--json"], patch_gate=gate)
+                self.assert_lock_busy(rc, out, world)
+                gate.assert_called_once()
+            with self.hold_lock(), \
+                    mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.05):
+                world = base.World(
+                    panes=[{"pane_id": "w2:p1",
+                            "label": "hao-raven-analyst-#trusted",
+                            "agent": "agent", "cwd": "repo"}],
+                    agents=[{"pane_id": "w2:p1", "name": "old",
+                             "agent_status": "idle"}])
+                rc, out, _err = self.run_world(
+                    world, ["restore", "w2", "--json"])
+                self.assert_lock_busy(rc, out, world)
+                self.assertEqual(world.calls, [])
+
+    def test_lock_unavailable_for_grant_revoke_and_restore(self):
+        for root_kind in ("missing", "regular_file"):
+            with self.subTest(root=root_kind):
+                missing = os.path.join(self.tmp.name, "missing-lock-root")
+                regular = os.path.join(self.tmp.name, "lock-root-file")
+                with open(regular, "w", encoding="utf-8") as fh:
+                    fh.write("not a directory")
+                path = missing if root_kind == "missing" else regular
+                with mock.patch.object(hao, "_trust_lock_root",
+                                       return_value=path):
+                    world, _caller, _target = self.managed_world()
+                    rc, out, err = self.run_full(
+                        world, self.grant_args(), env=self.MANAGED_ENV)
+                    self.assert_lock_unavailable(rc, out, world)
+                    self.assertIn("trust write lock is unavailable", err)
+                    world = base.World(
+                        panes=[{"pane_id": "w2:p9",
+                                "label": "hao-raven-analyst-#trusted",
+                                "agent": "agent", "cwd": "repo"}],
+                        agents=[{"pane_id": "w2:p9", "name": "raven",
+                                 "agent_status": "idle"}])
+                    gate = mock.Mock(return_value=None)
+                    rc, out, err = self.run_world(
+                        world, ["name", "w2:p9", "birch", "--role", "analyst",
+                                "--untrusted", "--json"], patch_gate=gate)
+                    self.assert_lock_unavailable(rc, out, world)
+                    self.assertIn("trust write lock is unavailable", err)
+                    world = base.World(
+                        panes=[{"pane_id": "w2:p1",
+                                "label": "hao-raven-analyst-#trusted",
+                                "agent": "agent", "cwd": "repo"}],
+                        agents=[{"pane_id": "w2:p1", "name": "old",
+                                 "agent_status": "idle"}])
+                    rc, out, err = self.run_world(
+                        world, ["restore", "w2", "--json"])
+                    self.assert_lock_unavailable(rc, out, world)
+                    self.assertIn("trust write lock is unavailable", err)
+                    self.assertEqual(world.calls, [])
+
+    def test_lock_release_after_success_failure_exception_and_child_exit(self):
+        with self.patched_lock_root() as root:
+            with hao._trust_mutation_lock(timeout=0.1):
+                pass
+            with hao._trust_mutation_lock(timeout=0.1):
+                pass
+            with self.assertRaises(RuntimeError):
+                with hao._trust_mutation_lock(timeout=0.1):
+                    raise RuntimeError("boom")
+            with hao._trust_mutation_lock(timeout=0.1):
+                pass
+            ready_r, ready_w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(ready_r)
+                try:
+                    with hao._trust_mutation_lock(timeout=1.0):
+                        os.write(ready_w, b"1")
+                        os.close(ready_w)
+                        os._exit(0)
+                finally:
+                    os._exit(0)
+            os.close(ready_w)
+            try:
+                self.assertEqual(_read_exact(ready_r, 1, 5), b"1")
+            finally:
+                os.close(ready_r)
+            _wait_pid(pid, 5)
+            with hao._trust_mutation_lock(timeout=0.1):
+                pass
+            self.assertEqual(os.listdir(root), [])
+
+            world, _caller, target = self.managed_world()
+
+            def after_rename(w, call, machine):
+                if call[:2] == ["agent", "rename"]:
+                    w.processes[target["agent_pid"]]["start"] = (
+                        "2026-12-22 11:11:11")
+            world.after_hooks.append(after_rename)
+            rc, out, _err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assertEqual(rc, 11, out)
+            self.assertEqual(target["pane"]["label"], "")
+            with hao._trust_mutation_lock(timeout=0.1):
+                pass
+            self.assertEqual(os.listdir(root), [])
+
+    def test_lock_root_ignores_env_and_two_processes_contend(self):
+        import pwd
+        expected = os.path.realpath(pwd.getpwuid(os.geteuid()).pw_dir)
+        with mock.patch.dict(os.environ, {
+                "HOME": os.path.join(self.tmp.name, "home-x"),
+                "TMPDIR": self.tmp.name,
+                "HAO_STATE_DIR": os.path.join(self.tmp.name, "state-x")}):
+            self.assertEqual(hao._trust_lock_root(), expected)
+
+        probe = (
+            "import json, os, sys, types\n"
+            "from importlib.machinery import SourceFileLoader\n"
+            "loader = SourceFileLoader('hao_probe', sys.argv[1])\n"
+            "mod = types.ModuleType(loader.name)\n"
+            "loader.exec_module(mod)\n"
+            "root = mod._trust_lock_root()\n"
+            "st = os.stat(root)\n"
+            "meta = {'root': root, 'ino': st.st_ino, 'dev': st.st_dev}\n"
+        )
+        script_a = probe + (
+            "with mod._trust_mutation_lock(timeout=5):\n"
+            "    print(json.dumps(meta), flush=True)\n"
+            "    sys.stdin.readline()\n"
+        )
+        script_b = probe + (
+            "try:\n"
+            "    with mod._trust_mutation_lock(timeout=0.1):\n"
+            "        meta['result'] = 'granted'\n"
+            "except mod._TrustLockBusy:\n"
+            "    meta['result'] = 'busy'\n"
+            "except Exception as exc:\n"
+            "    meta['result'] = 'error:' + type(exc).__name__\n"
+            "print(json.dumps(meta), flush=True)\n"
+        )
+        env_a = dict(os.environ)
+        for key, suffix in (("HOME", "home-a"), ("TMPDIR", "tmp-a"),
+                            ("HAO_STATE_DIR", "state-a")):
+            path = os.path.join(self.tmp.name, suffix)
+            os.makedirs(path, exist_ok=True)
+            env_a[key] = path
+        env_b = dict(os.environ)
+        for key, suffix in (("HOME", "home-b"), ("TMPDIR", "tmp-b"),
+                            ("HAO_STATE_DIR", "state-b")):
+            path = os.path.join(self.tmp.name, suffix)
+            os.makedirs(path, exist_ok=True)
+            env_b[key] = path
+        hao_path = os.path.realpath(hao._hao_script())
+        proc_a = subprocess.Popen(
+            [sys.executable, "-c", script_a, hao_path],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env=env_a)
+        proc_b = None
+        try:
+            ready, _, _ = select.select([proc_a.stdout], [], [], 5)
+            self.assertTrue(ready, "holder did not print lock ownership")
+            meta_a = json.loads(proc_a.stdout.readline())
+            self.assertEqual(meta_a["root"], expected)
+            proc_b = subprocess.run(
+                [sys.executable, "-c", script_b, hao_path],
+                capture_output=True, text=True, env=env_b, timeout=5)
+            self.assertEqual(proc_b.returncode, 0, proc_b.stderr)
+            meta_b = json.loads(proc_b.stdout.strip().splitlines()[-1])
+            self.assertEqual(meta_b["root"], meta_a["root"])
+            self.assertEqual(meta_b["ino"], meta_a["ino"])
+            self.assertEqual(meta_b["dev"], meta_a["dev"])
+            self.assertEqual(meta_b["result"], "busy")
+            proc_a.stdin.write("\n")
+            proc_a.stdin.flush()
+            proc_a.wait(timeout=5)
+        finally:
+            if proc_a.poll() is None:
+                proc_a.kill()
+                proc_a.wait(timeout=5)
+            for stream in (proc_a.stdin, proc_a.stdout, proc_a.stderr):
+                if stream is not None:
+                    stream.close()
+            if proc_b is not None:
+                pass
+
+    def test_grant_takes_lock_once_and_releases_after_success(self):
+        opened = []
+        with self.patched_lock_root() as root:
+            real_open = hao.os.open
+
+            def counting_open(path, flags, *args, **kwargs):
+                try:
+                    if os.path.realpath(str(path)) == os.path.realpath(root):
+                        opened.append(str(path))
+                except Exception:
+                    pass
+                return real_open(path, flags, *args, **kwargs)
+
+            state_before = (sorted(os.listdir(self.state))
+                            if os.path.isdir(self.state) else None)
+            with mock.patch.object(hao.os, "open", side_effect=counting_open):
+                world, _caller, target = self.managed_world()
+                rc, out, err = self.run_full(
+                    world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(data["granted_by"], "agent:raven")
+            self.assertEqual(target["pane"]["label"],
+                             "hao-birch-analyst-#trusted")
+            self.assertEqual(len(opened), 1)
+            self.assertEqual(os.listdir(root), [])
+            state_after = (sorted(os.listdir(self.state))
+                           if os.path.isdir(self.state) else None)
+            self.assertEqual(state_after, state_before)
+            with hao._trust_mutation_lock(timeout=0.1):
+                pass
+
+    def test_grant_rechecks_revoked_caller_inside_lock(self):
+        with self.patched_lock_root():
+            world, caller, target = self.managed_world()
+            ready = threading.Event()
+            attempted = threading.Event()
+            stripped = threading.Event()
+            holder_errors = []
+
+            def holder():
+                try:
+                    with hao._trust_mutation_lock():
+                        ready.set()
+                        if not attempted.wait(5):
+                            holder_errors.append("auth probe not reached")
+                            return
+                        caller["pane"]["label"] = "hao-raven-analyst"
+                        stripped.set()
+                except BaseException as exc:
+                    holder_errors.append(exc)
+
+            thread = threading.Thread(target=holder, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(ready.wait(5))
+                probed = {"done": False}
+
+                def auth_probe(w, call, machine):
+                    if (not probed["done"]
+                            and call[:2] == ["pane", "process-info"]
+                            and "w1:p1" in call):
+                        probed["done"] = True
+                        attempted.set()
+                        self.assertTrue(stripped.wait(5))
+
+                world.after_hooks.append(auth_probe)
+                rc, out, _err = self.run_full(
+                    world, self.grant_args(), env=self.MANAGED_ENV)
+            finally:
+                attempted.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(holder_errors, [])
+            self.assertEqual(rc, 11, out)
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertNotIn("granted_by", out)
+            self.assertEqual(world.renames(), [])
+            self.assertEqual(target["pane"]["label"], "")
+            self.assertEqual(target["agent"]["name"], "alder")
+            self.assertEqual(caller["pane"]["label"], "hao-raven-analyst")
+
+    def test_lock_external_marker_change_before_caller_read_rejected(self):
+        with self.patched_lock_root():
+            world, caller, target = self.managed_world()
+            mutated = {"done": False}
+
+            def before_caller_read(w, call, machine):
+                if (not mutated["done"]
+                        and call[:2] == ["pane", "process-info"]
+                        and "w1:p1" in call):
+                    mutated["done"] = True
+                    caller["pane"]["label"] = "hao-raven-analyst"
+
+            world.after_hooks.append(before_caller_read)
+            rc, out, _err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assertEqual(rc, 11, out)
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertNotIn("granted_by", out)
+            self.assertEqual(world.renames(), [])
+            self.assertEqual(target["pane"]["label"], "")
+            self.assertEqual(target["agent"]["name"], "alder")
+
+    def test_revoke_revalidates_after_gate_for_label_and_instance(self):
+        cases = (
+            ("marker_removed", lambda t: t["pane"].update(
+                label="hao-raven-analyst")),
+            ("label_changed", lambda t: t["pane"].update(
+                label="hao-birch-techlead-#trusted")),
+            ("instance_changed", lambda t: t["agent"].update(id="new-id")),
+        )
+        for label, mutate in cases:
+            with self.subTest(case=label):
+                with self.patched_lock_root():
+                    world = base.FullWorld()
+                    target = world.add_pane(
+                        "w2:p9", label="hao-raven-analyst-#trusted",
+                        workspace="w2", kind="claude", name="raven",
+                        agent_fields={"id": "old-id"})
+                    gate = mock.Mock(return_value=None)
+                    gate.side_effect = lambda *a, **k: mutate(target)
+                    rc, out, _err = self.run_full(
+                        world, ["name", "w2:p9", "birch", "--role", "analyst",
+                                "--untrusted", "--json"], patch_gate=gate)
+                    self.assertEqual(rc, 11, out)
+                    self.assertEqual(
+                        self.policy_payload(out)["error_code"],
+                        "E_TRUST_BINDING")
+                    gate.assert_called_once()
+                    self.assertEqual(world.renames(), [])
+
+    def test_ordinary_and_dry_run_never_touch_lock_root(self):
+        with mock.patch.object(
+                hao, "_trust_lock_root",
+                side_effect=AssertionError("lock root must not be read")):
+            world = base.World(
+                panes=[{"pane_id": "w2:p9", "label": "",
+                        "agent": "agent", "cwd": "repo"}],
+                agents=[{"pane_id": "w2:p9", "name": "alder",
+                         "agent_status": "idle"}],
+                widths={"w2:p9": 120})
+            rc, out, err = self.run_world(
+                world, ["name", "w2:p9", "birch", "--role", "analyst",
+                        "--json"])
+            self.assertEqual(rc, 0, (out, err))
+            world.reset()
+            rc, out, err = self.run_world(
+                world, ["ask", "w2:p9", "hello", "--mode", "sentinel",
+                        "--json"])
+            self.assertEqual(rc, 0, (out, err))
+            world.reset()
+            rc, out, err = self.run_world(
+                world, ["say", "w2:p9", "hello", "--json"])
+            self.assertEqual(rc, 0, (out, err))
+
+            gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+            world = base.World(
+                panes=[{"pane_id": "w2:p9", "label": "",
+                        "agent": "agent", "cwd": "repo"}],
+                agents=[{"pane_id": "w2:p9", "name": "alder",
+                         "agent_status": "idle"}])
+            rc, out, err = self.run_world(
+                world, ["name", "w2:p9", "birch", "--role", "analyst",
+                        "--trusted", "--dry-run", "--json"], patch_gate=gate)
+            self.assertEqual(rc, 0, (out, err))
+            world = base.World(
+                panes=[{"pane_id": "w2:p9",
+                        "label": "hao-raven-analyst-#trusted",
+                        "agent": "agent", "cwd": "repo"}],
+                agents=[{"pane_id": "w2:p9", "name": "raven",
+                         "agent_status": "idle"}])
+            rc, out, err = self.run_world(
+                world, ["name", "w2:p9", "birch", "--role", "analyst",
+                        "--untrusted", "--dry-run", "--json"],
+                patch_gate=gate)
+            self.assertEqual(rc, 0, (out, err))
+            world = base.World(
+                panes=[{"pane_id": "w2:p1",
+                        "label": "hao-raven-analyst-#trusted",
+                        "agent": "agent", "cwd": "repo"}],
+                agents=[{"pane_id": "w2:p1", "name": "old",
+                         "agent_status": "idle"}])
+            rc, out, err = self.run_world(
+                world, ["restore", "w2", "--dry-run", "--json"])
+            self.assertEqual(rc, 0, (out, err))
+            gate.assert_not_called()
+
+    def _spawn_on_last_caller_read(self, world, target, argv, env):
+        state = {"child": None, "spawned": False, "checked": False,
+                 "early": None}
+
+        def spawn_hook(w, call, machine):
+            if state["spawned"]:
+                return
+            if (call[:2] == ["agent", "get"] and len(call) > 2
+                    and call[2] == "w1:p1"
+                    and target["agent"]["name"] == "birch"):
+                state["child"] = _spawn_cli_child(argv, env, w)
+                state["spawned"] = True
+
+        def check_hook(w, call, machine):
+            if (state["spawned"] and not state["checked"]
+                    and w._pane("w2:p9")["label"].startswith("hao-birch")):
+                state["early"] = _pipe_has_data(state["child"]["done_r"])
+                state["checked"] = True
+
+        world.after_hooks.extend([spawn_hook, check_hook])
+        return state
+
+    def test_grant_holds_lock_before_later_revoke_child_and_no_cascade(self):
+        with self.patched_lock_root():
+            world, _caller, target = self.managed_world()
+            env = dict(self.base_env)
+            env.update({"HERDR_PANE_ID": None})
+            state = self._spawn_on_last_caller_read(
+                world, target,
+                ["name", "w1:p1", "raven", "--role", "analyst",
+                 "--untrusted", "--json"], env)
+            try:
+                rc, out, err = self.run_full(
+                    world, self.grant_args(), env=self.MANAGED_ENV)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertTrue(state["spawned"])
+                self.assertTrue(state["checked"])
+                self.assertIs(state["early"], False)
+                data = json.loads(out.strip().splitlines()[-1])
+                self.assertEqual(data["granted_by"], "agent:raven")
+                self.assertEqual(target["pane"]["label"],
+                                 "hao-birch-analyst-#trusted")
+                child_data = _finish_child(state["child"])
+                self.assertEqual(child_data["rc"], 0,
+                                 (child_data["out"], child_data["err"]))
+                self.assertEqual(child_data["labels"].get("w1:p1"),
+                                 "hao-raven-analyst")
+                self.assertFalse(any(
+                    call[2] == "w2:p9" for call in child_data["renames"]))
+                self.assertEqual(target["pane"]["label"],
+                                 "hao-birch-analyst-#trusted")
+            finally:
+                _cleanup_child(state["child"])
+
+    def test_restore_and_grant_lock_order_both_ways(self):
+        with self.subTest(order="restore_first"):
+            with self.patched_lock_root():
+                world, caller, target = self.managed_world()
+                ready = threading.Event()
+                auth_done = threading.Event()
+                stripped = threading.Event()
+                restore_result = {}
+
+                def restore_worker():
+                    try:
+                        with hao._trust_mutation_lock():
+                            ready.set()
+                            if not auth_done.wait(5):
+                                restore_result["error"] = "auth timeout"
+                                return
+                            saved = (hao._JSON_OUTPUT, hao._JSON_HANDLED,
+                                     hao._ERROR_DETAIL, hao._POLICY_ERROR)
+                            try:
+                                hao._JSON_OUTPUT = True
+                                hao._JSON_HANDLED = False
+                                with contextlib.redirect_stdout(io.StringIO()), \
+                                        contextlib.redirect_stderr(io.StringIO()):
+                                    restore_result["rc"] = (
+                                        hao._cmd_restore_locked(
+                                            "w1", False, True, False,
+                                            None, None))
+                            finally:
+                                (hao._JSON_OUTPUT, hao._JSON_HANDLED,
+                                 hao._ERROR_DETAIL, hao._POLICY_ERROR) = saved
+                            stripped.set()
+                    except BaseException as exc:
+                        restore_result["error"] = repr(exc)
+                        stripped.set()
+
+                worker = threading.Thread(target=restore_worker, daemon=True)
+                worker.start()
+                self.assertTrue(ready.wait(5))
+                probed = {"done": False}
+
+                def auth_probe(w, call, machine):
+                    if (not probed["done"]
+                            and call[:2] == ["pane", "process-info"]
+                            and "w1:p1" in call):
+                        probed["done"] = True
+                        auth_done.set()
+                        self.assertTrue(stripped.wait(5))
+
+                world.after_hooks.append(auth_probe)
+                rc, out, _err = self.run_full(
+                    world, self.grant_args(), env=self.MANAGED_ENV)
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+                self.assertNotIn("error", restore_result, restore_result)
+                self.assertEqual(restore_result.get("rc"), 0)
+                self.assertEqual(rc, 11, out)
+                self.assertEqual(self.policy_payload(out)["error_code"],
+                                 "E_TRUST_AUTHORITY")
+                self.assertNotIn("granted_by", out)
+                self.assertEqual(target["pane"]["label"], "")
+                self.assertEqual(target["agent"]["name"], "alder")
+                self.assertEqual(caller["pane"]["label"],
+                                 "hao-raven-analyst")
+                self.assertFalse(any(
+                    call[2] == "w2:p9" for call in world.renames()))
+
+        with self.subTest(order="grant_first"):
+            with self.patched_lock_root():
+                world, _caller, target = self.managed_world()
+                env = dict(self.base_env)
+                env.update({"HERDR_PANE_ID": None})
+                state = self._spawn_on_last_caller_read(
+                    world, target, ["restore", "w1", "--json"], env)
+                try:
+                    rc, out, err = self.run_full(
+                        world, self.grant_args(), env=self.MANAGED_ENV)
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertTrue(state["spawned"])
+                    self.assertTrue(state["checked"])
+                    self.assertIs(state["early"], False)
+                    self.assertEqual(target["pane"]["label"],
+                                     "hao-birch-analyst-#trusted")
+                    child_data = _finish_child(state["child"])
+                    self.assertEqual(child_data["rc"], 0,
+                                     (child_data["out"], child_data["err"]))
+                    self.assertEqual(child_data["labels"].get("w1:p1"),
+                                     "hao-raven-analyst")
+                    self.assertFalse(any(
+                        call[2] == "w2:p9"
+                        for call in child_data["renames"]))
+                    self.assertEqual(target["pane"]["label"],
+                                     "hao-birch-analyst-#trusted")
+                finally:
+                    _cleanup_child(state["child"])
 
 
 if __name__ == "__main__":

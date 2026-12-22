@@ -1876,16 +1876,16 @@ class TestDelegatedTrustGrant(TrustCase):
                 ("pane", "get", "w2:p9"),
                 ("agent", "get", "w2:p9"),
                 ("pane", "process-info", "--pane", "w2:p9"),
+                ("pane", "process-info", "--pane", "w1:p1"),
                 ("pane", "get", "w1:p1"),
                 ("agent", "get", "w1:p1"),
-                ("pane", "process-info", "--pane", "w1:p1"),
                 ("agent", "rename", "w2:p9", "birch"),
                 ("pane", "get", "w2:p9"),
                 ("agent", "get", "w2:p9"),
                 ("pane", "process-info", "--pane", "w2:p9"),
+                ("pane", "process-info", "--pane", "w1:p1"),
                 ("pane", "get", "w1:p1"),
                 ("agent", "get", "w1:p1"),
-                ("pane", "process-info", "--pane", "w1:p1"),
                 ("pane", "rename", "w2:p9",
                  "hao-birch-analyst-#trusted"),
                 ("pane", "get", "w2:p9"),
@@ -2518,9 +2518,11 @@ class TestStrictTrustTargets(TrustCase):
 
     def test_pane_id_direct_and_tab_qualified_positive(self):
         for trusted in (True, False):
+            initial_label = ("" if trusted
+                             else "hao-alder-analyst-#trusted")
             with self.subTest(trusted=trusted, target="pane_id"):
                 world = World(
-                    panes=[{"pane_id": "w2:p9", "label": "",
+                    panes=[{"pane_id": "w2:p9", "label": initial_label,
                             "agent": "claude", "cwd": "repo"}],
                     agents=[{"pane_id": "w2:p9", "name": "alder",
                              "agent_status": "idle"}])
@@ -2534,7 +2536,7 @@ class TestStrictTrustTargets(TrustCase):
                     else "hao-birch-analyst")
             with self.subTest(trusted=trusted, target="tab_qualified"):
                 world = World(
-                    panes=[{"pane_id": "w2:p9", "label": "",
+                    panes=[{"pane_id": "w2:p9", "label": initial_label,
                             "agent": "claude", "cwd": "repo",
                             "tab_id": "w2:t1"}],
                     agents=[{"pane_id": "w2:p9", "name": "alder",
