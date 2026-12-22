@@ -108,17 +108,24 @@ class RoutesCase(BoundaryCase):
         return argv + list(extra) + ["--json"]
 
     def change_session(self, world, pane, value="sess-LEAK-changed"):
-        agent = world.agent(pane)
-        agent["agent_session"] = dict(agent["agent_session"],
-                                      value=value)
+        for obj in (world.agent(pane), world.pane(pane)):
+            if isinstance(obj, dict) and isinstance(
+                    obj.get("agent_session"), dict):
+                obj["agent_session"] = dict(obj["agent_session"],
+                                            value=value)
 
     def change_session_both(self, world, pane, value="sess-LEAK-changed"):
         self.change_session(world, pane, value)
-        pane_obj = world.pane(pane)
-        if isinstance(pane_obj, dict) and isinstance(
-                pane_obj.get("agent_session"), dict):
-            pane_obj["agent_session"] = dict(pane_obj["agent_session"],
-                                             value=value)
+
+    def suspend_session(self, world, pane):
+        for obj in (world.agent(pane), world.pane(pane)):
+            if isinstance(obj, dict) and "agent_session" in obj:
+                obj["agent_session"] = None
+
+    def restore_session(self, world, pane, session):
+        for obj in (world.agent(pane), world.pane(pane)):
+            if isinstance(obj, dict) and "agent_session" in obj:
+                obj["agent_session"] = dict(session)
 
     def regrant_binding(self, world, pane, value=None, grant_id=None,
                         machine=None):
@@ -252,6 +259,9 @@ class TestCallerAuthorityRoutes(RoutesCase):
                 self.assertEqual(rc, 11, (out, err))
                 self.assertEqual(self.policy(out)["error_code"],
                                  "E_TRUST_AUTHORITY")
+                self.assertIn("the calling session is not the one trust was "
+                              "granted to; revoke and grant again", err)
+                self.assertNotIn("trust binding record cannot be read", err)
                 self.assert_no_artifacts(world)
                 self.assertNotIn("sess-LEAK", out + err)
 
@@ -287,6 +297,11 @@ class TestCallerAuthorityRoutes(RoutesCase):
                 self.assertEqual(rc, 11, (out, err))
                 self.assertEqual(self.policy(out)["error_code"],
                                  "E_TRUST_AUTHORITY")
+                if case == "unbound":
+                    self.assertIn("carries a trust marker without a recorded "
+                                  "session binding", err)
+                else:
+                    self.assertIn("trust binding record cannot be read", err)
                 self.assert_no_artifacts(world)
 
     def test_restore_original_session_recovers_authority(self):
@@ -298,14 +313,51 @@ class TestCallerAuthorityRoutes(RoutesCase):
         self.assertEqual(rc, 11, (out, err))
         self.assertEqual(self.policy(out)["error_code"],
                          "E_TRUST_AUTHORITY")
+        self.assertIn("the calling session is not the one trust was granted "
+                      "to; revoke and grant again", err)
+        self.assertNotIn("trust binding record cannot be read", err)
         self.assert_no_artifacts(world)
-        world.agent("w1:p1")["agent_session"] = dict(original)
+        self.restore_session(world, "w1:p1", original)
         rc, out, err = self.run_world(
             world, self.dispatch_argv(), env=self.coord_env())
         self.assertEqual(rc, 0, (out, err))
         data = json.loads(out.strip())
         self.assertTrue(data["token"].startswith("hao-"))
         self.assertEqual(self.prompt_count(world), 1)
+
+    def test_suspended_caller_rejected_then_restored(self):
+        world = self.trusted_pair()
+        original = dict(world.agent("w1:p1")["agent_session"])
+        self.suspend_session(world, "w1:p1")
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("the native session of this trusted pane is not "
+                      "visible right now; retry when it is restored", err)
+        self.assertNotIn("trust binding record cannot be read", err)
+        self.assert_no_artifacts(world)
+        self.restore_session(world, "w1:p1", original)
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(self.prompt_count(world), 1)
+
+    def test_conflicting_session_sides_reject_as_invalid(self):
+        world = self.trusted_pair()
+        agent = world.agent("w1:p1")
+        agent["agent_session"] = dict(agent["agent_session"],
+                                      value="sess-LEAK-conflict")
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("trust binding record cannot be read", err)
+        self.assertNotIn("not the one trust was granted to", err)
+        self.assert_no_artifacts(world)
+        self.assertNotIn("sess-LEAK", out + err)
 
 
 class TestTargetAuthorityRoutes(RoutesCase):
@@ -336,6 +388,8 @@ class TestTargetAuthorityRoutes(RoutesCase):
                     self.assertEqual(rc, 11, (out, err))
                     self.assertEqual(self.policy(out)["error_code"],
                                      "E_TRUST_BINDING")
+                    self.assertNotIn("trust binding record cannot be read",
+                                     err)
                     self.assert_no_artifacts(world)
                     self.assertNotIn("sess-LEAK", out + err)
 
@@ -363,6 +417,8 @@ class TestTargetAuthorityRoutes(RoutesCase):
         self.assertEqual(rc, 11, (out, err))
         self.assertEqual(self.policy(out)["error_code"],
                          "E_TRUST_AUTHORITY")
+        self.assertIn("the calling session is not the one trust was granted "
+                      "to; revoke and grant again", err)
         self.assert_no_artifacts(world)
         self.assertNotIn("sess-LEAK", out + err)
 
@@ -390,6 +446,7 @@ class TestTargetAuthorityRoutes(RoutesCase):
              "--json"], env=self.coord_env())
         self.assertEqual(rc, 11, (out, err))
         self.assertEqual(self.policy(out)["error_code"], "E_TRUST_BINDING")
+        self.assertNotIn("trust binding record cannot be read", err)
         self.assertNotIn(body, out + err)
 
 
@@ -514,6 +571,8 @@ class TestTaskGrantGenerations(RoutesCase):
         self.assertEqual(rc, 11, (out, err))
         self.assertEqual(self.policy_done(out, err)["error_code"],
                          "E_TRUST_AUTHORITY")
+        self.assertIn("the calling session is not the one trust was granted "
+                      "to; revoke and grant again", err)
         rec = ledger_module().Ledger().get(data["shortid"])
         self.assertEqual(rec["status"], "running")
 
@@ -537,6 +596,8 @@ class TestManagementRoutes(RoutesCase):
                 self.assertEqual(rc, 11, (out, err))
                 self.assertEqual(self.policy(out)["error_code"],
                                  "E_TRUST_AUTHORITY")
+                self.assertIn("the calling session is not the one trust was "
+                              "granted to; revoke and grant again", err)
                 self.assertEqual(
                     len(world.calls_for(["agent", "send-keys"])),
                     before_keys)
