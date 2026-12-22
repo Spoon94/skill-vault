@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import types
@@ -2086,6 +2087,40 @@ class TestDelegatedTrustGrant(TrustCase):
             self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
             self.assertEqual(world.renames(), [])
 
+    def test_conflicting_known_agent_identity_rejected(self):
+        self.assertFalse(hao._process_matches_agent_kind(
+            {"name": "codex", "argv0": "claude"}, "claude"))
+        self.assertEqual(
+            hao._known_agent_kinds({"name": "codex", "argv0": "claude"}),
+            {"codex", "claude"})
+        self.assertTrue(hao._process_matches_agent_kind(
+            {"name": "node", "argv0": "claude"}, "claude"))
+        for side in ("caller", "target"):
+            with self.subTest(case="conflicting_" + side):
+                world, caller, target = self.standard()
+                if side == "caller":
+                    pane_id = "w1:p1"
+                    pid = caller["agent_pid"]
+                else:
+                    pane_id = "w2:p9"
+                    pid = target["agent_pid"]
+                world.process_info[pane_id]["foreground_processes"] = [
+                    {"pid": pid, "name": "codex", "argv0": "claude"}]
+                rc, out, err = self.run_full(
+                    world, self.grant_args(), env=self.MANAGED_ENV)
+                self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
+                self.assertEqual(world.renames(), [])
+        with self.subTest(case="interpreter_name_still_matches"):
+            world, caller, target = self.standard()
+            world.process_info["w1:p1"]["foreground_processes"] = [
+                {"pid": caller["agent_pid"], "name": "node",
+                 "argv0": "claude"}]
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(data["granted_by"], "agent:raven")
+
     def test_herdr_root_env_conflict_does_not_veto_caller_chain(self):
         world, caller, target = self.standard()
         world.os_env[caller["herdr_pid"]] = {"w1:p2"}
@@ -2190,6 +2225,73 @@ class TestDelegatedTrustGrant(TrustCase):
                 "--machine lab2", err)
             self.assertIn("actual permissions unknown", err)
             self.assertIn("may already be active", err)
+
+    def test_remote_manual_grant_hints_shell_quote_profile(self):
+        profile = "Build machine"
+
+        def assert_machine_hints(text, pane):
+            self.assertIn("verify with ", text)
+            status_part, rest = text.split(
+                "verify with ", 1)[1].split(" and revoke with ", 1)
+            revoke_part = rest.split(" if needed", 1)[0]
+            tokens = shlex.split(status_part)
+            self.assertEqual(tokens[:3], ["hao", "status", pane])
+            self.assertIn("--show-trust", tokens)
+            self.assertIn("--json", tokens)
+            self.assertEqual(
+                tokens[tokens.index("--machine") + 1], profile)
+            tokens = shlex.split(revoke_part)
+            self.assertEqual(tokens[:3], ["hao", "name", pane])
+            self.assertIn("--untrusted", tokens)
+            self.assertEqual(
+                tokens[tokens.index("--machine") + 1], profile)
+
+        with self.subTest(case="lost_marker_response"):
+            world = FullWorld()
+            target = world.add_pane(
+                "w2:p9", label="", workspace="w2", kind="claude",
+                name="alder")
+            world.widths[(profile, "w2:p9")] = 112
+            world.pane_rename_mode = "timeout_written"
+            gate = mock.Mock(return_value=None)
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "birch", "--role", "analyst",
+                        "--trusted", "--machine", profile, "--json"],
+                patch_gate=gate)
+            self.assertEqual(rc, 8, (out, err))
+            payload = json.loads(out.strip().splitlines()[-1])
+            self.assertFalse(payload["ok"])
+            self.assertNotIn('"ok": true', out)
+            self.assertEqual(len(world.renames(("pane", "rename"))), 1)
+            assert_machine_hints(payload["error"], "w2:p9")
+            self.assertEqual(target["pane"]["label"],
+                             "hao-birch-analyst-#trusted")
+
+        with self.subTest(case="remote_readback_failure"):
+            world = FullWorld()
+            target = world.add_pane(
+                "w2:p9", label="", workspace="w2", kind="claude",
+                name="alder")
+            world.widths[(profile, "w2:p9")] = 112
+
+            def after_hook(w, call, machine):
+                if call[:2] == ["pane", "rename"]:
+                    w.agents.remove(target["agent"])
+            world.after_hooks.append(after_hook)
+            gate = mock.Mock(return_value=None)
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "birch", "--role", "analyst",
+                        "--trusted", "--machine", profile, "--json"],
+                patch_gate=gate)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertNotIn('"ok": true', out)
+            self.assertNotIn("granted_by", out)
+            self.assertEqual(len(world.renames(("pane", "rename"))), 1)
+            self.assertIn("actual permissions unknown", err)
+            self.assertIn("may already be active", err)
+            assert_machine_hints(err, "w2:p9")
 
     def test_ps_calls_force_c_locale_and_use_minimal_child_probe(self):
         calls = []

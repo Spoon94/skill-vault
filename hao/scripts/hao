@@ -6,6 +6,8 @@ import os
 
 import re
 
+import shlex
+
 import signal
 
 import subprocess
@@ -570,38 +572,58 @@ def _process_name_candidates(node):
     return values
 
 
-def _process_matches_agent_kind(node, kind):
-    if not isinstance(node, dict):
-        return False
-    if not isinstance(kind, str) or not kind.strip():
-        return False
+def _canonical_agent_kind(kind):
+    if not isinstance(kind, str):
+        return None
     key = kind.strip().lower()
-    names = set()
+    if not key:
+        return None
     for canonical, aliases in _AGENT_KIND_PROCESS_NAMES.items():
         if key == canonical or key in aliases:
-            names.add(canonical)
-            names.update(aliases)
-            break
-    if not names:
-        names.add(key)
+            return canonical
+    return key
+
+
+def _process_agent_kinds(node):
+    kinds = set()
     for raw in _process_name_candidates(node):
         base = _normalize_process_name(raw)
         if not base:
             continue
-        if base in names:
+        for canonical, aliases in _AGENT_KIND_PROCESS_NAMES.items():
+            if base == canonical or base in aliases:
+                kinds.add(canonical)
+                continue
+            if len(base) >= 15 and any(
+                    alias.startswith(base)
+                    for alias in (canonical, *aliases)):
+                kinds.add(canonical)
+    return kinds
+
+
+def _process_matches_agent_kind(node, kind):
+    if not isinstance(node, dict):
+        return False
+    expected = _canonical_agent_kind(kind)
+    if expected is None:
+        return False
+    if expected in _AGENT_KIND_PROCESS_NAMES:
+        return _process_agent_kinds(node) == {expected}
+    if _process_agent_kinds(node):
+        return False
+    for raw in _process_name_candidates(node):
+        base = _normalize_process_name(raw)
+        if not base:
+            continue
+        if base == expected:
             return True
-        if len(base) >= 15:
-            for alias in names:
-                if alias.startswith(base):
-                    return True
+        if len(base) >= 15 and expected.startswith(base):
+            return True
     return False
 
 
 def _known_agent_kinds(node):
-    return {
-        canonical for canonical in _AGENT_KIND_PROCESS_NAMES
-        if _process_matches_agent_kind(node, canonical)
-    }
+    return _process_agent_kinds(node)
 
 
 def _process_is_herdr(node):
@@ -645,10 +667,16 @@ def _reconcile_foreground_agent(info, candidate_pid, expected_kind):
     ]
     if expected_matches != [candidate_pid]:
         return False
+    expected = _canonical_agent_kind(expected_kind)
     for pid, item in by_pid.items():
+        kinds = _known_agent_kinds(item)
         if pid == candidate_pid:
-            continue
-        if _known_agent_kinds(item):
+            if expected in _AGENT_KIND_PROCESS_NAMES:
+                if kinds != {expected}:
+                    return False
+            elif kinds:
+                return False
+        elif kinds:
             return False
     return True
 
@@ -1345,15 +1373,18 @@ def _trust_recheck_result(code):
 
 
 def _trust_status_hint(machine, pane):
+    argv = ["hao", "status", pane, "--show-trust"]
     if machine:
-        return f"hao status {pane} --show-trust --machine {machine} --json"
-    return f"hao status {pane} --show-trust --json"
+        argv.extend(["--machine", machine])
+    argv.append("--json")
+    return shlex.join(argv)
 
 
 def _trust_revoke_hint(machine, pane, name, role):
-    suffix = f" --machine {machine}" if machine else ""
-    return (f"hao name {pane} {name} --role {role} --untrusted"
-            f"{suffix}")
+    argv = ["hao", "name", pane, name, "--role", role, "--untrusted"]
+    if machine:
+        argv.extend(["--machine", machine])
+    return shlex.join(argv)
 
 
 def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
