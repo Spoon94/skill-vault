@@ -518,6 +518,7 @@ def label_role(label):
 label_scope = label_role
 
 _TRUST_INSTANCE_FIELDS = ("agent", "id", "agent_id", "pid")
+_TRUST_IDENTITY_FIELDS = ("terminal_id", "agent_session")
 _AGENT_KIND_PROCESS_NAMES = {
     "pi": {"pi"},
     "claude": {"claude", "claude-code"},
@@ -1262,6 +1263,29 @@ def _target_agent_kind(pane_obj, agent_obj):
     return agent_kind or pane_kind or None
 
 
+def _trust_identity_value(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, dict):
+        if not value:
+            return None
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False)
+    return value
+
+
+def _trust_identity_conflict(pane_obj, agent_obj):
+    if not isinstance(pane_obj, dict) or not isinstance(agent_obj, dict):
+        return False
+    for key in _TRUST_IDENTITY_FIELDS:
+        pane_value = _trust_identity_value(pane_obj.get(key))
+        agent_value = _trust_identity_value(agent_obj.get(key))
+        if (pane_value is not None and agent_value is not None
+                and pane_value != agent_value):
+            return True
+    return False
+
+
 def _trust_instance_snapshot(pane_obj, agent_obj):
     snap = {}
     for source, obj in (("pane", pane_obj), ("agent", agent_obj)):
@@ -1273,10 +1297,16 @@ def _trust_instance_snapshot(pane_obj, agent_obj):
                     value, (dict, list, bool)):
                 continue
             snap[(source, key)] = value
+        for key in _TRUST_IDENTITY_FIELDS:
+            value = _trust_identity_value(obj.get(key))
+            if value is not None:
+                snap[(source, key)] = value
     return snap
 
 
 def _build_trust_target_snapshot(pane, meta, agent_obj):
+    if _trust_identity_conflict(meta["pane_obj"], agent_obj):
+        return None
     kind = _target_agent_kind(meta["pane_obj"], agent_obj)
     if not kind:
         return None
@@ -1660,13 +1690,18 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
     if snap_err is not None:
         return _trust_recheck_result(snap_err)
     target_binding = None
+    if machine is None:
+        target_binding = _target_process_binding(
+            pane, snapshot["agent_kind"])
+        if managed and target_binding is None:
+            return _policy_fail("E_TRUST_AUTHORITY")
+        if not managed and target_binding is None:
+            print("hao name: warning: the target process generation cannot "
+                  "be observed; this grant verifies terminal and session "
+                  "identity only", file=sys.stderr)
     caller_snapshot = None
     granted_by = None
     if managed:
-        target_binding = _target_process_binding(pane,
-                                                 snapshot["agent_kind"])
-        if target_binding is None:
-            return _policy_fail("E_TRUST_AUTHORITY")
         granted_by, observation, auth_err = \
             _authorize_delegated_trust_grant(hint_pane, pane, roles)
         if auth_err:

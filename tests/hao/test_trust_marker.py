@@ -1849,15 +1849,19 @@ class TestDelegatedTrustGrant(TrustCase):
                 ("agent", "list"),
                 ("pane", "list"),
                 ("agent", "get", "w2:p9"),
+                ("pane", "process-info", "--pane", "w2:p9"),
                 ("pane", "get", "w2:p9"),
                 ("agent", "get", "w2:p9"),
+                ("pane", "process-info", "--pane", "w2:p9"),
                 ("agent", "rename", "w2:p9", "birch"),
                 ("pane", "get", "w2:p9"),
                 ("agent", "get", "w2:p9"),
+                ("pane", "process-info", "--pane", "w2:p9"),
                 ("pane", "rename", "w2:p9",
                  "hao-birch-analyst-#trusted"),
                 ("pane", "get", "w2:p9"),
                 ("agent", "get", "w2:p9"),
+                ("pane", "process-info", "--pane", "w2:p9"),
             ])
         with self.subTest(case="delegated_success"):
             world, caller, target = self.standard()
