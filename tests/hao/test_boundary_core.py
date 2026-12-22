@@ -450,6 +450,38 @@ class TestTrustGrantGate(unittest.TestCase):
                     stderr=_FakeStreams(True), tty=None),
                 "E_TRUST_AUTHORITY")
 
+    def test_revoke_action_confirmation_and_gates(self):
+        bad = _FakeTTY("confirm trusted raven")
+        self.assertEqual(
+            boundary.authorize_trust_revoke(
+                "lab", "w2:p3", "raven", "analyst", instance="current",
+                environ={}, stdin=_FakeStreams(True),
+                stderr=_FakeStreams(True), tty=bad),
+            "E_TRUST_AUTHORITY")
+        tty = _FakeTTY("confirm untrusted raven")
+        self.assertIsNone(
+            boundary.authorize_trust_revoke(
+                "lab", "w2:p3", "raven", "analyst", instance="current",
+                environ={}, stdin=_FakeStreams(True),
+                stderr=_FakeStreams(True), tty=tty))
+        out = tty.getvalue()
+        for needle in ("Revoke #trusted marker:", "lab", "w2:p3", "raven",
+                       "analyst", "current", "confirm untrusted raven"):
+            self.assertIn(needle, out)
+        self.assertEqual(
+            boundary.authorize_trust_revoke(
+                "local", "w1:p1", "raven",
+                environ={"HERDR_PANE_ID": "w1:p1"},
+                stdin=_FakeStreams(True), stderr=_FakeStreams(True),
+                tty=_FakeTTY("confirm untrusted raven")),
+            "E_TRUST_AUTHORITY")
+        self.assertEqual(
+            boundary.authorize_trust_revoke(
+                "local", "w1:p1", "raven", environ={},
+                stdin=_FakeStreams(False), stderr=_FakeStreams(True),
+                tty=_FakeTTY("confirm untrusted raven")),
+            "E_TRUST_AUTHORITY")
+
 
 class TestEgressConfig(unittest.TestCase):
     def setUp(self):

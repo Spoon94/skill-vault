@@ -343,9 +343,12 @@ class TestTrustAuthorization(TrustCase):
                     "agent": "agent", "cwd": "repo"}],
             agents=[{"pane_id": "w2:p9", "name": "raven",
                      "agent_status": "idle"}])
+        gate = mock.Mock(return_value=None)
         rc, out, err = self.run_world(
-            world, ["name", "w2:p9", "raven", "--untrusted", "--json"])
+            world, ["name", "w2:p9", "raven", "--untrusted", "--json"],
+            patch_gate=gate)
         self.assertEqual(rc, 0, err)
+        gate.assert_called_once()
         data = json.loads(out.strip())
         self.assertEqual(data["label"], "hao-raven-analyst")
         self.assertEqual(data["role"], "analyst")
@@ -361,10 +364,12 @@ class TestTrustAuthorization(TrustCase):
                     "agent": "agent", "cwd": "repo"}],
             agents=[{"pane_id": "w2:p9", "name": "raven",
                      "agent_status": "idle"}])
+        gate = mock.Mock(return_value=None)
         rc, out, err = self.run_world(
             world, ["name", "w2:p9", "birch", "--role", "developer",
-                    "--untrusted", "--json"])
+                    "--untrusted", "--json"], patch_gate=gate)
         self.assertEqual(rc, 0, err)
+        gate.assert_called_once()
         self.assertEqual(world._pane("w2:p9")["label"],
                          "hao-birch-developer")
         self.assertEqual(world._agent("w2:p9")["name"], "birch")
@@ -743,6 +748,46 @@ class TestShowTrust(TrustCase):
                     env=env)
                 self.assertEqual(rc, 0, err)
                 self.assertEqual(json.loads(out)["trust_state"], "active")
+
+
+class TestTrustRevokeAuthorization(TrustCase):
+    def revoke_world(self):
+        return World(
+            panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w2:p9",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w2:p9", "name": "raven",
+                 "agent_status": "idle"},
+            ])
+
+    def test_revoke_trust_requires_human_unlabeled_terminal(self):
+        cases = [("managed_agent", {"HERDR_PANE_ID": "w1:p1"}),
+                 ("non_tty", {"HERDR_PANE_ID": None})]
+        for name, env in cases:
+            with self.subTest(case=name):
+                world = self.revoke_world()
+                stdin = types.SimpleNamespace(
+                    isatty=lambda: False, readline=lambda *a, **k: "")
+                with mock.patch.object(hao.sys, "stdin", stdin):
+                    rc, out, err = self.run_world(
+                        world,
+                        ["name", "w2:p9", "hawk", "--role", "analyst",
+                         "--untrusted", "--json"], env=env)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(
+                    self.policy_payload(out)["error_code"],
+                    "E_TRUST_AUTHORITY")
+                self.assertEqual(world.renames(), [])
+                self.assertEqual(world._pane("w2:p9")["label"],
+                                 "hao-raven-analyst-#trusted")
+                self.assertEqual(world._agent("w2:p9")["name"], "raven")
 
 
 if __name__ == "__main__":

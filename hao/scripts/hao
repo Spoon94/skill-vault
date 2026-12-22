@@ -410,9 +410,9 @@ def _policy_payload():
     return _boundary().policy_error_payload(code, info.get("field"),
                                             info.get("rule_id"))
 
-def _trust_gate(machine, pane, name, role, instance):
+def _trust_gate(machine, pane, name, role, instance, action="grant"):
     return _boundary().authorize_trust_grant(
-        machine, pane, name, role, instance=instance)
+        machine, pane, name, role, instance=instance, action=action)
 
 def label_role(label):
     return _parse_label(label).get("role")
@@ -504,13 +504,18 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
         return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
     if trusted:
         gate_code = _trust_gate(machine or "local", pane, name, role,
-                                cur or "-")
+                                cur or "-", action="grant")
         if gate_code:
             return _policy_fail(gate_code)
         if machine:
             cols = pane_width(pane, machine)
             if cols is None or cols < 80:
                 return _policy_fail("E_CHANNEL_DENIED")
+    elif untrusted:
+        gate_code = _trust_gate(machine or "local", pane, name, role or "-",
+                                cur or "-", action="revoke")
+        if gate_code:
+            return _policy_fail(gate_code)
     rc1, _, err1 = run_herdr(["pane", "rename", pane, label], machine)
     if rc1 != 0:
         return herdr_error_rc(err1)

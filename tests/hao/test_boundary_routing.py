@@ -2631,5 +2631,132 @@ class TestRemoteFrame(BoundaryCase):
             c[0] == "lab" for c in world.read_calls()[1:]))
 
 
+class TestReviewRegressions(BoundaryCase):
+    def remote_world(self, width=112):
+        return World(
+            local_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar",
+                 "agent_status": "idle"},
+            ],
+            remote_panes=[
+                {"pane_id": "w2:p3",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            remote_agents=[
+                {"pane_id": "w2:p3", "name": "raven",
+                 "agent_status": "idle"},
+            ],
+            widths={("lab", "w2:p3"): width},
+        )
+
+    def dispatch_raven(self, world):
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "raven", "--machine", "lab",
+             "--classification", "sensitive",
+             "--intent", "inspect_failure",
+             "--ref", "ref://lab-readonly/demo-batch-07", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out.strip())
+        return data["token"], data["shortid"]
+
+    def wait_raven(self, world, token):
+        return self.run_world(
+            world,
+            ["wait", "raven", "--machine", "lab", "--token", token,
+             "--timeout", "2", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1"})
+
+    def test_repeat_claim_on_trusted_target_rejected_before_read(self):
+        for revoked in (False, True):
+            with self.subTest(revoked=revoked):
+                world = self.remote_world()
+                token, sid = self.dispatch_raven(world)
+                token_hex = token[4:]
+                body = "alpha\nbeta\ngamma"
+                text = frame_text(sid, token_hex, body=body)
+                world.read_fn = lambda w, m, p, l, s: plain_read(text)
+                rc, out, err = self.wait_raven(world, token)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(json.loads(out)["tail"], body)
+                self.assertIsNone(self.led.get(sid))
+                if revoked:
+                    world.pane("w1:p1")["label"] = "hao-cedar-techlead"
+                world.reset_calls()
+                rc, out, err = self.wait_raven(world, token)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_ROUTE_DENIED")
+                self.assertEqual(world.read_calls(), [])
+                self.assertEqual(world.calls_for(["pane", "wait-output"]),
+                                 [])
+                self.assertEqual(world.calls_for(["agent", "wait"]), [])
+                for line in body.splitlines():
+                    self.assertNotIn(line, out + err)
+        with self.subTest(case="human_terminal_no_record"):
+            world = self.remote_world()
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w2:p3", "--machine", "lab",
+                 "--token", "hao-" + "a" * 16, "--timeout", "1",
+                 "--json"],
+                env={"HERDR_PANE_ID": None})
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_ROUTE_DENIED")
+            self.assertEqual(world.read_calls(), [])
+        with self.subTest(case="boundary_malformed_pane_get"):
+            world = self.remote_world()
+            orig = world.fake
+
+            def fake(args, machine=None, _orig=orig):
+                if args[:2] == ["pane", "get"] and machine == "lab":
+                    return 0, json.dumps(
+                        {"result": {"pane": {"pane_id": "w2:p3"}}}), ""
+                return _orig(args, machine)
+            world.fake = fake
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w2:p3", "--machine", "lab",
+                 "--token", "hao-" + "b" * 16, "--timeout", "1",
+                 "--json"],
+                env={"HERDR_PANE_ID": None})
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertEqual(world.read_calls(), [])
+
+    def test_protected_reply_skips_result_file_fallback(self):
+        world = self.remote_world()
+        token, sid = self.dispatch_raven(world)
+        token_hex = token[4:]
+        body = "alpha\nbeta\ngamma"
+        text = frame_text(sid, token_hex, body=body)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
+        sid_dir = os.path.join(self.state, sid)
+        os.makedirs(sid_dir, mode=0o700, exist_ok=True)
+        result_path = os.path.join(sid_dir, "result.md")
+        with open(result_path, "w", encoding="utf-8") as fh:
+            fh.write("FILE-REPLACEMENT-BODY")
+        rc, out, err = self.wait_raven(world, token)
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out.strip())
+        self.assertEqual(data["tail"], body)
+        self.assertEqual(data["last_line"], "gamma")
+        self.assertEqual(data["via"], "frame")
+        self.assertNotIn("FILE-REPLACEMENT-BODY", out + err)
+        self.assertNotIn("result_path", data)
+        self.assertNotIn("result_consumed", data)
+        self.assertIsNone(self.led.get(sid))
+        self.assertFalse(os.path.exists(sid_dir))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -698,7 +698,7 @@ def _finish_done(l, sid, ml, tail=None, tail_note=None, last_line=None):
     return out
 
 def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
-                  mode):
+                  mode, pre_read_check=None):
     """Shared sentinel/lifecycle wait loop.
 
     mode="sentinel": wait-output fast path, then agent-wait backstop.
@@ -726,6 +726,7 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
     saw_activity = False
     idle_since = None
     scanned = False
+    pre_read_done = pre_read_check is None
     while deadline is None or time.time() < deadline:
         rec = _wait_round_rec(l, sid)
         if rec:
@@ -744,6 +745,11 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
             pane, machine,
             False if mode == "lifecycle" else no_agent,
             True if mode == "lifecycle" else accept_unknown)
+        if gate != 8 and not pre_read_done:
+            pre_read_done = True
+            check_rc = pre_read_check()
+            if check_rc is not None:
+                return check_rc
         if last_status == "working":
             observed_working = True
             idle_since = None
@@ -993,14 +999,18 @@ def _wait_unified(pane, sid, token, timeout, machine, no_agent, accept_unknown,
                          seen_record)
 
 
-def _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown):
+def _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown,
+                   pre_read_check=None):
     return _wait_unified(pane, sid, token, timeout, machine, no_agent,
-                         accept_unknown, "sentinel")
+                         accept_unknown, "sentinel",
+                         pre_read_check=pre_read_check)
 
 
-def _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown):
+def _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown,
+                    pre_read_check=None):
     return _wait_unified(pane, sid, token, timeout, machine, no_agent,
-                         accept_unknown, "lifecycle")
+                         accept_unknown, "lifecycle",
+                         pre_read_check=pre_read_check)
 
 
 RESPONSE_WARN_S = 15
@@ -1059,7 +1069,7 @@ def _settled_sentinel(pane, token, sid, machine, no_agent, allow_deep=True):
     return conf, None, did_deep or _CONFIRM_DEEP
 
 
-def _wait_file(pane, sid, token, timeout, machine):
+def _wait_file(pane, sid, token, timeout, machine, pre_read_check=None):
     """File mode: completion = stable non-empty regular result file, or
     ledger done. Re-reads the ledger every round (result_path may arrive
     late). Tolerates panes without an agent."""
@@ -1071,6 +1081,7 @@ def _wait_file(pane, sid, token, timeout, machine):
     seen_record = False
     idle_since = None
     scanned = False
+    pre_read_done = pre_read_check is None
     while deadline is None or time.time() < deadline:
         rec = _wait_round_rec(l, sid)
         if rec:
@@ -1107,6 +1118,11 @@ def _wait_file(pane, sid, token, timeout, machine):
             except Exception:
                 st = None
                 seq = None
+        if rc == 0 and not pre_read_done:
+            pre_read_done = True
+            check_rc = pre_read_check()
+            if check_rc is not None:
+                return check_rc
         if st == "working":
             idle_since = None
         elif (not seen_record and st in ("idle", "done")
@@ -1444,12 +1460,39 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
         }
 
 
+def _wait_live_target_label(pane, machine, boundary_session):
+    """Read the target's live pane label before an ordinary wait read.
+
+    Returns ``(label, error_code)``.  Boundary sessions require strict
+    metadata and fail closed with ``E_TRUST_BINDING``; ordinary sessions keep
+    the historical loose handling for minimal test stubs without a label.
+    """
+    rc, out, _err = run_herdr(["pane", "get", pane], machine)
+    if boundary_session:
+        if rc != 0:
+            return None, "E_TRUST_BINDING"
+        parsed = _pane_get_metadata(out, pane)
+        if parsed is None:
+            return None, "E_TRUST_BINDING"
+        return parsed[1], None
+    if rc != 0:
+        return None, None
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict) or "label" not in pane_obj:
+            return None, None
+        label = pane_obj.get("label")
+        return (label, None) if isinstance(label, str) else (None, None)
+    except Exception:
+        return None, None
+
+
 def cmd_wait(target, token, timeout, mode=None, machine=None,
              no_agent=False, accept_unknown=False, as_human=False,
              _direct_human=False):
     if as_human and not _direct_human:
         return _policy_fail("E_ROUTE_DENIED")
-    pane, resolve_rc = _resolve_target_ex(target, machine)
+    pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
     if resolve_rc:
         return resolve_rc
     try:
@@ -1466,7 +1509,8 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         rec0 = _safe_get(l, sid)
     except Exception:
         rec0 = None
-    if _is_protected_rec(rec0):
+    protected_wait = _is_protected_rec(rec0)
+    if protected_wait:
         if (pane == target and rec0.get("target_pane")
                 and rec0.get("target_label")):
             _parsed_target = _parse_label(rec0.get("target_label") or "")
@@ -1497,29 +1541,57 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
             result = _wait_protected(pane, sid, token, timeout, machine,
                                      caller=caller, rec=rec0)
     else:
-        old_trusted = bool(
-            rec0 and isinstance(rec0.get("target_label"), str)
-            and "#" in rec0["target_label"])
-        if (not old_trusted and rec0 and "target_label" not in rec0
-                and os.environ.get("HERDR_PANE_ID") and rec0.get("target")):
-            live_label = _live_pane_label(rec0.get("target"),
-                                          rec0.get("machine"))
-            if "#" in (live_label or ""):
-                old_trusted = True
-        if old_trusted:
-            caller = _caller_actor()
-            if caller.get("kind") not in ("trusted_coordinator",
-                                          "trusted_handler"):
-                return _policy_fail("E_ROUTE_DENIED")
+        boundary_session = bool(_boundary_strict_context())
+        strict_metadata = boundary_session
+        if (boundary_session and rec0 is None
+                and not os.environ.get("HAO_EGRESS_CONFIG")):
+            try:
+                base = _load_module("hao_ledger", "ledger.py").state_dir()
+                try:
+                    os.listdir(base)
+                except FileNotFoundError:
+                    pass
+                except Exception:
+                    strict_metadata = False
+            except Exception:
+                strict_metadata = False
+        rec_label = rec0.get("target_label") if isinstance(rec0, dict) else None
+
+        def _trusted_target_error(probe):
+            if _parse_label(probe or "").get("trust_state") == "invalid":
+                return _policy_fail("E_TRUST_BINDING")
+            return _policy_fail("E_ROUTE_DENIED")
+
+        known_labels = [v for v in (rec_label, label_hint)
+                        if isinstance(v, str) and "#" in v]
+        if known_labels:
+            return _trusted_target_error(known_labels[0])
+
+        def check_live_target():
+            live_label, live_err = _wait_live_target_label(
+                pane, machine, strict_metadata)
+            if live_err:
+                return _policy_fail(live_err)
+            if isinstance(live_label, str) and "#" in live_label:
+                return _trusted_target_error(live_label)
+            return None
+
+        pre_read_check = check_live_target
+        if rec0 is not None or boundary_session or strict_metadata:
+            check_rc = pre_read_check()
+            if check_rc is not None:
+                return check_rc
+            pre_read_check = None
         if mode is None:
             rec = rec0 or {}
             mode = rec.get("mode") or "sentinel"
         if mode == "file":
-            result = _wait_file(pane, sid, token, timeout, machine)
+            result = _wait_file(pane, sid, token, timeout, machine,
+                                pre_read_check=pre_read_check)
         elif mode == "lifecycle":
-            result = _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown)
+            result = _wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown, pre_read_check=pre_read_check)
         else:
-            result = _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown)
+            result = _wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown, pre_read_check=pre_read_check)
     if isinstance(result, dict) and result.get("status") == "done":
         guard = _output_payload_secret_rc(result)
         if guard is not None:
@@ -1535,25 +1607,31 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                 l.write_done(sid, wait_consumed=True, create=False)
             except Exception as e:
                 _ledger_warn(e)
-        if l is not None and isinstance(result, dict):
-            reply_text = None
-            for key in ("summary", "tail", "file"):
-                if isinstance(result.get(key), str):
-                    reply_text = result[key]
-                    break
-            if reply_text is not None:
-                try:
-                    exact = _boundary().is_public_guide_reply(
-                        reply_text, token=token)
-                    l.egress_note_reply(sid, exact)
-                except Exception:
-                    pass
+        is_protected_result = bool(
+            protected_wait or (isinstance(result, dict)
+                               and result.get("via") == "frame"))
         consume_now = False
-        if isinstance(result, dict):
-            consume_now = _reply_payload(result, sid)
-            guard = _output_payload_secret_rc(result)
-            if guard is not None:
-                return guard
+        if is_protected_result:
+            consume_now = True
+        else:
+            if l is not None and isinstance(result, dict):
+                reply_text = None
+                for key in ("summary", "tail", "file"):
+                    if isinstance(result.get(key), str):
+                        reply_text = result[key]
+                        break
+                if reply_text is not None:
+                    try:
+                        exact = _boundary().is_public_guide_reply(
+                            reply_text, token=token)
+                        l.egress_note_reply(sid, exact)
+                    except Exception:
+                        pass
+            if isinstance(result, dict):
+                consume_now = _reply_payload(result, sid)
+                guard = _output_payload_secret_rc(result)
+                if guard is not None:
+                    return guard
         if l is not None and consume_now:
             try:
                 l.consume(sid)

@@ -433,12 +433,16 @@ def check_route(caller, target, valid_roles=None, cmd="ask",
 # ---------------------------------------------------------------------------
 
 def authorize_trust_grant(machine, pane, name, role, instance=None, *,
-                          environ=None, stdin=None, stderr=None, tty=None):
-    """Run the three human anti-mistake gates for ``name --trusted``.
+                          action="grant", environ=None, stdin=None, stderr=None,
+                          tty=None):
+    """Run the three human anti-mistake gates for trust changes.
 
-    Returns None when allowed, otherwise the fixed error code
-    ``E_TRUST_AUTHORITY``.  There is no environment or flag bypass.
+    ``action`` is ``"grant"`` for ``--trusted`` or ``"revoke"`` for
+    ``--untrusted``.  Returns None when allowed, otherwise the fixed error
+    code ``E_TRUST_AUTHORITY``.  There is no environment or flag bypass.
     """
+    if action not in ("grant", "revoke"):
+        return "E_TRUST_AUTHORITY"
     env = os.environ if environ is None else environ
     if env.get("HERDR_PANE_ID"):
         return "E_TRUST_AUTHORITY"
@@ -458,9 +462,14 @@ def authorize_trust_grant(machine, pane, name, role, instance=None, *,
         except OSError:
             return "E_TRUST_AUTHORITY"
     try:
-        expected = f"confirm trusted {name}"
+        if action == "revoke":
+            expected = f"confirm untrusted {name}"
+            title = "Revoke #trusted marker:"
+        else:
+            expected = f"confirm trusted {name}"
+            title = "Grant #trusted marker:"
         prompt = (
-            f"Grant #trusted marker:\n"
+            f"{title}\n"
             f"  machine: {machine or 'local'}\n"
             f"  pane: {pane}\n"
             f"  name: {name}\n"
@@ -483,6 +492,13 @@ def authorize_trust_grant(machine, pane, name, role, instance=None, *,
                 stream.close()
             except Exception:
                 pass
+
+
+def authorize_trust_revoke(machine, pane, name, role=None, instance=None,
+                           **kw):
+    """Run the human authorization gates for ``--untrusted``."""
+    return authorize_trust_grant(machine, pane, name, role,
+                                 instance=instance, action="revoke", **kw)
 
 
 def validate_human_invocation(action, as_human, wait, is_tty,
