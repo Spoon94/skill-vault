@@ -26,7 +26,7 @@ import time
 
 HAO_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
 
-PANE_ID_RE = re.compile(r"^w\w+:p\w+$")
+PANE_ID_RE = re.compile(r"^w\w+:p\w+\Z")
 
 _POLICY_ERROR = None
 
@@ -257,10 +257,10 @@ def _resolve_target_ctx(target, machine=None, strict=False):
     keep the original no-call fast path.  ``strict`` is used only inside an
     active boundary session.
     """
-    m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
+    m = re.fullmatch(r"(w\w+):t\w+:(p\w+)", target or "")
     if m:
         return f"{m.group(1)}:{m.group(2)}", None, None, None
-    if PANE_ID_RE.match(target or ""):
+    if PANE_ID_RE.fullmatch(target or ""):
         return target, None, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
@@ -353,16 +353,16 @@ def _resolve_trust_target(target, machine=None):
     """
     if not isinstance(target, str) or not target:
         return target, None, fail(2, "target is required")
-    m = re.match(r"^(w\w+):(t\w+):(p\w+)$", target)
+    m = re.fullmatch(r"(w\w+):(t\w+):(p\w+)", target)
     if m:
         return f"{m.group(1)}:{m.group(3)}", f"{m.group(1)}:{m.group(2)}", None
-    if PANE_ID_RE.match(target):
+    if PANE_ID_RE.fullmatch(target):
         return target, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
         return target, None, herdr_error_rc(err, 8)
     try:
-        panes = json.loads(out)["result"]["panes"] if out else []
+        panes = json.loads(out)["result"]["panes"]
     except Exception:
         return target, None, fail(
             8, "herdr returned invalid JSON for pane list")
@@ -373,7 +373,7 @@ def _resolve_trust_target(target, machine=None):
     if rc != 0:
         return target, None, herdr_error_rc(err, 8)
     try:
-        agents = json.loads(out)["result"]["agents"] if out else []
+        agents = json.loads(out)["result"]["agents"]
     except Exception:
         return target, None, fail(
             8, "herdr returned invalid JSON for agent list")
@@ -384,23 +384,25 @@ def _resolve_trust_target(target, machine=None):
     cli_type_hit = False
     for p in panes:
         if not isinstance(p, dict):
-            continue
+            return target, None, fail(
+                8, "herdr returned invalid JSON for pane list")
         if p.get("agent") == target:
             cli_type_hit = True
         label = p.get("label")
         if isinstance(label, str) and label and label == target:
             pane_id = p.get("pane_id")
-            if not isinstance(pane_id, str) or not pane_id.strip():
+            if not isinstance(pane_id, str) or not PANE_ID_RE.fullmatch(pane_id):
                 return target, None, fail(
                     8, "herdr returned invalid JSON for pane list")
             label_hits.add(pane_id)
     name_hits = set()
     for a in agents:
         if not isinstance(a, dict):
-            continue
+            return target, None, fail(
+                8, "herdr returned invalid JSON for agent list")
         if a.get("name") == target:
             pane_id = a.get("pane_id")
-            if not isinstance(pane_id, str) or not pane_id.strip():
+            if not isinstance(pane_id, str) or not PANE_ID_RE.fullmatch(pane_id):
                 return target, None, fail(
                     8, "herdr returned invalid JSON for agent list")
             name_hits.add(pane_id)
@@ -415,7 +417,29 @@ def _resolve_trust_target(target, machine=None):
         return target, None, fail(
             6, f"trust target {target!r} is an agent CLI kind, not a pane; "
                f"pass a pane id")
-    return target, None, None
+    return target, None, fail(3, f"pane {target} not found")
+
+
+def _is_trust_pane_selector(target):
+    if not isinstance(target, str):
+        return False
+    return bool(PANE_ID_RE.fullmatch(target)
+                or re.fullmatch(r"(w\w+):(t\w+):(p\w+)", target))
+
+
+def _trust_selector_recheck(target, original_pane, machine):
+    if _is_trust_pane_selector(target):
+        return None
+    resolved, _tab, rc = _resolve_trust_target(target, machine)
+    if rc:
+        detail = (_ERROR_DETAIL
+                  or f"trust target {target!r} could not be revalidated")
+        _set_error(f"{detail}; nothing was written")
+        return rc
+    if resolved != original_pane:
+        return fail(6, f"trust target {target!r} changed before writing; "
+                       f"nothing was written")
+    return None
 
 
 def _trust_pane_tab_check(out, expected_tab, target):
@@ -1722,6 +1746,9 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         granted_by = "human"
     try:
         with _trust_mutation_lock():
+            selector_rc = _trust_selector_recheck(target, pane, machine)
+            if selector_rc is not None:
+                return selector_rc
             recheck_err, _agent = _recheck_trust_endpoints(
                 snapshot, caller_snapshot, snapshot["orig_agent_name"],
                 machine, roles, target_binding=target_binding,
@@ -1943,6 +1970,9 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
             return _policy_fail(gate_code)
         try:
             with _trust_mutation_lock():
+                selector_rc = _trust_selector_recheck(target, pane, machine)
+                if selector_rc is not None:
+                    return selector_rc
                 rcg2, outg2, errg2 = run_herdr(
                     ["pane", "get", pane], machine)
                 if rcg2 != 0:
@@ -1999,10 +2029,10 @@ def _formation_trusted_precheck(parsed, machine):
     unresolved = []
     for target in targets:
         norm = target
-        m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
+        m = re.fullmatch(r"(w\w+):t\w+:(p\w+)", target or "")
         if m:
             norm = f"{m.group(1)}:{m.group(2)}"
-        if PANE_ID_RE.match(norm) and norm in label_by_pane:
+        if PANE_ID_RE.fullmatch(norm) and norm in label_by_pane:
             labels.append(label_by_pane[norm])
         else:
             unresolved.append(target)

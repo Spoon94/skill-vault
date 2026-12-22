@@ -877,5 +877,244 @@ class TestTrustMutationLock(base.TrustCase):
                     _cleanup_child(state["child"])
 
 
+class TargetWorld(base.World):
+    def __init__(self, panes=None, agents=None, pane_list_raw=None,
+                 agent_list_raw=None):
+        super().__init__(panes=panes, agents=agents)
+        self.pane_list_raw = pane_list_raw
+        self.agent_list_raw = agent_list_raw
+
+    def fake(self, args, machine=None):
+        a = list(args)
+        if a[:2] == ["pane", "list"]:
+            self.calls.append((machine, tuple(a)))
+            if self.pane_list_raw is not None:
+                return 0, self.pane_list_raw, ""
+            return 0, json.dumps({"result": {"panes": self.panes}}), ""
+        if a[:2] == ["agent", "list"]:
+            self.calls.append((machine, tuple(a)))
+            if self.agent_list_raw is not None:
+                return 0, self.agent_list_raw, ""
+            return 0, json.dumps({"result": {"agents": self.agents}}), ""
+        return super().fake(args, machine)
+
+
+class TestTrustTargetRevalidation(base.TrustCase):
+    def argv(self, trusted, target, name="birch"):
+        flag = "--trusted" if trusted else "--untrusted"
+        return ["name", target, name, "--role", "analyst", flag, "--json"]
+
+    def run_full(self, world, argv, gate):
+        with mock.patch.object(hao, "run_herdr", side_effect=world.fake), \
+                mock.patch.object(hao, "_os_process_info",
+                                  side_effect=world.os_info), \
+                mock.patch.object(hao, "_os_direct_children",
+                                  side_effect=world.os_children), \
+                mock.patch.object(hao, "_os_process_pane_env_values",
+                                  side_effect=world.os_env_values), \
+                mock.patch.object(hao, "_trust_gate", gate):
+            return base.run_cli(argv, dict(self.base_env))
+
+    @contextlib.contextmanager
+    def patched_lock_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.chmod(root, 0o700)
+            with mock.patch.object(hao, "_trust_lock_root",
+                                   return_value=root):
+                yield root
+
+    def test_malformed_lists_and_hits_fail_closed_without_gate(self):
+        pane = {"pane_id": "w2:p1", "label": "",
+                "agent": "claude", "cwd": "repo"}
+        cases = (
+            ("pane_empty", {"pane_list_raw": ""}, "codex", "pane list"),
+            ("pane_whitespace", {"pane_list_raw": " \n\t"}, "codex",
+             "pane list"),
+            ("agent_empty", {"panes": [pane], "agent_list_raw": ""},
+             "codex", "agent list"),
+            ("agent_whitespace", {"panes": [pane],
+                                  "agent_list_raw": " \t\n"},
+             "codex", "agent list"),
+            ("pane_non_dict", {
+                "pane_list_raw": json.dumps(
+                    {"result": {"panes": ["bad"]}}),
+            }, "codex", "pane list"),
+            ("pane_non_dict_tail", {
+                "pane_list_raw": json.dumps(
+                    {"result": {"panes": [dict(pane), 5]}}),
+            }, "codex", "pane list"),
+            ("agent_non_dict", {
+                "panes": [pane],
+                "agent_list_raw": json.dumps({"result": {"agents": [
+                    {"pane_id": "w2:p1", "name": "alder"}, 5]}}),
+            }, "codex", "agent list"),
+            ("pane_bad_pane_id", {
+                "panes": [{"pane_id": "bad id",
+                           "label": "hao-codex-analyst",
+                           "agent": "claude", "cwd": "repo"}],
+            }, "hao-codex-analyst", "pane list"),
+            ("pane_newline_pane_id", {
+                "panes": [{"pane_id": "w2:p9\n",
+                           "label": "hao-codex-analyst",
+                           "agent": "claude", "cwd": "repo"}],
+            }, "hao-codex-analyst", "pane list"),
+            ("agent_bad_pane_id", {
+                "panes": [],
+                "agents": [{"pane_id": "bad id", "name": "codex",
+                            "agent_status": "idle"}],
+            }, "codex", "agent list"),
+            ("agent_newline_pane_id", {
+                "panes": [],
+                "agents": [{"pane_id": "w2:p9\n", "name": "codex",
+                            "agent_status": "idle"}],
+            }, "codex", "agent list"),
+        )
+        for trusted in (True, False):
+            for name, kwargs, target, table in cases:
+                with self.subTest(flag=trusted, case=name):
+                    world = TargetWorld(**kwargs)
+                    gate = mock.Mock(return_value=None)
+                    rc, out, err = self.run_world(
+                        world, self.argv(trusted, target), patch_gate=gate)
+                    self.assertEqual(rc, 8, (out, err))
+                    self.assertIn(
+                        f"herdr returned invalid JSON for {table}", err)
+                    self.assertNotIn('"ok": true', out)
+                    gate.assert_not_called()
+                    self.assertEqual(world.renames(), [])
+
+    def test_explicit_empty_lists_zero_hits_and_anchored_ids(self):
+        for target in ("w2:p9\n", "w2:t1:p9\n"):
+            with self.subTest(unit_target=target):
+                with mock.patch.object(hao, "run_herdr", side_effect=[
+                        (0, '{"result":{"panes":[]}}', ""),
+                        (0, '{"result":{"agents":[]}}', "")]) as runner:
+                    _pane, _tab, rc = hao._resolve_trust_target(target)
+                self.assertEqual(rc, 3)
+                self.assertEqual(runner.call_count, 2)
+        self.assertIsNone(hao.PANE_ID_RE.match("w2:p9\n"))
+        self.assertTrue(hao.PANE_ID_RE.fullmatch("w2:p9"))
+
+        for trusted in (True, False):
+            for target in ("absent", "w2:p9\n", "w2:t1:p9\n"):
+                with self.subTest(flag=trusted, target=target):
+                    world = TargetWorld(
+                        panes=[{"pane_id": "w2:p1",
+                                "label": "hao-other-developer",
+                                "agent": "claude", "cwd": "repo"}],
+                        agents=[{"pane_id": "w2:p1", "name": "alder",
+                                 "agent_status": "idle"}])
+                    gate = mock.Mock(return_value=None)
+                    rc, out, err = self.run_world(
+                        world, self.argv(trusted, target), patch_gate=gate)
+                    self.assertEqual(rc, 3, (out, err))
+                    self.assertIn(f"pane {target} not found", err)
+                    self.assertNotIn('"ok": true', out)
+                    gate.assert_not_called()
+                    self.assertFalse(any(
+                        list(call[1][:2]) == ["pane", "get"]
+                        for call in world.calls))
+                    self.assertEqual(world.renames(), [])
+            with self.subTest(flag=trusted, target="explicit_empty"):
+                world = TargetWorld(panes=[], agents=[])
+                gate = mock.Mock(return_value=None)
+                rc, out, err = self.run_world(
+                    world, self.argv(trusted, "absent"), patch_gate=gate)
+                self.assertEqual(rc, 3, (out, err))
+                self.assertIn("pane absent not found", err)
+                gate.assert_not_called()
+                self.assertEqual(world.renames(), [])
+
+    def test_same_coordinate_in_both_tables_counts_once(self):
+        for trusted in (True, False):
+            with self.subTest(flag=trusted):
+                with self.patched_lock_root():
+                    target = ("hao-codex-analyst" if trusted
+                              else "hao-codex-analyst-#trusted")
+                    world = TargetWorld(
+                        panes=[{"pane_id": "w2:p2", "label": target,
+                                "agent": "claude", "cwd": "repo"}],
+                        agents=[{"pane_id": "w2:p2", "name": target,
+                                 "agent_status": "idle"}])
+                    gate = mock.Mock(return_value=None)
+                    rc, out, err = self.run_world(
+                        world, self.argv(trusted, target), patch_gate=gate)
+                    self.assertEqual(rc, 0, (out, err))
+                    gate.assert_called_once()
+                    self.assertEqual(
+                        world._pane("w2:p2")["label"],
+                        "hao-birch-analyst-#trusted" if trusted
+                        else "hao-birch-analyst")
+
+    def test_selector_revalidation_after_gate_for_grant_and_revoke(self):
+        reject_codes = {
+            "label_changed_pane": 6,
+            "label_zero_hits": 3,
+            "label_ambiguous": 6,
+            "label_malformed": 8,
+            "name_changed_pane": 6,
+            "name_ambiguous": 6,
+        }
+        for trusted in (True, False):
+            for case, expected_rc in reject_codes.items():
+                with self.subTest(flag=trusted, case=case):
+                    with self.patched_lock_root():
+                        world = base.FullWorld()
+                        is_name = case.startswith("name_")
+                        if is_name:
+                            target_arg = "codex"
+                            target_label = (
+                                "" if trusted
+                                else "hao-codex-analyst-#trusted")
+                        else:
+                            target_label = (
+                                "hao-codex-analyst" if trusted
+                                else "hao-codex-analyst-#trusted")
+                            target_arg = target_label
+                        target = world.add_pane(
+                            "w2:p2", label=target_label, workspace="w2",
+                            kind="claude", name="codex")
+                        extra = world.add_pane(
+                            "w2:p1", label="", workspace="w2",
+                            kind="claude", name="alder")
+                        self.assertIsInstance(
+                            target["agent"]["terminal_id"], str)
+                        self.assertIsInstance(
+                            target["agent"]["agent_session"], dict)
+
+                        def mutate(*_args, case=case, target=target,
+                                   extra=extra, target_label=target_label,
+                                   is_name=is_name, **_kwargs):
+                            if case == "label_changed_pane":
+                                target["pane"]["label"] = ""
+                                extra["pane"]["label"] = target_label
+                            elif case == "label_zero_hits":
+                                target["pane"]["label"] = "hao-other-developer"
+                            elif case == "label_ambiguous":
+                                extra["pane"]["label"] = target_label
+                            elif case == "label_malformed":
+                                target["pane"]["label"] = ""
+                                world.panes.append("not-a-dict")
+                            elif case == "name_changed_pane":
+                                target["agent"]["name"] = "alder"
+                                extra["agent"]["name"] = "codex"
+                            elif case == "name_ambiguous":
+                                extra["agent"]["name"] = "codex"
+                            return None
+
+                        gate = mock.Mock(return_value=None)
+                        gate.side_effect = mutate
+                        rc, out, err = self.run_full(
+                            world, self.argv(trusted, target_arg), gate)
+                        self.assertEqual(rc, expected_rc, (out, err))
+                        self.assertIn("nothing was written", err)
+                        self.assertNotIn('"ok": true', out)
+                        gate.assert_called_once()
+                        self.assertEqual(world.renames(("pane", "rename")),
+                                         [])
+                        self.assertEqual(world.renames(("agent", "rename")),
+                                         [])
+
+
 if __name__ == "__main__":
     unittest.main()
