@@ -220,7 +220,56 @@ class TestBindingStorage(BindingCase):
         self.assertIsNone(rec["session"])
         self.assertRegex(rec["terminal"], r"^[0-9a-f]{64}$")
 
+    def test_terminal_anchor_rejects_terminal_change(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="codex", name="alder")
+        a["agent"]["agent_session"] = None
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.add_pane("w2:p9", label="", workspace="w2",
+                       kind="claude", name="birch")
+        world.add_pane("w3:p3", label="", workspace="w3",
+                       kind="claude", name="alder")
+        world.connect_caller(a["agent_pid"])
+        rc, out, err = self.delegate(world, caller_pane="w1:p1",
+                                     target_pane="w2:p9", name="cedar")
+        self.assertEqual(rc, 0, (out, err))
+        world.calls = []
+        a["agent"]["terminal_id"] = "term-rotated"
+        rc, out, err = self.delegate(world, caller_pane="w1:p1",
+                                     target_pane="w3:p3", name="dune")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("not the one trust was granted to", err)
+        self.assertEqual(world.renames(), [])
+        self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
 
+    def test_terminal_anchor_rejects_session_reference_appearing(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="codex", name="alder")
+        a["agent"]["agent_session"] = None
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.add_pane("w2:p9", label="", workspace="w2",
+                       kind="claude", name="birch")
+        world.connect_caller(a["agent_pid"])
+        world.calls = []
+        a["agent"]["agent_session"] = {
+            "source": "herdr:codex", "agent": "codex",
+            "kind": "id", "value": "sess-new"}
+        rc, out, err = self.delegate(world, caller_pane="w1:p1",
+                                     target_pane="w2:p9", name="cedar")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("not the one trust was granted to", err)
+        self.assertEqual(world.renames(), [])
+        self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
 
     def test_path_anchor_normalization_and_validation(self):
         for label, value in (
@@ -493,6 +542,36 @@ class TestBindingStorage(BindingCase):
         self.assertEqual(target["pane"]["label"],
                          "hao-raven-analyst-#trusted")
 
+    def test_grant_write_failure_before_replace_leaves_no_record(self):
+        world = self.world()
+        target = world.add_pane("w2:p9", label="", workspace="w2",
+                               kind="claude", name="alder")
+        with mock.patch.object(self.ledger().os, "replace",
+                               side_effect=OSError("disk full")):
+            rc, out, err, gate = self.grant_human(world, name="raven")
+        self.assertEqual(rc, 8, (out, err))
+        self.assertNotIn('"ok": true', out)
+        self.assertNotIn("granted_by", out)
+        self.assertIn("session binding could not be recorded", err)
+        self.assertIn("--untrusted", err)
+        self.assertEqual(target["pane"]["label"],
+                         "hao-raven-analyst-#trusted")
+        entries = (os.listdir(self.state)
+                   if os.path.isdir(self.state) else [])
+        self.assertFalse(any(e.endswith(".json") or
+                             "trust-bindings" in e for e in entries))
+        # The marked but unrecorded seat is unbound for delegated grants.
+        world.add_pane("w3:p3", label="", workspace="w3",
+                       kind="claude", name="alder")
+        world.connect_caller(target["agent_pid"])
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w2:p9", target_pane="w3:p3", name="birch")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("without a recorded session binding", err)
+        self.assertEqual(world.renames(), [])
 
     def test_grant_write_failure_after_replace_reports_unknown_and_revokes(self):
         world = self.world()
@@ -671,6 +750,28 @@ class TestBindingStorage(BindingCase):
         keys = sorted(self.load_bindings()["bindings"])
         self.assertEqual(keys, ["local|w2:p9"])
 
+    def test_empty_state_root_has_no_bindings(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven")
+        self.assertEqual(rc, 0, (out, err))
+        world.add_pane("w2:p9", label="", workspace="w2",
+                       kind="claude", name="birch")
+        world.connect_caller(a["agent_pid"])
+        world.calls = []
+        with tempfile.TemporaryDirectory() as other:
+            env = dict(self.MANAGED_ENV)
+            env["HAO_STATE_DIR"] = os.path.join(other, "hao", "tasks")
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p9", "cedar", "--role", "analyst",
+                        "--trusted", "--json"], env=env)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("without a recorded session binding", err)
+        self.assertEqual(world.renames(), [])
 
     def test_clean_and_clean_all_keep_active_bindings(self):
         world = self.world()
@@ -766,6 +867,481 @@ class TestBindingStorage(BindingCase):
         finally:
             for patch in reversed(patches):
                 patch.stop()
+
+
+class TestDelegatedBindingVerification(BindingCase):
+    def setup_delegating_world(self, kind="claude", agent_fields=None):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1", kind=kind,
+                           name="alder", agent_fields=agent_fields)
+        b = world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(a["agent_pid"])
+        return world, a, b
+
+    def test_review_row_unchanged_session_delegates(self):
+        world, a, b = self.setup_delegating_world()
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["granted_by"], "agent:raven")
+        self.assertEqual(b["pane"]["label"], "hao-birch-analyst-#trusted")
+        self.assertEqual(b["agent"]["name"], "birch")
+        table = self.load_bindings()
+        self.assertEqual(sorted(table["bindings"]),
+                         ["local|w1:p1", "local|w2:p9"])
+        a_rec = table["bindings"]["local|w1:p1"]
+        b_rec = table["bindings"]["local|w2:p9"]
+        self.assertNotEqual(a_rec["grant_id"], b_rec["grant_id"])
+        self.assertEqual(b_rec["granted_by"], "agent:raven")
+        self.assertEqual(b_rec["anchor_kind"], "session")
+        expected = hashlib.sha256((
+            table["salt"] + "\0" + "hao-trust-binding\0" + "v1" + "\0" +
+            "local|w2:p9" + "\0" + "session.value.id" + "\0" +
+            "sess-w2_p9").encode("utf-8")).hexdigest()
+        self.assertEqual(b_rec["session"]["value"], expected)
+        self.assert_no_sensitive(out, err)
+        self.assertNotIn("sess-w1_p1", out + err)
+        self.assertNotIn("sess-w2_p9", out + err)
+
+    def test_review_row_new_session_value_rejected_zero_writes(self):
+        world, a, b = self.setup_delegating_world()
+        old_table = self.load_bindings()
+        a["agent"]["agent_session"]["value"] = "sess-NEW-secret-value"
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("the calling session is not the one trust was granted "
+                      "to; revoke and grant again", err)
+        self.assertEqual(world.renames(), [])
+        self.assertEqual(b["pane"]["label"], "")
+        self.assertEqual(b["agent"]["name"], "alder")
+        self.assertNotIn("granted_by", out)
+        self.assertNotIn("sess-NEW-secret-value", out + err)
+        self.assertNotIn("sess-w1_p1", out + err)
+        self.assertEqual(self.load_bindings(), old_table)
+
+    def test_review_row_missing_session_suspends_then_restores(self):
+        world, a, b = self.setup_delegating_world()
+        original = dict(a["agent"]["agent_session"])
+        old_table = self.load_bindings()
+        a["agent"]["agent_session"] = None
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("the native session of this trusted pane is not "
+                      "visible right now; retry when it is restored", err)
+        self.assertEqual(world.renames(), [])
+        self.assertEqual(b["pane"]["label"], "")
+        self.assertNotIn("granted_by", out)
+        self.assertEqual(self.load_bindings(), old_table)
+        a["agent"]["agent_session"] = original
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(b["pane"]["label"], "hao-birch-analyst-#trusted")
+        self.assertIn("local|w2:p9", self.load_bindings()["bindings"])
+
+    def test_delegated_chain_revoke_unbinds_without_reviving(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="claude", name="alder")
+        b = world.add_pane("w2:p2", label="", workspace="w2",
+                           kind="claude", name="alder")
+        c = world.add_pane("w3:p3", label="", workspace="w3",
+                           kind="claude", name="alder")
+        d = world.add_pane("w4:p4", label="", workspace="w4",
+                           kind="claude", name="alder")
+        e = world.add_pane("w5:p5", label="", workspace="w5",
+                           kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(a["agent_pid"])
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p2", name="birch",
+            role="developer")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(b["agent_pid"])
+        rc, out, err = self.delegate(
+            world, caller_pane="w2:p2", target_pane="w3:p3", name="cedar",
+            role="reviewer")
+        self.assertEqual(rc, 0, (out, err))
+        table = self.load_bindings()
+        records = table["bindings"]
+        self.assertEqual(sorted(records),
+                         ["local|w1:p1", "local|w2:p2", "local|w3:p3"])
+        self.assertEqual(len({r["grant_id"] for r in records.values()}), 3)
+        self.assertEqual(records["local|w1:p1"]["granted_by"], "human")
+        self.assertEqual(records["local|w2:p2"]["granted_by"],
+                         "agent:raven")
+        self.assertEqual(records["local|w3:p3"]["granted_by"],
+                         "agent:birch")
+        for pane in ("w1:p1", "w2:p2", "w3:p3"):
+            expected = hashlib.sha256((
+                table["salt"] + "\0" + "hao-trust-binding\0" + "v1" +
+                "\0" + f"local|{pane}" + "\0" + "session.value.id" + "\0" +
+                "sess-" + pane.replace(":", "_")).encode("utf-8")).hexdigest()
+            self.assertEqual(records[f"local|{pane}"]["session"]["value"],
+                             expected)
+        rc, out, err, gate = self.revoke_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        table = self.load_bindings()
+        self.assertEqual(sorted(table["bindings"]),
+                         ["local|w2:p2", "local|w3:p3"])
+        self.assertEqual(table["bindings"]["local|w2:p2"],
+                         records["local|w2:p2"])
+        self.assertEqual(table["bindings"]["local|w3:p3"],
+                         records["local|w3:p3"])
+        world.connect_caller(a["agent_pid"])
+        a["pane"]["label"] = "hao-raven-analyst-#trusted"
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w4:p4", name="dune")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("without a recorded session binding", err)
+        self.assertEqual(world.renames(), [])
+        self.assertEqual(d["pane"]["label"], "")
+        a["pane"]["label"] = "hao-raven-analyst"
+        world.connect_caller(b["agent_pid"])
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w2:p2", target_pane="w5:p5", name="finch")
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["granted_by"], "agent:birch")
+        self.assertEqual(e["pane"]["label"], "hao-finch-analyst-#trusted")
+
+    def test_label_name_and_role_mismatch_rejected(self):
+        with self.subTest(case="role"):
+            world, a, b = self.setup_delegating_world()
+            a["pane"]["label"] = "hao-raven-developer-#trusted"
+            world.calls = []
+            rc, out, err = self.delegate(
+                world, caller_pane="w1:p1", target_pane="w2:p9",
+                name="birch")
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("not the one trust was granted to", err)
+            self.assertEqual(world.renames(), [])
+            self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
+            self.reset_state()
+        with self.subTest(case="name"):
+            world, a, b = self.setup_delegating_world()
+            a["pane"]["label"] = "hao-cedar-analyst-#trusted"
+            a["agent"]["name"] = "cedar"
+            world.calls = []
+            rc, out, err = self.delegate(
+                world, caller_pane="w1:p1", target_pane="w2:p9",
+                name="birch")
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertEqual(world.renames(), [])
+            self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
+
+    def test_path_anchor_rejects_terminal_change_and_kind_tamper(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1", kind="pi",
+                           name="alder", agent_fields={
+                               "terminal_id": "term-pi-1",
+                               "agent_session": {
+                                   "source": "herdr:pi", "agent": "pi",
+                                   "kind": "path",
+                                   "value": "/home/u/session.json"}})
+        world.add_pane("w2:p9", label="", workspace="w2",
+                       kind="claude", name="alder")
+        world.add_pane("w3:p3", label="", workspace="w3",
+                       kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(a["agent_pid"])
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 0, (out, err))
+        status = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "active")
+        a["agent"]["terminal_id"] = "term-pi-2"
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w3:p3", name="cedar")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("not the one trust was granted to", err)
+        self.assertEqual(world.renames(), [])
+        # tampering only with the stored kind breaks the digest match
+        a["agent"]["terminal_id"] = "term-pi-1"
+        table = self.load_bindings()
+        saved = table["bindings"]["local|w1:p1"]
+        saved["session"]["kind"] = "id"
+        self.ledger().write_trust_bindings(table)
+        status = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "changed")
+        status = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "changed")
+
+    def test_id_anchor_allows_terminal_change(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="claude", name="alder")
+        world.add_pane("w2:p9", label="", workspace="w2",
+                       kind="claude", name="alder")
+        world.add_pane("w3:p3", label="", workspace="w3",
+                       kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(a["agent_pid"])
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 0, (out, err))
+        a["agent"]["terminal_id"] = "term-rotated"
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w3:p3", name="cedar")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(world.renames(("pane", "rename"))[-1][3],
+                         "hao-cedar-analyst-#trusted")
+
+    def test_verification_rejects_agent_kind_conflict_and_malformed(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1", kind="codex",
+                           name="alder")
+        a["agent"]["agent_session"] = None
+        world.add_pane("w2:p9", label="", workspace="w2",
+                       kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(a["agent_pid"])
+        pane = dict(a["pane"])
+        agent = dict(a["agent"])
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", pane, agent, hao._roles()), "active")
+        # terminal unchanged but the CLI kind changed
+        pane_kind = dict(pane, agent="claude")
+        agent_kind = dict(agent, agent="claude")
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", pane_kind, agent_kind, hao._roles()),
+            "changed")
+        # malformed reference while the terminal is still present
+        agent_bad = dict(agent, agent_session=[])
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", pane, agent_bad, hao._roles()), "invalid")
+        pane_bad = dict(pane, agent_session={"source": "s", "agent": "codex",
+                                              "kind": "id", "value": "one"})
+        agent_conflict = dict(agent, agent_session={
+            "source": "s", "agent": "codex", "kind": "id", "value": "two"})
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", pane_bad, agent_conflict, hao._roles()),
+            "invalid")
+        # CLI rejection keeps the record while a reference is malformed
+        a["agent"]["agent_session"] = "garbage"
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("trust binding record cannot be read", err)
+        self.assertEqual(world.renames(), [])
+        self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
+
+    def test_record_key_mismatch_rejected_on_use(self):
+        world, a, b = self.setup_delegating_world()
+        raw = json.loads(self.raw_bindings_text())
+        raw["bindings"]["local|w1:p1"]["pane_id"] = "w9:p9"
+        self.write_raw(json.dumps(raw))
+        status = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "invalid")
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("trust binding record cannot be read", err)
+        self.assertEqual(world.renames(), [])
+        self.assertTrue(os.path.exists(self.binding_path()))
+
+    def test_session_change_during_gate_keeps_zero_writes(self):
+        world = self.world()
+        target = world.add_pane("w2:p9", label="", workspace="w2",
+                               kind="claude", name="alder")
+
+        def mutate(*_a, **_k):
+            target["agent"]["agent_session"] = {
+                "source": "herdr:claude", "agent": "claude",
+                "kind": "id", "value": "sess-changed-during-gate"}
+            return None
+
+        gate = mock.Mock(side_effect=mutate)
+        rc, out, err = self.run_full(
+            world, ["name", "w2:p9", "raven", "--role", "analyst",
+                    "--trusted", "--json"], patch_gate=gate)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_BINDING")
+        gate.assert_called_once()
+        self.assertEqual(world.renames(), [])
+        self.assertFalse(os.path.exists(self.binding_path()))
+
+    def test_session_disappearing_at_readback_writes_no_binding(self):
+        world = self.world()
+        target = world.add_pane("w2:p9", label="", workspace="w2",
+                               kind="claude", name="alder")
+
+        def after_hook(w, call, machine):
+            if call[:2] == ["pane", "rename"]:
+                target["agent"]["agent_session"] = None
+
+        world.after_hooks.append(after_hook)
+        gate = mock.Mock(return_value=None)
+        rc, out, err = self.run_full(
+            world, ["name", "w2:p9", "raven", "--role", "analyst",
+                    "--trusted", "--json"], patch_gate=gate)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_BINDING")
+        self.assertEqual(target["pane"]["label"],
+                         "hao-raven-analyst-#trusted")
+        self.assertFalse(os.path.exists(self.binding_path()))
+        self.assertIn("post-marker verification failed", err)
+        self.assertIn("--untrusted", err)
+        self.assertNotIn('"ok": true', out)
+
+    def test_in_lock_regrant_same_session_changes_grant_id(self):
+        with self.patched_lock_root():
+            world, a, b = self.setup_delegating_world()
+            led = self.ledger()
+            ready = threading.Event()
+            trigger = threading.Event()
+            errors = []
+            new_grant = "b" * 32
+
+            def holder():
+                try:
+                    with hao._trust_mutation_lock():
+                        ready.set()
+                        if not trigger.wait(5):
+                            errors.append("trigger timeout")
+                            return
+                        table = led.load_trust_bindings()
+                        table["bindings"]["local|w1:p1"]["grant_id"] = \
+                            new_grant
+                        led.write_trust_bindings(table)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            thread = threading.Thread(target=holder, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(ready.wait(5))
+                seen = {"n": 0}
+
+                def hook(w, call, machine):
+                    if (call[:2] == ["pane", "process-info"]
+                            and "w1:p1" in call):
+                        seen["n"] += 1
+                        if seen["n"] == 1:
+                            trigger.set()
+
+                world.after_hooks.append(hook)
+                world.calls = []
+                rc, out, err = self.delegate(
+                    world, caller_pane="w1:p1", target_pane="w2:p9",
+                    name="birch")
+            finally:
+                trigger.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("not the one trust was granted to", err)
+            self.assertEqual(world.renames(), [])
+            self.assertEqual(b["pane"]["label"], "")
+            self.assertEqual(b["agent"]["name"], "alder")
+            self.assertEqual(
+                led.load_trust_bindings()["bindings"]["local|w1:p1"][
+                    "grant_id"], new_grant)
+
+    def test_id_session_survives_process_restart_with_new_chain(self):
+        world, a, b = self.setup_delegating_world()
+        original = dict(a["agent"]["agent_session"])
+        new_shell = world.alloc_pid()
+        new_agent = world.alloc_pid()
+        world.add_process(new_shell, a["herdr_pid"], "2026-12-23 09:00:00",
+                          300, "-zsh")
+        world.add_process(new_agent, new_shell, "2026-12-23 09:00:01",
+                          299, "claude")
+        world.process_info["w1:p1"] = {
+            "pane_id": "w1:p1",
+            "shell_pid": new_shell,
+            "foreground_process_group_id": new_agent,
+            "tty": None,
+            "foreground_processes": [
+                {"pid": new_agent, "name": "claude", "argv0": "claude"}],
+        }
+        a["agent"]["terminal_id"] = "term-restored-new"
+        a["agent"]["agent_session"] = dict(original)
+        world.connect_caller(new_agent)
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["granted_by"], "agent:raven")
+        self.assertEqual(b["pane"]["label"], "hao-birch-analyst-#trusted")
+
+    def test_revoke_does_not_verify_binding(self):
+        world, a, b = self.setup_delegating_world()
+        a["agent"]["agent_session"]["value"] = "sess-revoked-later"
+        a["agent"]["terminal_id"] = "term-new"
+        rc, out, err, gate = self.revoke_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(a["pane"]["label"], "hao-raven-analyst")
+        self.assertFalse(os.path.exists(self.binding_path()))
+
+    def test_remote_restore_uses_canonical_machine_key(self):
+        world = self.world()
+        target = world.add_pane("w2:p1", label="", workspace="w2",
+                               kind="claude", name="alder")
+        world.widths[("lab", "w2:p1")] = 112
+        rc, out, err, gate = self.grant_human(
+            world, pane="w2:p1", name="raven", role="analyst",
+            extra=("--machine", "lab"))
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(list(self.load_bindings()["bindings"]),
+                         ["machine:m1|w2:p1"])
+        rc, out, err = self.run_full(
+            world, ["restore", "w2", "--machine", "m1", "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(target["pane"]["label"], "hao-raven-analyst")
+        self.assertFalse(os.path.exists(self.binding_path()))
 
 
 if __name__ == "__main__":

@@ -1625,6 +1625,149 @@ def _trust_target_recheck(snapshot, expected_name, machine, roles,
     return None, agent_obj
 
 
+_TRUST_BINDING_MESSAGES = {
+    "changed": ("the calling session is not the one trust was granted to; "
+                "revoke and grant again"),
+    "suspended": ("the native session of this trusted pane is not visible "
+                  "right now; retry when it is restored"),
+    "unbound": ("this pane carries a trust marker without a recorded "
+                "session binding; revoke and grant again"),
+    "invalid": ("the trust binding record cannot be read; revoke and grant "
+                "again"),
+}
+
+
+def _trust_binding_raw_identity(pane_obj, agent_obj, key):
+    for obj in (pane_obj, agent_obj):
+        if not isinstance(obj, dict) or key not in obj:
+            continue
+        raw = obj.get(key)
+        if key == "terminal_id":
+            if raw is None or raw == "":
+                continue
+            return raw
+        if raw is None:
+            continue
+        if isinstance(raw, dict) and not raw:
+            continue
+        return raw
+    return None
+
+
+def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles):
+    """Verify the live identity against the recorded session binding.
+
+    Returns one of ``active``, ``changed``, ``suspended``, ``unbound``,
+    or ``invalid``.
+    """
+    status, _record = _verify_trust_binding_record(
+        machine, pane, pane_obj, agent_obj, roles)
+    return status
+
+
+def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles):
+    """Return ``(status, record)`` for the live identity check."""
+    led = _load_module("hao_ledger", "ledger.py")
+    record_machine, scope_rc = _trust_binding_scope(machine)
+    if scope_rc or record_machine is None:
+        return "invalid", None
+    if not isinstance(pane_obj, dict) or not isinstance(agent_obj, dict):
+        return "invalid", None
+    if pane_obj.get("pane_id") != pane:
+        return "invalid", None
+    try:
+        table = led.load_trust_bindings()
+    except led.TrustBindingError:
+        return "invalid", None
+    if table is None:
+        return "unbound", None
+    key = _trust_binding_key(record_machine, pane)
+    bindings = table.get("bindings")
+    if not isinstance(bindings, dict) or key not in bindings:
+        return "unbound", None
+    record = bindings[key]
+    if (not isinstance(record, dict) or record.get("machine") != record_machine
+            or record.get("pane_id") != pane):
+        return "invalid", record
+    valid_roles = roles or _roles()
+    label = pane_obj.get("label")
+    if not isinstance(label, str):
+        return "invalid", record
+    parsed = _boundary().parse_label(label, valid_roles, "online")
+    if (parsed.get("trusted") is not True
+            or parsed.get("trust_state") != "active"
+            or parsed.get("trust_marker") != "trusted"
+            or not isinstance(parsed.get("name"), str)
+            or not parsed.get("name")):
+        return "changed", record
+    if (parsed.get("name") != record.get("name")
+            or parsed.get("role") != record.get("role")):
+        return "changed", record
+    if _trust_identity_conflict(pane_obj, agent_obj):
+        return "invalid", record
+    kinds = []
+    for obj in (pane_obj, agent_obj):
+        value = obj.get("agent")
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            return "invalid", record
+        kinds.append(value)
+    if len(set(kinds)) > 1:
+        return "invalid", record
+    live_kind = kinds[0] if kinds else None
+    if live_kind != record.get("agent_kind"):
+        return "changed", record
+    salt = table["salt"]
+    anchor_kind = record.get("anchor_kind")
+    live_session = _trust_binding_raw_identity(
+        pane_obj, agent_obj, "agent_session")
+    live_terminal = _trust_binding_raw_identity(
+        pane_obj, agent_obj, "terminal_id")
+    if anchor_kind == "session":
+        if live_session is None:
+            return "suspended", record
+        saved = record.get("session")
+        if not isinstance(saved, dict):
+            return "invalid", record
+        kind = saved.get("kind")
+        if (live_session.get("agent") != saved.get("agent")
+                or live_session.get("kind") != kind
+                or live_session.get("source") != saved.get("source")):
+            return "changed", record
+        value = live_session.get("value")
+        if kind == "path":
+            normalized = _trust_normalize_session_path(value)
+            if normalized is None:
+                return "changed", record
+            if live_terminal is None:
+                return "changed", record
+            terminal_digest = _trust_digest(
+                salt, key, "terminal", live_terminal)
+            if record.get("terminal") != terminal_digest:
+                return "changed", record
+            digest_value = normalized
+        else:
+            if not isinstance(value, str) or not value:
+                return "changed", record
+            digest_value = value
+        digest = _trust_digest(
+            salt, key, f"session.value.{kind}", digest_value)
+        if digest != saved.get("value"):
+            return "changed", record
+        return "active", record
+    if anchor_kind == "terminal":
+        if live_session is not None:
+            return "changed", record
+        if live_terminal is None:
+            return "suspended", record
+        digest = _trust_digest(salt, key, "terminal", live_terminal)
+        if record.get("terminal") != digest:
+            return "changed", record
+        return "active", record
+    return "invalid", record
+
+
 def _caller_trust_observation(hint_pane, roles, snapshot=None,
                               expected_binding=None, binding_first=False):
     binding = None
@@ -1665,12 +1808,25 @@ def _caller_trust_observation(hint_pane, roles, snapshot=None,
     kind = _target_agent_kind(meta["pane_obj"], agent_obj)
     if not kind:
         return None, "E_TRUST_AUTHORITY"
+    status, record = _verify_trust_binding_record(
+        None, hint_pane, meta["pane_obj"], agent_obj, roles)
+    if status != "active":
+        message = _TRUST_BINDING_MESSAGES.get(status)
+        if message:
+            print(f"hao name: {message}", file=sys.stderr)
+        return None, "E_TRUST_AUTHORITY"
+    grant_id = record.get("grant_id")
     instance_fields = _trust_instance_snapshot(meta["pane_obj"], agent_obj)
     if snapshot is not None:
         if (snapshot.get("workspace_id") != meta["workspace_id"]
                 or snapshot.get("label") != meta["label"]
                 or snapshot.get("agent_kind") != kind
                 or snapshot.get("instance_fields") != instance_fields):
+            return None, "E_TRUST_AUTHORITY"
+        if (snapshot.get("grant_id") is not None
+                and snapshot.get("grant_id") != grant_id):
+            print(f"hao name: {_TRUST_BINDING_MESSAGES['changed']}",
+                  file=sys.stderr)
             return None, "E_TRUST_AUTHORITY"
     if binding is None:
         binding = _caller_process_binding(hint_pane, kind)
@@ -1690,6 +1846,7 @@ def _caller_trust_observation(hint_pane, roles, snapshot=None,
         "label": meta["label"],
         "agent_kind": kind,
         "instance_fields": instance_fields,
+        "grant_id": grant_id,
     }, None
 
 
@@ -1967,6 +2124,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
             "agent_kind": observation["agent_kind"],
             "instance_fields": observation["instance_fields"],
             "binding": observation["binding"],
+            "grant_id": observation.get("grant_id"),
         }
     else:
         try:
