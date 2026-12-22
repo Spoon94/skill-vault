@@ -6,6 +6,7 @@ import io
 import json
 import os
 import select
+import shutil
 import sys
 import tempfile
 import time
@@ -39,6 +40,8 @@ def _effect(fn):
 
 class RealAgentWorld(World):
     """World stub returning full herdr v0.9.5 agent objects."""
+
+    provide_default_identity = False
 
     def fake(self, args, machine=None):
         a = list(args)
@@ -210,7 +213,14 @@ class TestTrustInstanceSnapshot(unittest.TestCase):
 
 
 class TestTrustInstancePinning(TrustCase):
+    def _reset_state(self):
+        shutil.rmtree(self.state, ignore_errors=True)
+        parent = os.path.dirname(self.state)
+        if os.path.isdir(parent) and not os.listdir(parent):
+            os.rmdir(parent)
+
     def run_full(self, world, argv, env=None, patch_gate=None):
+        self._reset_state()
         e = dict(self.base_env)
         if env:
             e.update(env)
@@ -229,6 +239,7 @@ class TestTrustInstancePinning(TrustCase):
             return run_cli(argv, e)
 
     def run_instance(self, world, argv, env=None, patch_gate=None):
+        self._reset_state()
         if isinstance(world, FullWorld):
             return self.run_full(world, argv, env=env,
                                  patch_gate=patch_gate)

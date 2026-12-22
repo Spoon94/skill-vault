@@ -360,17 +360,33 @@ def _cli_child(case, state_dir):
         hao._trust_lock_root = lambda: lock_root
         if case == "grant":
             panes = [{"pane_id": "w2:p9", "workspace_id": "w2", "label": "",
-                      "agent": "claude", "cwd": "repo"}]
+                      "agent": "claude", "cwd": "repo",
+                      "terminal_id": "term-w2_p9",
+                      "agent_session": {
+                          "source": "herdr:claude", "agent": "claude",
+                          "kind": "id", "value": "sess-w2_p9"}}]
             agents = [{"pane_id": "w2:p9", "name": "alder",
-                       "agent": "claude", "agent_status": "idle"}]
+                       "agent": "claude", "agent_status": "idle",
+                       "terminal_id": "term-w2_p9",
+                       "agent_session": {
+                           "source": "herdr:claude", "agent": "claude",
+                           "kind": "id", "value": "sess-w2_p9"}}]
             argv = ["name", "w2:p9", "raven", "--role", "analyst",
                     "--trusted", "--json"]
         else:
             panes = [{"pane_id": "w2:p9", "workspace_id": "w2",
                       "label": "hao-raven-analyst-#trusted",
-                      "agent": "claude", "cwd": "repo"}]
+                      "agent": "claude", "cwd": "repo",
+                      "terminal_id": "term-w2_p9",
+                      "agent_session": {
+                          "source": "herdr:claude", "agent": "claude",
+                          "kind": "id", "value": "sess-w2_p9"}}]
             agents = [{"pane_id": "w2:p9", "name": "raven",
-                       "agent": "claude", "agent_status": "idle"}]
+                       "agent": "claude", "agent_status": "idle",
+                       "terminal_id": "term-w2_p9",
+                       "agent_session": {
+                           "source": "herdr:claude", "agent": "claude",
+                           "kind": "id", "value": "sess-w2_p9"}}]
             argv = ["name", "w2:p9", "raven", "--role", "analyst",
                     "--untrusted", "--json"]
 

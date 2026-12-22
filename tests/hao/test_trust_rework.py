@@ -288,6 +288,13 @@ def _cleanup_child(child):
 class TestTrustMutationLock(base.TrustCase):
     MANAGED_ENV = {"HERDR_PANE_ID": "w1:p1"}
 
+    def setUp(self):
+        super().setUp()
+        seed_world = base.FullWorld()
+        seed_world.add_pane("w1:p1", label="hao-raven-analyst-#trusted",
+                            workspace="w1", kind="claude", name="raven")
+        self.seed_human_grant(seed_world, "w1:p1", "raven", "analyst")
+
     def managed_world(self):
         world = base.FullWorld()
         caller = world.add_pane(
@@ -1240,6 +1247,7 @@ class TestTrustMutationLock(base.TrustCase):
         with self.subTest(order="grant_first"):
             with self.patched_lock_root():
                 world, _caller, target = self.managed_world()
+                self.seed_human_grant(world, "w1:p1", "raven", "analyst")
                 env = dict(self.base_env)
                 env.update({"HERDR_PANE_ID": None})
                 state = self._spawn_on_last_caller_read(

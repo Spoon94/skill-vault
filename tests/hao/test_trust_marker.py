@@ -66,18 +66,53 @@ def run_cli(argv, env=None):
     return rc, out.getvalue(), err.getvalue()
 
 
+DEFAULT_PROFILES = [
+    {"id": "lab", "label": "lab", "target": "labhost", "session": "lab",
+     "enabled": True},
+    {"id": "lab2", "label": "lab2", "target": "lab2host", "session": "lab2",
+     "enabled": True},
+    {"id": "build", "label": "Build machine", "target": "buildhost",
+     "session": "build", "enabled": True},
+]
+
+
 class World:
     """Offline herdr stub with mutable pane labels and agent names."""
+
+    provide_default_identity = True
 
     def __init__(self, panes=None, agents=None, profiles=None, widths=None,
                  fail_pane_rename=False, ws="w2"):
         self.panes = [dict(p) for p in (panes or [])]
         self.agents = [dict(a) for a in (agents or [])]
-        self.profiles = profiles or []
+        self.profiles = ([dict(p) for p in DEFAULT_PROFILES]
+                         if profiles is None else profiles)
         self.widths = widths or {}
         self.fail_pane_rename = fail_pane_rename
         self.ws = ws
         self.calls = []
+        if self.provide_default_identity:
+            kinds = {}
+            for obj in self.panes:
+                pane_id = obj.get("pane_id")
+                kind = obj.get("agent")
+                if (isinstance(pane_id, str) and pane_id
+                        and isinstance(kind, str) and kind):
+                    kinds[pane_id] = kind
+            for obj in self.panes + self.agents:
+                pane_id = obj.get("pane_id")
+                if not isinstance(pane_id, str) or not pane_id:
+                    continue
+                kind = kinds.get(pane_id) or obj.get("agent")
+                if not isinstance(kind, str) or not kind:
+                    kind = "claude"
+                if "terminal_id" not in obj:
+                    obj["terminal_id"] = "term-" + pane_id.replace(":", "_")
+                if "agent_session" not in obj:
+                    obj["agent_session"] = {
+                        "source": "herdr:" + kind, "agent": kind,
+                        "kind": "id",
+                        "value": "sess-" + pane_id.replace(":", "_")}
 
     def _pane(self, pane_id):
         for p in self.panes:
@@ -114,9 +149,9 @@ class World:
             ag = self._agent(a[2])
             if ag is None:
                 return 1, "", '{"error":{"code":"agent_not_found"}}'
-            return 0, json.dumps({"result": {"agent": {
-                "name": ag.get("name"),
-                "agent_status": ag.get("agent_status", "idle")}}}), ""
+            obj = dict(ag)
+            obj.setdefault("agent_status", "idle")
+            return 0, json.dumps({"result": {"agent": obj}}), ""
         if a[:2] == ["pane", "rename"]:
             if self.fail_pane_rename:
                 return 1, "", '{"error":{"code":"server_error"}}'
@@ -176,6 +211,49 @@ class TrustCase(unittest.TestCase):
         hao._POLICY_ERROR = None
         hao._JSON_OUTPUT = False
         hao._JSON_HANDLED = False
+
+    def reset_state(self):
+        shutil.rmtree(self.state, ignore_errors=True)
+        parent = os.path.dirname(self.state)
+        if os.path.isdir(parent) and not os.listdir(parent):
+            os.rmdir(parent)
+
+    def seed_human_grant(self, world, pane, name, role, fresh=True):
+        """Seed one binding through the normal human grant write flow."""
+        if fresh:
+            self.reset_state()
+        pane_obj = world._pane(pane)
+        old_label = pane_obj.get("label") if isinstance(pane_obj, dict) else None
+        if isinstance(old_label, str) and "#trusted" in old_label:
+            pane_obj["label"] = ""
+        saved_calls = world.calls
+        world.calls = []
+        argv = ["name", pane, name, "--role", role, "--trusted", "--json"]
+        e = dict(self.base_env)
+        patches = [
+            mock.patch.object(hao, "run_herdr", side_effect=world.fake),
+            mock.patch.object(hao, "_trust_gate",
+                              mock.Mock(return_value=None)),
+        ]
+        for hao_name, world_name in (
+                ("_os_process_info", "os_info"),
+                ("_os_direct_children", "os_children"),
+                ("_os_process_pane_env_values", "os_env_values")):
+            if hasattr(world, world_name):
+                patches.append(mock.patch.object(
+                    hao, hao_name, side_effect=getattr(world, world_name)))
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            rc, out, err = run_cli(argv, e)
+        if rc != 0:
+            raise AssertionError(
+                f"seed human grant failed: rc={rc} out={out!r} err={err!r}")
+        if isinstance(old_label, str) and "#trusted" in old_label:
+            pane_obj["label"] = old_label
+        world.calls = saved_calls
+        if hasattr(world, "os_probe_calls"):
+            world.os_probe_calls = []
 
     def run_world(self, world, argv, env=None, patch_gate=None):
         e = dict(self.base_env)
@@ -801,7 +879,7 @@ class FullWorld:
         self.processes = {}
         self.os_env = {}
         self.calls = []
-        self.profiles = []
+        self.profiles = [dict(p) for p in DEFAULT_PROFILES]
         self.widths = {}
         self.hooks = []
         self.after_hooks = []
@@ -1069,6 +1147,8 @@ class TestDelegatedTrustGrant(TrustCase):
             kind=target_kind, name=target_name, status=target_status,
             agent_fields=target_fields, foreground=target_foreground)
         world.connect_caller(caller["agent_pid"], tool_comm="sh")
+        if caller_status in ("idle", "working", "done", "blocked"):
+            self.seed_human_grant(world, "w1:p1", caller_name, caller_role)
         return world, caller, target
 
     def grant_args(self, name="birch", role="analyst", extra=()):
@@ -1213,6 +1293,7 @@ class TestDelegatedTrustGrant(TrustCase):
         caller = world.add_pane(
             "w1:p1", label="hao-raven-analyst-#trusted", workspace="w1",
             kind="claude", name="raven", foreground=[])
+        self.seed_human_grant(world, "w1:p1", "raven", "analyst")
         caf = world.alloc_pid()
         world.processes[caf] = {
             "pid": caf, "ppid": caller["agent_pid"],
@@ -1400,6 +1481,7 @@ class TestDelegatedTrustGrant(TrustCase):
                 target = world.add_pane(
                     "w3:p9", label="", workspace="w3", kind="claude",
                     name="alder")
+                self.seed_human_grant(world, "w2:p9", "birch", role)
                 world.connect_caller(caller["agent_pid"])
                 rc, out, err = self.run_full(
                     world, ["name", "w3:p9", "cedar", "--role", "analyst",
@@ -1442,6 +1524,11 @@ class TestDelegatedTrustGrant(TrustCase):
         c = world.add_pane(
             "w3:p9", label="", workspace="w3", kind="claude",
             name="alder")
+        self.reset_state()
+        self.seed_human_grant(world, "w1:p1", "raven", "analyst",
+                              fresh=False)
+        self.seed_human_grant(world, "w1:p2", "birch", "techlead",
+                              fresh=False)
         world.connect_caller(a["agent_pid"])
         gate = mock.Mock(return_value=None)
         rc, out, err = self.run_full(
@@ -1811,6 +1898,7 @@ class TestDelegatedTrustGrant(TrustCase):
                 "w2:p9", label="", workspace="w2", kind="claude",
                 name="alder")
             app_pid = world.alloc_pid()
+            self.seed_human_grant(world, "w1:p1", "raven", "analyst")
             world.connect_caller(caller["agent_pid"], app_pid=app_pid,
                                  tool_comm="sh", app_comm="app-server")
             rc, out, err = self.run_full(
@@ -1828,6 +1916,7 @@ class TestDelegatedTrustGrant(TrustCase):
                 kind="codex", name="cedar")
             world.add_pane("w2:p9", label="", workspace="w2",
                            kind="claude", name="alder")
+            self.seed_human_grant(world, "w1:p1", "raven", "analyst")
             world.connect_caller(other["agent_pid"])
             rc, out, err = self.run_full(
                 world, self.grant_args(), env=self.MANAGED_ENV)
@@ -2425,6 +2514,7 @@ class TestStrictTrustTargets(TrustCase):
         return ["name", target, name, "--role", "analyst", flag, "--json"]
 
     def run_resolution(self, world, trusted, target, name="birch"):
+        self.reset_state()
         gate = mock.Mock(return_value=None)
         rc, out, err = self.run_world(
             world, self.argv(trusted, target, name), patch_gate=gate)
