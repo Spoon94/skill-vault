@@ -1836,6 +1836,108 @@ class TestTerminalInvalidationHardening(BindingCase):
             self.assertEqual(list(self.load_bindings()["bindings"]),
                              ["local|w1:p3"])
 
+    def _clear_session(self, a):
+        a["pane"]["agent_session"] = None
+        a["agent"]["agent_session"] = None
+
+    def test_terminal_pending_cleanup_persists_across_verifications(self):
+        with self.subTest(case="lock_busy"):
+            self.reset_state()
+            world, a = self._terminal_world()
+            self._appear(a)
+            with self.patched_lock_root():
+                ready = threading.Event()
+                release = threading.Event()
+
+                def holder():
+                    with hao._trust_mutation_lock():
+                        ready.set()
+                        release.wait(5)
+
+                thread = threading.Thread(target=holder, daemon=True)
+                thread.start()
+                self.assertTrue(ready.wait(5))
+                try:
+                    with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                        status = hao._verify_trust_binding(
+                            None, "w1:p1", a["pane"], a["agent"],
+                            hao._roles())
+                finally:
+                    release.set()
+                    thread.join(5)
+                self.assertEqual(status, "cleanup")
+            self._clear_session(a)
+            status = hao._verify_trust_binding(
+                None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "cleanup")
+            world.calls = []
+            rc, out, err = self.delegate(
+                world, caller_pane="w1:p1", target_pane="w2:p9",
+                name="cedar")
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("needs manual cleanup", err)
+            self.assertEqual(world.renames(), [])
+            rc, out, err, gate = self.revoke_human(
+                world, pane="w1:p1", name="raven", role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+            self.assertFalse(os.path.exists(self.binding_path()))
+            rc, out, err, _gate = self.grant_human(
+                world, pane="w1:p1", name="raven", role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+            self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
+        with self.subTest(case="delete_failure"):
+            self.reset_state()
+            world, a = self._terminal_world()
+            self._appear(a)
+            with mock.patch.object(self.ledger(),
+                                   "remove_trust_bindings_file",
+                                   side_effect=OSError("disk full")):
+                status = hao._verify_trust_binding(
+                    None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "cleanup")
+            self._clear_session(a)
+            status = hao._verify_trust_binding(
+                None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "cleanup")
+            world.calls = []
+            rc, out, err = self.delegate(
+                world, caller_pane="w1:p1", target_pane="w2:p9",
+                name="cedar")
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("needs manual cleanup", err)
+            rc, out, err, gate = self.revoke_human(
+                world, pane="w1:p1", name="raven", role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+            self.assertFalse(os.path.exists(self.binding_path()))
+            rc, out, err, _gate = self.grant_human(
+                world, pane="w1:p1", name="raven", role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+        with self.subTest(case="markerless_cleanup"):
+            self.reset_state()
+            world, a = self._terminal_world()
+            self._appear(a)
+            with mock.patch.object(self.ledger(),
+                                   "remove_trust_bindings_file",
+                                   side_effect=OSError("disk full")):
+                status = hao._verify_trust_binding(
+                    None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "cleanup")
+            self._clear_session(a)
+            a["pane"]["label"] = ""
+            world.calls = []
+            rc, out, err, gate = self.revoke_human(
+                world, pane="w1:p1", name="raven", role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+            self.assertEqual(world.renames(), [])
+            self.assertFalse(os.path.exists(self.binding_path()))
+            rc, out, err, _gate = self.grant_human(
+                world, pane="w1:p1", name="raven", role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+
     def test_shared_verification_rejects_agent_coordinate_conflicts(self):
         world = self.world()
         a = world.add_pane("w1:p1", label="", workspace="w1",

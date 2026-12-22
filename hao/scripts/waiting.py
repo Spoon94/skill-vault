@@ -1349,7 +1349,17 @@ def _protected_target_check(pane, machine, rec):
             status = ag.get("agent_status")
         elif ag is not None:
             return None, None, None, _policy_fail("E_TRUST_BINDING")
-    presence = _presence_for_boundary(label, ag)
+    if ag is None or ag.get("agent_status") in ("exited", "closed"):
+        presence = "offline"
+    else:
+        expected_name = _parse_label(label or "").get("name")
+        if not expected_name:
+            presence = "online"
+        elif (isinstance(ag.get("name"), str)
+              and ag.get("name") == expected_name):
+            presence = "online"
+        else:
+            presence = "unadopted"
     actor = b.classify_actor(label, _roles(), presence)
     if (not actor.get("trusted") or actor.get("trust_state") != "active"
             or presence != "online"):
@@ -1979,6 +1989,24 @@ def cmd_done(token, summary, final=False):
             st = current_state(target, mach)
             if st not in ("idle", "done"):
                 return fail(5, f"agent {target} is {st}; --final requires idle or done")
+    if protected_done and final:
+        fresh = _caller_actor()
+        fck = fresh.get("kind")
+        if fck not in ("trusted_coordinator", "trusted_handler"):
+            return _policy_fail("E_ROUTE_DENIED")
+        if not _trusted_caller_allowed(
+                fresh, ("trusted_coordinator", "trusted_handler")):
+            return _policy_fail("E_TRUST_AUTHORITY")
+        if fck == "trusted_handler":
+            if not (rec and fresh.get("pane") == rec.get("target_pane")):
+                return _policy_fail("E_ROUTE_DENIED")
+        if rec and rec.get("one_way") is True:
+            if (fck != "trusted_coordinator"
+                    or fresh.get("pane") != rec.get("target_pane")):
+                return _policy_fail("E_ROUTE_DENIED")
+        gen_err = _protected_done_generation_error(rec, fresh)
+        if gen_err is not None:
+            return _policy_fail(gen_err)
     one_way_done = bool(protected_done and rec
                         and rec.get("one_way") is True)
     ledger_done_written = False

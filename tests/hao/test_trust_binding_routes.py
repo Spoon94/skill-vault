@@ -1001,7 +1001,7 @@ class TestCardAndReleaseGenerations(RoutesCase):
                 if (args[:2] == ["agent", "get"]
                         and args[2] == "w1:p2"):
                     seen["n"] += 1
-                    return seen["n"] == 3
+                    return seen["n"] == 2
                 return False
 
             def mutate():
@@ -1025,7 +1025,7 @@ class TestCardAndReleaseGenerations(RoutesCase):
                 if (args[:2] == ["agent", "get"]
                         and args[2] == "w1:p2"):
                     seen["n"] += 1
-                    return seen["n"] == 3
+                    return seen["n"] == 2
                 return False
 
             def mutate():
@@ -1293,6 +1293,356 @@ class TestStatusBindingHiding(RoutesCase):
         self.assertEqual(json.loads(out1.strip()), json.loads(out2.strip()))
         self.assertNotIn(data["shortid"], out1)
         self.assertNotIn("herdr pane read", out1)
+
+
+class TestStopLabelThreeWay(RoutesCase):
+    def _stop_world(self, pane_response):
+        world = self.low_target_world()
+        world.agent("w1:p2")["agent_status"] = "working"
+        orig = world.fake
+
+        def fake(args, machine=None, _orig=orig):
+            call = list(args)
+            if call[:2] == ["pane", "get"] and call[2] == "w1:p2":
+                return pane_response
+            return _orig(args, machine)
+
+        world.fake = fake
+        return world
+
+    def test_stop_rejects_unreadable_or_malformed_label(self):
+        cases = (
+            ("read_failure", (1, "", "backend error term-LEAK")),
+            ("invalid_json", (0, "not json", "")),
+            ("label_non_string",
+             (0, '{"result":{"pane":{"pane_id":"w1:p2","label":123}}}',
+              "")),
+        )
+        for label, response in cases:
+            with self.subTest(case=label):
+                self.reset_state()
+                world = self._stop_world(response)
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p2", "--json"],
+                    env=self.coord_env())
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                self.assertEqual(
+                    world.calls_for(["agent", "send-keys"]), [])
+                self.assertNotIn("LEAK", out + err)
+
+    def test_stop_treats_missing_or_empty_label_as_unlabeled(self):
+        cases = (
+            ("empty_pane_object", (0, '{"result":{"pane":{}}}', "")),
+            ("top_level_object", (0, "{}", "")),
+            ("null_label",
+             (0, '{"result":{"pane":{"pane_id":"w1:p2",'
+                 '"label":null}}}', "")),
+            ("empty_label",
+             (0, '{"result":{"pane":{"pane_id":"w1:p2",'
+                 '"label":""}}}', "")),
+        )
+        for label, response in cases:
+            with self.subTest(case=label):
+                self.reset_state()
+                world = self._stop_world(response)
+                with mock.patch.object(routing.hao, "_settled_status",
+                                       return_value=("idle", True)):
+                    rc, out, err = self.run_world(
+                        world, ["stop", "w1:p2", "--json"],
+                        env=self.coord_env())
+                self.assertEqual(rc, 0, (out, err))
+                keys = world.calls_for(["agent", "send-keys"])
+                self.assertEqual(
+                    [c[-1] for c in keys], ["esc", "ctrl+c"])
+
+    def test_stop_rejects_wrong_or_missing_target_coordinates(self):
+        cases = (
+            ("wrong_pane",
+             (0, '{"result":{"pane":{"pane_id":"w9:p9",'
+                 '"label":"hao-raven-analyst"}}}', "")),
+            ("missing_pane",
+             (0, '{"result":{"pane":{"label":"hao-raven-analyst"}}}', "")),
+        )
+        for label, response in cases:
+            with self.subTest(case=label):
+                self.reset_state()
+                world = self._stop_world(response)
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p2", "--json"],
+                    env=self.coord_env())
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                self.assertEqual(
+                    world.calls_for(["agent", "send-keys"]), [])
+
+
+class TestStopWaitsCandidates(RoutesCase):
+    def test_stop_waits_checks_all_candidates_before_cancelling(self):
+        world = self.trusted_pair()
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        protected_sid = data["shortid"]
+        ledger_module().Ledger().write_running(
+            "111111111111", target="w1:p2", status="running", created=1.0)
+        world.pane("w1:p2")["label"] = "hao-raven-analyst"
+        self.change_session_both(world, "w1:p1")
+        rc, out, err = self.run_world(
+            world, ["stop", "w1:p2", "--waits", "--json"],
+            env=self.coord_env())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertEqual(
+            ledger_module().Ledger().get("111111111111")["status"],
+            "running")
+        self.assertEqual(
+            ledger_module().Ledger().get(protected_sid)["status"],
+            "running")
+
+    def _waits_world(self):
+        world = self.trusted_pair()
+        procs = [
+            {"pid": 102, "ppid": 1, "pgid": 102, "elapsed_s": 9,
+             "command": "claude"},
+            {"pid": 200, "ppid": 102, "pgid": 200, "elapsed_s": 20,
+             "command": "python3 hao wait w1:p2 --token aaaaaaaaaaaa"},
+        ]
+        classes = {
+            "root": [], "shell": [], "other": [],
+            "agent": {"pid": 102},
+            "hao_wait": [dict(procs[1])],
+        }
+        return world, procs, classes
+
+    def test_stop_waits_read_failure_aborts_before_actions(self):
+        world, procs, classes = self._waits_world()
+        terminate = mock.Mock()
+        with mock.patch.object(routing.hao, "pane_processes",
+                               return_value=procs), \
+                mock.patch.object(routing.hao, "classify_processes",
+                                  return_value=classes), \
+                mock.patch.object(routing.hao, "_terminate_pids", terminate), \
+                mock.patch.object(ledger_module().Ledger, "get",
+                                  side_effect=OSError("ledger read failure")):
+            rc, out, err = self.run_world(
+                world, ["stop", "w1:p2", "--waits", "--json"],
+                env=self.coord_env())
+        self.assertNotEqual(rc, 0, (out, err))
+        self.assertIn("protected ledger", out + err)
+        terminate.assert_not_called()
+        self.assertEqual(world.calls_for(["agent", "send-keys"]), [])
+
+    def test_stop_waits_missing_record_is_not_a_read_failure(self):
+        world, procs, classes = self._waits_world()
+        terminate = mock.Mock()
+        with mock.patch.object(routing.hao, "pane_processes",
+                               return_value=procs), \
+                mock.patch.object(routing.hao, "classify_processes",
+                                  return_value=classes), \
+                mock.patch.object(routing.hao, "_terminate_pids", terminate):
+            rc, out, err = self.run_world(
+                world, ["stop", "w1:p2", "--waits", "--json"],
+                env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        terminate.assert_called_once()
+
+
+class TestSensitiveFinalResponses(RoutesCase):
+    def _wrap_target_reads(self, world, mutate):
+        orig = world.fake
+        seen = {"n": 0}
+
+        def fake(args, machine=None, _orig=orig, _seen=seen):
+            res = _orig(args, machine)
+            call = list(args)
+            if call[:2] == ["agent", "get"] and call[2] == "w1:p2":
+                _seen["n"] += 1
+                return mutate(_seen["n"], res)
+            return res
+
+        world.fake = fake
+        return seen
+
+    def test_target_status_must_be_known_valid(self):
+        for case in ("missing", "unknown"):
+            with self.subTest(case=case):
+                self.reset_state()
+                world = self.trusted_pair()
+
+                def mutate(n, res, _case=case):
+                    if n == 2:
+                        rc, out, err = res
+                        data = json.loads(out)
+                        agent = data["result"]["agent"]
+                        if _case == "missing":
+                            agent.pop("agent_status", None)
+                        else:
+                            agent["agent_status"] = "unknown"
+                        return rc, json.dumps(data), err
+                    return res
+
+                self._wrap_target_reads(world, mutate)
+                rc, out, err = self.run_world(
+                    world, self.dispatch_argv(), env=self.coord_env())
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                self.assert_no_artifacts(world)
+
+    def test_lock_recheck_updates_submit_fields(self):
+        world = self.trusted_pair()
+        led = ledger_module()
+        orig_reserve = led.Ledger.reserve_protected
+        mutated = {"done": False}
+
+        def reserve(self, *args, **kwargs):
+            if not mutated["done"]:
+                mutated["done"] = True
+                agent = world.agent("w1:p2")
+                agent["agent_status"] = "done"
+                agent["state_change_seq"] = 42
+            return orig_reserve(self, *args, **kwargs)
+
+        with mock.patch.object(led.Ledger, "reserve_protected", reserve):
+            rc, out, err = self.run_world(
+                world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        rec = led.Ledger().get(data["shortid"])
+        self.assertEqual(rec["submit_seq"], 42)
+        self.assertEqual(rec["submit_state"], "done")
+
+    def test_lock_recheck_rejects_unknown_status_before_audit(self):
+        world = self.trusted_pair()
+        led = ledger_module()
+        orig_reserve = led.Ledger.reserve_protected
+        mutated = {"done": False}
+
+        def reserve(self, *args, **kwargs):
+            if not mutated["done"]:
+                mutated["done"] = True
+                world.agent("w1:p2")["agent_status"] = "unknown"
+            return orig_reserve(self, *args, **kwargs)
+
+        with mock.patch.object(led.Ledger, "reserve_protected", reserve):
+            rc, out, err = self.run_world(
+                world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"],
+                         "E_TRUST_BINDING")
+        self.assert_no_artifacts(world)
+
+
+class TestProtectedDoneFinalRecheck(RoutesCase):
+    def _dispatch(self):
+        world = self.trusted_pair()
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        return world, json.loads(out.strip())
+
+    def _mutate_on_state_query(self, world, sid):
+        orig = world.fake
+        seen = {"n": 0}
+
+        def fake(args, machine=None, _orig=orig, _seen=seen):
+            res = _orig(args, machine)
+            call = list(args)
+            if call[:2] == ["agent", "get"] and call[2] == "w1:p2":
+                _seen["n"] += 1
+                if _seen["n"] == 2:
+                    table = ledger_module().load_trust_bindings()
+                    table["bindings"]["local|w1:p2"]["grant_id"] = "b" * 32
+                    ledger_module().write_trust_bindings(table)
+            return res
+
+        world.fake = fake
+
+    def test_protected_done_final_rechecks_after_blocking_query(self):
+        for case, argv in (
+                ("handler_token", lambda d: ["done", d["token"], "--final",
+                                             "--json"]),
+                ("handler_auto", lambda d: ["done", "--final", "--json"])):
+            with self.subTest(case=case):
+                self.reset_state()
+                world, data = self._dispatch()
+                self._mutate_on_state_query(world, data["shortid"])
+                rc, out, err = self.run_world(
+                    world, argv(data), env={"HERDR_PANE_ID": "w1:p2"})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy_done(out, err)["error_code"],
+                                 "E_TRUST_BINDING")
+                self.assertNotIn("HAO_DONE", out)
+                rec = ledger_module().Ledger().get(data["shortid"])
+                self.assertEqual(rec["status"], "running")
+
+
+class TestLowSideCoordinateConflicts(RoutesCase):
+    def test_explicit_low_side_coordinate_conflicts_rejected(self):
+        for command in ("card", "release"):
+            for key, value in (("pane_id", "w9:p9"),
+                               ("workspace_id", "w9")):
+                with self.subTest(command=command, key=key):
+                    self.reset_state()
+                    world = self.low_target_world()
+                    orig = world.fake
+
+                    def fake(args, machine=None, _orig=orig, _key=key,
+                             _value=value):
+                        res = _orig(args, machine)
+                        call = list(args)
+                        if (call[:2] == ["agent", "get"]
+                                and call[2] == "w1:p2"):
+                            rc, out, err = res
+                            data = json.loads(out)
+                            data["result"]["agent"][_key] = _value
+                            return rc, json.dumps(data), err
+                        return res
+
+                    world.fake = fake
+                    argv = (self.card_argv() if command == "card"
+                            else ["release", "formatcheck", "ready",
+                                  "--json"])
+                    rc, out, err = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_BINDING")
+                    self.assert_no_artifacts(world)
+
+    def test_dispatch_second_target_read_failure_is_redacted(self):
+        secret = "term-LEAK-secret sess-LEAK-secret /var/LEAK/path"
+        for raw, expected_rc in (
+                (f"backend dump {secret}", 8),
+                ('{"error":{"code":"timeout","message":"%s"}}' % secret, 4)):
+            with self.subTest(raw=raw[:16]):
+                self.reset_state()
+                world = self.trusted_pair()
+                orig = world.fake
+                seen = {"n": 0}
+
+                def fake(args, machine=None, _orig=orig, _raw=raw,
+                         _seen=seen):
+                    call = list(args)
+                    if (call[:2] == ["agent", "get"]
+                            and call[2] == "w1:p2"):
+                        _seen["n"] += 1
+                        if _seen["n"] >= 2:
+                            return 1, "", _raw
+                    return _orig(args, machine)
+
+                world.fake = fake
+                rc, out, err = self.run_world(
+                    world, self.dispatch_argv(), env=self.coord_env())
+                self.assertEqual(rc, expected_rc, (out, err))
+                self.assertIn("herdr trust read failed", out + err)
+                self.assertNotIn("LEAK", out + err)
+                self.assert_no_artifacts(world)
 
 
 if __name__ == "__main__":

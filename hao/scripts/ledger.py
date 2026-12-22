@@ -322,6 +322,9 @@ def _validate_trust_binding_record(key, rec):
     if (anchor == "session" and session["kind"] == "path"
             and terminal is None):
         raise TrustBindingError("trust binding path terminal missing")
+    if "pending_cleanup" in rec and not isinstance(
+            rec["pending_cleanup"], bool):
+        raise TrustBindingError("trust binding cleanup flag")
     return rec
 
 
