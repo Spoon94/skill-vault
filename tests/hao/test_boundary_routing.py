@@ -2943,45 +2943,86 @@ class TestReviewRegressions(BoundaryCase):
     def test_wait_unreadable_ledger_live_check_failure_rejects_before_read(self):
         if os.geteuid() == 0:
             self.skipTest("chmod 000 is not enforced for root")
-        for case in ("transport", "malformed", "empty_json", "no_label",
-                     "revision_only"):
-            with self.subTest(case=case):
-                state = tempfile.mkdtemp(dir=self.tmp.name)
-                state = os.path.join(state, "tasks")
+        body = "PROTECTED-BODY-MUST-NOT-LEAK"
+
+        def make_world(case):
+            world = World(
+                local_panes=[
+                    {"pane_id": "w2:p5",
+                     "label": "hao-rowan-developer",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w2:p5", "name": "rowan",
+                     "agent_status": "idle"}])
+            orig = world.fake
+            world.read_fn = lambda w, m, p, l, s: (
+                "answer line\nHAO_DONE " + token)
+
+            def fake(args, machine=None, _orig=orig, _case=case):
+                if args[:2] == ["pane", "get"]:
+                    if _case == "transport":
+                        return 1, "", "herdr connection failed"
+                    if _case == "malformed":
+                        return 0, "not-json", ""
+                    if _case == "empty_json":
+                        return 0, "{}", ""
+                    if _case == "revision_only":
+                        return 0, json.dumps({"result": {"pane": {
+                            "revision": 100}}}), ""
+                    return 0, json.dumps({"result": {"pane": {
+                        "pane_id": "w2:p5"}}}), ""
+                if args[:2] == ["pane", "read"]:
+                    return 0, body, ""
+                return _orig(args, machine)
+            world.fake = fake
+            return world
+
+        def assert_rejected(world, out, err, code):
+            self.assertEqual(self.policy(out)["error_code"], code)
+            self.assertEqual(world.read_calls(), [])
+            self.assertEqual(world.calls_for(["pane", "wait-output"]), [])
+            self.assertEqual(world.calls_for(["agent", "wait"]), [])
+            self.assertNotIn(body, out + err)
+
+        cases = ("transport", "malformed", "empty_json", "no_label",
+                 "revision_only")
+        # 1) Config active: the unreadable directory stays a strict boundary
+        # session and the live pane check rejects before any read.
+        for case in cases:
+            with self.subTest(session="config_unreadable_dir", case=case):
+                state = os.path.join(
+                    tempfile.mkdtemp(dir=self.tmp.name), "tasks")
                 os.makedirs(state, mode=0o700)
                 os.chmod(state, 0)
                 try:
                     token = "hao-" + "a" * 16
-                    world = World(
-                        local_panes=[
-                            {"pane_id": "w2:p5",
-                             "label": "hao-rowan-developer",
-                             "agent": "agent", "cwd": "repo"}],
-                        local_agents=[
-                            {"pane_id": "w2:p5", "name": "rowan",
-                             "agent_status": "idle"}])
-                    orig = world.fake
-                    body = "PROTECTED-BODY-MUST-NOT-LEAK"
-                    world.read_fn = lambda w, m, p, l, s: (
-                        "answer line\nHAO_DONE " + token)
-
-                    def fake(args, machine=None, _orig=orig, _case=case):
-                        if args[:2] == ["pane", "get"]:
-                            if _case == "transport":
-                                return 1, "", "herdr connection failed"
-                            if _case == "malformed":
-                                return 0, "not-json", ""
-                            if _case == "empty_json":
-                                return 0, "{}", ""
-                            if _case == "revision_only":
-                                return 0, json.dumps({"result": {"pane": {
-                                    "revision": 100}}}), ""
-                            return 0, json.dumps({"result": {"pane": {
-                                "pane_id": "w2:p5"}}}), ""
-                        if args[:2] == ["pane", "read"]:
-                            return 0, body, ""
-                        return _orig(args, machine)
-                    world.fake = fake
+                    world = make_world(case)
+                    rc, out, err = self.run_world(
+                        world,
+                        ["wait", "w2:p5", "--token", token,
+                         "--timeout", "1", "--json"],
+                        env={"HAO_STATE_DIR": state,
+                             "HAO_EGRESS_CONFIG": self.conf_path,
+                             "HERDR_PANE_ID": None})
+                    self.assertEqual(rc, 11, (out, err))
+                    assert_rejected(world, out, err, "E_TRUST_BINDING")
+                finally:
+                    os.chmod(state, 0o700)
+        # 2) No config: an unreadable or corrupt task record activates the
+        # strict branch even though a mere unreadable directory does not.
+        for broken in ("corrupt", "unreadable"):
+            with self.subTest(session="bad_record", broken=broken):
+                state = os.path.join(
+                    tempfile.mkdtemp(dir=self.tmp.name), "tasks")
+                os.makedirs(state, mode=0o700)
+                bad = os.path.join(state, "aaaaaaaaaaaa.json")
+                with open(bad, "w", encoding="utf-8") as fh:
+                    fh.write("not json" if broken == "corrupt" else "{}")
+                if broken == "unreadable":
+                    os.chmod(bad, 0)
+                try:
+                    token = "hao-" + "a" * 16
+                    world = make_world("revision_only")
                     rc, out, err = self.run_world(
                         world,
                         ["wait", "w2:p5", "--token", token,
@@ -2990,16 +3031,60 @@ class TestReviewRegressions(BoundaryCase):
                              "HAO_EGRESS_CONFIG": None,
                              "HERDR_PANE_ID": None})
                     self.assertEqual(rc, 11, (out, err))
-                    self.assertEqual(self.policy(out)["error_code"],
-                                     "E_TRUST_BINDING")
-                    self.assertEqual(world.read_calls(), [])
-                    self.assertEqual(
-                        world.calls_for(["pane", "wait-output"]), [])
-                    self.assertEqual(
-                        world.calls_for(["agent", "wait"]), [])
-                    self.assertNotIn(body, out + err)
+                    assert_rejected(world, out, err, "E_TRUST_BINDING")
                 finally:
-                    os.chmod(state, 0o700)
+                    if broken == "unreadable":
+                        os.chmod(bad, 0o600)
+        # 3) No config, unreadable directory, but the target is really
+        # trusted: reject as a trusted target without reading the screen.
+        with self.subTest(session="unreadable_dir_trusted_target"):
+            state = os.path.join(
+                tempfile.mkdtemp(dir=self.tmp.name), "tasks")
+            os.makedirs(state, mode=0o700)
+            os.chmod(state, 0)
+            try:
+                token = "hao-" + "a" * 16
+                world = World(
+                    local_panes=[
+                        {"pane_id": "w2:p5",
+                         "label": "hao-raven-analyst-#trusted",
+                         "agent": "agent", "cwd": "repo"}],
+                    local_agents=[
+                        {"pane_id": "w2:p5", "name": "raven",
+                         "agent_status": "idle"}])
+                world.read_fn = lambda w, m, p, l, s: body
+                rc, out, err = self.run_world(
+                    world,
+                    ["wait", "w2:p5", "--token", token,
+                     "--timeout", "1", "--json"],
+                    env={"HAO_STATE_DIR": state,
+                         "HAO_EGRESS_CONFIG": None,
+                         "HERDR_PANE_ID": None})
+                self.assertEqual(rc, 11, (out, err))
+                assert_rejected(world, out, err, "E_ROUTE_DENIED")
+            finally:
+                os.chmod(state, 0o700)
+        # 4) A listable directory carrying boundary state files is still a
+        # boundary session.
+        for marker in (".boundary-egress", "boundary-audit.jsonl"):
+            with self.subTest(session="boundary_marker", marker=marker):
+                state = os.path.join(
+                    tempfile.mkdtemp(dir=self.tmp.name), "tasks")
+                os.makedirs(state, mode=0o700)
+                with open(os.path.join(state, marker), "w",
+                          encoding="utf-8") as fh:
+                    fh.write("{}")
+                token = "hao-" + "a" * 16
+                world = make_world("revision_only")
+                rc, out, err = self.run_world(
+                    world,
+                    ["wait", "w2:p5", "--token", token,
+                     "--timeout", "1", "--json"],
+                    env={"HAO_STATE_DIR": state,
+                         "HAO_EGRESS_CONFIG": None,
+                         "HERDR_PANE_ID": None})
+                self.assertEqual(rc, 11, (out, err))
+                assert_rejected(world, out, err, "E_TRUST_BINDING")
 
     def test_wait_target_upgrade_during_wait_rejected_before_read(self):
         token = "hao-" + "cc" * 8

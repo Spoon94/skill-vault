@@ -2715,6 +2715,11 @@ def _any_active_protected_records(active_only=True):
     except FileNotFoundError:
         return False
     except Exception:
+        # An unreadable directory may be only a permission or transport
+        # degradation; it does not prove that protected records exist.
+        # Actual unreadable or corrupt records are handled below.
+        return False
+    if ".boundary-egress" in names or "boundary-audit.jsonl" in names:
         return True
     for fn in names:
         if not fn.endswith(".json"):
