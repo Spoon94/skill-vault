@@ -492,6 +492,7 @@ class TestTrustPTY(unittest.TestCase):
             self.assertTrue(data["ok"])
             self.assertEqual(data["label"], "hao-raven-analyst-#trusted")
             self.assertEqual(data["trust_state"], "active")
+            self.assertEqual(data["granted_by"], "human")
             self.assertEqual(result["label"], "hao-raven-analyst-#trusted")
             self.assertEqual(result["name"], "raven")
 

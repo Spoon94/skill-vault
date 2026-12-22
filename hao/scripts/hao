@@ -419,6 +419,906 @@ def label_role(label):
 
 label_scope = label_role
 
+_TRUST_INSTANCE_FIELDS = ("agent", "id", "agent_id", "pid")
+_AGENT_KIND_PROCESS_NAMES = {
+    "pi": {"pi"},
+    "claude": {"claude", "claude-code"},
+    "codex": {"codex"},
+    "gemini": {"gemini"},
+    "cursor": {"cursor", "cursor-agent"},
+    "devin": {"devin", "devin-cli", "devin cli"},
+    "agy": {"agy", "antigravity", "antigravity-cli"},
+    "cline": {"cline", ".cline"},
+    "omp": {"omp"},
+    "mastracode": {"mastracode", "mastra-code", "mastra code"},
+    "opencode": {"opencode", "opencode2", "open-code"},
+    "copilot": {"copilot", "github-copilot", "ghcs"},
+    "kimi": {"kimi", "kimi-code", "kimi code"},
+    "kiro": {"kiro", "kiro-cli"},
+    "droid": {"droid"},
+    "amp": {"amp", "amp-local"},
+    "grok": {"grok", "grok-build"},
+    "hermes": {"hermes", "hermes-agent"},
+    "kilo": {"kilo", "kilo-code", "kilo code"},
+    "qodercli": {"qodercli", "qoderclicn", "qoder", "qodercn"},
+    "qwen": {"qwen", "qwen-code", "qwen code"},
+    "letta": {"letta", "letta-code", "letta code"},
+    "maki": {"maki"},
+    "muse": {"muse", "muse-code", "muse-cli"},
+}
+
+
+def _strict_trust_pane_metadata(out, expected_pane, require_workspace=True):
+    """Parse strict `pane get` metadata for a trust operation."""
+    if not out:
+        return None
+    try:
+        data = json.loads(out)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    result = data.get("result")
+    if not isinstance(result, dict):
+        return None
+    pane_obj = result.get("pane")
+    if not isinstance(pane_obj, dict):
+        return None
+    if pane_obj.get("pane_id") != expected_pane:
+        return None
+    if "label" in pane_obj:
+        label = pane_obj.get("label")
+        if label is None:
+            label = ""
+        if not isinstance(label, str):
+            return None
+    else:
+        label = ""
+    workspace_id = pane_obj.get("workspace_id")
+    if require_workspace:
+        if not isinstance(workspace_id, str) or not workspace_id:
+            return None
+    else:
+        if workspace_id is not None and (
+                not isinstance(workspace_id, str) or not workspace_id):
+            return None
+    return {"pane_obj": pane_obj, "label": label,
+            "workspace_id": workspace_id}
+
+
+def _pane_process_info(pane):
+    """Return strict local `pane process-info` data or None."""
+    rc, out, _err = run_herdr(
+        ["pane", "process-info", "--pane", pane], machine=None)
+    if rc != 0 or not out:
+        return None
+    try:
+        data = json.loads(out)
+        if not isinstance(data, dict):
+            return None
+        result = data.get("result")
+        if not isinstance(result, dict):
+            return None
+        info = result.get("process_info")
+        if not isinstance(info, dict):
+            return None
+        if info.get("pane_id") != pane:
+            return None
+        shell_pid = info.get("shell_pid")
+        if (not isinstance(shell_pid, int) or isinstance(shell_pid, bool)
+                or shell_pid <= 0):
+            return None
+        fg_raw = info.get("foreground_processes")
+        if fg_raw is None:
+            fg_raw = []
+        if not isinstance(fg_raw, list):
+            return None
+        fg = []
+        for item in fg_raw:
+            if not isinstance(item, dict):
+                return None
+            pid = item.get("pid")
+            if (not isinstance(pid, int) or isinstance(pid, bool)
+                    or pid <= 0):
+                return None
+            fg.append(item)
+        return {
+            "pane_id": pane,
+            "shell_pid": shell_pid,
+            "foreground_process_group_id": info.get(
+                "foreground_process_group_id"),
+            "tty": info.get("tty"),
+            "foreground_processes": fg,
+        }
+    except Exception:
+        return None
+
+
+def _normalize_process_name(value):
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text:
+        return ""
+    first = text.split()[0]
+    return os.path.basename(first).lower()
+
+
+def _process_matches_agent_kind(node, kind):
+    if not isinstance(node, dict):
+        return False
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    key = kind.strip().lower()
+    names = set()
+    for canonical, aliases in _AGENT_KIND_PROCESS_NAMES.items():
+        if key == canonical or key in aliases:
+            names.add(canonical)
+            names.update(aliases)
+            break
+    if not names:
+        names.add(key)
+    for field in ("name", "comm", "argv0"):
+        base = _normalize_process_name(node.get(field))
+        if not base:
+            continue
+        if base in names:
+            return True
+        if len(base) >= 15:
+            for alias in names:
+                if alias.startswith(base):
+                    return True
+    return False
+
+
+def _valid_elapsed(value):
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool) and value >= 0)
+
+
+def _parse_ps_row(line):
+    parts = (line or "").strip().split(None, 8)
+    if len(parts) < 9:
+        return None
+    try:
+        pid = int(parts[0])
+        ppid = int(parts[1])
+        elapsed = int(_etime_seconds(parts[7]))
+    except Exception:
+        return None
+    if pid <= 0:
+        return None
+    lstart = " ".join(parts[2:7])
+    if not lstart.strip():
+        return None
+    comm = parts[8].strip()
+    return {
+        "pid": pid,
+        "ppid": ppid,
+        "start": lstart,
+        "elapsed": elapsed,
+        "comm": comm,
+        "name": _normalize_process_name(comm),
+    }
+
+
+def _parse_proc_stat(pid):
+    base = os.path.join(PROC_ROOT, str(pid))
+    try:
+        raw = open(os.path.join(base, "stat"), encoding="utf-8",
+                   errors="replace").read().strip()
+    except Exception:
+        return None
+    left = raw.find("(")
+    right = raw.rfind(")")
+    if left < 0 or right <= left + 1:
+        return None
+    comm = raw[left + 1:right]
+    rest = raw[right + 1:].split()
+    if len(rest) < 20:
+        return None
+    try:
+        ppid = int(rest[1])
+        start_ticks = int(rest[19])
+    except Exception:
+        return None
+    try:
+        comm_text = open(os.path.join(base, "comm"),
+                         encoding="utf-8", errors="replace").read().strip()
+    except Exception:
+        comm_text = ""
+    if not comm_text:
+        comm_text = comm
+    elapsed = None
+    try:
+        uptime_text = open(os.path.join(PROC_ROOT, "uptime"),
+                           encoding="utf-8").read().split()
+        uptime = float(uptime_text[0])
+        hz = (float(os.sysconf("SC_CLK_TCK"))
+              if hasattr(os, "sysconf") else 100.0)
+        elapsed = int(max(0.0, uptime - start_ticks / hz))
+    except Exception:
+        elapsed = None
+    return {
+        "pid": pid,
+        "ppid": ppid,
+        "start": f"ticks:{start_ticks}",
+        "elapsed": elapsed,
+        "comm": comm_text,
+        "name": _normalize_process_name(comm_text),
+    }
+
+
+def _os_process_info(pid):
+    """Return targeted OS process metadata (no whole-machine scan)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    if sys.platform.startswith("linux"):
+        return _parse_proc_stat(pid)
+    try:
+        proc = subprocess.run(
+            ["ps", "-o", "pid=,ppid=,lstart=,etime=,comm=", "-p",
+             str(pid)],
+            capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in (proc.stdout or "").splitlines():
+        node = _parse_ps_row(line)
+        if node and node.get("pid") == pid:
+            return node
+    return None
+
+
+def _os_direct_children(parent_pid):
+    """Return live direct children of parent_pid, or None if unobservable."""
+    if not isinstance(parent_pid, int) or isinstance(parent_pid, bool) \
+            or parent_pid <= 0:
+        return None
+    if sys.platform.startswith("linux"):
+        try:
+            names = os.listdir(PROC_ROOT)
+        except Exception:
+            return None
+        children = []
+        for name in names:
+            if not name.isdigit():
+                continue
+            node = _parse_proc_stat(int(name))
+            if node and node.get("ppid") == parent_pid:
+                children.append(node)
+        return children
+    try:
+        proc = subprocess.run(
+            ["ps", "-ax", "-o", "pid=,ppid=,lstart=,etime=,comm="],
+            capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    children = []
+    for line in (proc.stdout or "").splitlines():
+        node = _parse_ps_row(line)
+        if node and node.get("ppid") == parent_pid:
+            children.append(node)
+    return children
+
+
+def _os_process_pane_env_values(pid):
+    """Return observed HERDR_PANE_ID values for one process, or None."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    if sys.platform.startswith("linux"):
+        try:
+            raw = open(os.path.join(PROC_ROOT, str(pid), "environ"),
+                       "rb").read()
+        except Exception:
+            return None
+        values = set()
+        for item in raw.split(b"\0"):
+            if item.startswith(b"HERDR_PANE_ID="):
+                values.add(item.split(b"=", 1)[1].decode("utf-8", "replace"))
+        return values
+    try:
+        proc = subprocess.run(
+            ["ps", "-E", "-o", "command=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return set(re.findall(r"(?:^|\s)HERDR_PANE_ID=([^\s]+)",
+                          proc.stdout or ""))
+
+
+def _elapsed_consistent(old_elapsed, new_elapsed, wall_delta):
+    """Check monotonic `etime` growth within display-resolution tolerance."""
+    if (not _valid_elapsed(old_elapsed) or not _valid_elapsed(new_elapsed)
+            or not _valid_elapsed(wall_delta)):
+        return False
+    expected = old_elapsed + wall_delta
+    return abs(new_elapsed - expected) <= 3.5
+
+
+def _compare_process_bindings(initial, current):
+    """Return 'ok', 'changed', or 'ambiguous' for two generation samples."""
+    if not isinstance(initial, dict) or not isinstance(current, dict):
+        return "changed"
+    for key in ("agent_pid", "agent_start", "shell_pid", "shell_start"):
+        if initial.get(key) != current.get(key):
+            return "changed"
+    for key in ("herdr_pid", "agent_ppid", "shell_ppid"):
+        if (key in initial or key in current) and (
+                initial.get(key) != current.get(key)):
+            return "changed"
+    try:
+        wall_delta = (current.get("observed_at")
+                      - initial.get("observed_at"))
+    except Exception:
+        return "ambiguous"
+    if not _valid_elapsed(wall_delta):
+        return "ambiguous"
+    for prefix in ("agent", "shell"):
+        if not _elapsed_consistent(initial.get(prefix + "_elapsed"),
+                                   current.get(prefix + "_elapsed"),
+                                   wall_delta):
+            return "ambiguous"
+    return "ok"
+
+
+def _caller_process_binding(hint_pane, expected_agent_kind):
+    """Bind the caller pane's agent process to the current process chain."""
+    if not isinstance(expected_agent_kind, str) or not expected_agent_kind.strip():
+        return None
+    info = _pane_process_info(hint_pane)
+    if not info:
+        return None
+    shell_pid = info["shell_pid"]
+    chain = []
+    seen = set()
+    pid = os.getpid()
+    for _ in range(128):
+        if pid <= 0 or pid in seen:
+            return None
+        node = _os_process_info(pid)
+        if not node or node.get("pid") != pid:
+            return None
+        chain.append(node)
+        seen.add(pid)
+        if pid == shell_pid:
+            break
+        ppid = node.get("ppid")
+        if (not isinstance(ppid, int) or isinstance(ppid, bool)
+                or ppid <= 0 or ppid == pid):
+            return None
+        pid = ppid
+    else:
+        return None
+    if not chain or chain[-1].get("pid") != shell_pid:
+        return None
+    shell_node = chain[-1]
+    herdr_pid = shell_node.get("ppid")
+    if (not isinstance(herdr_pid, int) or isinstance(herdr_pid, bool)
+            or herdr_pid <= 1):
+        return None
+    if herdr_pid in seen:
+        return None
+    herdr_node = _os_process_info(herdr_pid)
+    if not herdr_node or herdr_node.get("pid") != herdr_pid:
+        return None
+    children = _os_direct_children(shell_pid)
+    if children is None:
+        return None
+    candidates = []
+    for child in children:
+        if not isinstance(child, dict):
+            return None
+        if child.get("pid") == shell_pid:
+            continue
+        if (child.get("ppid") == shell_pid
+                and _process_matches_agent_kind(child,
+                                                expected_agent_kind)):
+            candidates.append(child)
+    if len(candidates) != 1:
+        return None
+    agent = candidates[0]
+    if len(chain) < 2:
+        return None
+    chain_agent = chain[-2]
+    if chain_agent.get("pid") != agent.get("pid"):
+        return None
+    if chain_agent.get("ppid") != shell_pid:
+        return None
+    if agent.get("ppid") != shell_pid:
+        return None
+    if chain_agent.get("start") != agent.get("start"):
+        return None
+    for node in chain + [herdr_node]:
+        values = _os_process_pane_env_values(node.get("pid"))
+        if values is None:
+            continue
+        for value in values:
+            if value != hint_pane:
+                return None
+    return {
+        "agent_pid": agent.get("pid"),
+        "agent_start": agent.get("start"),
+        "shell_pid": shell_pid,
+        "shell_start": shell_node.get("start"),
+        "herdr_pid": herdr_pid,
+        "agent_elapsed": agent.get("elapsed"),
+        "shell_elapsed": shell_node.get("elapsed"),
+        "observed_at": time.monotonic(),
+        "pane_id": hint_pane,
+    }
+
+
+def _target_process_binding(pane, expected_agent_kind):
+    """Bind a local target pane's active agent process generation (S1)."""
+    if not isinstance(expected_agent_kind, str) or not expected_agent_kind.strip():
+        return None
+    info = _pane_process_info(pane)
+    if not info:
+        return None
+    shell_pid = info["shell_pid"]
+    shell_node = _os_process_info(shell_pid)
+    if not shell_node or shell_node.get("pid") != shell_pid:
+        return None
+    children = _os_direct_children(shell_pid)
+    if children is None:
+        return None
+    candidates = []
+    for child in children:
+        if not isinstance(child, dict):
+            return None
+        if child.get("pid") == shell_pid:
+            continue
+        if (child.get("ppid") == shell_pid
+                and _process_matches_agent_kind(child,
+                                                expected_agent_kind)):
+            candidates.append(child)
+    if len(candidates) != 1:
+        return None
+    agent = candidates[0]
+    if not isinstance(agent.get("start"), str) or not agent.get("start"):
+        return None
+    if not isinstance(shell_node.get("start"), str) \
+            or not shell_node.get("start"):
+        return None
+    return {
+        "agent_pid": agent.get("pid"),
+        "agent_start": agent.get("start"),
+        "shell_pid": shell_pid,
+        "shell_start": shell_node.get("start"),
+        "agent_ppid": agent.get("ppid"),
+        "shell_ppid": shell_node.get("ppid"),
+        "agent_elapsed": agent.get("elapsed"),
+        "shell_elapsed": shell_node.get("elapsed"),
+        "observed_at": time.monotonic(),
+    }
+
+
+def _parse_trust_agent_obj(out, expected_pane):
+    if not out:
+        return None
+    try:
+        data = json.loads(out)
+        if not isinstance(data, dict):
+            return None
+        result = data.get("result")
+        if not isinstance(result, dict):
+            return None
+        agent_obj = result.get("agent")
+        if not isinstance(agent_obj, dict):
+            return None
+    except Exception:
+        return None
+    if ("pane_id" in agent_obj
+            and agent_obj.get("pane_id") is not None
+            and agent_obj.get("pane_id") != expected_pane):
+        return None
+    status = agent_obj.get("agent_status")
+    if not isinstance(status, str) or status not in \
+            _active_agent_statuses():
+        return None
+    name = agent_obj.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return agent_obj
+
+
+def _active_agent_statuses():
+    return _boundary().ACTIVE_AGENT_STATUSES
+
+
+def _target_agent_kind(pane_obj, agent_obj):
+    pane_kind = pane_obj.get("agent") if isinstance(pane_obj, dict) else None
+    agent_kind = agent_obj.get("agent") if isinstance(agent_obj, dict) else None
+    for value in (pane_kind, agent_kind):
+        if value is not None and (not isinstance(value, str)
+                                  or not value.strip()):
+            return None
+    if pane_kind and agent_kind and pane_kind != agent_kind:
+        return None
+    return agent_kind or pane_kind or None
+
+
+def _trust_instance_snapshot(pane_obj, agent_obj):
+    snap = {}
+    for source, obj in (("pane", pane_obj), ("agent", agent_obj)):
+        if not isinstance(obj, dict):
+            continue
+        for key in _TRUST_INSTANCE_FIELDS:
+            value = obj.get(key)
+            if value is None or value == "" or isinstance(
+                    value, (dict, list, bool)):
+                continue
+            snap[(source, key)] = value
+    return snap
+
+
+def _build_trust_target_snapshot(pane, meta, agent_obj):
+    kind = _target_agent_kind(meta["pane_obj"], agent_obj)
+    if not kind:
+        return None
+    return {
+        "pane_id": pane,
+        "workspace_id": meta["workspace_id"],
+        "label": meta["label"],
+        "orig_agent_name": agent_obj.get("name"),
+        "agent_kind": kind,
+        "instance_fields": _trust_instance_snapshot(
+            meta["pane_obj"], agent_obj),
+    }
+
+
+def _capture_trust_target_snapshot(pane, machine, meta):
+    rc, out, err = run_herdr(["agent", "get", pane], machine)
+    if rc != 0:
+        if _herdr_err_code(err) in ("agent_not_found", "pane_not_found"):
+            return None, "E_TRUST_BINDING"
+        return None, herdr_error_rc(err, 8)
+    agent_obj = _parse_trust_agent_obj(out, pane)
+    if agent_obj is None:
+        return None, "E_TRUST_BINDING"
+    snapshot = _build_trust_target_snapshot(pane, meta, agent_obj)
+    if snapshot is None:
+        return None, "E_TRUST_BINDING"
+    return snapshot, None
+
+
+def _trust_target_recheck(snapshot, expected_name, machine, roles,
+                          expect_label=None, require_active_trusted=False):
+    pane = snapshot["pane_id"]
+    rc, out, err = run_herdr(["pane", "get", pane], machine)
+    if rc != 0:
+        if _herdr_err_code(err) in ("pane_not_found", "agent_not_found"):
+            return "E_TRUST_BINDING", None
+        return herdr_error_rc(err, 8), None
+    require_workspace = snapshot["workspace_id"] is not None
+    meta = _strict_trust_pane_metadata(out, pane,
+                                       require_workspace=require_workspace)
+    if meta is None:
+        return "E_TRUST_BINDING", None
+    if meta["workspace_id"] != snapshot["workspace_id"]:
+        return "E_TRUST_BINDING", None
+    wanted_label = (snapshot["label"] if expect_label is None
+                    else expect_label)
+    if meta["label"] != wanted_label:
+        return "E_TRUST_BINDING", None
+    b = _boundary()
+    parsed = b.parse_label(meta["label"], roles or _roles(), "online")
+    if require_active_trusted:
+        if (parsed.get("trusted") is not True
+                or parsed.get("trust_state") != "active"
+                or parsed.get("trust_marker") != "trusted"
+                or parsed.get("name") != expected_name):
+            return "E_TRUST_BINDING", None
+    else:
+        if parsed.get("trust_marker") == "trusted":
+            return "E_TRUST_BINDING", None
+    rc, out, err = run_herdr(["agent", "get", pane], machine)
+    if rc != 0:
+        if _herdr_err_code(err) in ("agent_not_found", "pane_not_found"):
+            return "E_TRUST_BINDING", None
+        return herdr_error_rc(err, 8), None
+    agent_obj = _parse_trust_agent_obj(out, pane)
+    if agent_obj is None:
+        return "E_TRUST_BINDING", None
+    if agent_obj.get("name") != expected_name:
+        return "E_TRUST_BINDING", None
+    if _target_agent_kind(meta["pane_obj"], agent_obj) != \
+            snapshot["agent_kind"]:
+        return "E_TRUST_BINDING", None
+    if _trust_instance_snapshot(meta["pane_obj"], agent_obj) != \
+            snapshot["instance_fields"]:
+        return "E_TRUST_BINDING", None
+    return None, agent_obj
+
+
+def _caller_trust_observation(hint_pane, roles, snapshot=None,
+                              expected_binding=None):
+    rc, out, _err = run_herdr(["pane", "get", hint_pane], machine=None)
+    if rc != 0:
+        return None, "E_TRUST_AUTHORITY"
+    meta = _strict_trust_pane_metadata(out, hint_pane,
+                                       require_workspace=True)
+    if meta is None:
+        return None, "E_TRUST_AUTHORITY"
+    b = _boundary()
+    parsed = b.parse_label(meta["label"], roles, "online")
+    name = parsed.get("name")
+    if not (parsed.get("trusted") is True
+            and parsed.get("trust_state") == "active"
+            and parsed.get("trust_marker") == "trusted"
+            and isinstance(parsed.get("role"), str)
+            and parsed.get("role") in roles
+            and isinstance(name, str) and name):
+        return None, "E_TRUST_AUTHORITY"
+    rc, out, _err = run_herdr(["agent", "get", hint_pane], machine=None)
+    if rc != 0:
+        return None, "E_TRUST_AUTHORITY"
+    agent_obj = _parse_trust_agent_obj(out, hint_pane)
+    if agent_obj is None:
+        return None, "E_TRUST_AUTHORITY"
+    if agent_obj.get("name") != name:
+        return None, "E_TRUST_AUTHORITY"
+    kind = _target_agent_kind(meta["pane_obj"], agent_obj)
+    if not kind:
+        return None, "E_TRUST_AUTHORITY"
+    instance_fields = _trust_instance_snapshot(meta["pane_obj"], agent_obj)
+    if snapshot is not None:
+        if (snapshot.get("workspace_id") != meta["workspace_id"]
+                or snapshot.get("label") != meta["label"]
+                or snapshot.get("agent_kind") != kind
+                or snapshot.get("instance_fields") != instance_fields):
+            return None, "E_TRUST_AUTHORITY"
+    binding = _caller_process_binding(hint_pane, kind)
+    if binding is None:
+        return None, "E_TRUST_AUTHORITY"
+    if expected_binding is not None:
+        if _compare_process_bindings(expected_binding, binding) != "ok":
+            return None, "E_TRUST_AUTHORITY"
+    actor = dict(parsed)
+    actor["status"] = agent_obj.get("agent_status")
+    actor["agent_status"] = agent_obj.get("agent_status")
+    actor["pane_id"] = hint_pane
+    return {
+        "actor": actor,
+        "binding": binding,
+        "workspace_id": meta["workspace_id"],
+        "label": meta["label"],
+        "agent_kind": kind,
+        "instance_fields": instance_fields,
+    }, None
+
+
+def _resolve_trust_endpoint(machine):
+    if machine is None:
+        return {"service_id": "local", "is_local": True}, None
+    canonical, rc, _entries = _resolve_canonical_machine_context(
+        machine, strict=True)
+    if rc:
+        return None, rc
+    return {"service_id": f"machine:{canonical}", "is_local": False,
+            "machine": canonical}, None
+
+
+def _authorize_delegated_trust_grant(hint_pane, target_pane, roles):
+    observation, err = _caller_trust_observation(hint_pane, roles)
+    if err:
+        return None, None, err
+    binding = dict(observation["binding"])
+    binding["endpoint"] = {"service_id": "local", "pane_id": hint_pane}
+    binding["service_id"] = "local"
+    binding["pane_id"] = hint_pane
+    code, granted = _boundary().authorize_delegated_grant(
+        observation["actor"], binding,
+        {"service_id": "local", "pane_id": target_pane}, roles)
+    if code:
+        return None, None, code
+    return granted, observation, None
+
+
+def _recheck_trust_endpoints(snapshot, caller_snapshot, expected_name,
+                             machine, roles, target_binding=None,
+                             check_width=False):
+    err, agent_obj = _trust_target_recheck(
+        snapshot, expected_name, machine, roles)
+    if err is not None:
+        return err, None
+    if target_binding is not None:
+        current = _target_process_binding(
+            snapshot["pane_id"], snapshot["agent_kind"])
+        if current is None:
+            return "E_TRUST_AUTHORITY", None
+        relation = _compare_process_bindings(target_binding, current)
+        if relation == "changed":
+            return "E_TRUST_BINDING", None
+        if relation != "ok":
+            return "E_TRUST_AUTHORITY", None
+    if caller_snapshot is not None:
+        _obs, call_err = _caller_trust_observation(
+            caller_snapshot["pane_id"], roles,
+            snapshot=caller_snapshot,
+            expected_binding=caller_snapshot["binding"])
+        if call_err:
+            return "E_TRUST_AUTHORITY", None
+    if check_width and machine is not None:
+        cols = pane_width(snapshot["pane_id"], machine)
+        if cols is None or cols < 80:
+            return "E_CHANNEL_DENIED", None
+    return None, agent_obj
+
+
+def _trust_recheck_result(code):
+    if isinstance(code, str):
+        return _policy_fail(code)
+    return code
+
+
+def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
+                      machine):
+    nm = _load_module("names", "names.py")
+    b = _boundary()
+    roles = set(nm.ROLES)
+    pane, resolve_rc = _resolve_target_ex(target, machine)
+    if resolve_rc:
+        return resolve_rc
+    hint_pane = os.environ.get("HERDR_PANE_ID") or None
+    managed = bool(hint_pane)
+    if managed:
+        if machine is not None:
+            _endpoint, _ep_rc = _resolve_trust_endpoint(machine)
+            # S1: a remote target's process start time cannot be verified
+            # from this machine, so automatic delegation fails closed.
+            return _policy_fail("E_TRUST_AUTHORITY")
+        if hint_pane == pane:
+            return _policy_fail("E_TRUST_AUTHORITY")
+    rcg, outg, errg = run_herdr(["pane", "get", pane], machine)
+    if rcg != 0:
+        return herdr_error_rc(errg, 8)
+    meta = _strict_trust_pane_metadata(
+        outg, pane, require_workspace=managed)
+    if meta is None:
+        return _policy_fail(
+            "E_TRUST_AUTHORITY" if managed else "E_TRUST_BINDING")
+    cur = meta["label"]
+    parsed_cur = b.parse_label(cur, roles)
+    if parsed_cur["trust_marker"] == "trusted":
+        return _policy_fail("E_TRUST_BINDING")
+    rc, out, err = run_herdr(["agent", "list"], machine)
+    if rc != 0:
+        return herdr_error_rc(err, 8)
+    try:
+        agents = json.loads(out)["result"]["agents"] if out else []
+    except Exception:
+        return fail(8, "herdr returned invalid JSON for agent list")
+    for a in agents:
+        if (isinstance(a, dict) and a.get("name") == name
+                and a.get("pane_id") != pane):
+            return fail(6, f"name {name!r} already taken by agent on "
+                           f"{a.get('pane_id')}")
+    rcp, outp, errp = run_herdr(["pane", "list"], machine)
+    if rcp != 0:
+        return herdr_error_rc(errp, 8)
+    try:
+        pane_rows = json.loads(outp)["result"]["panes"] if outp else []
+    except Exception:
+        return fail(8, "herdr returned invalid JSON for pane list")
+    for pp in pane_rows:
+        if not isinstance(pp, dict) or pp.get("pane_id") == pane:
+            continue
+        parsed_pp = b.parse_label(pp.get("label") or "", roles)
+        if parsed_pp["name"] == name:
+            return fail(6, f"name {name!r} already reserved by label "
+                           f"{pp.get('label')} on {pp.get('pane_id')}")
+    kept = False
+    if role is None and not clear_role:
+        existing = parsed_cur["role"]
+        if existing:
+            role = existing
+            kept = True
+    if role is None or role not in nm.ROLES:
+        _set_error("--trusted requires a role from references/roles.md")
+        return 2
+    tier = nm.tier_of(role)
+    label = make_label_trusted(name, role)
+    if dry_run:
+        if _JSON_OUTPUT:
+            payload = {"ok": True, "dry_run": True, "pane_id": pane,
+                       "name": name, "role": role, "tier": tier,
+                       "label": label, "kept": kept}
+            payload.update(_trust_fields_for(label))
+            _json_out(payload)
+        else:
+            suffix = f" (role={role} (kept))" if kept else ""
+            print(f"would set label {label} and agent name {name} on "
+                  f"{pane}{suffix}")
+        return 0
+    if cur and not _is_hao_label(cur) and not force:
+        return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
+    snapshot, snap_err = _capture_trust_target_snapshot(pane, machine, meta)
+    if snap_err is not None:
+        return _trust_recheck_result(snap_err)
+    target_binding = None
+    caller_snapshot = None
+    granted_by = None
+    if managed:
+        target_binding = _target_process_binding(pane,
+                                                 snapshot["agent_kind"])
+        if target_binding is None:
+            return _policy_fail("E_TRUST_AUTHORITY")
+        granted_by, observation, auth_err = \
+            _authorize_delegated_trust_grant(hint_pane, pane, roles)
+        if auth_err:
+            return _policy_fail(auth_err)
+        caller_snapshot = {
+            "pane_id": hint_pane,
+            "workspace_id": observation["workspace_id"],
+            "label": observation["label"],
+            "agent_kind": observation["agent_kind"],
+            "instance_fields": observation["instance_fields"],
+            "binding": observation["binding"],
+        }
+    else:
+        gate_code = _trust_gate(machine or "local", pane, name, role,
+                                cur or "-", action="grant")
+        if gate_code:
+            return _policy_fail(gate_code)
+        granted_by = "human"
+    recheck_err, _agent = _recheck_trust_endpoints(
+        snapshot, caller_snapshot, snapshot["orig_agent_name"], machine,
+        roles, target_binding=target_binding,
+        check_width=(machine is not None))
+    if recheck_err is not None:
+        return _trust_recheck_result(recheck_err)
+    rc_ar, _out_ar, err_ar = run_herdr(
+        ["agent", "rename", pane, name], machine)
+    if rc_ar != 0:
+        code = herdr_error_rc(err_ar, 8)
+        _set_error("agent rename failed before trust marker; "
+                   "partial_state: ordinary agent name may have changed; "
+                   "no trust marker was written")
+        return code
+    recheck_err, _agent = _recheck_trust_endpoints(
+        snapshot, caller_snapshot, name, machine, roles,
+        target_binding=target_binding,
+        check_width=(machine is not None))
+    if recheck_err is not None:
+        print("hao name: warning: ordinary agent name may already have been "
+              "renamed; this command did not write a trust marker",
+              file=sys.stderr)
+        return _trust_recheck_result(recheck_err)
+    rc_pr, _out_pr, _err_pr = run_herdr(
+        ["pane", "rename", pane, label], machine)
+    if rc_pr != 0:
+        return fail(
+            8, f"pane rename failed or its response was lost; actual "
+               f"permissions unknown; the trust marker may already be active; "
+               f"verify with hao status {pane} --show-trust --json "
+               f"and revoke with --untrusted if needed")
+    readback_err, _agent = _trust_target_recheck(
+        snapshot, name, machine, roles, expect_label=label,
+        require_active_trusted=True)
+    if readback_err is not None:
+        print("hao name: warning: the trust marker was written, but "
+              "readback failed; actual permissions unknown; the target may "
+              "already be active; verify with hao status "
+              f"{pane} --show-trust --json and revoke with --untrusted if "
+              "needed", file=sys.stderr)
+        return _policy_fail("E_TRUST_BINDING")
+    if _JSON_OUTPUT:
+        payload = {"ok": True, "pane_id": pane, "name": name, "role": role,
+                   "tier": tier, "label": label, "kept": kept}
+        payload.update(_trust_fields_for(label, "online"))
+        if granted_by:
+            payload["granted_by"] = granted_by
+        _json_out(payload)
+    return 0
+
+
 def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
              trusted=False, untrusted=False):
     if trusted and untrusted:
@@ -436,6 +1336,9 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
     if role is not None and role not in nm.ROLES:
         return fail(2, f"unknown role {role!r} (role names contain no hyphens); "
                     f"available roles: " + ", ".join(sorted(nm.ROLES)))
+    if trusted:
+        return _cmd_name_trusted(target, name, role, clear_role, force,
+                                 dry_run, machine)
     pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
         return resolve_rc

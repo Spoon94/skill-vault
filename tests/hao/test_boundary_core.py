@@ -1402,5 +1402,130 @@ class TestSessionAudit(unittest.TestCase):
         self.assertTrue(p.endswith("boundary-audit.jsonl"))
 
 
+class TestDelegatedGrantAuthorization(unittest.TestCase):
+    def actor(self, **kw):
+        data = {
+            "name": "raven", "role": "analyst", "trusted": True,
+            "trust_state": "active", "trust_marker": "trusted",
+            "status": "idle", "pane_id": "w1:p1",
+        }
+        data.update(kw)
+        return data
+
+    def binding(self, **kw):
+        data = {
+            "agent_pid": 101, "agent_start": "t1",
+            "shell_pid": 100, "shell_start": "t0", "herdr_pid": 50,
+            "endpoint": {"service_id": "local", "pane_id": "w1:p1"},
+            "pane_id": "w1:p1", "service_id": "local",
+        }
+        data.update(kw)
+        return data
+
+    def target(self, **kw):
+        data = {"service_id": "local", "pane_id": "w2:p9"}
+        data.update(kw)
+        return data
+
+    def test_valid_actor_binding_and_endpoint_allow(self):
+        for actor, binding, target in (
+            (self.actor(), self.binding(), self.target()),
+            (self.actor(status="blocked"),
+             (101, "t1", 100, "t0", 50), self.target()),
+        ):
+            with self.subTest(binding=type(binding).__name__):
+                self.assertEqual(
+                    boundary.authorize_delegated_grant(
+                        actor, binding, target, ROLES),
+                    (None, "agent:raven"))
+
+    def test_actor_requirements(self):
+        cases = [
+            self.actor(trusted=False),
+            self.actor(trust_state="absent"),
+            self.actor(trust_marker=None),
+            self.actor(trust_state="unadopted"),
+            self.actor(role="unknownrole"),
+            self.actor(role=""),
+            self.actor(name=""),
+            self.actor(name=None),
+            self.actor(status=""),
+            self.actor(status=None),
+            self.actor(status=123),
+            self.actor(status="unknown"),
+            self.actor(status="exited"),
+            self.actor(status="closed"),
+            self.actor(status="future_state"),
+        ]
+        for actor in cases:
+            with self.subTest(actor=actor):
+                self.assertEqual(
+                    boundary.authorize_delegated_grant(
+                        actor, self.binding(), self.target(), ROLES),
+                    ("E_TRUST_AUTHORITY", None))
+        self.assertEqual(
+            boundary.authorize_delegated_grant(
+                self.actor(), self.binding(), self.target(), set()),
+            ("E_TRUST_AUTHORITY", None))
+
+    def test_binding_anchor_requirements(self):
+        bad_bindings = [
+            {},
+            self.binding(agent_pid=None),
+            self.binding(agent_pid=0),
+            self.binding(agent_pid=-1),
+            self.binding(agent_pid=True),
+            self.binding(shell_pid=None),
+            self.binding(shell_pid=0),
+            self.binding(herdr_pid=1),
+            self.binding(herdr_pid=0),
+            self.binding(agent_pid=100),
+            self.binding(shell_pid=50),
+            self.binding(agent_start=""),
+            self.binding(agent_start=None),
+            self.binding(shell_start=""),
+            self.binding(agent_start=True),
+            self.binding(conflict_pane="w1:p2"),
+            self.binding(env_conflict=True),
+            self.binding(conflict=True),
+            (101, "", 100, "t0", 50),
+            (101, "t1", 100, None, 50),
+            (101, "t1", 100, "t0", 1),
+        ]
+        for binding in bad_bindings:
+            with self.subTest(binding=binding):
+                self.assertEqual(
+                    boundary.authorize_delegated_grant(
+                        self.actor(), binding, self.target(), ROLES),
+                    ("E_TRUST_AUTHORITY", None))
+
+    def test_endpoint_identity_and_self_grant(self):
+        cases = [
+            (self.binding(), self.target(pane_id="w1:p1"),
+             ("E_TRUST_AUTHORITY", None)),
+            (self.binding(), self.target(service_id="", pane_id="w1:p1"),
+             ("E_TRUST_AUTHORITY", None)),
+            (self.binding(), self.target(service_id="unknown",
+                                         pane_id="w1:p1"),
+             ("E_TRUST_AUTHORITY", None)),
+            (self.binding(endpoint={"service_id": "local",
+                                    "pane_id": "w1:p1"}),
+             self.target(service_id="machine:lab", pane_id="w1:p1"),
+             (None, "agent:raven")),
+            (self.binding(), self.target(service_id="local",
+                                         pane_id="w2:p9"),
+             (None, "agent:raven")),
+            (self.binding(), self.target(pane_id=""),
+             ("E_TRUST_AUTHORITY", None)),
+            (self.binding(), None, ("E_TRUST_AUTHORITY", None)),
+        ]
+        for binding, target, expected in cases:
+            with self.subTest(binding=binding, target=target):
+                self.assertEqual(
+                    boundary.authorize_delegated_grant(
+                        self.actor(), binding, target, ROLES),
+                    expected)
+
+
 if __name__ == "__main__":
     unittest.main()
