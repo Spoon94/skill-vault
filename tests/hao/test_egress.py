@@ -1834,6 +1834,185 @@ class TestReviewRegressions(EgressCase):
             self.assertEqual(self.audit_records(), [])
             self.assertEqual(self.egress_state(), {})
 
+    def test_card_stdin_revalidates_live_identity_before_quota(self):
+        class SwappingStdin(io.StringIO):
+            def read(self, *args, **kwargs):
+                world.pane("w1:p2")["label"] = "hao-rowan-developer"
+                world.agent("w1:p2")["name"] = "rowan"
+                return super().read(*args, **kwargs)
+
+        self.reset_state()
+        world = structured_local_world()
+        stdin = SwappingStdin("\n".join(
+            f"{key}: {value}" for key, value in TASK_FIELDS) + "\n")
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "birch", "--classification", "ordinary",
+             "--card", "task", "--card-stdin"],
+            env=self.coord_env(), stdin_obj=stdin)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_TRUST_BINDING")
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+        # A swap that happens while the ledger lock is held is also refused
+        # by busy_check with no quota, audit, or task record written.
+        self.reset_state()
+        world = structured_local_world()
+        orig_pairs = hao._collect_card_pairs
+        swapped = {"done": False}
+
+        def swap_pairs(card_fields, stdin_text):
+            if not swapped["done"]:
+                swapped["done"] = True
+                world.pane("w1:p2")["label"] = "hao-rowan-developer"
+                world.agent("w1:p2")["name"] = "rowan"
+            return orig_pairs(card_fields, stdin_text)
+
+        with mock.patch.object(hao, "_collect_card_pairs",
+                               side_effect=swap_pairs):
+            rc, out, err = self.run_world(
+                world, self.card_argv(), env=self.coord_env())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_TRUST_BINDING")
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+        # A changed non-empty agent identity field (id/agent_id/pid/name/...)
+        # is refused even when the pane label and agent name stay unchanged.
+        self.reset_state()
+        world = structured_local_world()
+        ident = {"id": "inst-a", "agent_id": "ag-a", "pid": 111}
+        orig_fake = world.fake
+
+        def fake_with_identity(args, machine=None, _orig=orig_fake):
+            rc, out, err = _orig(args, machine)
+            if args[:2] == ["agent", "get"] and args[2] == "w1:p2":
+                data = json.loads(out)
+                data["result"]["agent"].update(ident)
+                out = json.dumps(data)
+            return rc, out, err
+
+        world.fake = fake_with_identity
+
+        class SwappingIdentity(io.StringIO):
+            def read(self, *args, **kwargs):
+                ident.update({"id": "inst-b", "agent_id": "ag-b", "pid": 222})
+                return super().read(*args, **kwargs)
+
+        stdin = SwappingIdentity("\n".join(
+            f"{key}: {value}" for key, value in TASK_FIELDS) + "\n")
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "birch", "--classification", "ordinary",
+             "--card", "task", "--card-stdin"],
+            env=self.coord_env(), stdin_obj=stdin)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_TRUST_BINDING")
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+        # Unchanged identity still delivers exactly once and consumes quota.
+        self.reset_state()
+        world = structured_local_world()
+        stdin = io.StringIO("\n".join(
+            f"{key}: {value}" for key, value in TASK_FIELDS) + "\n")
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "birch", "--classification", "ordinary",
+             "--card", "task", "--card-stdin"],
+            env=self.coord_env(), stdin_obj=stdin)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(len(world.prompt_calls()), 1)
+        usage = self.egress_state()["scope_usage"]["birch:checkout"]
+        self.assertEqual(usage["releases_used"], 1)
+
+    def test_card_machine_reservation_groups_share_seat(self):
+        groups = (
+            ("id_id", "lab-id", "lab-id"),
+            ("display_display", "display", "display"),
+            ("id_display", "lab-id", "display"),
+            ("display_id", "display", "lab-id"),
+        )
+        for name, first, second in groups:
+            with self.subTest(case=name):
+                self.reset_state()
+                world = self.display_selector_world()
+                rc, out, err = self.run_world(
+                    world,
+                    self.card_argv(extra=["--machine", first]),
+                    env=self.coord_env())
+                self.assertEqual(rc, 0, (out, err))
+                recs = self.all_records()
+                running = [r for r in recs if r.get("status") == "running"]
+                self.assertEqual(len(running), 1, recs)
+                self.assertEqual(running[0]["machine"], "lab-id")
+                rc, out, err = self.run_world(
+                    world,
+                    self.card_argv(extra=["--machine", second]),
+                    env=self.coord_env())
+                self.assertEqual(rc, 6, (out, err))
+                self.assertIn("busy", (out + err).lower())
+                recs = self.all_records()
+                running = [r for r in recs if r.get("status") == "running"]
+                self.assertEqual(len(running), 1, recs)
+                self.assertEqual(running[0]["machine"], "lab-id")
+                self.assertEqual(len(world.prompt_calls()), 1)
+                usage = self.egress_state()["scope_usage"]["birch:checkout"]
+                self.assertEqual(usage["releases_used"], 1)
+
+    def test_card_same_display_name_different_ids_ambiguous(self):
+        profiles = [
+            {"id": "lab-a", "label": "shared", "enabled": True},
+            {"id": "lab-b", "label": "shared", "enabled": True},
+        ]
+
+        def make_world(local_birch=False):
+            world = structured_local_world()
+            if not local_birch:
+                world.panes[None] = [
+                    p for p in world.panes[None] if p["pane_id"] != "w1:p2"]
+                world.agents[None] = [
+                    a for a in world.agents[None] if a["pane_id"] != "w1:p2"]
+            world.profiles = profiles
+            for mid, pane in (("lab-a", "w2:p2"), ("lab-b", "w3:p2")):
+                world.panes[mid] = [
+                    {"pane_id": pane, "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"}]
+                world.agents[mid] = [
+                    {"pane_id": pane, "name": "birch",
+                     "agent_status": "idle"}]
+            orig = world.fake
+
+            def fake(args, machine=None, _orig=orig, _world=world):
+                if args[:3] == ["machine", "list", "--json"]:
+                    return 0, json.dumps(_world.profiles), ""
+                return _orig(args, machine)
+            world.fake = fake
+            return world
+
+        world = make_world()
+        rc, out, err = self.run_world(
+            world, self.card_argv(extra=["--machine", "shared"]),
+            env=self.coord_env())
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+        self.reset_state()
+        world = make_world(local_birch=True)
+        rc, out, err = self.run_world(
+            world, self.card_argv(), env=self.coord_env())
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.all_records(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+
     def sensitive_world(self):
         return structured_local_world(extra_panes=[
             {"pane_id": "w1:p5",

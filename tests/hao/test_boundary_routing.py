@@ -3455,6 +3455,84 @@ class TestReviewRegressions(BoundaryCase):
             self.assertEqual(len(world.prompt_calls()), 1)
             self.assertIn("[HAO_WAKE]", world.prompt_calls()[0][2])
 
+    def test_machine_display_normalization_sensitive_ask_and_wait(self):
+        token_hex = "a1b2c3d4e5f6a7b8"
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar",
+                 "agent_status": "idle"}],
+            profiles=[{"id": "lab-id", "label": "display",
+                       "enabled": True}],
+            widths={("lab-id", "w2:p3"): 112})
+        world.panes["lab-id"] = [
+            {"pane_id": "w2:p3", "label": "hao-raven-analyst-#trusted",
+             "agent": "agent", "cwd": "repo"}]
+        world.agents["lab-id"] = [
+            {"pane_id": "w2:p3", "name": "raven", "agent_status": "idle"}]
+        with mock.patch.object(
+                hao.os, "urandom", return_value=bytes.fromhex(token_hex)):
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "raven", "--machine", "display",
+                 "--classification", "sensitive",
+                 "--intent", "inspect_failure",
+                 "--ref", "ref://lab-readonly/demo-batch-07", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        token, sid = data["token"], data["shortid"]
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["machine"], "lab-id")
+        self.assertEqual(world.prompt_calls()[0][0], "lab-id")
+        self.assertIn("--machine lab-id", data["next"])
+        text = frame_text(sid, token_hex)
+        world.read_fn = lambda w, m, p, l, s: plain_read(text)
+        rc, out, err = self.run_world(
+            world,
+            ["wait", "raven", "--machine", "display",
+             "--token", token, "--timeout", "2", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(json.loads(out)["tail"], "alpha\nbeta\ngamma")
+        self.assertIsNone(self.led.get(sid))
+
+    def test_machine_display_normalization_ordinary_ask_and_stop(self):
+        world = World(
+            profiles=[{"id": "lab-id", "label": "display",
+                       "enabled": True}],
+            widths={("lab-id", "w2:p5"): 112})
+        world.panes["lab-id"] = [
+            {"pane_id": "w2:p5", "label": "hao-rowan-developer",
+             "agent": "agent", "cwd": "repo"}]
+        world.agents["lab-id"] = [
+            {"pane_id": "w2:p5", "name": "rowan", "agent_status": "idle"}]
+        env = {"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": None}
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w2:p5", "ordinary task", "--machine", "display",
+             "--json"],
+            env=env)
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        rec = self.led.get(data["shortid"])
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["machine"], "lab-id")
+        self.assertEqual(world.prompt_calls()[0][0], "lab-id")
+        self.assertIn("--machine lab-id", data["next"])
+        rc, out, err = self.run_world(
+            world,
+            ["stop", "w2:p5", "--machine", "display", "--waits",
+             "--json"],
+            env=env)
+        self.assertEqual(rc, 0, (out, err))
+        rec = self.led.get(data["shortid"])
+        self.assertEqual(rec["status"], "cancelled")
+
     def one_way_coord_world(self):
         return World(
             local_panes=[

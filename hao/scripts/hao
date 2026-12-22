@@ -1279,6 +1279,9 @@ def _wait_next_text(pane, shortid, timeout, mode, machine):
 def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
                             caller, intent, ref, wait, timeout, max_lines,
                             as_human, route_class, workspace=None):
+    machine, machine_rc = _resolve_canonical_machine(machine, strict=True)
+    if machine_rc:
+        return machine_rc
     b = _boundary()
     roles = _roles()
     if b.scan_root_secrets(intent or "") or b.scan_root_secrets(ref or ""):
@@ -1472,6 +1475,9 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
                                    shortid, text, caller, wait, timeout,
                                    max_lines, as_human, workspace=None,
                                    text_only=False):
+    machine, machine_rc = _resolve_canonical_machine(machine, strict=True)
+    if machine_rc:
+        return machine_rc
     b = _boundary()
     if b.scan_root_secrets(text or ""):
         return _policy_fail("E_SECRET_REF_ONLY")
@@ -1854,6 +1860,30 @@ def _canonical_machine_selector(selector, profiles):
     return matches[0] if len(matches) == 1 else None
 
 
+def _resolve_canonical_machine(machine, strict=False):
+    """Resolve an explicit --machine selector to one canonical profile ID.
+
+    Boundary entries pass ``strict=True`` and reject an incomplete machine
+    inventory or an unknown/ambiguous selector.  Ordinary entries pass
+    ``strict=False`` so older herdr or test stubs without
+    ``machine list --json`` keep the original selector string.
+    """
+    if machine is None:
+        return None, None
+    entries, prc = _enabled_machine_profiles_strict(details=True)
+    if prc:
+        if strict:
+            return None, prc
+        return machine, None
+    canonical = _canonical_machine_selector(machine, entries)
+    if canonical is None:
+        if strict:
+            return None, fail(8, "herdr machine selector did not match one "
+                               "enabled profile")
+        return machine, None
+    return canonical, None
+
+
 def _resolve_recipient_target(recipient, profiles=None):
     """Resolve one approved recipient to exactly one (machine, seat).
 
@@ -1913,6 +1943,82 @@ def _verify_egress_recipient_unique(recipient, expected_pane,
     if isinstance(rlabel, str) and "#" in rlabel:
         return _policy_fail("E_ROUTE_DENIED")
     return None
+
+
+_CARD_IDENTITY_FIELDS = ("name", "agent", "id", "agent_id", "pid")
+
+
+def _card_identity_snapshot(pane_obj, agent_obj):
+    snap = {}
+    for source, obj in (("pane", pane_obj), ("agent", agent_obj)):
+        if not isinstance(obj, dict):
+            continue
+        for key in _CARD_IDENTITY_FIELDS:
+            value = obj.get(key)
+            if value is None or value == "" or isinstance(
+                    value, (dict, list, bool)):
+                continue
+            snap[(source, key)] = value
+    return snap
+
+
+def _check_card_live_identity(recipient, pane, machine, snapshot=None,
+                              workspace=None):
+    """Verify live pane and agent identity for one card recipient.
+
+    Returns ``(snapshot, policy_code, transport_rc)``.  Missing, corrupt,
+    changed, trusted, or exited targets return a policy code; transport
+    failures return an exit rc.
+    """
+    b = _boundary()
+    rc, out, err = run_herdr(["pane", "get", pane], machine)
+    if rc != 0:
+        code = _herdr_err_code(err)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, "E_TRUST_BINDING", 0
+        return None, None, herdr_error_rc(err, 8)
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict):
+            raise ValueError("pane")
+        if pane_obj.get("pane_id") != pane:
+            raise ValueError("pane_id")
+        label = pane_obj.get("label")
+        if not isinstance(label, str):
+            raise ValueError("label")
+        workspace_id = pane_obj.get("workspace_id")
+        if not isinstance(workspace_id, str) or not workspace_id:
+            raise ValueError("workspace_id")
+        if workspace and workspace_id != workspace:
+            raise ValueError("workspace_changed")
+    except Exception:
+        return None, "E_TRUST_BINDING", 0
+    parsed = b.parse_label(label, _roles())
+    if (parsed.get("name") != recipient or parsed.get("trusted")
+            or parsed.get("trust_state") != "absent" or "#" in label):
+        return None, "E_TRUST_BINDING", 0
+    arc, aout, aerr = run_herdr(["agent", "get", pane], machine)
+    if arc != 0:
+        code = _herdr_err_code(aerr)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, "E_TRUST_BINDING", 0
+        return None, None, herdr_error_rc(aerr, 8)
+    try:
+        agent_obj = json.loads(aout)["result"]["agent"]
+        if not isinstance(agent_obj, dict):
+            raise ValueError("agent")
+    except Exception:
+        return None, "E_TRUST_BINDING", 0
+    if agent_obj.get("name") != recipient:
+        return None, "E_TRUST_BINDING", 0
+    if agent_obj.get("agent_status") in ("exited", "closed"):
+        return None, "E_TRUST_BINDING", 0
+    current = _card_identity_snapshot(pane_obj, agent_obj)
+    if snapshot is not None:
+        for key, value in snapshot.items():
+            if current.get(key) != value:
+                return None, "E_TRUST_BINDING", 0
+    return current, None, 0
 
 
 def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
@@ -2129,6 +2235,9 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
 def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
                           card, card_fields, card_stdin, thread, wait, timeout,
                           max_lines, route_class, workspace=None):
+    machine, machine_rc = _resolve_canonical_machine(machine, strict=True)
+    if machine_rc:
+        return machine_rc
     b = _boundary()
     led = _load_module("hao_ledger", "ledger.py")
     l = led.Ledger()
@@ -2142,12 +2251,31 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
     rerr = _verify_egress_recipient_unique(recipient, pane, machine)
     if rerr is not None:
         return rerr
+    snapshot, ident_code, ident_rc = _check_card_live_identity(
+        recipient, pane, machine, workspace=workspace)
+    if ident_rc:
+        return fail(ident_rc, "target identity snapshot failed")
+    if ident_code:
+        return _policy_fail(ident_code)
     stdin_text = None
     if card_stdin:
         try:
             stdin_text = sys.stdin.read()
         except Exception:
             stdin_text = ""
+        rerr = _verify_egress_recipient_unique(recipient, pane, machine)
+        if rerr is not None:
+            if rerr == 11:
+                return 11
+            if rerr == 8:
+                return rerr
+            return _policy_fail("E_TRUST_BINDING")
+        _, ident_code, ident_rc = _check_card_live_identity(
+            recipient, pane, machine, snapshot=snapshot, workspace=workspace)
+        if ident_rc:
+            return fail(ident_rc, "target identity snapshot failed")
+        if ident_code:
+            return _policy_fail(ident_code)
     meta = {}
     fields = {
         "token": token,
@@ -2244,6 +2372,18 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
         return {"prompt": prompt, "config": config, "card": out}
 
     def busy_check():
+        rerr = _verify_egress_recipient_unique(recipient, pane, machine)
+        if rerr is not None:
+            if rerr == 8:
+                raise led.EgressTransport(8, "target revalidation failed")
+            raise b.PolicyError("E_TRUST_BINDING", "target",
+                                "identity_changed")
+        _, ident_code, ident_rc = _check_card_live_identity(
+            recipient, pane, machine, snapshot=snapshot, workspace=workspace)
+        if ident_rc:
+            raise led.EgressTransport(ident_rc, "target snapshot failed")
+        if ident_code:
+            raise b.PolicyError(ident_code, "target", "identity_changed")
         seq, st, snap_rc = _agent_snapshot(pane, machine)
         if snap_rc:
             raise led.EgressTransport(snap_rc, "target snapshot failed")
@@ -2396,6 +2536,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     token = "hao-" + hexpart
     shortid = hexpart[:12]
     boundary_session = bool(_boundary_strict_context())
+    machine, machine_rc = _resolve_canonical_machine(
+        machine, strict=boundary_session)
+    if machine_rc:
+        return machine_rc
     strict_boundary = bool(
         boundary_session or classification is not None
         or as_human or intent is not None or ref is not None or card_mode
@@ -2967,6 +3111,11 @@ def _descendant_pids(procs, roots):
 
 
 def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
+    boundary_for_machine = bool(_boundary_strict_context())
+    machine, machine_rc = _resolve_canonical_machine(
+        machine, strict=boundary_for_machine)
+    if machine_rc:
+        return machine_rc
     pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
     if resolve_rc:
         return resolve_rc

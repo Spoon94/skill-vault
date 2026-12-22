@@ -1557,6 +1557,11 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
              _direct_human=False):
     if as_human and not _direct_human:
         return _policy_fail("E_ROUTE_DENIED")
+    boundary_for_machine = bool(_boundary_strict_context())
+    machine, machine_rc = _resolve_canonical_machine(
+        machine, strict=boundary_for_machine)
+    if machine_rc:
+        return machine_rc
     pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
     if resolve_rc:
         return resolve_rc
