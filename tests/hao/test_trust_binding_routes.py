@@ -1645,5 +1645,112 @@ class TestLowSideCoordinateConflicts(RoutesCase):
                 self.assert_no_artifacts(world)
 
 
+class TestCleanupRoutes(RoutesCase):
+    def _terminal_caller_world(self):
+        return World(
+            seed_fixture=True,
+            local_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo",
+                 "terminal_id": "term-w1_p1", "agent_session": None},
+                {"pane_id": "w1:p2",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar",
+                 "agent_status": "idle", "terminal_id": "term-w1_p1",
+                 "agent_session": None},
+                {"pane_id": "w1:p2", "name": "raven",
+                 "agent_status": "idle"}],
+            widths={"w1:p2": 112})
+
+    def test_caller_cleanup_route_prints_full_cleanup_hint(self):
+        world = self._terminal_caller_world()
+        session = {"source": "herdr:agent", "agent": "agent",
+                   "kind": "id", "value": "sess-LEAK-brief"}
+        world.pane("w1:p1")["agent_session"] = dict(session)
+        world.agent("w1:p1")["agent_session"] = dict(session)
+        with mock.patch.object(ledger_module(), "write_trust_bindings",
+                               side_effect=OSError("disk full")):
+            rc, out, err = self.run_world(
+                world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("the session binding of this trusted pane needs "
+                      "manual cleanup; revoke and grant again", err)
+        self.assertNotIn("sess-LEAK", out + err)
+        self.assert_no_artifacts(world)
+
+    def test_target_cleanup_error_and_route_hint_redacted(self):
+        with self.subTest(case="dispatch"):
+            world = World(
+                seed_fixture=False,
+                local_panes=[
+                    {"pane_id": "w1:p1",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p2",
+                     "label": "hao-raven-analyst-#trusted",
+                     "agent": "agent", "cwd": "repo",
+                     "terminal_id": "term-w1_p2",
+                     "agent_session": None}],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "cedar",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p2", "name": "raven",
+                     "agent_status": "idle",
+                     "terminal_id": "term-w1_p2",
+                     "agent_session": None}],
+                widths={"w1:p2": 112})
+            routing._ensure_fixture_identities(world)
+            world.seed_fixture = True
+            routing._seed_fixture_bindings(world)
+            world.seed_fixture = False
+
+            def mark(table):
+                table["bindings"]["local|w1:p2"]["pending_cleanup"] = True
+
+            self.edit_bindings(mark)
+            rc, out, err = self.run_world(
+                world, self.dispatch_argv(), env=self.coord_env())
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertIn("the session binding of this trusted pane needs "
+                          "manual cleanup; revoke and grant again", err)
+            self.assertNotIn("sess-w1_p2", out + err)
+            self.assertNotIn("term-w1_p2", out + err)
+            self.assert_no_artifacts(world)
+        with self.subTest(case="wait"):
+            self.reset_state()
+            world = self.trusted_pair()
+            rc, out, err = self.run_world(
+                world, self.dispatch_argv(), env=self.coord_env())
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip())
+
+            def mark(table):
+                table["bindings"]["local|w1:p2"]["pending_cleanup"] = True
+
+            self.edit_bindings(mark)
+            world.agent("w1:p2")["agent_session"] = None
+            world.pane("w1:p2")["agent_session"] = None
+            body = "SECRET-BODY-MUST-NOT-LEAK"
+            world.read_fn = lambda w, m, p, l, s: routing.frame_text(
+                data["shortid"], data["token"][4:], body=body)
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w1:p2", "--token", data["token"],
+                 "--timeout", "2", "--json"], env=self.coord_env())
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertIn("the session binding of this trusted pane needs "
+                          "manual cleanup; revoke and grant again", err)
+            self.assertNotIn(body, out + err)
+
+
 if __name__ == "__main__":
     unittest.main()

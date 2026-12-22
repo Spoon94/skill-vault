@@ -3506,6 +3506,8 @@ def _verify_trusted_target_identity(pane, machine, record_machine=None,
         None, pane, pane_obj, agent_obj, _roles(),
         record_machine=record_machine)
     if status != "active":
+        if status == "cleanup":
+            print(_TRUST_BINDING_MESSAGES["cleanup"], file=sys.stderr)
         return None, None, _policy_fail("E_TRUST_BINDING")
     return agent_obj, record, None
 

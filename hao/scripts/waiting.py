@@ -1368,6 +1368,8 @@ def _protected_target_check(pane, machine, rec):
         None, pane, pane_obj, ag if isinstance(ag, dict) else {}, _roles(),
         record_machine=_trust_binding_record_machine(machine))
     if binding_status != "active":
+        if binding_status == "cleanup":
+            print(_TRUST_BINDING_MESSAGES["cleanup"], file=sys.stderr)
         return None, None, None, _policy_fail("E_TRUST_BINDING")
     actor["binding"] = binding_status
     if isinstance(binding_record, dict):
