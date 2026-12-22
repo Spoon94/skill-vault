@@ -17,6 +17,7 @@ path, and no error payload includes raw input, matched fragments, or values.
 
 import copy
 import datetime
+import io
 import json
 import os
 import posixpath
@@ -459,9 +460,17 @@ def authorize_trust_grant(machine, pane, name, role, instance=None, *,
     stream = tty
     if stream is None:
         try:
-            stream = open("/dev/tty", "r+", encoding="utf-8")
-            close = True
+            raw = open("/dev/tty", "r+b", buffering=0)
         except OSError:
+            return "E_TRUST_AUTHORITY"
+        try:
+            stream = io.TextIOWrapper(raw, encoding="utf-8")
+            close = True
+        except Exception:
+            try:
+                raw.close()
+            except Exception:
+                pass
             return "E_TRUST_AUTHORITY"
     try:
         if action == "revoke":
