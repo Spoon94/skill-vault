@@ -1732,13 +1732,13 @@ class TestReviewRegressionsStep2(BindingCase):
 
 
 class TestTerminalInvalidationHardening(BindingCase):
-    def _terminal_world(self):
+    def _terminal_world(self, role="analyst"):
         world = self.world()
         a = world.add_pane("w1:p1", label="", workspace="w1",
                            kind="codex", name="alder")
         a["agent"]["agent_session"] = None
         rc, out, err, _gate = self.grant_human(
-            world, pane="w1:p1", name="raven", role="analyst")
+            world, pane="w1:p1", name="raven", role=role)
         self.assertEqual(rc, 0, (out, err))
         world.add_pane("w2:p9", label="", workspace="w2",
                        kind="claude", name="alder")
@@ -1848,6 +1848,106 @@ class TestTerminalInvalidationHardening(BindingCase):
     def _clear_session(self, a):
         a["pane"]["agent_session"] = None
         a["agent"]["agent_session"] = None
+
+    def _pending_terminal_seat(self, role="analyst"):
+        world, a = self._terminal_world(role=role)
+        self._appear(a)
+        grant_id = self.load_bindings()["bindings"]["local|w1:p1"]["grant_id"]
+        with self.patched_lock_root():
+            release, thread = self._hold_lock_busy()
+            try:
+                with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    status = hao._verify_trust_binding(
+                        None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(status, "cleanup")
+        self.assertTrue(os.path.isfile(self.marker_path(grant_id)))
+        self._clear_session(a)
+        status = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "cleanup")
+        return world, a, grant_id
+
+    def test_marker_lookup_recheck_refuses_revoked_terminal_seat(self):
+        self.reset_state()
+        world, a, grant_id = self._pending_terminal_seat(role="techlead")
+        ledger = self.ledger().Ledger()
+        ledger.write_running("333333333333", target="w2:p9",
+                             status="running", protected=True)
+        led = self.ledger()
+        real_exists = led.trust_pending_marker_exists
+        fired = []
+        cancel = mock.Mock(
+            side_effect=AssertionError("ledger cancel must not run"))
+
+        def hook(marker_grant_id):
+            if not fired:
+                fired.append(marker_grant_id)
+                self.assertTrue(
+                    hao._trust_binding_remove("local", "w1:p1"))
+            return real_exists(marker_grant_id)
+
+        with mock.patch.object(led, "trust_pending_marker_exists", hook), \
+                mock.patch.object(led.Ledger, "cancel", cancel):
+            rc, out, err = self.run_full(
+                world, ["cancel", "333333333333", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(fired, [grant_id])
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        cancel.assert_not_called()
+        self.assertEqual(ledger.get("333333333333")["status"], "running")
+        self.assertIsNone(self.load_bindings())
+        status = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "unbound")
+
+    def test_marker_lookup_recheck_refuses_regranted_terminal_seat(self):
+        self.reset_state()
+        world, a, grant_id = self._pending_terminal_seat(role="techlead")
+        ledger = self.ledger().Ledger()
+        ledger.write_running("333333333333", target="w2:p9",
+                             status="running", protected=True)
+        led = self.ledger()
+        real_exists = led.trust_pending_marker_exists
+        fired = {"done": False}
+        inner = {}
+
+        def hook(marker_grant_id):
+            if not fired["done"]:
+                fired["done"] = True
+                inner["revoke"] = self.revoke_human(
+                    world, pane="w1:p1", name="raven", role="techlead")
+                inner["grant"] = self.grant_human(
+                    world, pane="w1:p1", name="raven", role="techlead")
+            return real_exists(marker_grant_id)
+
+        cancel = mock.Mock(
+            side_effect=AssertionError("ledger cancel must not run"))
+        with mock.patch.object(led, "trust_pending_marker_exists", hook), \
+                mock.patch.object(led.Ledger, "cancel", cancel):
+            rc, out, err = self.run_full(
+                world, ["cancel", "333333333333", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertTrue(fired["done"])
+        self.assertEqual(inner["revoke"][0], 0, inner["revoke"][1:])
+        self.assertEqual(inner["grant"][0], 0, inner["grant"][1:])
+        new_grant_id = self.load_bindings()["bindings"][
+            "local|w1:p1"]["grant_id"]
+        self.assertNotEqual(new_grant_id, grant_id)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        cancel.assert_not_called()
+        self.assertEqual(ledger.get("333333333333")["status"], "running")
+        rc, out, err = self.run_full(
+            world, ["cancel", "333333333333", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(ledger.get("333333333333")["status"], "cancelled")
 
     def test_terminal_pending_cleanup_persists_across_verifications(self):
         with self.subTest(case="lock_busy"):

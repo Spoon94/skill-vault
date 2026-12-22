@@ -1802,6 +1802,30 @@ def _invalidate_terminal_grant(record_machine, pane, grant_id, led,
         return False
 
 
+def _recheck_terminal_binding_record(led, record_machine, pane, key,
+                                     grant_id):
+    """Re-read the table after the marker lookup for a terminal anchor."""
+    try:
+        fresh_table = led.load_trust_bindings()
+    except led.TrustBindingError:
+        return "invalid", None
+    if fresh_table is None:
+        return "unbound", None
+    bindings = fresh_table.get("bindings")
+    if not isinstance(bindings, dict) or key not in bindings:
+        return "unbound", None
+    fresh_record = bindings[key]
+    if (not isinstance(fresh_record, dict)
+            or fresh_record.get("machine") != record_machine
+            or fresh_record.get("pane_id") != pane):
+        return "invalid", fresh_record
+    if fresh_record.get("grant_id") != grant_id:
+        return "changed", fresh_record
+    if fresh_record.get("pending_cleanup") is True:
+        return "cleanup", fresh_record
+    return None, fresh_record
+
+
 def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
                                  record_machine=None, in_trust_lock=False):
     """Return ``(status, record)`` for the live identity check."""
@@ -1927,7 +1951,11 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
         digest = _trust_digest(salt, key, "terminal", live_terminal)
         if record.get("terminal") != digest:
             return "changed", record
-        return "active", record
+        recheck_status, fresh_record = _recheck_terminal_binding_record(
+            led, record_machine, pane, key, grant_id)
+        if recheck_status is not None:
+            return recheck_status, fresh_record
+        return "active", fresh_record
     return "invalid", record
 
 
@@ -3392,10 +3420,12 @@ def _live_pane_label(pane, machine=None):
 def _stop_live_label(pane, machine=None):
     """Read the target label for stop with strict coordinate checks.
 
-    Returns ``(label, error_rc)``.  A successful response without a label
-    key (or with null/empty label) is unlabeled, matching legacy minimal
-    stubs.  Read failures, invalid JSON, a non-string label, or a
-    non-empty pane object with a mismatched or missing pane_id reject.
+    Returns ``(label, error_rc)``.  A successful response with a missing
+    ``result`` key goes to the legacy unlabeled branch; a present non-object
+    ``result``, ``error`` envelope, invalid JSON, non-string label, or
+    non-empty pane object with a mismatched or missing pane_id rejects.  A
+    pane object without a label key (or with null/empty label) is unlabeled,
+    matching legacy minimal stubs.
     """
     rc, out, _err = run_herdr(["pane", "get", pane], machine)
     if rc != 0:
@@ -3408,9 +3438,9 @@ def _stop_live_label(pane, machine=None):
         return None, _policy_fail("E_TRUST_BINDING")
     if "error" in data:
         return None, _policy_fail("E_TRUST_BINDING")
-    result = data.get("result")
-    if result is None:
+    if "result" not in data:
         return "", None
+    result = data.get("result")
     if not isinstance(result, dict):
         return None, _policy_fail("E_TRUST_BINDING")
     pane_obj = result.get("pane")

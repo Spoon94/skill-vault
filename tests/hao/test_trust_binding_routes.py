@@ -1381,6 +1381,22 @@ class TestStopLabelThreeWay(RoutesCase):
                     world.calls_for(["agent", "send-keys"]), [])
                 self.assertNotIn("LEAK", out + err)
 
+    def test_stop_rejects_null_result(self):
+        self.reset_state()
+        world = self._stop_world((0, '{"result":null}', ""))
+        cancel = mock.Mock()
+        with mock.patch.object(routing.hao, "_settled_status",
+                               return_value=("idle", True)), \
+                mock.patch.object(ledger_module().Ledger, "cancel", cancel):
+            rc, out, err = self.run_world(
+                world, ["stop", "w1:p2", "--json"],
+                env=self.coord_env())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"],
+                         "E_TRUST_BINDING")
+        self.assertEqual(world.calls_for(["agent", "send-keys"]), [])
+        cancel.assert_not_called()
+
     def test_stop_rejects_wrong_or_missing_target_coordinates(self):
         cases = (
             ("wrong_pane",
