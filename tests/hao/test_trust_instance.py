@@ -106,11 +106,14 @@ class TestTrustInstanceSnapshot(unittest.TestCase):
             "agent_status": "working",
         }
         snap = hao._trust_instance_snapshot(pane, agent)
-        self.assertEqual(snap[("pane", "terminal_id")], "term-pane")
-        self.assertEqual(snap[("pane", "agent_session")],
-                         '{"a":{"x":0,"y":1},"b":2}')
+        self.assertEqual(snap[("pane", "terminal_id")],
+                         ("str", "term-pane"))
+        self.assertEqual(
+            snap[("pane", "agent_session")],
+            ("dict", '{"a":{"x":0,"y":1},"b":2}'))
         self.assertEqual(snap[("pane", "agent")], "claude")
-        self.assertEqual(snap[("agent", "terminal_id")], "term-agent")
+        self.assertEqual(snap[("agent", "terminal_id")],
+                         ("str", "term-agent"))
         self.assertEqual(snap[("agent", "agent")], "claude")
         self.assertEqual(snap[("agent", "id")], "aid-id")
         self.assertEqual(snap[("agent", "agent_id")], "aid")
@@ -122,21 +125,43 @@ class TestTrustInstanceSnapshot(unittest.TestCase):
             self.assertNotIn(("pane", key), snap)
             self.assertNotIn(("agent", key), snap)
 
-        for value in (None, "", {}):
-            empty = hao._trust_instance_snapshot(
-                {"terminal_id": value, "agent_session": value}, {})
-            self.assertEqual(empty, {})
+        self.assertEqual(
+            hao._trust_instance_snapshot({"agent_session": {}}, {}), {})
+        for value, expected in (
+                (False, ("bool", False)), (True, ("bool", True)),
+                (0, ("int", 0)), (1, ("int", 1)),
+                ([], ("list", "[]")), (["x"], ("list", '["x"]')),
+                ("  ", ("str", "  ")),
+                (None, ("other", "NoneType"))):
+            with self.subTest(value=value):
+                self.assertEqual(hao._trust_identity_value(value), expected)
+        self.assertNotEqual(hao._trust_identity_value(False),
+                            hao._trust_identity_value(0))
+        self.assertNotEqual(hao._trust_identity_value(True),
+                            hao._trust_identity_value(1))
+        self.assertNotEqual(
+            hao._trust_identity_value({"a": 1}),
+            hao._trust_identity_value('{"a":1}'))
+        self.assertEqual(hao._trust_identity_value([1, 2]),
+                         ("list", "[1,2]"))
 
-        for value in (False, [], ["x"], 0):
-            kept = hao._trust_instance_snapshot(
-                {"terminal_id": value}, {"agent_session": value})
-            self.assertEqual(kept[("pane", "terminal_id")], value)
-            self.assertEqual(kept[("agent", "agent_session")], value)
-
-        raw = hao._trust_instance_snapshot(
-            {"terminal_id": "  "}, {"agent_session": "raw-session"})
-        self.assertEqual(raw[("pane", "terminal_id")], "  ")
-        self.assertEqual(raw[("agent", "agent_session")], "raw-session")
+        snap_bad = hao._trust_instance_snapshot(
+            {"terminal_id": False, "agent_session": []},
+            {"terminal_id": "term", "agent_session": "raw-session"})
+        self.assertEqual(snap_bad[("pane", "terminal_id")],
+                         ("invalid", "bool"))
+        self.assertEqual(snap_bad[("pane", "agent_session")],
+                         ("invalid", "list"))
+        self.assertEqual(snap_bad[("agent", "agent_session")],
+                         ("invalid", "str"))
+        self.assertFalse(hao._trust_identity_conflict(
+            {"agent_session": {"a": 1, "b": 2}},
+            {"agent_session": {"b": 2, "a": 1}}))
+        self.assertTrue(hao._trust_identity_conflict(
+            {"agent_session": {"a": 1}},
+            {"agent_session": '{"a":1}'}))
+        self.assertTrue(hao._trust_identity_conflict(
+            {"terminal_id": "   "}, {"terminal_id": "   "}))
 
 
 class TestTrustInstancePinning(TrustCase):
@@ -459,6 +484,166 @@ class TestTrustInstancePinning(TrustCase):
                 self.assertNotIn(WARNING, err)
 
 
+    def test_initial_malformed_identity_shape_rejected_before_gate(self):
+        malformed = (
+            ("terminal_bool_false", "terminal_id", False),
+            ("terminal_int_zero", "terminal_id", 0),
+            ("terminal_bool_true", "terminal_id", True),
+            ("terminal_int_one", "terminal_id", 1),
+            ("terminal_list", "terminal_id", []),
+            ("terminal_number", "terminal_id", 3),
+            ("terminal_whitespace", "terminal_id", "   "),
+            ("terminal_empty", "terminal_id", ""),
+            ("terminal_none", "terminal_id", None),
+            ("session_list", "agent_session", []),
+            ("session_number", "agent_session", 3),
+            ("session_bool", "agent_session", False),
+            ("session_string", "agent_session", '{"a":1}'),
+            ("session_none", "agent_session", None),
+        )
+        for world_kind in ("full", "world"):
+            for source in ("pane", "agent"):
+                for label, key, value in malformed:
+                    with self.subTest(world=world_kind, source=source,
+                                      case=label):
+                        world, pane_obj, agent_obj = make_metadata_world(
+                            world_kind)
+                        target_obj = (pane_obj if source == "pane"
+                                      else agent_obj)
+                        target_obj[key] = value
+                        gate = mock.Mock(side_effect=AssertionError(
+                            "gate must not run"))
+                        rc, out, err = self.run_instance(
+                            world, self.grant_args(), patch_gate=gate)
+                        self.assert_policy(rc, out, "E_TRUST_BINDING")
+                        gate.assert_not_called()
+                        self.assert_untouched(world)
+
+    def test_during_gate_malformed_identity_shape_rejected(self):
+        def same_json(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+        cases = (
+            ("session_to_same_json_string", "agent_session", same_json),
+            ("terminal_false", "terminal_id", lambda _old: False),
+            ("terminal_zero", "terminal_id", lambda _old: 0),
+            ("terminal_true", "terminal_id", lambda _old: True),
+            ("terminal_one", "terminal_id", lambda _old: 1),
+            ("terminal_list", "terminal_id", lambda _old: []),
+            ("terminal_number", "terminal_id", lambda _old: 7),
+            ("terminal_whitespace", "terminal_id", lambda _old: " \t "),
+            ("session_list", "agent_session", lambda _old: []),
+            ("session_number", "agent_session", lambda _old: 7),
+        )
+        for world_kind in ("full", "world"):
+            for source in ("pane", "agent"):
+                for label, key, factory in cases:
+                    with self.subTest(world=world_kind, source=source,
+                                      case=label):
+                        world, pane_obj, agent_obj = make_metadata_world(
+                            world_kind)
+                        target_obj = (pane_obj if source == "pane"
+                                      else agent_obj)
+
+                        def mutate(*_a, target_obj=target_obj, key=key,
+                                   factory=factory, **_k):
+                            target_obj[key] = factory(target_obj[key])
+
+                        gate = mock.Mock(side_effect=mutate)
+                        rc, out, err = self.run_instance(
+                            world, self.grant_args(), patch_gate=gate)
+                        self.assert_policy(rc, out, "E_TRUST_BINDING")
+                        gate.assert_called_once()
+                        self.assert_untouched(world)
+
+    def test_trust_read_failures_redact_backend_text(self):
+        secret_term = "term-LEAK-term-secret"
+        secret_sess = "sess-LEAK-session-secret"
+        raw = (f"backend dump terminal_id={secret_term} "
+               f"agent_session={secret_sess}")
+        for action in ("grant", "revoke"):
+            for stage in ("initial_pane", "initial_agent",
+                          "lock_pane", "lock_agent"):
+                with self.subTest(action=action, stage=stage):
+                    world = FullWorld()
+                    if action == "grant":
+                        world.add_pane(PANE, label="", workspace="w2",
+                                       kind="claude", name="alder")
+                        argv = self.grant_args()
+                    else:
+                        world.add_pane(
+                            PANE, label="hao-raven-analyst-#trusted",
+                            workspace="w2", kind="claude", name="raven")
+                        argv = ["name", PANE, "birch", "--role", "analyst",
+                                "--untrusted", "--json"]
+                    original = world.fake
+                    counts = {"pane": 0, "agent": 0}
+
+                    def fake(args, machine=None, original=original,
+                             counts=counts, stage=stage, raw=raw,
+                             world=world):
+                        a = list(args)
+                        if a[:2] == ["pane", "get"]:
+                            counts["pane"] += 1
+                            if ((stage == "initial_pane"
+                                 and counts["pane"] == 1)
+                                    or (stage == "lock_pane"
+                                        and counts["pane"] == 2)):
+                                world.calls.append((machine, tuple(a)))
+                                return 1, "", raw
+                        if a[:2] == ["agent", "get"]:
+                            counts["agent"] += 1
+                            if ((stage == "initial_agent"
+                                 and counts["agent"] == 1)
+                                    or (stage == "lock_agent"
+                                        and counts["agent"] == 2)):
+                                world.calls.append((machine, tuple(a)))
+                                return 1, "", raw
+                        return original(a, machine)
+
+                    world.fake = fake
+                    gate = mock.Mock(return_value=None)
+                    rc, out, err = self.run_full(
+                        world, argv, patch_gate=gate)
+                    self.assertEqual(rc, 8, (out, err))
+                    self.assertIn("herdr trust read failed", err)
+                    self.assertNotIn(secret_term, out + err)
+                    self.assertNotIn(secret_sess, out + err)
+                    self.assertNotIn("granted_by", out)
+                    self.assertEqual(world.renames(), [])
+                    if stage.startswith("initial_"):
+                        gate.assert_not_called()
+                    else:
+                        gate.assert_called_once()
+
+    def test_trust_read_error_keeps_structured_exit_code(self):
+        for code, expected_rc in (("timeout", 4),
+                                  ("unknown_machine", 7),
+                                  ("server_error", 8)):
+            with self.subTest(code=code):
+                world = FullWorld()
+                world.add_pane(PANE, label="", workspace="w2",
+                               kind="claude", name="alder")
+                original = world.fake
+
+                def fake(args, machine=None, original=original, code=code):
+                    a = list(args)
+                    if a[:2] == ["pane", "get"]:
+                        return 1, "", json.dumps(
+                            {"error": {"code": code}})
+                    return original(a, machine)
+
+                world.fake = fake
+                gate = mock.Mock(return_value=None)
+                rc, out, err = self.run_full(
+                    world, self.grant_args(), patch_gate=gate)
+                self.assertEqual(rc, expected_rc, (out, err))
+                self.assertIn("herdr trust read failed", err)
+                self.assertNotIn("granted_by", out)
+                self.assertEqual(world.renames(), [])
+                gate.assert_not_called()
+
+
 PTY_TERM_INITIAL = "term-PTY-SECRET-a1"
 PTY_TERM_ROTATED = "term-PTY-ROTATED-a2"
 PTY_SESS_INITIAL = {
@@ -473,6 +658,12 @@ PTY_SESS_ROTATED = {
     "kind": "id",
     "value": "sess-PTY-value-ROTATED-c2",
 }
+PTY_SESS_ROTATED_REVERSED = {
+    "value": PTY_SESS_ROTATED["value"],
+    "kind": PTY_SESS_ROTATED["kind"],
+    "agent": PTY_SESS_ROTATED["agent"],
+    "source": PTY_SESS_ROTATED["source"],
+}
 PTY_SECRETS = (
     PTY_TERM_INITIAL, PTY_TERM_ROTATED,
     PTY_SESS_INITIAL["source"], PTY_SESS_INITIAL["value"],
@@ -484,6 +675,10 @@ def _pty_child(state_dir, trigger):
     def child():
         pty_mod._clean_trust_env()
         os.environ["HAO_STATE_DIR"] = state_dir
+        lock_root = os.path.join(os.path.dirname(state_dir), "lock-root")
+        os.makedirs(lock_root, exist_ok=True)
+        os.chmod(lock_root, 0o700)
+        pty_mod.hao._trust_lock_root = lambda: lock_root
         panes = [{"pane_id": PANE, "workspace_id": "w2", "label": "",
                   "agent": "claude", "cwd": "repo"}]
         agents = [{"pane_id": PANE, "workspace_id": "w2",
@@ -655,6 +850,80 @@ def _run_pty_gated(child_fn, prompt_marker, between, answer, timeout=8.0):
             pty_mod._kill_and_reap(pid)
 
 
+def _pty_both_rotation_child(state_dir, trigger):
+    def child():
+        pty_mod._clean_trust_env()
+        os.environ["HAO_STATE_DIR"] = state_dir
+        lock_root = os.path.join(os.path.dirname(state_dir), "lock-root")
+        os.makedirs(lock_root, exist_ok=True)
+        os.chmod(lock_root, 0o700)
+        pty_mod.hao._trust_lock_root = lambda: lock_root
+        pane = {"pane_id": PANE, "workspace_id": "w2", "label": "",
+                "agent": "claude", "cwd": "repo",
+                "terminal_id": PTY_TERM_INITIAL,
+                "agent_session": dict(PTY_SESS_INITIAL)}
+        agent = {"pane_id": PANE, "workspace_id": "w2",
+                 "name": "alder", "agent": "claude",
+                 "agent_status": "idle",
+                 "terminal_id": PTY_TERM_INITIAL,
+                 "agent_session": dict(PTY_SESS_INITIAL)}
+        rotated = [False]
+        renames = []
+
+        def fake(args, machine=None):
+            a = list(args)
+            if not rotated[0] and os.path.exists(trigger):
+                pane["terminal_id"] = PTY_TERM_ROTATED
+                pane["agent_session"] = dict(PTY_SESS_ROTATED_REVERSED)
+                agent["terminal_id"] = PTY_TERM_ROTATED
+                agent["agent_session"] = dict(PTY_SESS_ROTATED)
+                rotated[0] = True
+            if a[:2] == ["agent", "list"]:
+                return 0, json.dumps({"result": {"agents": [agent]}}), ""
+            if a[:2] == ["pane", "list"]:
+                return 0, json.dumps({"result": {"panes": [pane]}}), ""
+            if a[:2] == ["pane", "get"]:
+                if pane["pane_id"] == a[2]:
+                    return 0, json.dumps({"result": {"pane": pane}}), ""
+                return 1, "", '{"error":{"code":"pane_not_found"}}'
+            if a[:2] == ["agent", "get"]:
+                if agent["pane_id"] == a[2]:
+                    return 0, json.dumps(
+                        {"result": {"agent": agent}}), ""
+                return 1, "", '{"error":{"code":"agent_not_found"}}'
+            if a[:2] == ["agent", "rename"]:
+                renames.append(["agent", a[2], a[3]])
+                agent["name"] = a[3]
+                return 0, "", ""
+            if a[:2] == ["pane", "rename"]:
+                renames.append(["pane", a[2], a[3]])
+                pane["label"] = a[3]
+                return 0, "", ""
+            if a[:2] == ["pane", "layout"]:
+                pane_id = a[a.index("--pane") + 1] if "--pane" in a else None
+                return 0, json.dumps({"result": {"layout": {"panes": [
+                    {"pane_id": pane_id,
+                     "rect": {"width": 120}}]}}}), ""
+            return 0, "{}", ""
+
+        hao_pty = pty_mod.hao
+        hao_pty.run_herdr = fake
+        hao_pty._POLICY_ERROR = None
+        hao_pty._ERROR_DETAIL = None
+        hao_pty._JSON_OUTPUT = False
+        hao_pty._JSON_HANDLED = False
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = hao_pty.main(["name", PANE, "raven", "--role", "analyst",
+                               "--trusted", "--json"])
+        return json.dumps({
+            "rc": rc, "out": out.getvalue(),
+            "label": pane["label"], "name": agent["name"],
+            "renames": renames, "rotated": rotated[0],
+        })
+    return child
+
+
 @unittest.skipIf(pty_mod.PTY_SKIP_REASON, pty_mod.PTY_SKIP_REASON or "")
 class TestTrustInstancePTY(unittest.TestCase):
     def test_pty_target_rotation_after_full_prompt_rejected(self):
@@ -678,6 +947,34 @@ class TestTrustInstancePTY(unittest.TestCase):
             self.assertEqual(result["rc"], 11, result)
             data = json.loads(result["out"].strip().splitlines()[-1])
             self.assertFalse(data["ok"])
+            self.assertEqual(data["error_code"], "E_TRUST_BINDING")
+            self.assertEqual(result["label"], "")
+            self.assertEqual(result["name"], "alder")
+            self.assertEqual(result["renames"], [])
+            self.assertNotIn("granted_by", result["out"])
+            text = output.decode("utf-8", "replace") + result["out"]
+            for secret in PTY_SECRETS:
+                self.assertNotIn(secret, text)
+
+    def test_pty_both_sides_rotate_with_different_key_orders_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o700)
+            state = os.path.join(tmp, "tasks")
+            trigger = os.path.join(tmp, "rotate")
+            marker = b"Type 'confirm trusted raven' to continue: "
+
+            def rotate():
+                with open(trigger, "w", encoding="utf-8") as fh:
+                    fh.write("rotate")
+
+            output, payload = _run_pty_gated(
+                _pty_both_rotation_child(state, trigger), marker, rotate,
+                b"confirm trusted raven\n")
+            self.assertIn(b"Grant #trusted marker:", output)
+            result = json.loads(payload.decode("utf-8"))
+            self.assertTrue(result["rotated"], result)
+            self.assertEqual(result["rc"], 11, result)
+            data = json.loads(result["out"].strip().splitlines()[-1])
             self.assertEqual(data["error_code"], "E_TRUST_BINDING")
             self.assertEqual(result["label"], "")
             self.assertEqual(result["name"], "alder")

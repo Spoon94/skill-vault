@@ -26,7 +26,7 @@ import time
 
 HAO_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
 
-PANE_ID_RE = re.compile(r"^w\w+:p\w+\Z")
+PANE_ID_RE = re.compile(r"^w\w+:p\w+$")
 
 _POLICY_ERROR = None
 
@@ -257,10 +257,10 @@ def _resolve_target_ctx(target, machine=None, strict=False):
     keep the original no-call fast path.  ``strict`` is used only inside an
     active boundary session.
     """
-    m = re.fullmatch(r"(w\w+):t\w+:(p\w+)", target or "")
+    m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
     if m:
         return f"{m.group(1)}:{m.group(2)}", None, None, None
-    if PANE_ID_RE.fullmatch(target or ""):
+    if PANE_ID_RE.match(target or ""):
         return target, None, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
@@ -345,6 +345,10 @@ def _resolve_target_ex(target, machine=None):
     return pane, rc
 
 
+_TRUST_PANE_ID_RE = re.compile(r"w\w+:p\w+")
+_TRUST_PANE_COORD_RE = re.compile(r"(w\w+):(t\w+):(p\w+)")
+
+
 def _resolve_trust_target(target, machine=None):
     """Resolve a trust target to (pane, expected_tab, error_rc).
 
@@ -353,10 +357,10 @@ def _resolve_trust_target(target, machine=None):
     """
     if not isinstance(target, str) or not target:
         return target, None, fail(2, "target is required")
-    m = re.fullmatch(r"(w\w+):(t\w+):(p\w+)", target)
+    m = _TRUST_PANE_COORD_RE.fullmatch(target)
     if m:
         return f"{m.group(1)}:{m.group(3)}", f"{m.group(1)}:{m.group(2)}", None
-    if PANE_ID_RE.fullmatch(target):
+    if _TRUST_PANE_ID_RE.fullmatch(target):
         return target, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
@@ -391,7 +395,7 @@ def _resolve_trust_target(target, machine=None):
         label = p.get("label")
         if isinstance(label, str) and label and label == target:
             pane_id = p.get("pane_id")
-            if not isinstance(pane_id, str) or not PANE_ID_RE.fullmatch(pane_id):
+            if not isinstance(pane_id, str) or not _TRUST_PANE_ID_RE.fullmatch(pane_id):
                 return target, None, fail(
                     8, "herdr returned invalid JSON for pane list")
             label_hits.add(pane_id)
@@ -402,7 +406,7 @@ def _resolve_trust_target(target, machine=None):
                 8, "herdr returned invalid JSON for agent list")
         if a.get("name") == target:
             pane_id = a.get("pane_id")
-            if not isinstance(pane_id, str) or not PANE_ID_RE.fullmatch(pane_id):
+            if not isinstance(pane_id, str) or not _TRUST_PANE_ID_RE.fullmatch(pane_id):
                 return target, None, fail(
                     8, "herdr returned invalid JSON for agent list")
             name_hits.add(pane_id)
@@ -423,8 +427,8 @@ def _resolve_trust_target(target, machine=None):
 def _is_trust_pane_selector(target):
     if not isinstance(target, str):
         return False
-    return bool(PANE_ID_RE.fullmatch(target)
-                or re.fullmatch(r"(w\w+):(t\w+):(p\w+)", target))
+    return bool(_TRUST_PANE_ID_RE.fullmatch(target)
+                or _TRUST_PANE_COORD_RE.fullmatch(target))
 
 
 def _trust_selector_recheck(target, original_pane, machine):
@@ -1288,22 +1292,61 @@ def _target_agent_kind(pane_obj, agent_obj):
 
 
 def _trust_identity_value(value):
-    if value is None or value == "":
-        return None
+    if isinstance(value, bool):
+        return ("bool", value)
+    if isinstance(value, int):
+        return ("int", value)
+    if isinstance(value, float):
+        return ("float", value)
+    if isinstance(value, str):
+        return ("str", value)
+    if isinstance(value, list):
+        return ("list", json.dumps(value, sort_keys=True,
+                                   separators=(",", ":"),
+                                   ensure_ascii=False))
     if isinstance(value, dict):
-        if not value:
-            return None
-        return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                          ensure_ascii=False)
-    return value
+        return ("dict", json.dumps(value, sort_keys=True,
+                                   separators=(",", ":"),
+                                   ensure_ascii=False))
+    return ("other", type(value).__name__)
+
+
+def _trust_identity_entry(key, obj):
+    if not isinstance(obj, dict) or key not in obj:
+        return None, False
+    raw = obj.get(key)
+    if key == "terminal_id":
+        if not isinstance(raw, str) or not raw.strip():
+            return ("invalid", type(raw).__name__), True
+        return _trust_identity_value(raw), False
+    if key == "agent_session":
+        if not isinstance(raw, dict):
+            return ("invalid", type(raw).__name__), True
+        if not raw:
+            return None, False
+        return _trust_identity_value(raw), False
+    return ("invalid", type(raw).__name__), True
+
+
+def _trust_identity_malformed(obj):
+    if not isinstance(obj, dict):
+        return False
+    for key in _TRUST_IDENTITY_FIELDS:
+        _value, invalid = _trust_identity_entry(key, obj)
+        if invalid:
+            return True
+    return False
 
 
 def _trust_identity_conflict(pane_obj, agent_obj):
     if not isinstance(pane_obj, dict) or not isinstance(agent_obj, dict):
         return False
+    if _trust_identity_malformed(pane_obj) or \
+            _trust_identity_malformed(agent_obj):
+        return True
     for key in _TRUST_IDENTITY_FIELDS:
-        pane_value = _trust_identity_value(pane_obj.get(key))
-        agent_value = _trust_identity_value(agent_obj.get(key))
+        pane_value, _pane_invalid = _trust_identity_entry(key, pane_obj)
+        agent_value, _agent_invalid = _trust_identity_entry(key, agent_obj)
         if (pane_value is not None and agent_value is not None
                 and pane_value != agent_value):
             return True
@@ -1322,7 +1365,7 @@ def _trust_instance_snapshot(pane_obj, agent_obj):
                 continue
             snap[(source, key)] = value
         for key in _TRUST_IDENTITY_FIELDS:
-            value = _trust_identity_value(obj.get(key))
+            value, _invalid = _trust_identity_entry(key, obj)
             if value is not None:
                 snap[(source, key)] = value
     return snap
@@ -1346,12 +1389,19 @@ def _build_trust_target_snapshot(pane, meta, agent_obj):
     }
 
 
+def _trust_read_error_rc(err, fallback=8):
+    code = _herdr_err_code(err)
+    rc = ERR.get(code, fallback) if code else fallback
+    _set_error("herdr trust read failed")
+    return rc
+
+
 def _capture_trust_target_snapshot(pane, machine, meta):
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
         if _herdr_err_code(err) in ("agent_not_found", "pane_not_found"):
             return None, "E_TRUST_BINDING"
-        return None, herdr_error_rc(err, 8)
+        return None, _trust_read_error_rc(err)
     agent_obj = _parse_trust_agent_obj(out, pane)
     if agent_obj is None:
         return None, "E_TRUST_BINDING"
@@ -1368,7 +1418,7 @@ def _trust_target_recheck(snapshot, expected_name, machine, roles,
     if rc != 0:
         if _herdr_err_code(err) in ("pane_not_found", "agent_not_found"):
             return "E_TRUST_BINDING", None
-        return herdr_error_rc(err, 8), None
+        return _trust_read_error_rc(err), None
     require_workspace = snapshot["workspace_id"] is not None
     require_label = snapshot.get("label_strict", require_workspace)
     meta = _strict_trust_pane_metadata(
@@ -1397,7 +1447,7 @@ def _trust_target_recheck(snapshot, expected_name, machine, roles,
     if rc != 0:
         if _herdr_err_code(err) in ("agent_not_found", "pane_not_found"):
             return "E_TRUST_BINDING", None
-        return herdr_error_rc(err, 8), None
+        return _trust_read_error_rc(err), None
     agent_obj = _parse_trust_agent_obj(out, pane)
     if agent_obj is None:
         return "E_TRUST_BINDING", None
@@ -1666,7 +1716,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
             return _policy_fail("E_TRUST_AUTHORITY")
     rcg, outg, errg = run_herdr(["pane", "get", pane], machine)
     if rcg != 0:
-        return herdr_error_rc(errg, 8)
+        return _trust_read_error_rc(errg)
     if expected_tab is not None:
         tab_rc = _trust_pane_tab_check(outg, expected_tab, target)
         if tab_rc:
@@ -1682,7 +1732,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         return _policy_fail("E_TRUST_BINDING")
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
-        return herdr_error_rc(err, 8)
+        return _trust_read_error_rc(err)
     try:
         agents = json.loads(out)["result"]["agents"] if out else []
     except Exception:
@@ -1694,7 +1744,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                            f"{a.get('pane_id')}")
     rcp, outp, errp = run_herdr(["pane", "list"], machine)
     if rcp != 0:
-        return herdr_error_rc(errp, 8)
+        return _trust_read_error_rc(errp)
     try:
         pane_rows = json.loads(outp)["result"]["panes"] if outp else []
     except Exception:
@@ -1866,7 +1916,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
         return resolve_rc
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
-        return herdr_error_rc(err, 8)
+        return (_trust_read_error_rc(err) if untrusted
+                else herdr_error_rc(err, 8))
     try:
         agents = json.loads(out)["result"]["agents"] if out else []
     except Exception:
@@ -1877,7 +1928,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
     # zero-registry: a hao-<name> label on any other pane reserves the name
     rcp, outp, errp = run_herdr(["pane", "list"], machine)
     if rcp != 0:
-        return herdr_error_rc(errp, 8)
+        return (_trust_read_error_rc(errp) if untrusted
+                else herdr_error_rc(errp, 8))
     try:
         pane_rows = json.loads(outp)["result"]["panes"] if outp else []
     except Exception:
@@ -1892,7 +1944,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                                f"{pp.get('label')} on {pp.get('pane_id')}")
     rcg, outg, errg = run_herdr(["pane", "get", pane], machine)
     if rcg != 0:
-        return herdr_error_rc(errg, 8)
+        return (_trust_read_error_rc(errg) if untrusted
+                else herdr_error_rc(errg, 8))
     if expected_tab is not None:
         tab_rc = _trust_pane_tab_check(outg, expected_tab, target)
         if tab_rc:
@@ -1950,7 +2003,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                         payload.update(_trust_fields_for(label, "offline"))
                     _json_out(payload)
                 return 0  # shell-only pane: label set, no agent to rename
-            return herdr_error_rc(err2, 8)
+            return (_trust_read_error_rc(err2, 8) if untrusted
+                    else herdr_error_rc(err2, 8))
         rc3, _, err3 = run_herdr(["agent", "rename", pane, name], machine)
         if rc3 != 0:
             code = herdr_error_rc(err3, 8)
@@ -1987,13 +2041,16 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
             except Exception:
                 return fail(8, "herdr returned invalid JSON for agent get")
         elif _herdr_err_code(erra) != "agent_not_found":
-            return herdr_error_rc(erra, 8)
+            return _trust_read_error_rc(erra)
         pane_snapshot = pane_obj if isinstance(pane_obj, dict) else {}
         revoke_workspace = ("workspace_id" in pane_snapshot,
                             pane_snapshot.get("workspace_id"))
         revoke_has_agent = revoke_agent is not None
         revoke_agent_name = (revoke_agent.get("name")
                              if revoke_has_agent else None)
+        if _trust_identity_malformed(pane_obj) or \
+                _trust_identity_malformed(revoke_agent):
+            return _policy_fail("E_TRUST_BINDING")
         revoke_instance = _trust_instance_snapshot(pane_obj, revoke_agent)
         gate_code = _trust_gate(machine or "local", pane, name, role or "-",
                                 cur or "-", action="revoke")
@@ -2010,7 +2067,7 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                     if _herdr_err_code(errg2) in (
                             "pane_not_found", "agent_not_found"):
                         return _policy_fail("E_TRUST_BINDING")
-                    return herdr_error_rc(errg2, 8)
+                    return _trust_read_error_rc(errg2)
                 try:
                     pane_obj2 = json.loads(outg2)["result"]["pane"]
                     if not isinstance(pane_obj2, dict):
@@ -2039,7 +2096,7 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                     except Exception:
                         return _policy_fail("E_TRUST_BINDING")
                 elif _herdr_err_code(erra2) != "agent_not_found":
-                    return herdr_error_rc(erra2, 8)
+                    return _trust_read_error_rc(erra2)
                 if (agent2 is not None) != revoke_has_agent:
                     return _policy_fail("E_TRUST_BINDING")
                 if (revoke_has_agent
@@ -2070,10 +2127,10 @@ def _formation_trusted_precheck(parsed, machine):
     unresolved = []
     for target in targets:
         norm = target
-        m = re.fullmatch(r"(w\w+):t\w+:(p\w+)", target or "")
+        m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
         if m:
             norm = f"{m.group(1)}:{m.group(2)}"
-        if PANE_ID_RE.fullmatch(norm) and norm in label_by_pane:
+        if PANE_ID_RE.match(norm) and norm in label_by_pane:
             labels.append(label_by_pane[norm])
         else:
             unresolved.append(target)

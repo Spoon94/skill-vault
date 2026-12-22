@@ -354,6 +354,10 @@ def _cli_child(case, state_dir):
     def child():
         _clean_trust_env()
         os.environ["HAO_STATE_DIR"] = state_dir
+        lock_root = os.path.join(os.path.dirname(state_dir), "lock-root")
+        os.makedirs(lock_root, exist_ok=True)
+        os.chmod(lock_root, 0o700)
+        hao._trust_lock_root = lambda: lock_root
         if case == "grant":
             panes = [{"pane_id": "w2:p9", "workspace_id": "w2", "label": "",
                       "agent": "claude", "cwd": "repo"}]

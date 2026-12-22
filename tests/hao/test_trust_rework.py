@@ -1230,8 +1230,11 @@ class TestTrustTargetRevalidation(base.TrustCase):
                     _pane, _tab, rc = hao._resolve_trust_target(target)
                 self.assertEqual(rc, 3)
                 self.assertEqual(runner.call_count, 2)
-        self.assertIsNone(hao.PANE_ID_RE.match("w2:p9\n"))
-        self.assertTrue(hao.PANE_ID_RE.fullmatch("w2:p9"))
+        self.assertFalse(hao._is_trust_pane_selector("w2:p9\n"))
+        self.assertFalse(hao._is_trust_pane_selector("w2:t1:p9\n"))
+        self.assertTrue(hao._is_trust_pane_selector("w2:p9"))
+        self.assertTrue(hao._is_trust_pane_selector("w2:t1:p9"))
+        self.assertIsNotNone(hao.PANE_ID_RE.match("w2:p9"))
 
         for trusted in (True, False):
             for target in ("absent", "w2:p9\n", "w2:t1:p9\n"):
