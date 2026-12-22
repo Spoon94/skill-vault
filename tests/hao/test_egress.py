@@ -1780,6 +1780,60 @@ class TestReviewRegressions(EgressCase):
             self.assertEqual(self.audit_records(), [])
             self.assertEqual(self.egress_state(), {})
 
+    def display_selector_world(self, local_birch=False):
+        world = structured_local_world()
+        if not local_birch:
+            world.panes[None] = [
+                p for p in world.panes[None] if p["pane_id"] != "w1:p2"]
+            world.agents[None] = [
+                a for a in world.agents[None] if a["pane_id"] != "w1:p2"]
+        world.profiles = [
+            {"id": "lab-id", "label": "display", "enabled": True}]
+        world.panes["lab-id"] = [
+            {"pane_id": "w9:p2", "label": "hao-birch-developer",
+             "agent": "agent", "cwd": "repo"}]
+        world.agents["lab-id"] = [
+            {"pane_id": "w9:p2", "name": "birch",
+             "agent_status": "idle"}]
+        orig = world.fake
+
+        def fake(args, machine=None, _orig=orig, _world=world):
+            if args[:3] == ["machine", "list", "--json"]:
+                return 0, json.dumps(_world.profiles), ""
+            if machine == "display":
+                machine = "lab-id"
+            return _orig(args, machine)
+
+        world.fake = fake
+        return world
+
+    def test_card_explicit_machine_selector_accepts_id_and_display_label(self):
+        for spelling in ("lab-id", "display"):
+            with self.subTest(spelling=spelling):
+                self.reset_state()
+                world = self.display_selector_world()
+                rc, out, err = self.run_world(
+                    world,
+                    self.card_argv(extra=["--machine", spelling]),
+                    env=self.coord_env())
+                self.assertEqual(rc, 0, (out, err))
+                calls = world.prompt_calls()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual((calls[0][0], calls[0][1]),
+                                 ("lab-id", "w9:p2"))
+        with self.subTest(case="true_recipient_ambiguity"):
+            self.reset_state()
+            world = self.display_selector_world(local_birch=True)
+            rc, out, err = self.run_world(
+                world,
+                self.card_argv(extra=["--machine", "display"]),
+                env=self.coord_env())
+            self.assertEqual(rc, 6, (out, err))
+            self.assertEqual(world.prompt_calls(), [])
+            self.assertEqual(self.all_records(), [])
+            self.assertEqual(self.audit_records(), [])
+            self.assertEqual(self.egress_state(), {})
+
     def sensitive_world(self):
         return structured_local_world(extra_panes=[
             {"pane_id": "w1:p5",

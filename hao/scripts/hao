@@ -1755,13 +1755,15 @@ def _recipient_matches_on(recipient, machine):
     return matches, None
 
 
-def _enabled_machine_profiles_strict():
+def _enabled_machine_profiles_strict(details=False):
     """Return canonical enabled profile IDs, or fail on an incomplete list.
 
     A legal empty array is different from empty output or a payload missing
     ``machines``.  Every entry must carry a boolean ``enabled`` and a
     canonical string ``id``; display labels are never used for enumeration
     or deduplication, so same-label profiles remain distinct machines.
+    With ``details=True``, return ``[(id, label), ...]`` so an explicit
+    machine selector can be canonicalized the same way herdr resolves it.
     """
     rc, out, err = run_herdr(["machine", "list", "--json"])
     if rc != 0:
@@ -1798,11 +1800,28 @@ def _enabled_machine_profiles_strict():
         if pid in seen:
             return None, fail(8, "herdr returned invalid machine list")
         seen.add(pid)
-        profiles.append(pid)
+        label = p.get("label")
+        if not isinstance(label, str):
+            label = ""
+        profiles.append((pid, label) if details else pid)
     return profiles, None
 
 
-def _resolve_recipient_target(recipient):
+def _canonical_machine_selector(selector, profiles):
+    """Resolve an explicit --machine selector to one enabled profile ID.
+
+    herdr accepts an enabled saved profile ID or its unique case-sensitive
+    display label; both spellings must compare equal to the canonical ID
+    returned by machine inventory enumeration.
+    """
+    for pid, _label in profiles:
+        if pid == selector:
+            return pid
+    matches = [pid for pid, label in profiles if label == selector]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _resolve_recipient_target(recipient, profiles=None):
     """Resolve one approved recipient to exactly one (machine, seat).
 
     Search the local machine and every enabled profile; duplicate same-name
@@ -1815,9 +1834,10 @@ def _resolve_recipient_target(recipient):
         return None, None, None, rc
     for pane, hint in matches or []:
         candidates.append((pane, hint, None))
-    profiles, prc = _enabled_machine_profiles_strict()
-    if prc:
-        return None, None, None, prc
+    if profiles is None:
+        profiles, prc = _enabled_machine_profiles_strict()
+        if prc:
+            return None, None, None, prc
     for machine in profiles or []:
         matches, rc = _recipient_matches_on(recipient, machine)
         if rc:
@@ -1835,7 +1855,19 @@ def _resolve_recipient_target(recipient):
 def _verify_egress_recipient_unique(recipient, expected_pane,
                                     expected_machine):
     """Re-resolve one egress card recipient and bind it to the real target."""
-    rpane, rlabel, rmachine, rrc = _resolve_recipient_target(recipient)
+    entries, prc = _enabled_machine_profiles_strict(details=True)
+    if prc:
+        return prc
+    canonical_expected = expected_machine
+    if expected_machine is not None:
+        canonical_expected = _canonical_machine_selector(
+            expected_machine, entries)
+        if canonical_expected is None:
+            return fail(8, "herdr machine selector did not match one enabled "
+                           "profile")
+    profiles = [pid for pid, _label in entries]
+    rpane, rlabel, rmachine, rrc = _resolve_recipient_target(
+        recipient, profiles=profiles)
     if rrc:
         if rrc == 6:
             return fail(6, f"recipient {recipient} is ambiguous across machines")
@@ -1843,7 +1875,7 @@ def _verify_egress_recipient_unique(recipient, expected_pane,
             return fail(3, f"recipient {recipient} not found")
         return rrc
     if (rpane != expected_pane
-            or (rmachine or None) != (expected_machine or None)):
+            or (rmachine or None) != (canonical_expected or None)):
         return fail(6, f"recipient {recipient} target mismatch")
     if isinstance(rlabel, str) and "#" in rlabel:
         return _policy_fail("E_ROUTE_DENIED")
@@ -2394,6 +2426,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         _wake_pane, wake_code, _wake_rc = _verify_wake_target(wake)
         if wake_code:
             return _policy_fail(wake_code)
+        if _wake_rc:
+            return _wake_rc
     if boundary_context:
         caller = _caller_actor(strict=boundary_session)
         if boundary_session and caller.get("unverified"):

@@ -1729,7 +1729,9 @@ def _verify_wake_target(wake):
     """Resolve and live-verify one same-machine wake recipient.
 
     Returns ``(resolved_pane, policy_error_code, transport_rc)``.  A trusted
-    or unverifiable wake target is refused before any ``agent prompt``.
+    target, or unverifiable boundary metadata, is refused before any
+    ``agent prompt``; a non-zero live query in an ordinary session returns a
+    transport exit code, while approved minimal stubs still notify.
     """
     wake_pane, wake_label_hint, resolve_rc = _resolve_target_full(wake, None)
     if resolve_rc:
@@ -1761,7 +1763,10 @@ def _verify_wake_target(wake):
         return wake_pane, None, 0
     if boundary_session:
         return wake_pane, "E_TRUST_BINDING", 0
-    return wake_pane, None, 0
+    # Ordinary sessions accept an approved minimal stub that returns a pane
+    # object without a label, but a non-zero live query is a transport
+    # failure: refuse the notification and report its exit code.
+    return wake_pane, None, herdr_error_rc(_err, 8)
 
 
 def cmd_done(token, summary, final=False):

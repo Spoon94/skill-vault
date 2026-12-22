@@ -3048,6 +3048,135 @@ class TestReviewRegressions(BoundaryCase):
         self.assertEqual(world.calls, [])
         self.assertIsNone(self.led.get(sid))
 
+    def test_ask_wake_resolution_errors_propagate_zero_dispatch(self):
+        for case in ("name_inventory", "pane_get"):
+            with self.subTest(case=case):
+                world = World(
+                    local_panes=[
+                        {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                         "agent": "agent", "cwd": "repo"},
+                        {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                         "agent": "agent", "cwd": "repo"},
+                    ],
+                    local_agents=[
+                        {"pane_id": "w1:p1", "name": "birch",
+                         "agent_status": "idle"},
+                        {"pane_id": "w1:p2", "name": "rowan",
+                         "agent_status": "idle"},
+                    ])
+                orig = world.fake
+
+                def fake(args, machine=None, _orig=orig, _case=case):
+                    if (_case == "name_inventory"
+                            and args[:2] == ["agent", "list"]):
+                        return 1, "", "herdr connection failed"
+                    if _case == "pane_get" and args[:2] == ["pane", "get"]:
+                        return 1, "", "herdr connection failed"
+                    return _orig(args, machine)
+                world.fake = fake
+                state = os.path.join(
+                    tempfile.mkdtemp(dir=self.tmp.name), "tasks")
+                rc, out, err = self.run_world(
+                    world,
+                    ["ask", "w1:p2", "ordinary request",
+                     "--wake", "birch" if case == "name_inventory"
+                     else "w1:p1", "--json"],
+                    env={"HAO_EGRESS_CONFIG": None,
+                         "HAO_STATE_DIR": state,
+                         "HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc, 8, (out, err))
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertFalse(os.path.isdir(state))
+
+    def test_wake_minimal_stub_still_notifies(self):
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "rowan",
+                 "agent_status": "idle"},
+            ])
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w1:p2", "ordinary request", "--wake", "w1:p1",
+             "--json"],
+            env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        token = json.loads(out.strip())["token"]
+        orig = world.fake
+
+        def fake(args, machine=None, _orig=orig):
+            if args[:3] == ["pane", "get", "w1:p1"]:
+                return 0, json.dumps(
+                    {"result": {"pane": {"pane_id": "w1:p1"}}}), ""
+            return _orig(args, machine)
+        world.fake = fake
+        world.reset_calls()
+        rc, out, err = self.run_world(
+            world,
+            ["done", token, "--summary", "ordinary done", "--json"],
+            env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p2"})
+        self.assertEqual(rc, 0, (out, err))
+        calls = world.prompt_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], "w1:p1")
+        self.assertIn("[HAO_WAKE]", calls[0][2])
+        self.assertIn("HAO_DONE " + token, out)
+
+    def test_wake_transport_failure_keeps_done(self):
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "rowan",
+                 "agent_status": "idle"},
+            ])
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w1:p2", "ordinary request", "--wake", "w1:p1",
+             "--json"],
+            env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        token, sid = data["token"], data["shortid"]
+        orig = world.fake
+
+        def fake(args, machine=None, _orig=orig):
+            if args[:3] == ["pane", "get", "w1:p1"]:
+                return 1, "", "herdr connection failed"
+            return _orig(args, machine)
+        world.fake = fake
+        world.reset_calls()
+        rc, out, err = self.run_world(
+            world,
+            ["done", token, "--summary", "ordinary done", "--json"],
+            env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p2"})
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertIn("HAO_DONE " + token, out)
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "done")
+        self.assertEqual(rec["summary"], "ordinary done")
+        payload = json.loads(
+            [ln for ln in err.strip().splitlines()
+             if ln.startswith("{")][-1])
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["exit"], 8)
+        self.assertEqual(payload["token"], token)
+
     def test_sensitive_dispatch_phone_like_shortid_not_pii_hit(self):
         token_hexes = [
             ("13812345678a" + "9900", "13812345678a"),
