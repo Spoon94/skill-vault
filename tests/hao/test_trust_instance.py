@@ -84,9 +84,13 @@ def make_metadata_world(kind, terminal_id="term-alpha", session=None,
 
 class TestTrustInstanceSnapshot(unittest.TestCase):
     def test_snapshot_identity_values_and_sources(self):
+        pane_session = {
+            "agent": "claude", "kind": "id", "source": "herdr:claude",
+            "value": "sess-pane", "b": 2, "a": {"y": 1, "x": 0},
+        }
         pane = {
             "terminal_id": "term-pane",
-            "agent_session": {"b": 2, "a": {"y": 1, "x": 0}},
+            "agent_session": pane_session,
             "agent": "claude",
             "id": {"nested": True},
             "pid": True,
@@ -110,7 +114,9 @@ class TestTrustInstanceSnapshot(unittest.TestCase):
                          ("str", "term-pane"))
         self.assertEqual(
             snap[("pane", "agent_session")],
-            ("dict", '{"a":{"x":0,"y":1},"b":2}'))
+            ("dict", json.dumps(
+                pane_session, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False)))
         self.assertEqual(snap[("pane", "agent")], "claude")
         self.assertEqual(snap[("agent", "terminal_id")],
                          ("str", "term-agent"))
@@ -127,6 +133,10 @@ class TestTrustInstanceSnapshot(unittest.TestCase):
 
         self.assertEqual(
             hao._trust_instance_snapshot({"agent_session": {}}, {}), {})
+        self.assertEqual(
+            hao._trust_instance_snapshot(
+                {"terminal_id": None, "agent_session": None},
+                {"terminal_id": "", "agent_session": {}}), {})
         for value, expected in (
                 (False, ("bool", False)), (True, ("bool", True)),
                 (0, ("int", 0)), (1, ("int", 1)),
@@ -144,6 +154,34 @@ class TestTrustInstanceSnapshot(unittest.TestCase):
             hao._trust_identity_value('{"a":1}'))
         self.assertEqual(hao._trust_identity_value([1, 2]),
                          ("list", "[1,2]"))
+        ext_a = hao._trust_identity_value({
+            "agent": "claude", "kind": "id", "source": "herdr:claude",
+            "value": "sess", "extra": {"b": 2, "a": {"y": 1, "x": 0}},
+        })
+        ext_b = hao._trust_identity_value({
+            "value": "sess", "source": "herdr:claude", "kind": "id",
+            "agent": "claude", "extra": {"a": {"x": 0, "y": 1}, "b": 2},
+        })
+        ext_c = hao._trust_identity_value({
+            "agent": "claude", "kind": "id", "source": "herdr:claude",
+            "value": "sess", "extra": {"a": {"x": 0, "y": 1}, "b": 3},
+        })
+        self.assertEqual(ext_a, ext_b)
+        self.assertNotEqual(ext_a, ext_c)
+        self.assertFalse(hao._trust_identity_conflict(
+            {"agent_session": {
+                "agent": "pi", "kind": "path", "source": "herdr:pi",
+                "value": "/tmp/session.json"}},
+            {"agent_session": {
+                "agent": "pi", "kind": "path", "source": "herdr:pi",
+                "value": "/tmp/session.json"}}))
+        self.assertTrue(hao._trust_identity_conflict(
+            {"agent_session": {
+                "agent": "claude", "kind": "unknown",
+                "source": "herdr:claude", "value": "sess"}},
+            {"agent_session": {
+                "agent": "claude", "kind": "unknown",
+                "source": "herdr:claude", "value": "sess"}}))
 
         snap_bad = hao._trust_instance_snapshot(
             {"terminal_id": False, "agent_session": []},
@@ -154,12 +192,19 @@ class TestTrustInstanceSnapshot(unittest.TestCase):
                          ("invalid", "list"))
         self.assertEqual(snap_bad[("agent", "agent_session")],
                          ("invalid", "str"))
+        base_session = {
+            "agent": "claude", "kind": "id", "source": "herdr:claude",
+            "value": "sess-alpha",
+        }
         self.assertFalse(hao._trust_identity_conflict(
-            {"agent_session": {"a": 1, "b": 2}},
-            {"agent_session": {"b": 2, "a": 1}}))
+            {"agent_session": dict(base_session,
+                                   extra={"a": 1, "b": 2})},
+            {"agent_session": dict(base_session,
+                                   extra={"b": 2, "a": 1})}))
         self.assertTrue(hao._trust_identity_conflict(
-            {"agent_session": {"a": 1}},
-            {"agent_session": '{"a":1}'}))
+            {"agent_session": dict(base_session)},
+            {"agent_session": json.dumps(
+                base_session, sort_keys=True, separators=(",", ":"))}))
         self.assertTrue(hao._trust_identity_conflict(
             {"terminal_id": "   "}, {"terminal_id": "   "}))
 
@@ -493,13 +538,11 @@ class TestTrustInstancePinning(TrustCase):
             ("terminal_list", "terminal_id", []),
             ("terminal_number", "terminal_id", 3),
             ("terminal_whitespace", "terminal_id", "   "),
-            ("terminal_empty", "terminal_id", ""),
-            ("terminal_none", "terminal_id", None),
             ("session_list", "agent_session", []),
             ("session_number", "agent_session", 3),
             ("session_bool", "agent_session", False),
             ("session_string", "agent_session", '{"a":1}'),
-            ("session_none", "agent_session", None),
+            ("session_empty_string", "agent_session", ""),
         )
         for world_kind in ("full", "world"):
             for source in ("pane", "agent"):
@@ -519,6 +562,67 @@ class TestTrustInstancePinning(TrustCase):
                         gate.assert_not_called()
                         self.assert_untouched(world)
 
+    def test_human_grants_when_agent_session_is_null_on_both_sides(self):
+        for world_kind in ("full", "world"):
+            with self.subTest(world=world_kind):
+                world, pane_obj, agent_obj = make_metadata_world(world_kind)
+                pane_obj["agent_session"] = None
+                agent_obj["agent_session"] = None
+                gate = mock.Mock(return_value=None)
+                rc, out, err = self.run_instance(
+                    world, self.grant_args(), patch_gate=gate)
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip().splitlines()[-1])
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["granted_by"], "human")
+                gate.assert_called_once()
+                self.assertEqual(world._agent(PANE)["name"], "birch")
+                self.assertEqual(world._pane(PANE)["label"],
+                                 "hao-birch-analyst-#trusted")
+
+    def test_initial_malformed_session_fields_rejected_before_gate(self):
+        malformed_sessions = (
+            ("unknown_kind", {
+                "agent": "claude", "kind": "unknown",
+                "source": "herdr:claude", "value": "sess"}),
+            ("nested_value", {
+                "agent": "claude", "kind": "id",
+                "source": "herdr:claude", "value": {"nested": "x"}}),
+            ("missing_value", {
+                "agent": "claude", "kind": "id",
+                "source": "herdr:claude"}),
+            ("missing_agent", {
+                "kind": "id", "source": "herdr:claude", "value": "sess"}),
+            ("missing_source", {
+                "agent": "claude", "kind": "id", "value": "sess"}),
+            ("missing_kind", {
+                "agent": "claude", "source": "herdr:claude",
+                "value": "sess"}),
+            ("blank_agent", {
+                "agent": "  ", "kind": "id", "source": "herdr:claude",
+                "value": "sess"}),
+            ("blank_source", {
+                "agent": "claude", "kind": "id", "source": "",
+                "value": "sess"}),
+            ("blank_value", {
+                "agent": "claude", "kind": "id", "source": "herdr:claude",
+                "value": "   "}),
+        )
+        for world_kind in ("full", "world"):
+            for label, session in malformed_sessions:
+                with self.subTest(world=world_kind, case=label):
+                    world, pane_obj, agent_obj = make_metadata_world(
+                        world_kind)
+                    pane_obj["agent_session"] = dict(session)
+                    agent_obj["agent_session"] = dict(session)
+                    gate = mock.Mock(side_effect=AssertionError(
+                        "gate must not run"))
+                    rc, out, err = self.run_instance(
+                        world, self.grant_args(), patch_gate=gate)
+                    self.assert_policy(rc, out, "E_TRUST_BINDING")
+                    gate.assert_not_called()
+                    self.assert_untouched(world)
+
     def test_during_gate_malformed_identity_shape_rejected(self):
         def same_json(value):
             return json.dumps(value, sort_keys=True, separators=(",", ":"))
@@ -534,6 +638,12 @@ class TestTrustInstancePinning(TrustCase):
             ("terminal_whitespace", "terminal_id", lambda _old: " \t "),
             ("session_list", "agent_session", lambda _old: []),
             ("session_number", "agent_session", lambda _old: 7),
+            ("session_unknown_kind", "agent_session",
+             lambda old: dict(old, kind="unknown")),
+            ("session_nested_value", "agent_session",
+             lambda old: dict(old, value={"nested": "x"})),
+            ("session_missing_value", "agent_session",
+             lambda old: {k: v for k, v in old.items() if k != "value"}),
         )
         for world_kind in ("full", "world"):
             for source in ("pane", "agent"):

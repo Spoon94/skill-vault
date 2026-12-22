@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import fcntl
 import io
 import json
 import os
@@ -793,6 +794,145 @@ class TestTrustMutationLock(base.TrustCase):
                         self.assertEqual(
                             world.renames(("agent", "rename")), [])
 
+    def test_revoke_rejects_initial_and_locked_agent_coordinate_conflicts(self):
+        cases = ("initial_pane_pane_id", "initial_agent_pane_id",
+                 "initial_agent_workspace", "lock_agent_pane_id",
+                 "lock_agent_workspace")
+        for machine in (None, "lab"):
+            for case in cases:
+                with self.subTest(machine=machine, case=case):
+                    with self.patched_lock_root():
+                        world = base.FullWorld()
+                        target = world.add_pane(
+                            "w2:p9", label="hao-raven-analyst-#trusted",
+                            workspace="w2", kind="claude", name="raven")
+                        gate = mock.Mock(return_value=None)
+                        initial_conflict = case.startswith("initial_")
+                        if case == "initial_pane_pane_id":
+                            world.pane_overrides["w2:p9"] = {
+                                "pane_id": "w2:p8"}
+
+                            def restore(*_a, **_k):
+                                world.pane_overrides.pop("w2:p9", None)
+                                return None
+
+                            gate.side_effect = restore
+                        elif case == "initial_agent_pane_id":
+                            world.agent_overrides["w2:p9"] = {
+                                "pane_id": "w2:p8"}
+                        elif case == "initial_agent_workspace":
+                            world.agent_overrides["w2:p9"] = {
+                                "workspace_id": "w9"}
+                        else:
+                            def mutate(*_a, case=case, world=world, **_k):
+                                if case == "lock_agent_pane_id":
+                                    world.agent_overrides["w2:p9"] = {
+                                        "pane_id": "w2:p8"}
+                                else:
+                                    world.agent_overrides["w2:p9"] = {
+                                        "workspace_id": "w9"}
+                                return None
+
+                            gate.side_effect = mutate
+                        argv = ["name", "w2:p9", "birch", "--role",
+                                "analyst", "--untrusted", "--json"]
+                        if machine is not None:
+                            argv += ["--machine", machine]
+                        rc, out, err = self.run_full(
+                            world, argv, patch_gate=gate)
+                        self.assertEqual(rc, 11, (out, err))
+                        self.assertEqual(
+                            self.policy_payload(out)["error_code"],
+                            "E_TRUST_BINDING")
+                        self.assertNotIn("granted_by", out)
+                        self.assertEqual(
+                            world.renames(("pane", "rename")), [])
+                        self.assertEqual(
+                            world.renames(("agent", "rename")), [])
+                        if initial_conflict:
+                            gate.assert_not_called()
+                        else:
+                            gate.assert_called_once()
+
+    def test_tab_qualifier_rechecked_inside_lock_for_both_flags(self):
+        for trusted in (True, False):
+            for case, new_tab in (("changed", "w2:t2"),
+                                  ("missing", None)):
+                with self.subTest(flag=trusted, case=case):
+                    with self.patched_lock_root():
+                        initial_label = (
+                            "" if trusted
+                            else "hao-alder-analyst-#trusted")
+                        world = base.World(
+                            panes=[{"pane_id": "w2:p9",
+                                    "label": initial_label,
+                                    "agent": "claude", "cwd": "repo",
+                                    "tab_id": "w2:t1"}],
+                            agents=[{"pane_id": "w2:p9", "name": "alder",
+                                     "agent_status": "idle"}])
+                        gate = mock.Mock(return_value=None)
+
+                        def mutate(*_a, new_tab=new_tab, world=world, **_k):
+                            pane = world._pane("w2:p9")
+                            if new_tab is None:
+                                pane.pop("tab_id", None)
+                            else:
+                                pane["tab_id"] = new_tab
+                            return None
+
+                        gate.side_effect = mutate
+                        flag = "--trusted" if trusted else "--untrusted"
+                        rc, out, err = self.run_world(
+                            world,
+                            ["name", "w2:t1:p9", "birch", "--role",
+                             "analyst", flag, "--json"],
+                            patch_gate=gate)
+                        expected_rc = 3 if new_tab is not None else 8
+                        self.assertEqual(rc, expected_rc, (out, err))
+                        if new_tab is not None:
+                            self.assertIn(
+                                "pane w2:t1:p9 not found", err)
+                        else:
+                            self.assertIn(
+                                "herdr returned invalid pane metadata", err)
+                        self.assertNotIn('"ok": true', out)
+                        gate.assert_called_once()
+                        self.assertEqual(
+                            world.renames(("pane", "rename")), [])
+                        self.assertEqual(
+                            world.renames(("agent", "rename")), [])
+
+    def test_lock_fd_closed_when_acquire_interrupted(self):
+        with self.patched_lock_root() as root:
+            opened = []
+            real_open = hao.os.open
+
+            def capture_open(path, flags, *args, **kwargs):
+                fd = real_open(path, flags, *args, **kwargs)
+                opened.append(fd)
+                return fd
+
+            with mock.patch.object(
+                    hao.os, "open", side_effect=capture_open), \
+                    mock.patch.object(
+                        hao.os, "fstat",
+                        side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    with hao._trust_mutation_lock(timeout=0.1):
+                        self.fail("lock body must not run")
+            self.assertEqual(len(opened), 1)
+            with self.assertRaises(OSError):
+                os.fstat(opened[0])
+            fd2 = os.open(root, os.O_RDONLY
+                          | getattr(os, "O_DIRECTORY", 0))
+            try:
+                fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd2, fcntl.LOCK_UN)
+            finally:
+                os.close(fd2)
+            with hao._trust_mutation_lock(timeout=0.1):
+                pass
+
     def test_revoke_allows_stable_shell_only_target(self):
         for machine in (None, "lab"):
             with self.subTest(machine=machine):
@@ -960,7 +1100,9 @@ class TestTrustMutationLock(base.TrustCase):
 
     def _spawn_on_last_caller_read(self, world, target, argv, env):
         state = {"child": None, "spawned": False, "checked": False,
-                 "early_done": None, "early_write": None}
+                 "early_done": None, "early_write": None,
+                 "final_checked": False, "final_early_done": None,
+                 "final_early_write": None}
 
         def spawn_hook(w, call, machine):
             if state["spawned"]:
@@ -972,13 +1114,22 @@ class TestTrustMutationLock(base.TrustCase):
                 state["spawned"] = True
 
         def check_hook(w, call, machine):
-            if (state["spawned"] and not state["checked"]
+            if (state["spawned"]
                     and w._pane("w2:p9")["label"].startswith("hao-birch")):
-                state["early_done"] = _pipe_has_data(
-                    state["child"]["done_r"])
-                state["early_write"] = _pipe_has_data(
-                    state["child"]["write_r"])
-                state["checked"] = True
+                if not state["checked"]:
+                    state["early_done"] = _pipe_has_data(
+                        state["child"]["done_r"])
+                    state["early_write"] = _pipe_has_data(
+                        state["child"]["write_r"])
+                    state["checked"] = True
+                if (not state["final_checked"]
+                        and call[:2] == ["pane", "process-info"]
+                        and "w2:p9" in call):
+                    state["final_early_done"] = _pipe_has_data(
+                        state["child"]["done_r"])
+                    state["final_early_write"] = _pipe_has_data(
+                        state["child"]["write_r"])
+                    state["final_checked"] = True
 
         world.after_hooks.extend([spawn_hook, check_hook])
         return state
@@ -1000,6 +1151,9 @@ class TestTrustMutationLock(base.TrustCase):
                 self.assertTrue(state["checked"])
                 self.assertIs(state["early_done"], False)
                 self.assertIs(state["early_write"], False)
+                self.assertTrue(state["final_checked"])
+                self.assertIs(state["final_early_done"], False)
+                self.assertIs(state["final_early_write"], False)
                 data = json.loads(out.strip().splitlines()[-1])
                 self.assertEqual(data["granted_by"], "agent:raven")
                 self.assertEqual(target["pane"]["label"],
@@ -1098,6 +1252,9 @@ class TestTrustMutationLock(base.TrustCase):
                     self.assertTrue(state["checked"])
                     self.assertIs(state["early_done"], False)
                     self.assertIs(state["early_write"], False)
+                    self.assertTrue(state["final_checked"])
+                    self.assertIs(state["final_early_done"], False)
+                    self.assertIs(state["final_early_write"], False)
                     self.assertEqual(target["pane"]["label"],
                                      "hao-birch-analyst-#trusted")
                     child_data = _finish_child(state["child"])
@@ -1220,6 +1377,76 @@ class TestTrustTargetRevalidation(base.TrustCase):
                     self.assertNotIn('"ok": true', out)
                     gate.assert_not_called()
                     self.assertEqual(world.renames(), [])
+
+    def test_list_failures_redact_backend_text_initial_and_in_lock(self):
+        secret_term = "term-RESOLVE-LEAK"
+        secret_sess = "sess-RESOLVE-LEAK"
+        raw = (f"backend dump terminal_id={secret_term} "
+               f"agent_session={secret_sess}")
+        structured = json.dumps({
+            "error": {"code": "timeout"},
+            "detail": raw,
+        })
+        variants = (("raw", raw, 8), ("structured", structured, 4))
+        for action in ("grant", "revoke"):
+            for stage in ("initial", "lock"):
+                for list_kind in ("pane", "agent"):
+                    for err_name, payload, expected_rc in variants:
+                        with self.subTest(action=action, stage=stage,
+                                          list=list_kind, error=err_name):
+                            label = (
+                                "" if action == "grant"
+                                else "hao-codex-analyst-#trusted")
+                            flag = ("--trusted" if action == "grant"
+                                    else "--untrusted")
+                            world = TargetWorld(
+                                panes=[{"pane_id": "w2:p2",
+                                        "label": label,
+                                        "agent": "claude", "cwd": "repo"}],
+                                agents=[{"pane_id": "w2:p2",
+                                         "name": "codex",
+                                         "agent_status": "idle"}])
+                            state = {"fail": stage == "initial"}
+                            original = world.fake
+
+                            def fake(args, machine=None, original=original,
+                                     state=state, list_kind=list_kind,
+                                     payload=payload, world=world):
+                                a = list(args)
+                                if (state["fail"]
+                                        and a[:2] == [list_kind, "list"]):
+                                    world.calls.append((machine, tuple(a)))
+                                    return 1, "", payload
+                                return original(a, machine)
+
+                            world.fake = fake
+                            gate = mock.Mock(return_value=None)
+                            if stage == "lock":
+                                def enable(*_a, **_k):
+                                    state["fail"] = True
+                                    return None
+
+                                gate.side_effect = enable
+                            argv = ["name", "codex", "birch", "--role",
+                                    "analyst", flag, "--json"]
+                            with self.patched_lock_root():
+                                rc, out, err = self.run_world(
+                                    world, argv, patch_gate=gate)
+                            self.assertEqual(rc, expected_rc, (out, err))
+                            self.assertIn("herdr trust read failed", err)
+                            self.assertNotIn(secret_term, out + err)
+                            self.assertNotIn(secret_sess, out + err)
+                            self.assertNotIn("granted_by", out)
+                            self.assertNotIn('"ok": true', out)
+                            self.assertEqual(world.renames(), [])
+                            if stage == "initial":
+                                gate.assert_not_called()
+                                self.assertNotIn("nothing was written", err)
+                            else:
+                                gate.assert_called_once()
+                                self.assertIn(
+                                    "herdr trust read failed; nothing was "
+                                    "written", err)
 
     def test_explicit_empty_lists_zero_hits_and_anchored_ids(self):
         for target in ("w2:p9\n", "w2:t1:p9\n"):

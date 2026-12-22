@@ -364,7 +364,7 @@ def _resolve_trust_target(target, machine=None):
         return target, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
-        return target, None, herdr_error_rc(err, 8)
+        return target, None, _trust_read_error_rc(err)
     try:
         panes = json.loads(out)["result"]["panes"]
     except Exception:
@@ -375,7 +375,7 @@ def _resolve_trust_target(target, machine=None):
             8, "herdr returned invalid JSON for pane list")
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
-        return target, None, herdr_error_rc(err, 8)
+        return target, None, _trust_read_error_rc(err)
     try:
         agents = json.loads(out)["result"]["agents"]
     except Exception:
@@ -444,6 +444,19 @@ def _trust_selector_recheck(target, original_pane, machine):
         return fail(6, f"trust target {target!r} changed before writing; "
                        f"nothing was written")
     return None
+
+
+def _trust_agent_coords_match(agent_obj, pane, pane_workspace):
+    if not isinstance(agent_obj, dict):
+        return True
+    if "pane_id" in agent_obj and agent_obj.get("pane_id") is not None:
+        if agent_obj.get("pane_id") != pane:
+            return False
+    if ("workspace_id" in agent_obj
+            and agent_obj.get("workspace_id") is not None):
+        if agent_obj.get("workspace_id") != pane_workspace:
+            return False
+    return True
 
 
 def _trust_pane_tab_check(out, expected_tab, target):
@@ -1316,15 +1329,31 @@ def _trust_identity_entry(key, obj):
         return None, False
     raw = obj.get(key)
     if key == "terminal_id":
+        if raw is None or raw == "":
+            return None, False
         if not isinstance(raw, str) or not raw.strip():
             return ("invalid", type(raw).__name__), True
         return _trust_identity_value(raw), False
     if key == "agent_session":
+        if raw is None:
+            return None, False
         if not isinstance(raw, dict):
             return ("invalid", type(raw).__name__), True
         if not raw:
             return None, False
-        return _trust_identity_value(raw), False
+        if not all(field in raw for field in
+                   ("agent", "kind", "source", "value")):
+            return ("invalid", "agent_session"), True
+        if raw.get("kind") not in ("id", "path"):
+            return ("invalid", "agent_session"), True
+        for field in ("agent", "source", "value"):
+            value = raw.get(field)
+            if not isinstance(value, str) or not value.strip():
+                return ("invalid", "agent_session"), True
+        try:
+            return _trust_identity_value(raw), False
+        except Exception:
+            return ("invalid", "agent_session"), True
     return ("invalid", type(raw).__name__), True
 
 
@@ -1412,13 +1441,19 @@ def _capture_trust_target_snapshot(pane, machine, meta):
 
 
 def _trust_target_recheck(snapshot, expected_name, machine, roles,
-                          expect_label=None, require_active_trusted=False):
+                          expect_label=None, require_active_trusted=False,
+                          expected_tab=None, target=None):
     pane = snapshot["pane_id"]
     rc, out, err = run_herdr(["pane", "get", pane], machine)
     if rc != 0:
         if _herdr_err_code(err) in ("pane_not_found", "agent_not_found"):
             return "E_TRUST_BINDING", None
         return _trust_read_error_rc(err), None
+    if expected_tab is not None:
+        tab_rc = _trust_pane_tab_check(
+            out, expected_tab, target if target is not None else pane)
+        if tab_rc:
+            return tab_rc, None
     require_workspace = snapshot["workspace_id"] is not None
     require_label = snapshot.get("label_strict", require_workspace)
     meta = _strict_trust_pane_metadata(
@@ -1548,9 +1583,11 @@ def _authorize_delegated_trust_grant(hint_pane, target_pane, roles):
 
 def _recheck_trust_endpoints(snapshot, caller_snapshot, expected_name,
                              machine, roles, target_binding=None,
-                             check_width=False, caller_binding_first=False):
+                             check_width=False, caller_binding_first=False,
+                             expected_tab=None, target=None):
     err, agent_obj = _trust_target_recheck(
-        snapshot, expected_name, machine, roles)
+        snapshot, expected_name, machine, roles,
+        expected_tab=expected_tab, target=target)
     if err is not None:
         return err, None
     if target_binding is not None:
@@ -1623,63 +1660,53 @@ def _trust_mutation_lock(timeout=None):
     fd = None
     locked = False
     try:
-        limit = _TRUST_LOCK_TIMEOUT if timeout is None else timeout
         try:
-            raw_root = os.fspath(_trust_lock_root())
+            limit = _TRUST_LOCK_TIMEOUT if timeout is None else timeout
+            try:
+                raw_root = os.fspath(_trust_lock_root())
+            except Exception as exc:
+                raise _TrustLockUnavailable() from exc
+            if not isinstance(raw_root, str) or not raw_root or \
+                    not os.path.isabs(raw_root):
+                raise _TrustLockUnavailable()
+            root = os.path.realpath(raw_root)
+            flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+            fd = os.open(root, flags)
+            st = os.fstat(fd)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+                raise _TrustLockUnavailable()
+            deadline = time.monotonic() + limit
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK,
+                                     errno.EACCES):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise _TrustLockBusy()
+                        time.sleep(min(0.01, remaining))
+                        continue
+                    if exc.errno == errno.EINTR:
+                        if time.monotonic() >= deadline:
+                            raise _TrustLockBusy()
+                        continue
+                    raise _TrustLockUnavailable()
+        except (_TrustLockBusy, _TrustLockUnavailable):
+            raise
         except Exception as exc:
             raise _TrustLockUnavailable() from exc
-        if not isinstance(raw_root, str) or not raw_root or \
-                not os.path.isabs(raw_root):
-            raise _TrustLockUnavailable()
-        root = os.path.realpath(raw_root)
-        flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-                 | getattr(os, "O_CLOEXEC", 0))
-        fd = os.open(root, flags)
-        st = os.fstat(fd)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-            raise _TrustLockUnavailable()
-        deadline = time.monotonic() + limit
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = True
-                break
-            except OSError as exc:
-                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK,
-                                 errno.EACCES):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise _TrustLockBusy()
-                    time.sleep(min(0.01, remaining))
-                    continue
-                if exc.errno == errno.EINTR:
-                    if time.monotonic() >= deadline:
-                        raise _TrustLockBusy()
-                    continue
-                raise _TrustLockUnavailable()
-    except (_TrustLockBusy, _TrustLockUnavailable):
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        raise
-    except Exception as exc:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        raise _TrustLockUnavailable() from exc
-    try:
         yield
     finally:
-        if locked:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
         if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
             try:
                 os.close(fd)
             except OSError:
@@ -1824,7 +1851,8 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                 snapshot, caller_snapshot, snapshot["orig_agent_name"],
                 machine, roles, target_binding=target_binding,
                 check_width=(machine is not None),
-                caller_binding_first=True)
+                caller_binding_first=True, expected_tab=expected_tab,
+                target=target)
             if recheck_err is not None:
                 return _trust_recheck_result(recheck_err)
             rc_ar, _out_ar, err_ar = run_herdr(
@@ -1960,6 +1988,9 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
             cur = pane_obj.get("label") or ""
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane get")
+    pane_snapshot = pane_obj if isinstance(pane_obj, dict) else {}
+    if untrusted and pane_snapshot.get("pane_id") != pane:
+        return _policy_fail("E_TRUST_BINDING")
     parsed_cur = b.parse_label(cur, roles)
     if parsed_cur["trust_marker"] == "trusted" and not untrusted:
         return _policy_fail("E_TRUST_BINDING")
@@ -2042,7 +2073,9 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                 return fail(8, "herdr returned invalid JSON for agent get")
         elif _herdr_err_code(erra) != "agent_not_found":
             return _trust_read_error_rc(erra)
-        pane_snapshot = pane_obj if isinstance(pane_obj, dict) else {}
+        if not _trust_agent_coords_match(revoke_agent, pane,
+                                         pane_snapshot.get("workspace_id")):
+            return _policy_fail("E_TRUST_BINDING")
         revoke_workspace = ("workspace_id" in pane_snapshot,
                             pane_snapshot.get("workspace_id"))
         revoke_has_agent = revoke_agent is not None
@@ -2068,6 +2101,11 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                             "pane_not_found", "agent_not_found"):
                         return _policy_fail("E_TRUST_BINDING")
                     return _trust_read_error_rc(errg2)
+                if expected_tab is not None:
+                    tab_rc = _trust_pane_tab_check(
+                        outg2, expected_tab, target)
+                    if tab_rc:
+                        return tab_rc
                 try:
                     pane_obj2 = json.loads(outg2)["result"]["pane"]
                     if not isinstance(pane_obj2, dict):
@@ -2097,6 +2135,9 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                         return _policy_fail("E_TRUST_BINDING")
                 elif _herdr_err_code(erra2) != "agent_not_found":
                     return _trust_read_error_rc(erra2)
+                if not _trust_agent_coords_match(
+                        agent2, pane, pane_snapshot.get("workspace_id")):
+                    return _policy_fail("E_TRUST_BINDING")
                 if (agent2 is not None) != revoke_has_agent:
                     return _policy_fail("E_TRUST_BINDING")
                 if (revoke_has_agent
