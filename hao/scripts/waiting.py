@@ -1829,6 +1829,8 @@ def cmd_done(token, summary, final=False):
             _ledger_warn(e)
     if rec is None and ledger_readable:
         return fail(3, f"task {sid} not found")
+    if token is None and rec and rec.get("one_way") is True:
+        return _policy_fail("E_ROUTE_DENIED")
     protected_done = _is_protected_rec(rec)
     if (not protected_done and rec
             and isinstance(rec.get("target_label"), str)
@@ -1870,8 +1872,15 @@ def cmd_done(token, summary, final=False):
                         and rec.get("one_way") is True)
     ledger_done_written = False
     release_failed = False
+    if one_way_done and l is not None:
+        try:
+            if l.mark_release_pending(sid) is None:
+                raise OSError("task record missing")
+        except Exception as e:
+            _ledger_warn(e)
+            release_failed = True
     try:
-        if l is not None:
+        if l is not None and not release_failed:
             if protected_done:
                 l.write_done(sid, create=False)
             else:

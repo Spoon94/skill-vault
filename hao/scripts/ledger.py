@@ -119,6 +119,21 @@ def _is_protected_rec(rec):
             or rec.get("classification") == "sensitive")
 
 
+def _record_occupies_seat(rec):
+    """True while a record still owns its target seat.
+
+    A one-way completion marks ``release_pending`` before writing done and
+    only frees the seat when the record is actually deleted; a failed
+    release stays running with ``release_failed`` so dispatch keeps
+    rejecting the seat.
+    """
+    if not isinstance(rec, dict):
+        return False
+    return (rec.get("status") == "running"
+            or rec.get("release_pending") is True
+            or rec.get("release_failed") is True)
+
+
 _PROTECTED_FORBIDDEN = frozenset({
     "prompt", "summary", "result_path", "tail", "screen", "last_line",
     "matched_line", "crc32hex8", "lines", "bytes", "crc",
@@ -283,7 +298,7 @@ class Ledger:
                 if (old.get("target_pane", old.get("target")) == target
                         and (old.get("target_machine", old.get("machine"))
                              or None) == (machine or None)
-                        and old.get("status") == "running"):
+                        and _record_occupies_seat(old)):
                     raise ProtectedConflict(fn[:-5])
             new_egress = None
             if egress_prepare is not None:
@@ -357,11 +372,19 @@ class Ledger:
             rec["updated"] = time.time()
         return self._rw(shortid, go, create=create)
 
+    def mark_release_pending(self, shortid):
+        """Keep a one-way record occupying its seat while release runs."""
+        def go(rec):
+            rec["release_pending"] = True
+            rec["updated"] = time.time()
+        return self._rw(shortid, go, create=False)
+
     def mark_release_failed(self, shortid):
         """Keep a one-way record occupying its seat after a failed release."""
         def go(rec):
             rec["status"] = "running"
             rec["release_failed"] = True
+            rec.pop("release_pending", None)
             rec["updated"] = time.time()
         return self._rw(shortid, go, create=False)
 
@@ -394,7 +417,8 @@ class Ledger:
                     rec = json.load(f)
             except Exception:
                 continue
-            if (rec.get("status") == "running" and rec.get("target") == target
+            if (_record_occupies_seat(rec)
+                    and rec.get("target") == target
                     and (rec.get("machine") or None) == (machine or None)):
                 rec = dict(rec)
                 rec["shortid"] = fn[:-5]
@@ -628,7 +652,7 @@ class Ledger:
                         old = json.load(fh)
                 except Exception:
                     continue
-                if (old.get("status") == "running"
+                if (_record_occupies_seat(old)
                         and old.get("target", old.get("target_pane")) == target
                         and (old.get("machine", old.get("target_machine")) or None)
                         == (machine or None)):

@@ -2728,7 +2728,10 @@ def _any_active_protected_records(active_only=True):
             return True
         if not _is_protected_rec(rec):
             continue
-        if not active_only or rec.get("status") not in ("done", "cancelled"):
+        if (not active_only
+                or rec.get("status") not in ("done", "cancelled")
+                or rec.get("release_pending") is True
+                or rec.get("release_failed") is True):
             return True
     return False
 
