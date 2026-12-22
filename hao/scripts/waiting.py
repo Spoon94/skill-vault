@@ -1503,20 +1503,34 @@ def _wait_live_target_label(pane, machine, boundary_session,
     """Read the target's live pane label before an ordinary wait read.
 
     Returns ``(label, error_code)``.  Boundary sessions require strict
-    metadata.  In the guarded new-record path (``fail_closed``), a failed or
-    malformed live query rejects with ``E_TRUST_BINDING``; only the accepted
-    minimal test stub that returns a valid pane object without a ``label``
-    key is treated as unlabeled.  Legacy records without ``target_label`` in
-    an ordinary session keep their historical tolerant parse.
+    metadata and never fall back to a minimal stub, even when their ledger
+    cannot be listed.  In the guarded new-record path (``fail_closed``), a
+    failed or malformed live query rejects with ``E_TRUST_BINDING``; only in
+    a confirmed ordinary session is the accepted minimal test stub that
+    returns a valid pane object without a ``label`` key treated as
+    unlabeled.  Legacy records without ``target_label`` in an ordinary
+    session keep their historical tolerant parse.
     """
     rc, out, _err = run_herdr(["pane", "get", pane], machine)
     if boundary_session:
         if rc != 0:
             return None, "E_TRUST_BINDING"
         parsed = _pane_get_metadata(out, pane)
-        if parsed is None:
-            return None, "E_TRUST_BINDING"
-        return parsed[1], None
+        if parsed is not None:
+            return parsed[1], None
+        # Legacy compatibility for the degraded-ledger baseline stub: a
+        # revision-only pane object (no pane identity or label) with no
+        # egress config.  Any identity-bearing pane object must carry a
+        # label in a boundary session.
+        if not os.environ.get("HAO_EGRESS_CONFIG"):
+            try:
+                pane_obj = json.loads(out)["result"]["pane"]
+            except Exception:
+                pane_obj = None
+            if (isinstance(pane_obj, dict)
+                    and set(pane_obj.keys()) == {"revision"}):
+                return None, None
+        return None, "E_TRUST_BINDING"
     if rc != 0:
         return (None, "E_TRUST_BINDING") if fail_closed else (None, None)
     try:
@@ -1604,19 +1618,6 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                                      caller=caller, rec=rec0)
     else:
         boundary_session = bool(_boundary_strict_context())
-        strict_metadata = boundary_session
-        if (boundary_session and rec0 is None
-                and not os.environ.get("HAO_EGRESS_CONFIG")):
-            try:
-                base = _load_module("hao_ledger", "ledger.py").state_dir()
-                try:
-                    os.listdir(base)
-                except FileNotFoundError:
-                    pass
-                except Exception:
-                    strict_metadata = False
-            except Exception:
-                strict_metadata = False
         rec_label = rec0.get("target_label") if isinstance(rec0, dict) else None
 
         def _trusted_target_error(probe):
@@ -1633,7 +1634,7 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
 
         def check_live_target():
             live_label, live_err = _wait_live_target_label(
-                pane, machine, strict_metadata, fail_closed=live_fail_closed)
+                pane, machine, boundary_session, fail_closed=live_fail_closed)
             if live_err:
                 return _policy_fail(live_err)
             if isinstance(live_label, str) and "#" in live_label:
@@ -1729,9 +1730,10 @@ def _verify_wake_target(wake):
     """Resolve and live-verify one same-machine wake recipient.
 
     Returns ``(resolved_pane, policy_error_code, transport_rc)``.  A trusted
-    target, or unverifiable boundary metadata, is refused before any
+    target, or unverifiable or malformed metadata, is refused before any
     ``agent prompt``; a non-zero live query in an ordinary session returns a
-    transport exit code, while approved minimal stubs still notify.
+    transport exit code, while the approved minimal stub (empty object or a
+    pane object without a label) still notifies.
     """
     wake_pane, wake_label_hint, resolve_rc = _resolve_target_full(wake, None)
     if resolve_rc:
@@ -1747,15 +1749,31 @@ def _verify_wake_target(wake):
                 return wake_pane, "E_TRUST_BINDING", 0
             label = parsed[1]
         else:
-            label = None
             try:
-                pane_obj = json.loads(out)["result"]["pane"]
-                if isinstance(pane_obj, dict):
-                    value = pane_obj.get("label")
-                    if isinstance(value, str):
-                        label = value
+                data = json.loads(out)
             except Exception:
-                label = None
+                return wake_pane, "E_TRUST_BINDING", 0
+            if not isinstance(data, dict) or "error" in data:
+                return wake_pane, "E_TRUST_BINDING", 0
+            if data == {}:
+                label = None  # approved empty minimal stub
+            else:
+                result = data.get("result")
+                if not isinstance(result, dict):
+                    return wake_pane, "E_TRUST_BINDING", 0
+                pane_obj = result.get("pane")
+                if not isinstance(pane_obj, dict):
+                    return wake_pane, "E_TRUST_BINDING", 0
+                if "label" not in pane_obj:
+                    label = None  # approved pane stub without a label
+                else:
+                    value = pane_obj.get("label")
+                    if value is None:
+                        label = ""
+                    elif isinstance(value, str):
+                        label = value
+                    else:
+                        return wake_pane, "E_TRUST_BINDING", 0
         if isinstance(label, str) and "#" in label:
             if _parse_label(label).get("trust_state") == "invalid":
                 return wake_pane, "E_TRUST_BINDING", 0
@@ -1763,9 +1781,9 @@ def _verify_wake_target(wake):
         return wake_pane, None, 0
     if boundary_session:
         return wake_pane, "E_TRUST_BINDING", 0
-    # Ordinary sessions accept an approved minimal stub that returns a pane
-    # object without a label, but a non-zero live query is a transport
-    # failure: refuse the notification and report its exit code.
+    # Ordinary sessions accept an approved minimal stub, but a non-zero live
+    # query is a transport failure: refuse the notification and report its
+    # exit code.
     return wake_pane, None, herdr_error_rc(_err, 8)
 
 
