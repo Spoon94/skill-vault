@@ -1224,10 +1224,14 @@ class TestDelegatedTrustGrant(TrustCase):
         ]
         target = world.add_pane(
             "w2:p9", label="", workspace="w2", kind="claude",
-            name="alder", foreground=[
-                {"pid": caf, "name": "caffeinate"},
-                {"pid": world.alloc_pid(), "name": "claude"},
-            ])
+            name="alder", foreground=[])
+        world.process_info["w2:p9"]["foreground_processes"] = [
+            {"pid": caf, "name": "caffeinate", "argv0": "caffeinate"},
+            {"pid": target["agent_pid"], "name": "claude",
+             "argv0": "claude"},
+        ]
+        world.process_info["w2:p9"]["foreground_process_group_id"] = (
+            target["agent_pid"])
         world.connect_caller(caller["agent_pid"])
         rc, out, err = self.run_full(
             world, self.grant_args(), env=self.MANAGED_ENV)
@@ -1552,8 +1556,14 @@ class TestDelegatedTrustGrant(TrustCase):
                     seen["n"] += 1
                     if seen["n"] == 2:
                         w.processes.pop(target["agent_pid"])
-                        w.add_process(w.alloc_pid(), target["shell_pid"],
+                        new_pid = w.alloc_pid()
+                        w.add_process(new_pid, target["shell_pid"],
                                       "2026-12-22 11:11:11", 1, "claude")
+                        w.process_info["w2:p9"][
+                            "foreground_process_group_id"] = new_pid
+                        w.process_info["w2:p9"]["foreground_processes"] = [
+                            {"pid": new_pid, "name": "claude",
+                             "argv0": "claude"}]
             world.hooks.append(hook)
             rc, out, err = self.run_full(
                 world, self.grant_args(), env=self.MANAGED_ENV)
@@ -1568,8 +1578,14 @@ class TestDelegatedTrustGrant(TrustCase):
             def after_hook(w, call, machine):
                 if call[:2] == ["agent", "rename"]:
                     w.processes.pop(target["agent_pid"])
-                    w.add_process(w.alloc_pid(), target["shell_pid"],
+                    new_pid = w.alloc_pid()
+                    w.add_process(new_pid, target["shell_pid"],
                                   "2026-12-22 11:11:11", 1, "claude")
+                    w.process_info["w2:p9"][
+                        "foreground_process_group_id"] = new_pid
+                    w.process_info["w2:p9"]["foreground_processes"] = [
+                        {"pid": new_pid, "name": "claude",
+                         "argv0": "claude"}]
             world.after_hooks.append(after_hook)
             rc, out, err = self.run_full(
                 world, self.grant_args(), env=self.MANAGED_ENV)
@@ -1716,6 +1732,11 @@ class TestDelegatedTrustGrant(TrustCase):
         self.assertFalse(hao._elapsed_consistent(10, 100, 0))
         self.assertFalse(hao._elapsed_consistent(None, 10, 0))
         self.assertFalse(hao._elapsed_consistent(10, 10, -1))
+        self.assertFalse(hao._elapsed_consistent(100, 98, 0.1))
+        self.assertFalse(hao._elapsed_consistent(100, 99, 2.0))
+        self.assertTrue(hao._elapsed_consistent(100, 100, 0.1))
+        self.assertTrue(hao._elapsed_consistent(100, 101, 0.1))
+        self.assertTrue(hao._elapsed_consistent(100, 102, 2.0))
         base = {"agent_pid": 11, "agent_start": "t1",
                 "shell_pid": 10, "shell_start": "t0",
                 "herdr_pid": 5, "agent_elapsed": 10,
@@ -1866,6 +1887,7 @@ class TestDelegatedTrustGrant(TrustCase):
                  "hao-birch-analyst-#trusted"),
                 ("pane", "get", "w2:p9"),
                 ("agent", "get", "w2:p9"),
+                ("pane", "process-info", "--pane", "w2:p9"),
             ])
         with self.subTest(case="dry_run"):
             world = FullWorld()
@@ -1931,6 +1953,48 @@ class TestDelegatedTrustGrant(TrustCase):
             for patch in reversed(patches):
                 patch.stop()
 
+    def test_ps_calls_force_c_locale(self):
+        calls = []
+
+        def fake(args, **kw):
+            calls.append((list(args), dict(kw)))
+            env = kw.get("env") or {}
+            if args[:2] == ["ps", "-o"] and "-p" in args:
+                pid = int(args[args.index("-p") + 1])
+                if env.get("LC_ALL") == "C":
+                    ppid = 1 if pid == 321 else 100
+                    row = (f"  {pid} {ppid} Tue Dec 22 19:48:10 2026 "
+                           f"00:05 /usr/bin/fixture\n")
+                else:
+                    row = (f"  {pid} 1 二 12/22 19:48:10 2026 "
+                           f"00:05 /usr/bin/fixture\n")
+                return mock.Mock(returncode=0, stdout=row, stderr="")
+            if args[:2] == ["ps", "-E"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout="claude HERDR_PANE_ID=w1:p1\n", stderr="")
+            if args[:3] == ["ps", "-ax", "-o"]:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=("  101 100 Tue Dec 22 19:48:10 2026 00:05 "
+                            "/usr/bin/claude\n"
+                            "  100 1 Tue Dec 22 19:48:10 2026 00:05 "
+                            "/bin/zsh\n"), stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.dict(os.environ, {"LC_ALL": "zh_CN.UTF-8"}), \
+                mock.patch.object(hao.subprocess, "run", side_effect=fake):
+            node = hao._os_process_info(321)
+            self.assertEqual(node["pid"], 321)
+            self.assertEqual(node["ppid"], 1)
+            self.assertEqual(
+                hao._os_process_pane_env_values(321), {"w1:p1"})
+            children = hao._os_direct_children(100)
+            self.assertEqual([c["pid"] for c in children], [101])
+            hao._ps_run(["-axww", "-o", "pid=,ppid=,pgid=,etime=,command="])
+        for args, kw in calls:
+            self.assertEqual((kw.get("env") or {}).get("LC_ALL"), "C", args)
+
     def test_pane_process_info_parser_shape_and_malformed(self):
         world = FullWorld()
         pane = world.add_pane("w2:p9", label="", workspace="w2",
@@ -1950,6 +2014,126 @@ class TestDelegatedTrustGrant(TrustCase):
                          "foreground_processes": [{"pid": "x"}]}):
                 world.process_info["w2:p9"] = bad
                 self.assertIsNone(hao._pane_process_info("w2:p9"))
+
+    def test_post_marker_target_generation_recheck(self):
+        with self.subTest(case="restart_after_marker"):
+            world, caller, target = self.standard()
+
+            def after_marker(w, call, machine):
+                if call[:2] == ["pane", "rename"]:
+                    w.processes.pop(target["agent_pid"])
+                    new_pid = w.alloc_pid()
+                    w.add_process(new_pid, target["shell_pid"],
+                                  "2026-12-22 12:00:00", 1, "claude")
+                    w.process_info["w2:p9"][
+                        "foreground_process_group_id"] = new_pid
+                    w.process_info["w2:p9"]["foreground_processes"] = [
+                        {"pid": new_pid, "name": "claude",
+                         "argv0": "claude"}]
+            world.after_hooks.append(after_marker)
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertNotIn("granted_by", out)
+            self.assertNotIn('"ok": true', out)
+            self.assertIn("actual permissions unknown", err)
+            self.assertIn("may already be active", err)
+            self.assertIn("show-trust", err)
+            self.assertEqual(len(world.renames(("agent", "rename"))), 1)
+            self.assertEqual(len(world.renames(("pane", "rename"))), 1)
+            self.assertEqual(target["pane"]["label"],
+                             "hao-birch-analyst-#trusted")
+
+        with self.subTest(case="missing_generation_after_marker"):
+            world, caller, target = self.standard()
+
+            def after_marker_missing(w, call, machine):
+                if call[:2] == ["pane", "rename"]:
+                    w.process_info["w2:p9"] = None
+            world.after_hooks.append(after_marker_missing)
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy_payload(out)["error_code"],
+                             "E_TRUST_BINDING")
+            self.assertNotIn("granted_by", out)
+            self.assertIn("actual permissions unknown", err)
+            self.assertIn("may already be active", err)
+            self.assertEqual(len(world.renames(("pane", "rename"))), 1)
+
+    def test_foreground_reconciliation_and_herdr_root(self):
+        with self.subTest(case="caller_foreground_other_process"):
+            world, caller, target = self.standard()
+            other = world.alloc_pid()
+            world.add_process(other, caller["shell_pid"],
+                              "2026-12-22 10:00:03", 5, "codex")
+            world.process_info["w1:p1"][
+                "foreground_process_group_id"] = other
+            world.process_info["w1:p1"]["foreground_processes"] = [
+                {"pid": other, "name": "codex", "argv0": "codex"}]
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
+            self.assertEqual(world.renames(), [])
+
+        with self.subTest(case="target_foreground_other_cli"):
+            world, caller, target = self.standard()
+            other = world.alloc_pid()
+            world.add_process(other, target["shell_pid"],
+                              "2026-12-22 10:00:03", 5, "codex")
+            world.process_info["w2:p9"][
+                "foreground_process_group_id"] = other
+            world.process_info["w2:p9"]["foreground_processes"] = [
+                {"pid": other, "name": "codex", "argv0": "codex"}]
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
+            self.assertEqual(world.renames(), [])
+
+        with self.subTest(case="foreground_mixes_two_recognized_clis"):
+            world, caller, target = self.standard()
+            other = world.alloc_pid()
+            world.add_process(other, target["agent_pid"],
+                              "2026-12-22 10:00:03", 5, "codex")
+            world.process_info["w2:p9"]["foreground_processes"] = [
+                {"pid": target["agent_pid"], "name": "claude",
+                 "argv0": "claude"},
+                {"pid": other, "name": "codex", "argv0": "codex"},
+            ]
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
+            self.assertEqual(world.renames(), [])
+
+        with self.subTest(case="missing_foreground_metadata"):
+            world, caller, target = self.standard()
+            world.process_info["w2:p9"][
+                "foreground_process_group_id"] = None
+            world.process_info["w2:p9"]["foreground_processes"] = []
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
+            self.assertEqual(world.renames(), [])
+
+        with self.subTest(case="root_is_not_herdr"):
+            world, caller, target = self.standard()
+            world.processes[caller["herdr_pid"]].update(
+                comm="not-herdr", name="not-herdr")
+            rc, out, err = self.run_full(
+                world, self.grant_args(), env=self.MANAGED_ENV)
+            self.assert_policy(rc, out, "E_TRUST_AUTHORITY")
+            self.assertEqual(world.renames(), [])
+
+    def test_herdr_root_env_conflict_does_not_veto_caller_chain(self):
+        world, caller, target = self.standard()
+        world.os_env[caller["herdr_pid"]] = {"w1:p2"}
+        rc, out, err = self.run_full(
+            world, self.grant_args(), env=self.MANAGED_ENV)
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["granted_by"], "agent:raven")
 
 
 if __name__ == "__main__":

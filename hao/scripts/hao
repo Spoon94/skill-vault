@@ -508,6 +508,11 @@ def _pane_process_info(pane):
         if (not isinstance(shell_pid, int) or isinstance(shell_pid, bool)
                 or shell_pid <= 0):
             return None
+        fg_group = info.get("foreground_process_group_id")
+        if fg_group is not None and (
+                not isinstance(fg_group, int) or isinstance(fg_group, bool)
+                or fg_group <= 0):
+            return None
         fg_raw = info.get("foreground_processes")
         if fg_raw is None:
             fg_raw = []
@@ -525,8 +530,7 @@ def _pane_process_info(pane):
         return {
             "pane_id": pane,
             "shell_pid": shell_pid,
-            "foreground_process_group_id": info.get(
-                "foreground_process_group_id"),
+            "foreground_process_group_id": fg_group,
             "tty": info.get("tty"),
             "foreground_processes": fg,
         }
@@ -544,6 +548,23 @@ def _normalize_process_name(value):
     return os.path.basename(first).lower()
 
 
+def _process_name_candidates(node):
+    if not isinstance(node, dict):
+        return []
+    values = []
+    for field in ("name", "comm", "argv0"):
+        value = node.get(field)
+        if isinstance(value, str) and value.strip():
+            values.append(value)
+    argv = node.get("argv")
+    if isinstance(argv, list) and argv and isinstance(argv[0], str):
+        values.append(argv[0])
+    cmdline = node.get("cmdline")
+    if isinstance(cmdline, str) and cmdline.strip():
+        values.append(cmdline.strip().split()[0])
+    return values
+
+
 def _process_matches_agent_kind(node, kind):
     if not isinstance(node, dict):
         return False
@@ -558,8 +579,8 @@ def _process_matches_agent_kind(node, kind):
             break
     if not names:
         names.add(key)
-    for field in ("name", "comm", "argv0"):
-        base = _normalize_process_name(node.get(field))
+    for raw in _process_name_candidates(node):
+        base = _normalize_process_name(raw)
         if not base:
             continue
         if base in names:
@@ -569,6 +590,68 @@ def _process_matches_agent_kind(node, kind):
                 if alias.startswith(base):
                     return True
     return False
+
+
+def _known_agent_kinds(node):
+    return {
+        canonical for canonical in _AGENT_KIND_PROCESS_NAMES
+        if _process_matches_agent_kind(node, canonical)
+    }
+
+
+def _process_is_herdr(node):
+    if not isinstance(node, dict):
+        return False
+    for raw in _process_name_candidates(node):
+        if _normalize_process_name(raw) == "herdr":
+            return True
+    return False
+
+
+def _reconcile_foreground_agent(info, candidate_pid, expected_kind):
+    """Reconcile the OS candidate with the foreground PID/PGID evidence."""
+    if not isinstance(info, dict):
+        return False
+    fg_pgid = info.get("foreground_process_group_id")
+    if (not isinstance(fg_pgid, int) or isinstance(fg_pgid, bool)
+            or fg_pgid <= 0):
+        return False
+    entries = info.get("foreground_processes")
+    if not isinstance(entries, list) or not entries:
+        return False
+    by_pid = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            return False
+        pid = item.get("pid")
+        if (not isinstance(pid, int) or isinstance(pid, bool)
+                or pid <= 0 or pid in by_pid):
+            return False
+        by_pid[pid] = item
+    if candidate_pid not in by_pid or fg_pgid not in by_pid:
+        return False
+    if candidate_pid != fg_pgid:
+        return False
+    if not _process_matches_agent_kind(by_pid[candidate_pid], expected_kind):
+        return False
+    expected_matches = [
+        pid for pid, item in by_pid.items()
+        if _process_matches_agent_kind(item, expected_kind)
+    ]
+    if expected_matches != [candidate_pid]:
+        return False
+    for pid, item in by_pid.items():
+        if pid == candidate_pid:
+            continue
+        if _known_agent_kinds(item):
+            return False
+    return True
+
+
+def _ps_env():
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    return env
 
 
 def _valid_elapsed(value):
@@ -605,8 +688,9 @@ def _parse_ps_row(line):
 def _parse_proc_stat(pid):
     base = os.path.join(PROC_ROOT, str(pid))
     try:
-        raw = open(os.path.join(base, "stat"), encoding="utf-8",
-                   errors="replace").read().strip()
+        with open(os.path.join(base, "stat"), encoding="utf-8",
+                  errors="replace") as fh:
+            raw = fh.read().strip()
     except Exception:
         return None
     left = raw.find("(")
@@ -623,16 +707,18 @@ def _parse_proc_stat(pid):
     except Exception:
         return None
     try:
-        comm_text = open(os.path.join(base, "comm"),
-                         encoding="utf-8", errors="replace").read().strip()
+        with open(os.path.join(base, "comm"),
+                  encoding="utf-8", errors="replace") as fh:
+            comm_text = fh.read().strip()
     except Exception:
         comm_text = ""
     if not comm_text:
         comm_text = comm
     elapsed = None
     try:
-        uptime_text = open(os.path.join(PROC_ROOT, "uptime"),
-                           encoding="utf-8").read().split()
+        with open(os.path.join(PROC_ROOT, "uptime"),
+                  encoding="utf-8") as fh:
+            uptime_text = fh.read().split()
         uptime = float(uptime_text[0])
         hz = (float(os.sysconf("SC_CLK_TCK"))
               if hasattr(os, "sysconf") else 100.0)
@@ -659,7 +745,8 @@ def _os_process_info(pid):
         proc = subprocess.run(
             ["ps", "-o", "pid=,ppid=,lstart=,etime=,comm=", "-p",
              str(pid)],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=5,
+            env=_ps_env())
     except Exception:
         return None
     if proc.returncode != 0:
@@ -692,7 +779,8 @@ def _os_direct_children(parent_pid):
     try:
         proc = subprocess.run(
             ["ps", "-ax", "-o", "pid=,ppid=,lstart=,etime=,comm="],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=5,
+            env=_ps_env())
     except Exception:
         return None
     if proc.returncode != 0:
@@ -711,8 +799,9 @@ def _os_process_pane_env_values(pid):
         return None
     if sys.platform.startswith("linux"):
         try:
-            raw = open(os.path.join(PROC_ROOT, str(pid), "environ"),
-                       "rb").read()
+            with open(os.path.join(PROC_ROOT, str(pid), "environ"),
+                      "rb") as fh:
+                raw = fh.read()
         except Exception:
             return None
         values = set()
@@ -723,7 +812,8 @@ def _os_process_pane_env_values(pid):
     try:
         proc = subprocess.run(
             ["ps", "-E", "-o", "command=", "-p", str(pid)],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=5,
+            env=_ps_env())
     except Exception:
         return None
     if proc.returncode != 0:
@@ -736,6 +826,8 @@ def _elapsed_consistent(old_elapsed, new_elapsed, wall_delta):
     """Check monotonic `etime` growth within display-resolution tolerance."""
     if (not _valid_elapsed(old_elapsed) or not _valid_elapsed(new_elapsed)
             or not _valid_elapsed(wall_delta)):
+        return False
+    if new_elapsed < old_elapsed:
         return False
     expected = old_elapsed + wall_delta
     return abs(new_elapsed - expected) <= 3.5
@@ -807,6 +899,8 @@ def _caller_process_binding(hint_pane, expected_agent_kind):
     herdr_node = _os_process_info(herdr_pid)
     if not herdr_node or herdr_node.get("pid") != herdr_pid:
         return None
+    if not _process_is_herdr(herdr_node):
+        return None
     children = _os_direct_children(shell_pid)
     if children is None:
         return None
@@ -823,6 +917,9 @@ def _caller_process_binding(hint_pane, expected_agent_kind):
     if len(candidates) != 1:
         return None
     agent = candidates[0]
+    if not _reconcile_foreground_agent(info, agent.get("pid"),
+                                       expected_agent_kind):
+        return None
     if len(chain) < 2:
         return None
     chain_agent = chain[-2]
@@ -834,7 +931,7 @@ def _caller_process_binding(hint_pane, expected_agent_kind):
         return None
     if chain_agent.get("start") != agent.get("start"):
         return None
-    for node in chain + [herdr_node]:
+    for node in chain:
         values = _os_process_pane_env_values(node.get("pid"))
         if values is None:
             continue
@@ -881,6 +978,9 @@ def _target_process_binding(pane, expected_agent_kind):
     if len(candidates) != 1:
         return None
     agent = candidates[0]
+    if not _reconcile_foreground_agent(info, agent.get("pid"),
+                                       expected_agent_kind):
+        return None
     if not isinstance(agent.get("start"), str) or not agent.get("start"):
         return None
     if not isinstance(shell_node.get("start"), str) \
@@ -1302,6 +1402,13 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
     readback_err, _agent = _trust_target_recheck(
         snapshot, name, machine, roles, expect_label=label,
         require_active_trusted=True)
+    if readback_err is None and target_binding is not None:
+        current = _target_process_binding(
+            snapshot["pane_id"], snapshot["agent_kind"])
+        if current is None:
+            readback_err = "E_TRUST_BINDING"
+        elif _compare_process_bindings(target_binding, current) != "ok":
+            readback_err = "E_TRUST_BINDING"
     if readback_err is not None:
         print("hao name: warning: the trust marker was written, but "
               "readback failed; actual permissions unknown; the target may "
@@ -4428,7 +4535,7 @@ def _proc_rows(root, pane=None):
 def _ps_run(args):
     try:
         out = subprocess.run(["ps"] + args, capture_output=True, text=True,
-                             timeout=5)
+                             timeout=5, env=_ps_env())
         if out.returncode != 0:
             return []
         return _ps_rows(out.stdout)
