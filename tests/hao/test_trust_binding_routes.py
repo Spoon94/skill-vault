@@ -1357,6 +1357,30 @@ class TestStopLabelThreeWay(RoutesCase):
                 self.assertEqual(
                     [c[-1] for c in keys], ["esc", "ctrl+c"])
 
+    def test_stop_rejects_error_envelope_and_non_object_result(self):
+        cases = (
+            ("error_envelope",
+             (0, '{"error":{"code":"backend_error","message":"term-LEAK"}}',
+              "")),
+            ("result_false", (0, '{"result":false}', "")),
+            ("result_string", (0, '{"result":"term-LEAK"}', "")),
+        )
+        for label, response in cases:
+            with self.subTest(case=label):
+                self.reset_state()
+                world = self._stop_world(response)
+                with mock.patch.object(routing.hao, "_settled_status",
+                                       return_value=("idle", True)):
+                    rc, out, err = self.run_world(
+                        world, ["stop", "w1:p2", "--json"],
+                        env=self.coord_env())
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_TRUST_BINDING")
+                self.assertEqual(
+                    world.calls_for(["agent", "send-keys"]), [])
+                self.assertNotIn("LEAK", out + err)
+
     def test_stop_rejects_wrong_or_missing_target_coordinates(self):
         cases = (
             ("wrong_pane",
@@ -1434,6 +1458,50 @@ class TestStopWaitsCandidates(RoutesCase):
                 env=self.coord_env())
         self.assertNotEqual(rc, 0, (out, err))
         self.assertIn("protected ledger", out + err)
+        terminate.assert_not_called()
+        self.assertEqual(world.calls_for(["agent", "send-keys"]), [])
+
+    def test_stop_waits_unreadable_candidate_aborts_before_actions(self):
+        world, procs, classes = self._waits_world()
+        world.agent("w1:p2")["agent_status"] = "working"
+        led = ledger_module()
+        ledger = led.Ledger()
+        ledger.write_running("111111111111", target="w1:p2",
+                             status="running", created=1.0)
+        ledger.write_running("222222222222", target="w1:p2",
+                             status="running", created=2.0,
+                             protected=True)
+        protected_path = os.path.join(self.state, "222222222222.json")
+        real_open = open
+        denied = []
+
+        def guarded_open(file, *args, **kwargs):
+            try:
+                target = os.fspath(file)
+            except TypeError:
+                target = None
+            if target == protected_path:
+                denied.append(target)
+                raise PermissionError("protected record unreadable")
+            return real_open(file, *args, **kwargs)
+
+        terminate = mock.Mock()
+        with mock.patch.object(routing.hao, "pane_processes",
+                               return_value=procs), \
+                mock.patch.object(routing.hao, "classify_processes",
+                                  return_value=classes), \
+                mock.patch.object(routing.hao, "_terminate_pids", terminate), \
+                mock.patch.object(routing.hao, "_settled_status",
+                                  return_value=("idle", True)), \
+                mock.patch("builtins.open", side_effect=guarded_open):
+            rc, out, err = self.run_world(
+                world, ["stop", "w1:p2", "--waits", "--json"],
+                env=self.coord_env())
+        self.assertEqual(rc, 8, (out, err))
+        self.assertIn("protected ledger read failed", out + err)
+        self.assertEqual(denied, [protected_path])
+        self.assertEqual(ledger.get("111111111111")["status"], "running")
+        self.assertEqual(ledger.get("222222222222")["status"], "running")
         terminate.assert_not_called()
         self.assertEqual(world.calls_for(["agent", "send-keys"]), [])
 

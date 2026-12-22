@@ -42,6 +42,15 @@ class BindingCase(TrustCase):
     def binding_path(self):
         return os.path.join(self.state, BINDING_NAME)
 
+    def marker_path(self, grant_id):
+        return os.path.join(self.state, f".trust-pending.{grant_id}")
+
+    def pending_markers(self):
+        if not os.path.isdir(self.state):
+            return []
+        return sorted(fn for fn in os.listdir(self.state)
+                      if fn.startswith(".trust-pending."))
+
     def reset_state(self):
         if os.path.islink(self.state) or os.path.isfile(self.state):
             try:
@@ -1937,6 +1946,261 @@ class TestTerminalInvalidationHardening(BindingCase):
             rc, out, err, _gate = self.grant_human(
                 world, pane="w1:p1", name="raven", role="analyst")
             self.assertEqual(rc, 0, (out, err))
+
+    def _hold_lock_busy(self):
+        ready = threading.Event()
+        release = threading.Event()
+
+        def holder():
+            with hao._trust_mutation_lock():
+                ready.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=holder, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(5))
+        return release, thread
+
+    def test_lock_busy_records_marker_and_stays_cleanup_when_hidden(self):
+        self.reset_state()
+        world, a = self._terminal_world()
+        self._appear(a)
+        grant_id = self.load_bindings()["bindings"]["local|w1:p1"]["grant_id"]
+        marker = self.marker_path(grant_id)
+        with self.patched_lock_root():
+            release, thread = self._hold_lock_busy()
+            try:
+                with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    status = hao._verify_trust_binding(
+                        None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(status, "cleanup")
+        self.assertTrue(os.path.isfile(marker))
+        st = os.lstat(marker)
+        self.assertTrue(stat.S_ISREG(st.st_mode))
+        self.assertEqual(st.st_uid, os.geteuid())
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+        self._clear_session(a)
+        status = hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles())
+        self.assertEqual(status, "cleanup")
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="cedar")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("needs manual cleanup", err)
+        self.assertEqual(world.renames(), [])
+        self.assertTrue(os.path.isfile(marker))
+
+    def test_lock_busy_fallback_preserves_other_seat_commit(self):
+        self.reset_state()
+        world, a = self._terminal_world()
+        self._appear(a)
+        grant_id = self.load_bindings()["bindings"]["local|w1:p1"]["grant_id"]
+        marker = self.marker_path(grant_id)
+        other = self.valid_record(
+            pane="w2:p9", name="cedar", role="analyst", kind="claude",
+            anchor="terminal", terminal_digest="a" * 64, grant_id="b" * 32)
+        with self.patched_lock_root():
+            ready = threading.Event()
+            fallback_done = threading.Event()
+            committed = threading.Event()
+            release = threading.Event()
+            errors = []
+
+            def holder():
+                try:
+                    with hao._trust_mutation_lock():
+                        table = self.ledger().load_trust_bindings()
+                        ready.set()
+                        if not fallback_done.wait(5):
+                            return
+                        table["bindings"]["local|w2:p9"] = other
+                        self.ledger().write_trust_bindings(table)
+                        committed.set()
+                        release.wait(5)
+                except Exception as exc:
+                    errors.append(exc)
+                    ready.set()
+
+            thread = threading.Thread(target=holder, daemon=True)
+            thread.start()
+            self.assertTrue(ready.wait(5))
+            try:
+                with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    status = hao._verify_trust_binding(
+                        None, "w1:p1", a["pane"], a["agent"], hao._roles())
+                self.assertEqual(status, "cleanup")
+                self.assertTrue(os.path.isfile(marker))
+                fallback_done.set()
+                self.assertTrue(committed.wait(5))
+            finally:
+                fallback_done.set()
+                release.set()
+                thread.join(5)
+            self.assertEqual(errors, [])
+            table = self.load_bindings()
+            self.assertIn("local|w2:p9", table["bindings"])
+            self.assertIn("local|w1:p1", table["bindings"])
+            self.assertTrue(os.path.isfile(marker))
+            self._clear_session(a)
+            status = hao._verify_trust_binding(
+                None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            self.assertEqual(status, "cleanup")
+            self.assertTrue(os.path.isfile(marker))
+
+    def test_lock_busy_fallback_does_not_resurrect_revoked_record(self):
+        self.reset_state()
+        world, a = self._terminal_world()
+        self._appear(a)
+        led = self.ledger()
+        grant_id = self.load_bindings()["bindings"]["local|w1:p1"]["grant_id"]
+        stale = led.load_trust_bindings()
+        self.assertTrue(hao._trust_binding_remove("local", "w1:p1"))
+        self.assertIsNone(led.load_trust_bindings())
+        real_load = led.load_trust_bindings
+        calls = {"n": 0}
+
+        def stale_once():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return stale
+            return real_load()
+
+        with self.patched_lock_root():
+            release, thread = self._hold_lock_busy()
+            try:
+                with mock.patch.object(led, "load_trust_bindings",
+                                       side_effect=stale_once), \
+                        mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    ok = hao._invalidate_terminal_grant(
+                        "local", "w1:p1", grant_id, led, False)
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertFalse(ok)
+        self.assertIsNone(led.load_trust_bindings())
+        self.assertEqual(self.pending_markers(), [])
+
+    def test_lock_busy_fallback_never_writes_binding_table(self):
+        self.reset_state()
+        world, a = self._terminal_world()
+        self._appear(a)
+        grant_id = self.load_bindings()["bindings"]["local|w1:p1"]["grant_id"]
+        led = self.ledger()
+        writer = mock.Mock(
+            side_effect=AssertionError("fallback must not write the table"))
+        with self.patched_lock_root():
+            release, thread = self._hold_lock_busy()
+            try:
+                with mock.patch.object(led, "write_trust_bindings", writer), \
+                        mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    status = hao._verify_trust_binding(
+                        None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(status, "cleanup")
+        writer.assert_not_called()
+        self.assertTrue(os.path.isfile(self.marker_path(grant_id)))
+
+    def test_revoke_removes_pending_marker_and_allows_new_grant(self):
+        self.reset_state()
+        world, a = self._terminal_world()
+        self._appear(a)
+        grant_id = self.load_bindings()["bindings"]["local|w1:p1"]["grant_id"]
+        marker = self.marker_path(grant_id)
+        with self.patched_lock_root():
+            release, thread = self._hold_lock_busy()
+            try:
+                with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    status = hao._verify_trust_binding(
+                        None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(status, "cleanup")
+        self.assertTrue(os.path.isfile(marker))
+        rc, out, err, _gate = self.revoke_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(os.path.exists(self.binding_path()))
+        self.assertEqual(self.pending_markers(), [])
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
+
+    def test_revoke_last_seats_leaves_no_markers_or_table(self):
+        self.reset_state()
+        world, a = self._terminal_world()
+        c = world.add_pane("w1:p3", label="", workspace="w1",
+                           kind="codex", name="alder")
+        c["agent"]["agent_session"] = None
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p3", name="clover", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        self._appear(a)
+        self._appear(c, value="sess-clover")
+        table = self.load_bindings()
+        ids = [table["bindings"][key]["grant_id"]
+               for key in ("local|w1:p1", "local|w1:p3")]
+        with self.patched_lock_root():
+            release, thread = self._hold_lock_busy()
+            try:
+                with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    statuses = [
+                        hao._verify_trust_binding(
+                            None, pane, entry["pane"], entry["agent"],
+                            hao._roles())
+                        for pane, entry in (("w1:p1", a), ("w1:p3", c))
+                    ]
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(statuses, ["cleanup", "cleanup"])
+        self.assertEqual(len(self.pending_markers()), 2)
+        for gid in ids:
+            self.assertTrue(os.path.isfile(self.marker_path(gid)))
+        for pane, name in (("w1:p1", "raven"), ("w1:p3", "clover")):
+            rc, out, err, _gate = self.revoke_human(
+                world, pane=pane, name=name, role="analyst")
+            self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(self.pending_markers(), [])
+        self.assertFalse(os.path.exists(self.binding_path()))
+
+    def test_clean_keeps_marker_with_existing_grant(self):
+        self.reset_state()
+        world, a = self._terminal_world()
+        self._appear(a)
+        grant_id = self.load_bindings()["bindings"]["local|w1:p1"]["grant_id"]
+        marker = self.marker_path(grant_id)
+        with self.patched_lock_root():
+            release, thread = self._hold_lock_busy()
+            try:
+                with mock.patch.object(hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                    status = hao._verify_trust_binding(
+                        None, "w1:p1", a["pane"], a["agent"], hao._roles())
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(status, "cleanup")
+        self.assertTrue(os.path.isfile(marker))
+        for argv in (["clean", "--json"], ["clean", "--all", "--json"]):
+            with self.subTest(argv=argv):
+                rc, out, err = self.run_full(world, argv)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertTrue(os.path.isfile(marker))
+                self.assertIn("local|w1:p1",
+                              self.load_bindings()["bindings"])
+        self.ledger().Ledger()._tidy()
+        self.assertTrue(os.path.isfile(marker))
+        self.assertIn("local|w1:p1", self.load_bindings()["bindings"])
 
     def test_shared_verification_rejects_agent_coordinate_conflicts(self):
         world = self.world()

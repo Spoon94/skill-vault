@@ -1495,18 +1495,25 @@ def _trust_binding_remove(record_machine, pane):
     bindings = table.get("bindings")
     if not isinstance(bindings, dict) or key not in bindings:
         return True
+    record = bindings[key]
+    grant_id = (record.get("grant_id")
+                if isinstance(record, dict) else None)
     del bindings[key]
     try:
         if bindings:
             led.write_trust_bindings(table)
         else:
             led.remove_trust_bindings_file()
-            try:
-                led.Ledger()._tidy()
-            except Exception:
-                pass
     except Exception:
         return False
+    if (grant_id is not None
+            and not led.remove_trust_pending_marker(grant_id)):
+        return False
+    if not bindings:
+        try:
+            led.Ledger()._tidy()
+        except Exception:
+            pass
     return True
 
 
@@ -1696,30 +1703,46 @@ def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles):
 
 
 def _mark_terminal_grant_pending(led, record_machine, pane, grant_id):
-    """Persist the pending-cleanup flag for one terminal-anchored grant.
+    """Persist the pending-cleanup marker for one terminal-anchored grant.
 
-    Best-effort fallback used when the trust write lock is busy.  Returns
-    True when the flag is present on disk for this generation.
+    Best-effort fallback used when the trust write lock is busy.  Never
+    writes the shared binding table; creates an independent per-generation
+    marker file.  Returns True when the pending state is present on disk for
+    this generation.
     """
     if not isinstance(grant_id, str) or not grant_id:
         return False
-    try:
+    key = _trust_binding_key(record_machine, pane)
+
+    def needed():
         table = led.load_trust_bindings()
         if table is None:
-            return True
+            return False
         bindings = table.get("bindings")
-        key = _trust_binding_key(record_machine, pane)
         record = bindings.get(key) if isinstance(bindings, dict) else None
         if not isinstance(record, dict):
-            return True
+            return False
         if record.get("grant_id") != grant_id:
-            return True
+            return False
         if record.get("anchor_kind") != "terminal":
+            return False
+        return record.get("pending_cleanup") is not True
+
+    try:
+        if not needed():
             return True
-        if record.get("pending_cleanup") is True:
-            return True
-        record["pending_cleanup"] = True
-        led.write_trust_bindings(table)
+        if not led.write_trust_pending_marker(grant_id):
+            return False
+        try:
+            still_needed = needed()
+        except Exception:
+            still_needed = True
+        if not still_needed:
+            led.remove_trust_pending_marker(grant_id)
+            try:
+                led.Ledger()._tidy()
+            except Exception:
+                pass
         return True
     except Exception:
         return False
@@ -1753,6 +1776,8 @@ def _invalidate_terminal_grant(record_machine, pane, grant_id, led,
             if record.get("pending_cleanup") is not True:
                 record["pending_cleanup"] = True
                 led.write_trust_bindings(table)
+            if not led.remove_trust_pending_marker(grant_id):
+                return False
             del bindings[key]
             if bindings:
                 led.write_trust_bindings(table)
@@ -1806,6 +1831,14 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
     if (not isinstance(record, dict) or record.get("machine") != record_machine
             or record.get("pane_id") != pane):
         return "invalid", record
+    grant_id = record.get("grant_id")
+    if led.trust_pending_marker_exists(grant_id):
+        if _trust_binding_raw_identity(
+                pane_obj, agent_obj, "agent_session") is not None:
+            if _invalidate_terminal_grant(
+                    record_machine, pane, grant_id, led, in_trust_lock):
+                return "changed", record
+        return "cleanup", record
     if record.get("pending_cleanup") is True:
         if _trust_binding_raw_identity(
                 pane_obj, agent_obj, "agent_session") is not None:
@@ -3373,11 +3406,13 @@ def _stop_live_label(pane, machine=None):
         return None, _policy_fail("E_TRUST_BINDING")
     if not isinstance(data, dict):
         return None, _policy_fail("E_TRUST_BINDING")
+    if "error" in data:
+        return None, _policy_fail("E_TRUST_BINDING")
     result = data.get("result")
     if result is None:
         return "", None
     if not isinstance(result, dict):
-        return "", None
+        return None, _policy_fail("E_TRUST_BINDING")
     pane_obj = result.get("pane")
     if pane_obj is None:
         return "", None
@@ -5798,10 +5833,16 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if waits and not dry_run:
         _led = _load_module("hao_ledger", "ledger.py")
         led = _led.Ledger()
+        failures = []
         try:
             waiting_on = led.running_for(
-                pane, machine, machine_match=machine_match)
+                pane, machine, machine_match=machine_match,
+                failures=failures)
         except Exception:
+            return fail(
+                8, "protected ledger read failed; nothing was cancelled "
+                   "or stopped")
+        if failures:
             return fail(
                 8, "protected ledger read failed; nothing was cancelled "
                    "or stopped")

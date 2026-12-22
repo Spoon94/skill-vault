@@ -228,6 +228,7 @@ def _write_egress_state(base, state, sync=True):
 
 
 TRUST_BINDINGS_NAME = ".trust-bindings"
+TRUST_PENDING_PREFIX = ".trust-pending."
 _TRUST_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TRUST_GRANT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -503,6 +504,92 @@ def remove_trust_bindings_file():
     _fsync_dir(base)
 
 
+def trust_pending_marker_name(grant_id):
+    """Validate one grant generation and return its marker basename."""
+    if (not isinstance(grant_id, str)
+            or not _TRUST_GRANT_ID_RE.fullmatch(grant_id)):
+        raise TrustBindingError("trust pending grant id")
+    return TRUST_PENDING_PREFIX + grant_id
+
+
+def write_trust_pending_marker(grant_id):
+    """Create the per-generation pending marker without taking a lock.
+
+    Returns True when the marker is a regular file owned by this user,
+    created now or already present.  Never follows a symlink and never
+    replaces an existing entry.
+    """
+    try:
+        name = trust_pending_marker_name(grant_id)
+        base = _trust_binding_write_dir()
+    except Exception:
+        return False
+    path = os.path.join(base, name)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+    except Exception:
+        return False
+    try:
+        os.close(fd)
+        _fsync_dir(base)
+    except OSError:
+        return False
+    return True
+
+
+def trust_pending_marker_exists(grant_id):
+    """True when a pending marker entry exists for this generation."""
+    try:
+        name = trust_pending_marker_name(grant_id)
+        base = state_dir()
+    except TrustBindingError:
+        return False
+    try:
+        os.lstat(os.path.join(base, name))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def remove_trust_pending_marker(grant_id):
+    """Remove one generation's pending marker; return True when absent."""
+    try:
+        name = trust_pending_marker_name(grant_id)
+    except TrustBindingError:
+        return False
+    base = state_dir()
+    try:
+        dst = os.lstat(base)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+            or dst.st_uid != os.geteuid()
+            or stat.S_IMODE(dst.st_mode) != 0o700):
+        return False
+    path = os.path.join(base, name)
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        _fsync_dir(base)
+    except OSError:
+        return False
+    return True
+
+
 class Ledger:
     def __init__(self):
         # Lazy on purpose: constructing a Ledger must not create anything.
@@ -692,8 +779,13 @@ class Ledger:
         with open(p) as f:
             return json.load(f)
 
-    def running_for(self, target, machine=None, machine_match=None):
-        """Running task records whose target pane is `target`, oldest first."""
+    def running_for(self, target, machine=None, machine_match=None,
+                    failures=None):
+        """Running task records whose target pane is `target`, oldest first.
+
+        When ``failures`` is a list, unreadable record files are recorded
+        there instead of being silently skipped; missing files are skipped.
+        """
         base = state_dir()
         out = []
         if not os.path.isdir(base):
@@ -704,7 +796,11 @@ class Ledger:
             try:
                 with open(os.path.join(base, fn)) as f:
                     rec = json.load(f)
+            except FileNotFoundError:
+                continue
             except Exception:
+                if failures is not None:
+                    failures.append(fn)
                 continue
             if (_record_occupies_seat(rec)
                     and rec.get("target") == target
