@@ -336,6 +336,94 @@ def _resolve_target_ex(target, machine=None):
     pane, _label, rc = _resolve_target_full(target, machine)
     return pane, rc
 
+
+def _resolve_trust_target(target, machine=None):
+    """Resolve a trust target to (pane, expected_tab, error_rc).
+
+    Only pane ids (including w:t:p), exact pane labels, and unique exact
+    agent names select a target. CLI agent kinds never resolve a target.
+    """
+    if not isinstance(target, str) or not target:
+        return target, None, fail(2, "target is required")
+    m = re.match(r"^(w\w+):(t\w+):(p\w+)$", target)
+    if m:
+        return f"{m.group(1)}:{m.group(3)}", m.group(2), None
+    if PANE_ID_RE.match(target):
+        return target, None, None
+    rc, out, err = run_herdr(["pane", "list"], machine)
+    if rc != 0:
+        return target, None, herdr_error_rc(err, 8)
+    try:
+        panes = json.loads(out)["result"]["panes"] if out else []
+    except Exception:
+        return target, None, fail(
+            8, "herdr returned invalid JSON for pane list")
+    if not isinstance(panes, list):
+        return target, None, fail(
+            8, "herdr returned invalid JSON for pane list")
+    rc, out, err = run_herdr(["agent", "list"], machine)
+    if rc != 0:
+        return target, None, herdr_error_rc(err, 8)
+    try:
+        agents = json.loads(out)["result"]["agents"] if out else []
+    except Exception:
+        return target, None, fail(
+            8, "herdr returned invalid JSON for agent list")
+    if not isinstance(agents, list):
+        return target, None, fail(
+            8, "herdr returned invalid JSON for agent list")
+    label_hits = set()
+    cli_type_hit = False
+    for p in panes:
+        if not isinstance(p, dict):
+            continue
+        if p.get("agent") == target:
+            cli_type_hit = True
+        label = p.get("label")
+        if isinstance(label, str) and label and label == target:
+            pane_id = p.get("pane_id")
+            if not isinstance(pane_id, str) or not pane_id.strip():
+                return target, None, fail(
+                    8, "herdr returned invalid JSON for pane list")
+            label_hits.add(pane_id)
+    name_hits = set()
+    for a in agents:
+        if not isinstance(a, dict):
+            continue
+        if a.get("name") == target:
+            pane_id = a.get("pane_id")
+            if not isinstance(pane_id, str) or not pane_id.strip():
+                return target, None, fail(
+                    8, "herdr returned invalid JSON for agent list")
+            name_hits.add(pane_id)
+    hits = sorted(label_hits | name_hits)
+    if len(hits) == 1:
+        return hits[0], None, None
+    if len(hits) > 1:
+        return target, None, fail(
+            6, f"trust target {target!r} is ambiguous between panes "
+               f"{', '.join(hits)}; pass a pane id")
+    if cli_type_hit:
+        return target, None, fail(
+            6, f"trust target {target!r} is an agent CLI kind, not a pane; "
+               f"pass a pane id")
+    return target, None, None
+
+
+def _trust_pane_tab_check(out, expected_tab, target):
+    """Return an error code when a tab-qualified pane id mismatches."""
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+    except Exception:
+        return fail(8, "herdr returned invalid pane metadata")
+    tab_id = pane_obj.get("tab_id") if isinstance(pane_obj, dict) else None
+    if not isinstance(tab_id, str) or not tab_id:
+        return fail(8, "herdr returned invalid pane metadata")
+    if tab_id != expected_tab:
+        return fail(3, f"pane {target} not found")
+    return None
+
+
 def resolve_target(target, machine=None):
     """Normalize w:t:p -> w:p; resolve label / agent name -> pane id."""
     return _resolve_target_ex(target, machine)[0]
@@ -1392,7 +1480,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
     nm = _load_module("names", "names.py")
     b = _boundary()
     roles = set(nm.ROLES)
-    pane, resolve_rc = _resolve_target_ex(target, machine)
+    pane, expected_tab, resolve_rc = _resolve_trust_target(target, machine)
     if resolve_rc:
         return resolve_rc
     hint_pane = os.environ.get("HERDR_PANE_ID") or None
@@ -1407,6 +1495,10 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
     rcg, outg, errg = run_herdr(["pane", "get", pane], machine)
     if rcg != 0:
         return herdr_error_rc(errg, 8)
+    if expected_tab is not None:
+        tab_rc = _trust_pane_tab_check(outg, expected_tab, target)
+        if tab_rc:
+            return tab_rc
     meta = _strict_trust_pane_metadata(
         outg, pane, require_workspace=managed)
     if meta is None:
@@ -1576,7 +1668,12 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
     if trusted:
         return _cmd_name_trusted(target, name, role, clear_role, force,
                                  dry_run, machine)
-    pane, resolve_rc = _resolve_target_ex(target, machine)
+    if untrusted:
+        pane, expected_tab, resolve_rc = _resolve_trust_target(
+            target, machine)
+    else:
+        expected_tab = None
+        pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
         return resolve_rc
     rc, out, err = run_herdr(["agent", "list"], machine)
@@ -1608,6 +1705,10 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
     rcg, outg, errg = run_herdr(["pane", "get", pane], machine)
     if rcg != 0:
         return herdr_error_rc(errg, 8)
+    if expected_tab is not None:
+        tab_rc = _trust_pane_tab_check(outg, expected_tab, target)
+        if tab_rc:
+            return tab_rc
     cur = ""
     if outg:
         try:

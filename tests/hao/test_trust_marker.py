@@ -2415,5 +2415,334 @@ class TestDelegatedTrustGrant(TrustCase):
                 self.assertIsNone(hao._os_direct_children(100))
 
 
+class TestStrictTrustTargets(TrustCase):
+    def argv(self, trusted, target, name="birch"):
+        flag = "--trusted" if trusted else "--untrusted"
+        return ["name", target, name, "--role", "analyst", flag, "--json"]
+
+    def run_resolution(self, world, trusted, target, name="birch"):
+        gate = mock.Mock(return_value=None)
+        rc, out, err = self.run_world(
+            world, self.argv(trusted, target, name), patch_gate=gate)
+        return rc, out, err, gate
+
+    def assert_rejected(self, rc, out, world, expected_rc, gate=None):
+        self.assertEqual(rc, expected_rc, out)
+        self.assertNotIn('"ok": true', out)
+        self.assertEqual(world.renames(), [])
+        if gate is not None:
+            gate.assert_not_called()
+
+    def broken_world(self, world, subcommand, payload):
+        original = world.fake
+
+        def fake(args, machine=None):
+            if list(args[:2]) == subcommand:
+                world.calls.append((machine, tuple(args)))
+                return 0, payload, ""
+            return original(args, machine)
+
+        world.fake = fake
+        return world
+
+    def test_unique_agent_name_ignores_cli_kind_and_pane_order(self):
+        for trusted in (True, False):
+            for order in ("cli_first", "seat_first"):
+                with self.subTest(trusted=trusted, order=order):
+                    cli = {"pane_id": "w2:p1", "label": "",
+                           "agent": "codex", "cwd": "repo"}
+                    seat = {"pane_id": "w2:p2",
+                            "label": "" if trusted
+                            else "hao-codex-analyst-#trusted",
+                            "agent": "claude", "cwd": "repo"}
+                    panes = [cli, seat] if order == "cli_first" else [seat, cli]
+                    world = World(
+                        panes=panes,
+                        agents=[{"pane_id": "w2:p2", "name": "codex",
+                                 "agent_status": "idle"}])
+                    rc, out, err, gate = self.run_resolution(
+                        world, trusted, "codex")
+                    self.assertEqual(rc, 0, (out, err))
+                    gate.assert_called_once()
+                    expected = ("hao-birch-analyst-#trusted" if trusted
+                                else "hao-birch-analyst")
+                    self.assertEqual(world._pane("w2:p2")["label"], expected)
+                    self.assertEqual(world._agent("w2:p2")["name"], "birch")
+                    self.assertEqual(world._pane("w2:p1")["label"], "")
+                    self.assertCountEqual(
+                        [r[2:] for r in world.renames()],
+                        [("w2:p2", "birch"), ("w2:p2", expected)])
+
+    def test_exact_label_hit_for_both_flags(self):
+        for trusted in (True, False):
+            with self.subTest(trusted=trusted):
+                target = ("hao-codex-analyst" if trusted
+                          else "hao-codex-analyst-#trusted")
+                world = World(
+                    panes=[
+                        {"pane_id": "w2:p1", "label": "hao-other-developer",
+                         "agent": "claude", "cwd": "repo"},
+                        {"pane_id": "w2:p2", "label": target,
+                         "agent": "claude", "cwd": "repo"},
+                    ],
+                    agents=[{"pane_id": "w2:p2", "name": "codex",
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, target)
+                self.assertEqual(rc, 0, (out, err))
+                gate.assert_called_once()
+                expected = ("hao-birch-analyst-#trusted" if trusted
+                            else "hao-birch-analyst")
+                self.assertEqual(world._pane("w2:p2")["label"], expected)
+                self.assertEqual(world._agent("w2:p2")["name"], "birch")
+                self.assertEqual(world._pane("w2:p1")["label"],
+                                 "hao-other-developer")
+
+    def test_pane_id_and_tab_qualified_id_make_zero_resolution_calls(self):
+        for target, expected in (
+                ("w2:p9", ("w2:p9", None)),
+                ("w2:t1:p9", ("w2:p9", "t1"))):
+            with self.subTest(target=target):
+                with mock.patch.object(
+                        hao, "run_herdr",
+                        side_effect=AssertionError("resolution must not call herdr")):
+                    self.assertEqual(
+                        hao._resolve_trust_target(target),
+                        (expected[0], expected[1], None))
+        with mock.patch.object(
+                hao, "run_herdr",
+                side_effect=AssertionError("empty target must not call herdr")):
+            rc = hao._resolve_trust_target("")[2]
+        self.assertEqual(rc, 2)
+        hao._ERROR_DETAIL = None
+
+    def test_pane_id_direct_and_tab_qualified_positive(self):
+        for trusted in (True, False):
+            with self.subTest(trusted=trusted, target="pane_id"):
+                world = World(
+                    panes=[{"pane_id": "w2:p9", "label": "",
+                            "agent": "claude", "cwd": "repo"}],
+                    agents=[{"pane_id": "w2:p9", "name": "alder",
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "w2:p9")
+                self.assertEqual(rc, 0, (out, err))
+                gate.assert_called_once()
+                self.assertEqual(
+                    world._pane("w2:p9")["label"],
+                    "hao-birch-analyst-#trusted" if trusted
+                    else "hao-birch-analyst")
+            with self.subTest(trusted=trusted, target="tab_qualified"):
+                world = World(
+                    panes=[{"pane_id": "w2:p9", "label": "",
+                            "agent": "claude", "cwd": "repo",
+                            "tab_id": "t1"}],
+                    agents=[{"pane_id": "w2:p9", "name": "alder",
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "w2:t1:p9")
+                self.assertEqual(rc, 0, (out, err))
+                gate.assert_called_once()
+                self.assertEqual(
+                    world._pane("w2:p9")["label"],
+                    "hao-birch-analyst-#trusted" if trusted
+                    else "hao-birch-analyst")
+
+    def test_resolution_rejections_for_both_flags(self):
+        for trusted in (True, False):
+            full_label = ("hao-codex-analyst" if trusted
+                          else "hao-codex-analyst-#trusted")
+            with self.subTest(flag=trusted, case="cli_type_only"):
+                world = World(
+                    panes=[{"pane_id": "w1:p1", "label": "",
+                            "agent": "codex", "cwd": "repo"}],
+                    agents=[])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "codex")
+                self.assert_rejected(rc, out, world, 6, gate)
+            with self.subTest(flag=trusted, case="two_same_label"):
+                world = World(
+                    panes=[
+                        {"pane_id": "w2:p1", "label": full_label,
+                         "agent": "claude", "cwd": "repo"},
+                        {"pane_id": "w2:p2", "label": full_label,
+                         "agent": "claude", "cwd": "repo"},
+                    ],
+                    agents=[])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, full_label)
+                self.assert_rejected(rc, out, world, 6, gate)
+            with self.subTest(flag=trusted, case="two_same_agent_name"):
+                world = World(
+                    panes=[
+                        {"pane_id": "w2:p1", "label": "",
+                         "agent": "claude", "cwd": "repo"},
+                        {"pane_id": "w2:p2", "label": "",
+                         "agent": "claude", "cwd": "repo"},
+                    ],
+                    agents=[
+                        {"pane_id": "w2:p1", "name": "codex",
+                         "agent_status": "idle"},
+                        {"pane_id": "w2:p2", "name": "codex",
+                         "agent_status": "idle"},
+                    ])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "codex")
+                self.assert_rejected(rc, out, world, 6, gate)
+            with self.subTest(flag=trusted, case="label_hit_and_name_hit"):
+                world = World(
+                    panes=[
+                        {"pane_id": "w2:p1", "label": full_label,
+                         "agent": "claude", "cwd": "repo"},
+                        {"pane_id": "w2:p2", "label": "",
+                         "agent": "claude", "cwd": "repo"},
+                    ],
+                    agents=[{"pane_id": "w2:p2", "name": full_label,
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, full_label)
+                self.assert_rejected(rc, out, world, 6, gate)
+            with self.subTest(flag=trusted, case="zero_hits"):
+                world = World(
+                    panes=[{"pane_id": "w2:p1", "label": "hao-other-developer",
+                            "agent": "claude", "cwd": "repo"}],
+                    agents=[{"pane_id": "w2:p1", "name": "alder",
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "absent")
+                self.assert_rejected(rc, out, world, 3, gate)
+            for target in ("Codex", "cod"):
+                with self.subTest(flag=trusted, case="no_fold_or_prefix_" + target):
+                    world = World(
+                        panes=[{"pane_id": "w2:p1", "label": "hao-codex-analyst",
+                                "agent": "codex", "cwd": "repo"}],
+                        agents=[{"pane_id": "w2:p1", "name": "codex",
+                                 "agent_status": "idle"}])
+                    rc, out, err, gate = self.run_resolution(
+                        world, trusted, target)
+                    self.assert_rejected(rc, out, world, 3, gate)
+
+    def test_tab_qualifier_rejections_for_both_flags(self):
+        for trusted in (True, False):
+            with self.subTest(flag=trusted, case="wrong_tab"):
+                world = World(
+                    panes=[{"pane_id": "w2:p9", "label": "",
+                            "agent": "claude", "cwd": "repo",
+                            "tab_id": "t2"}],
+                    agents=[{"pane_id": "w2:p9", "name": "alder",
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "w2:t1:p9")
+                self.assert_rejected(rc, out, world, 3, gate)
+            with self.subTest(flag=trusted, case="missing_tab_id"):
+                world = World(
+                    panes=[{"pane_id": "w2:p9", "label": "",
+                            "agent": "claude", "cwd": "repo"}],
+                    agents=[{"pane_id": "w2:p9", "name": "alder",
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "w2:t1:p9")
+                self.assert_rejected(rc, out, world, 8, gate)
+                self.assertIn(
+                    "herdr returned invalid pane metadata", err)
+            with self.subTest(flag=trusted, case="non_string_tab_id"):
+                world = World(
+                    panes=[{"pane_id": "w2:p9", "label": "",
+                            "agent": "claude", "cwd": "repo",
+                            "tab_id": 12}],
+                    agents=[{"pane_id": "w2:p9", "name": "alder",
+                             "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "w2:t1:p9")
+                self.assert_rejected(rc, out, world, 8, gate)
+                self.assertIn(
+                    "herdr returned invalid pane metadata", err)
+
+    def test_malformed_list_and_missing_pane_id_for_both_flags(self):
+        for trusted in (True, False):
+            full_label = ("hao-codex-analyst" if trusted
+                          else "hao-codex-analyst-#trusted")
+            with self.subTest(flag=trusted, case="label_hit_missing_pane_id"):
+                world = World(
+                    panes=[{"label": full_label, "agent": "claude",
+                            "cwd": "repo"}],
+                    agents=[])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, full_label)
+                self.assert_rejected(rc, out, world, 8, gate)
+                self.assertIn(
+                    "herdr returned invalid JSON for pane list", err)
+            with self.subTest(flag=trusted, case="name_hit_missing_pane_id"):
+                world = World(
+                    panes=[{"pane_id": "w2:p1", "label": "",
+                            "agent": "claude", "cwd": "repo"}],
+                    agents=[{"name": "codex", "agent_status": "idle"}])
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "codex")
+                self.assert_rejected(rc, out, world, 8, gate)
+                self.assertIn(
+                    "herdr returned invalid JSON for agent list", err)
+            with self.subTest(flag=trusted, case="agent_list_bad_json"):
+                world = self.broken_world(
+                    World(
+                        panes=[{"pane_id": "w2:p1", "label": full_label,
+                                "agent": "claude", "cwd": "repo"}],
+                        agents=[]),
+                    ["agent", "list"], "{broken")
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, full_label)
+                self.assert_rejected(rc, out, world, 8, gate)
+                self.assertIn(
+                    "herdr returned invalid JSON for agent list", err)
+            with self.subTest(flag=trusted, case="pane_list_not_a_list"):
+                world = self.broken_world(
+                    World(panes=[], agents=[]),
+                    ["pane", "list"],
+                    json.dumps({"result": {"panes": {"pane_id": "w2:p1"}}}))
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, "missing")
+                self.assert_rejected(rc, out, world, 8, gate)
+                self.assertIn(
+                    "herdr returned invalid JSON for pane list", err)
+            with self.subTest(flag=trusted, case="agent_list_not_a_list"):
+                world = self.broken_world(
+                    World(
+                        panes=[{"pane_id": "w2:p1", "label": full_label,
+                                "agent": "claude", "cwd": "repo"}],
+                        agents=[]),
+                    ["agent", "list"],
+                    json.dumps({"result": {"agents": "bad"}}))
+                rc, out, err, gate = self.run_resolution(
+                    world, trusted, full_label)
+                self.assert_rejected(rc, out, world, 8, gate)
+                self.assertIn(
+                    "herdr returned invalid JSON for agent list", err)
+
+    def test_plain_name_keeps_original_resolution(self):
+        world = World(
+            panes=[
+                {"pane_id": "w2:p1", "label": "",
+                 "agent": "codex", "cwd": "repo"},
+                {"pane_id": "w2:p2", "label": "",
+                 "agent": "claude", "cwd": "repo"},
+            ],
+            agents=[
+                {"pane_id": "w2:p1", "name": "alder",
+                 "agent_status": "idle"},
+                {"pane_id": "w2:p2", "name": "codex",
+                 "agent_status": "idle"},
+            ])
+        with mock.patch.object(
+                hao, "_resolve_trust_target",
+                side_effect=AssertionError("plain name must not use strict target")):
+            rc, out, err = self.run_world(
+                world, ["name", "codex", "cedar", "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(world._pane("w2:p1")["label"], "hao-cedar")
+        self.assertEqual(world._agent("w2:p1")["name"], "cedar")
+        self.assertEqual(world._pane("w2:p2")["label"], "")
+        self.assertEqual(world._agent("w2:p2")["name"], "codex")
+
+
 if __name__ == "__main__":
     unittest.main()
