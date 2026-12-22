@@ -1892,10 +1892,18 @@ def cmd_done(token, summary, final=False):
             release_failed = True
     if one_way_done:
         if l is not None and ledger_done_written:
+            removed = False
             try:
-                l.consume(sid)
+                removed = bool(l.consume(sid))
             except Exception as e:
                 _ledger_warn(e)
+            still_there = True
+            if removed:
+                try:
+                    still_there = l.get(sid) is not None
+                except Exception:
+                    still_there = True
+            if not removed or still_there:
                 release_failed = True
                 try:
                     l.mark_release_failed(sid)

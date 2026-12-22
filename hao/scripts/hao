@@ -1486,6 +1486,13 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
     # without reserving a running record so they cannot hold the coordinator.
     ledger_less = bool(one_way and (text_only or machine is not None))
     if ledger_less:
+        led = _load_module("hao_ledger", "ledger.py")
+        try:
+            active = led.Ledger().running_for(pane, machine=machine)
+        except Exception:
+            return fail(8, "protected ledger unavailable")
+        if active:
+            return _policy_fail("E_ROUTE_DENIED")
         prompt = build_prompt(text, token, None, text_only=True, tier=tier,
                               max_lines=max_lines, role=role)
         rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
@@ -1512,11 +1519,6 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
     led = _load_module("hao_ledger", "ledger.py")
     try:
         l = led.Ledger()
-        if one_way:
-            for old in l.running_for(pane, machine=machine):
-                if (old.get("one_way") is True
-                        and not old.get("release_failed")):
-                    l.consume(old["shortid"])
         fields = {
             "boundary_version": 1,
             "classification": "ordinary",
