@@ -2,7 +2,7 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
-## 2026-12-22 · #TBD Delegated trust grants and trust confirmation terminal fix (pending merge)
+## 2026-12-22 · #42 Delegated trust grants and trust confirmation terminal fix (pending merge)
 
 - Fixed the human `--trusted` / `--untrusted` confirmation gate on macOS control terminals: `/dev/tty` is opened as an unbuffered binary stream and wrapped in a UTF-8 `TextIOWrapper` with explicit flush and close cleanup, so the confirmation prompt appears instead of failing before display. Added real controlling-PTY regression tests for grant/revoke success, wrong confirmations, VEOF, invalid UTF-8, non-TTY stdin/stderr, no controlling terminal, and CLI end-to-end flow.
 - Added delegated `--trusted` grants after the first human grant: an active trusted agent may grant another online local pane after `hao` verifies strict caller metadata, local `pane process-info --pane <caller>` `shell_pid` and a contiguous PPID chain to the unique live matching agent main process and non-PID-1 parent (environment values are only a conflict veto), plus target `pane process-info --pane <target>` `shell_pid` and unique live direct agent child start-time/`etime` evidence rechecked before naming and before the marker. Missing, ambiguous, tree-outside, same-name-restart, or remote-target evidence fails closed with zero marker writes to human confirmation; managed self-grant is refused before the already-trusted check.
