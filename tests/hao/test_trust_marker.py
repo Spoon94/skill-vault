@@ -2320,14 +2320,14 @@ class TestDelegatedTrustGrant(TrustCase):
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         with mock.patch.dict(os.environ, {"LC_ALL": "zh_CN.UTF-8"}), \
+                mock.patch.object(hao.sys, "platform", "darwin"), \
                 mock.patch.object(hao.subprocess, "run", side_effect=fake):
             node = hao._os_process_info(321)
             self.assertEqual(node["pid"], 321)
             self.assertEqual(node["ppid"], 1)
             self.assertEqual(
                 hao._os_process_pane_env_values(321), {"w1:p1"})
-            with mock.patch.object(hao.sys, "platform", "darwin"):
-                children = hao._os_direct_children(100)
+            children = hao._os_direct_children(100)
             self.assertEqual([c["pid"] for c in children], [101, 102])
             hao._ps_run(["-axww", "-o", "pid=,ppid=,pgid=,etime=,command="])
         for args, kw in calls:
