@@ -52,6 +52,16 @@ This page is read-only inventory; no resources are changed by default. **Close r
 - `status --machine` does not report the remote process tree; `stop --machine` does not kill remote processes.
 - Remote dissolve is stub-verified only; the first real-machine run needs a human watching.
 
+## `#trusted` teams: dissolve, model switch, or shrink
+
+When dissolving, switching the UI model, or shrinking a team that has `#trusted` seats, in addition to the normal 7 steps:
+
+1. **Stop dispatch**: finish or cancel in-flight work; do not start new high-side tasks.
+2. **Revoke markers first**: from a human interactive terminal run `hao name <pane> <name> --untrusted` (add `--machine <profile>` for remote seats) for every trusted pane; `restore` also strips markers before restoring plain names, but never restores trust.
+3. **Verify no residue**: confirm high-side results, remote scratch material, and the session temporary audit are zero-residue or cleared after human review, and re-run `hao list --all-machines --project <project> --status --show-trust --json`.
+4. **Continue with teardown**: follow the 7-step teardown above and the Boundary Gate checklist in `references/boundary-gate.md`.
+5. **Hard rule**: never reuse a session that held high-side context for a low-side role. Start a fresh agent session and re-verify the environment before any low-side work.
+
 ## Single-member move pane, expand/shrink, and worktree
 
 - **Move pane (context >=75%)**: `hao status <pane> --json` confirm no in-flight task -> gracefully exit old agent without closing pane or clearing label -> `herdr agent start` -> `hao restore`.

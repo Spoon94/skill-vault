@@ -479,9 +479,10 @@ class TestStatusMachine(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual([a for _m, a in calls],
                          [("machine", "status", "m1"),
+                          ("machine", "list", "--json"),
                           ("agent", "get", "w1:p1"),
                           ("pane", "get", "w1:p1")])
-        self.assertEqual([m for m, _a in calls], [None, "m1", "m1"])
+        self.assertEqual([m for m, _a in calls], [None, None, "m1", "m1"])
         data = json.loads(out)
         self.assertEqual((data["machine"], data["presence"]),
                          ("m1", "online"))
@@ -493,6 +494,7 @@ class TestStatusMachine(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual([a for _m, a in calls],
                          [("machine", "status", "m1"),
+                          ("machine", "list", "--json"),
                           ("pane", "list"),
                           ("agent", "get", "w1:p1"),
                           ("pane", "get", "w1:p1")])
@@ -506,6 +508,7 @@ class TestStatusMachine(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual([a for _m, a in calls],
                          [("machine", "status", "m1"),
+                          ("machine", "list", "--json"),
                           ("pane", "list"),
                           ("agent", "list"),
                           ("agent", "get", "w1:p1"),

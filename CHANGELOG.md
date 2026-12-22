@@ -2,6 +2,12 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-22 · #40 Information boundary for hao and hao-team (pending merge)
+
+- Added the `#trusted` pane-label information boundary: fail-closed live trust parsing, human-only `--trusted`/`--untrusted` authorization, lifecycle and `restore` marker stripping, protected routing across `ask`/`say`/`wait`/`done`/`result`/management commands, approved high-side `--intent`/`--ref` inputs, 80-column gate, structured `recent-unwrapped` reads, and sender integrity frames.
+- Added fused egress (`hao release` and `hao ask --card`) with session-temporary `$HAO_EGRESS_CONFIG`, `recipient_scopes` pair checks, shared final payload guard, fixed exit 11 redacted errors, zero bypass switches, session quota that never resets, and two-phase six-field session audit; added read-only `hao doctor --machine <profile> --boundary` and `hao/references/boundary.md`.
+- Added `hao-team` Boundary Gate documentation and rules for sensitive team formation, layout 80-column floor, CLI launch verification, teardown, and remote isolation disclosure; synced bilingual root README index rows and `hao` documentation. Remote protected paths are `stub-verified only` without a real profile, and `herdr` v0.9.5 has no pane-level access control.
+
 ## 2026-12-21 · #38 Prune unused upstream skills, sync vendored skills, and translate hao/hao-team to English (pending merge)
 
 - **Guardrails**: add a stdlib repository validator (`tests/test_repo_skills.py`) and `docs/upstream-manifest.json` recording per-skill origin, release tag, pinned commit, review head, license, merge strategy, local adaptations, `excluded_paths`, and verification evidence; point the Codex install paths in `INSTALL.md` / `INSTALL.zh.md` to `~/.agents/skills/` and project `.agents/skills/`; add `rule-diet/agents/openai.yaml` with implicit invocation disabled while keeping `show-me`'s field; narrow the `AGENTS.md` / `AGENTS.zh.md` frontmatter rules (`compatibility` only when prerequisites exist; descriptions must be valid YAML strings).

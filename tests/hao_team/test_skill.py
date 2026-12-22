@@ -14,8 +14,24 @@ CLI = TEAM / "references" / "cli-launch.md"
 MODES = TEAM / "references" / "mode-selection.md"
 LAYOUTS = TEAM / "references" / "layouts.md"
 TEARDOWN = TEAM / "references" / "teardown.md"
+BOUNDARY = TEAM / "references" / "boundary-gate.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
-ALLOWED_HAO = set()
+# Exact hao/ paths touched by this information-boundary PR. After merge, a
+# follow-up small PR restores this allowlist to an empty set.
+ALLOWED_HAO = {
+    "hao/CHANGELOG.md",
+    "hao/README.md",
+    "hao/SKILL.md",
+    "hao/references/boundary.md",
+    "hao/references/protocol.md",
+    "hao/references/remote.md",
+    "hao/references/restore.md",
+    "hao/references/workflow.md",
+    "hao/scripts/boundary.py",
+    "hao/scripts/hao",
+    "hao/scripts/ledger.py",
+    "hao/scripts/waiting.py",
+}
 
 sys.path.insert(0, str(HAO.parent))
 _loader = SourceFileLoader("hao", str(HAO))
@@ -63,8 +79,9 @@ class TestSkillDocs(unittest.TestCase):
         self.modes = read(MODES)
         self.layouts = read(LAYOUTS)
         self.teardown = read(TEARDOWN)
+        self.boundary = read(BOUNDARY)
         self.all = "\n".join((self.skill, self.cli, self.modes,
-                              self.layouts, self.teardown))
+                              self.layouts, self.teardown, self.boundary))
 
     def test_files_and_line_limits(self):
         self.assertTrue(SKILL.is_file())
@@ -77,11 +94,14 @@ class TestSkillDocs(unittest.TestCase):
         self.assertLessEqual(len(self.layouts.splitlines()), 90)
         self.assertTrue(TEARDOWN.is_file())
         self.assertLessEqual(len(self.teardown.splitlines()), 110)
+        self.assertTrue(BOUNDARY.is_file())
+        self.assertLessEqual(len(self.boundary.splitlines()), 80)
 
     def test_mode_selection_is_linked(self):
         self.assertIn("references/mode-selection.md", self.skill)
         self.assertIn("references/layouts.md", self.skill)
         self.assertIn("references/teardown.md", self.skill)
+        self.assertIn("references/boundary-gate.md", self.skill)
         self.assertIn("Decide first: should this be a team?", self.skill)
 
     def test_frontmatter(self):
@@ -102,6 +122,40 @@ class TestSkillDocs(unittest.TestCase):
                        "humans handle SSH authentication",
                        "never install or start the remote server automatically"):
             self.assertIn(phrase, self.skill)
+
+    def test_boundary_gate_and_remote_isolation_disclosure(self):
+        for phrase in ("Boundary Gate", "Before team formation",
+                       "After startup", "never grants trust by itself"):
+            self.assertIn(phrase, self.boundary)
+        for phrase in ("#trusted", "80 columns", "synthetic", "real data",
+                       "stub-verified only"):
+            self.assertIn(phrase, self.boundary)
+        self.assertIn("no pane-level access control", self.boundary)
+        self.assertIn("Remote isolation separates where data is stored, "
+                      "not who can read a remote pane.", self.boundary)
+        self.assertIn("hao doctor --machine <profile> --boundary --json",
+                      self.skill)
+        self.assertIn("Boundary Gate", self.skill)
+        self.assertIn("hard floor of `>=80` columns", self.layouts)
+        self.assertIn("pane/tab layout only manages capacity", self.layouts)
+        self.assertIn("#trusted", self.cli)
+        self.assertIn("after any UI model switch", self.cli)
+        self.assertIn("never reuse a session that held high-side context "
+                      "for a low-side role", self.teardown)
+        self.assertIn("--untrusted", self.teardown)
+        self.assertIn("boundary team", self.modes)
+        self.assertIn("isolated handling", self.modes)
+
+    def test_boundary_gate_does_not_copy_roles_or_score_tables(self):
+        for role in ("strategist", "prodmanager", "planner", "architect",
+                     "arbiter", "techlead", "developer", "reviewer"):
+            self.assertNotIn(role, self.boundary)
+        self.assertIsNone(
+            re.search(r"(?im)^\|\s*(?:cli|model|kind)\s*\|",
+                      self.boundary))
+        self.assertIn("no CLI or model trust score table", self.boundary)
+        self.assertIn("no copied role/formation data", self.skill)
+        self.assertNotIn("../hao/references/", self.boundary)
 
     def test_all_machines_inventory_and_true_removal(self):
         for name, text in (("SKILL.md", self.skill),

@@ -18,6 +18,8 @@ HAO_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
 
 PANE_ID_RE = re.compile(r"^w\w+:p\w+$")
 
+_POLICY_ERROR = None
+
 def _hao_script():
     try:
         return os.path.realpath(__file__)
@@ -167,35 +169,170 @@ def herdr_error_rc(stderr, fallback=8):
         _set_error(stderr.strip())
     return ERR.get(code, fallback) if code else fallback
 
-def _resolve_target_ex(target, machine=None):
-    """Returns (pane, error_rc); error_rc is set on a herdr/JSON failure."""
+_INVALID_PANE_LABEL = object()
+
+def _pane_get_metadata(out, expected_pane):
+    """Parse strict `pane get` metadata; return (pane_obj, label) or None.
+
+    Missing/malformed responses, coordinate mismatch, or a missing/non-string
+    label are unverified metadata and must stop dispatch.  Used only when a
+    boundary session is active.
+    """
+    if not out:
+        return None
+    try:
+        data = json.loads(out)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    result = data.get("result")
+    if not isinstance(result, dict):
+        return None
+    pane_obj = result.get("pane")
+    if not isinstance(pane_obj, dict):
+        return None
+    if pane_obj.get("pane_id") != expected_pane:
+        return None
+    if "label" not in pane_obj:
+        return None
+    label = pane_obj.get("label")
+    if label is None:
+        label = ""
+    if not isinstance(label, str):
+        return None
+    return pane_obj, label
+
+def _boundary_strict_context():
+    """True when a boundary session is active.
+
+    Boundary sessions have an egress config or protected ledger records;
+    missing, malformed, or unverified endpoint metadata is fail-closed inside
+    them.  Ordinary sessions keep the legacy metadata handling.
+    """
+    if os.environ.get("HAO_EGRESS_CONFIG"):
+        return True
+    try:
+        return _any_active_protected_records(active_only=False)
+    except AttributeError:
+        return False
+    except Exception:
+        return True
+
+def _caller_label_from_panes(panes, machine=None, strict=False):
+    """Reuse the local pane list already fetched for target resolution."""
+    if machine is not None:
+        return None
+    pid = os.environ.get("HERDR_PANE_ID")
+    if not pid:
+        return None
+    for p in panes or []:
+        if isinstance(p, dict) and p.get("pane_id") == pid:
+            if strict:
+                if "label" not in p:
+                    return _INVALID_PANE_LABEL
+                value = p.get("label")
+                if value is None:
+                    return ""
+                return value if isinstance(value, str) else _INVALID_PANE_LABEL
+            return p.get("label") or ""
+    return None
+
+def _resolve_target_ctx(target, machine=None, strict=False):
+    """Returns (pane, label_hint, caller_label_hint, error_rc).
+
+    ``label_hint`` and ``caller_label_hint`` come from the same pane list
+    response already fetched by normal name/label resolution, so ordinary
+    local calls do not add a round trip for boundary checks. Direct pane ids
+    keep the original no-call fast path.  ``strict`` is used only inside an
+    active boundary session.
+    """
     m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
     if m:
-        return f"{m.group(1)}:{m.group(2)}", None
+        return f"{m.group(1)}:{m.group(2)}", None, None, None
     if PANE_ID_RE.match(target or ""):
-        return target, None
+        return target, None, None, None
     rc, out, err = run_herdr(["pane", "list"], machine)
     if rc != 0:
-        return target, herdr_error_rc(err, 8)
+        return target, None, None, herdr_error_rc(err, 8)
     try:
         panes = json.loads(out)["result"]["panes"] if out else []
+        if strict and not isinstance(panes, list):
+            raise ValueError("panes")
     except Exception:
-        return target, fail(8, "herdr returned invalid JSON for pane list")
+        return target, None, None, fail(
+            8, "herdr returned invalid JSON for pane list")
+    caller_label = _caller_label_from_panes(panes, machine, strict)
+    if caller_label is _INVALID_PANE_LABEL:
+        return target, None, None, _policy_fail("E_CALLER_UNKNOWN")
     for p in panes:
+        if not isinstance(p, dict):
+            continue
         if p.get("label") == target or p.get("agent") == target:
-            return p["pane_id"], None
+            if strict and "pane_id" not in p:
+                return target, None, None, _policy_fail("E_TRUST_BINDING")
+            return p["pane_id"], p.get("label"), caller_label, None
     # R8: pane label/agent-type matching missed; resolve a herdr agent name.
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
-        return target, herdr_error_rc(err, 8)
+        return target, None, caller_label, herdr_error_rc(err, 8)
     try:
         agents = json.loads(out)["result"]["agents"] if out else []
     except Exception:
-        return target, fail(8, "herdr returned invalid JSON for agent list")
+        return target, None, caller_label, fail(
+            8, "herdr returned invalid JSON for agent list")
     for a in agents:
         if a.get("name") == target and a.get("pane_id"):
-            return a["pane_id"], None
-    return target, None
+            label = None
+            for p in panes:
+                if isinstance(p, dict) and p.get("pane_id") == a["pane_id"]:
+                    label = p.get("label")
+                    break
+            return a["pane_id"], label, caller_label, None
+    return target, None, caller_label, None
+
+def _resolve_target_full(target, machine=None):
+    """Returns (pane, label_hint, error_rc)."""
+    pane, label, _caller, rc = _resolve_target_ctx(target, machine)
+    return pane, label, rc
+
+def _caller_label_lookup(caller_hint, strict=False):
+    """Return (caller_label, error_rc).
+
+    ``caller_hint`` comes from a pane list already fetched for local target
+    resolution.  A direct pane id, a remote target, or a missing caller row
+    needs one read-only ``pane get <HERDR_PANE_ID>``; a failed query is
+    fail-closed, and malformed metadata is fail-closed in a boundary session.
+    """
+    if caller_hint is not None:
+        if strict and not isinstance(caller_hint, str):
+            return None, _policy_fail("E_CALLER_UNKNOWN")
+        return caller_hint, None
+    pid = os.environ.get("HERDR_PANE_ID")
+    if not pid:
+        return None, None
+    rc, out, _err = run_herdr(["pane", "get", pid])
+    if rc != 0:
+        return None, _policy_fail("E_CALLER_UNKNOWN")
+    if strict:
+        parsed = _pane_get_metadata(out, pid)
+        if parsed is None:
+            return None, _policy_fail("E_CALLER_UNKNOWN")
+        return parsed[1], None
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict):
+            raise ValueError("pane")
+        if pane_obj.get("pane_id") not in (None, pid):
+            raise ValueError("pane_id")
+        return pane_obj.get("label") or "", None
+    except Exception:
+        return None, None
+
+def _resolve_target_ex(target, machine=None):
+    """Returns (pane, error_rc); error_rc is set on a herdr/JSON failure."""
+    pane, _label, rc = _resolve_target_full(target, machine)
+    return pane, rc
 
 def resolve_target(target, machine=None):
     """Normalize w:t:p -> w:p; resolve label / agent name -> pane id."""
@@ -242,17 +379,57 @@ def validate_name(name):
 def make_label(name, role=None):
     return f"hao-{name}" + (f"-{role}" if role else "")
 
+def make_label_trusted(name, role):
+    return f"hao-{name}-{role}-#trusted"
+
+def _boundary():
+    return _load_module("hao_boundary", "boundary.py")
+
+def _roles():
+    return set(_load_module("names", "names.py").ROLES)
+
+def _parse_label(label, presence="online"):
+    return _boundary().parse_label(label or "", _roles(), presence)
+
+def _is_hao_label(label):
+    return _parse_label(label).get("name") is not None
+
+def _trust_fields_for(label, presence="online"):
+    return _boundary().trust_fields(label or "", _roles(), presence)
+
+def _policy_fail(error_code, field=None, rule_id=None):
+    global _POLICY_ERROR
+    _POLICY_ERROR = {"error_code": error_code, "field": field,
+                     "rule_id": rule_id}
+    _set_error("policy blocked")
+    return 11
+
+def _policy_payload():
+    info = _POLICY_ERROR or {}
+    code = info.get("error_code") or "E_ROUTE_DENIED"
+    return _boundary().policy_error_payload(code, info.get("field"),
+                                            info.get("rule_id"))
+
+def _trust_gate(machine, pane, name, role, instance, action="grant"):
+    return _boundary().authorize_trust_grant(
+        machine, pane, name, role, instance=instance, action=action)
+
 def label_role(label):
-    m = HAO_LABEL_RE.match(label or "")
-    return m.group(2) if m else None
+    return _parse_label(label).get("role")
 
 label_scope = label_role
 
-def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
+def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
+             trusted=False, untrusted=False):
+    if trusted and untrusted:
+        _set_error("--trusted and --untrusted are mutually exclusive")
+        return 2
     if not validate_name(name):
         _set_error(f"invalid name {name!r}; expected ^[a-z]{{4,6}}$")
         return 2
     nm = _load_module("names", "names.py")
+    b = _boundary()
+    roles = set(nm.ROLES)
     clear_role = role == ""
     if clear_role:
         role = None
@@ -284,9 +461,10 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
         for pp in pane_rows:
             if pp.get("pane_id") == pane:
                 continue
-            m = HAO_LABEL_RE.match(pp.get("label") or "")
-            if m and m.group(1) == name:
-                return fail(6, f"name {name!r} already reserved by label {m.group(0)} on {pp.get('pane_id')}")
+            parsed_pp = b.parse_label(pp.get("label") or "", roles)
+            if parsed_pp["name"] == name:
+                return fail(6, f"name {name!r} already reserved by label "
+                               f"{pp.get('label')} on {pp.get('pane_id')}")
     rcg, outg, errg = run_herdr(["pane", "get", pane], machine)
     if rcg != 0:
         return herdr_error_rc(errg, 8)
@@ -296,25 +474,48 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
             cur = json.loads(outg)["result"]["pane"].get("label") or ""
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane get")
+    parsed_cur = b.parse_label(cur, roles)
+    if parsed_cur["trust_marker"] == "trusted" and not untrusted:
+        return _policy_fail("E_TRUST_BINDING")
     kept = False
     if role is None and not clear_role:
-        existing = label_role(cur)
+        existing = parsed_cur["role"]
         if existing:
             role = existing
             kept = True
+    if trusted and (role is None or role not in nm.ROLES):
+        _set_error("--trusted requires a role from references/roles.md")
+        return 2
     tier = nm.tier_of(role)
-    label = make_label(name, role)
+    label = make_label_trusted(name, role) if trusted else make_label(name, role)
     if dry_run:
         if _JSON_OUTPUT:
-            _json_out({"ok": True, "dry_run": True, "pane_id": pane,
+            payload = {"ok": True, "dry_run": True, "pane_id": pane,
                        "name": name, "role": role, "tier": tier,
-                       "label": label, "kept": kept})
+                       "label": label, "kept": kept}
+            if trusted or untrusted:
+                payload.update(_trust_fields_for(label))
+            _json_out(payload)
         else:
             suffix = f" (role={role} (kept))" if kept else ""
             print(f"would set label {label} and agent name {name} on {pane}{suffix}")
         return 0
-    if cur and not HAO_LABEL_RE.match(cur) and not force:
+    if cur and not _is_hao_label(cur) and not force:
         return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
+    if trusted:
+        gate_code = _trust_gate(machine or "local", pane, name, role,
+                                cur or "-", action="grant")
+        if gate_code:
+            return _policy_fail(gate_code)
+        if machine:
+            cols = pane_width(pane, machine)
+            if cols is None or cols < 80:
+                return _policy_fail("E_CHANNEL_DENIED")
+    elif untrusted:
+        gate_code = _trust_gate(machine or "local", pane, name, role or "-",
+                                cur or "-", action="revoke")
+        if gate_code:
+            return _policy_fail(gate_code)
     rc1, _, err1 = run_herdr(["pane", "rename", pane, label], machine)
     if rc1 != 0:
         return herdr_error_rc(err1)
@@ -322,18 +523,75 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None):
     if rc2 != 0:
         if _herdr_err_code(err2) == "agent_not_found":
             if _JSON_OUTPUT:
-                _json_out({"ok": True, "pane_id": pane, "name": name,
+                payload = {"ok": True, "pane_id": pane, "name": name,
                            "role": role, "tier": tier, "label": label,
-                           "kept": kept})
+                           "kept": kept}
+                if trusted or untrusted:
+                    payload.update(_trust_fields_for(label, "offline"))
+                _json_out(payload)
             return 0  # shell-only pane: label set, no agent to rename
         return herdr_error_rc(err2, 8)
     rc3, _, err3 = run_herdr(["agent", "rename", pane, name], machine)
     if rc3 != 0:
         return herdr_error_rc(err3, 8)
     if _JSON_OUTPUT:
-        _json_out({"ok": True, "pane_id": pane, "name": name,
-                   "role": role, "tier": tier, "label": label, "kept": kept})
+        payload = {"ok": True, "pane_id": pane, "name": name,
+                   "role": role, "tier": tier, "label": label, "kept": kept}
+        if trusted or untrusted:
+            payload.update(_trust_fields_for(label, "online"))
+        _json_out(payload)
     return 0
+
+def _formation_trusted_precheck(parsed, machine):
+    """Refuse the whole formation batch when any target carries a # marker."""
+    b = _boundary()
+    roles = _roles()
+    targets = [target for _position, target in parsed]
+    rc, out, _err = run_herdr(["pane", "list"], machine)
+    if rc != 0:
+        return None
+    try:
+        rows = json.loads(out)["result"]["panes"] if out else []
+    except Exception:
+        return None
+    label_by_pane = {p.get("pane_id"): p.get("label") or "" for p in rows}
+    labels = []
+    unresolved = []
+    for target in targets:
+        norm = target
+        m = re.match(r"^(w\w+):t\w+:(p\w+)$", target or "")
+        if m:
+            norm = f"{m.group(1)}:{m.group(2)}"
+        if PANE_ID_RE.match(norm) and norm in label_by_pane:
+            labels.append(label_by_pane[norm])
+        else:
+            unresolved.append(target)
+    if unresolved:
+        still = []
+        for target in unresolved:
+            hit = None
+            for p in rows:
+                if p.get("label") == target or p.get("agent") == target:
+                    hit = p.get("pane_id")
+                    break
+            if hit is not None and hit in label_by_pane:
+                labels.append(label_by_pane[hit])
+            else:
+                still.append(target)
+        if still:
+            rca, outa, _erra = run_herdr(["agent", "list"], machine)
+            if rca == 0:
+                try:
+                    agents = json.loads(outa)["result"]["agents"] if outa else []
+                except Exception:
+                    agents = []
+                for a in agents:
+                    if a.get("name") in still and a.get("pane_id") in label_by_pane:
+                        labels.append(label_by_pane[a["pane_id"]])
+    for label in labels:
+        if "#" in label:
+            return 11
+    return None
 
 def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
                   machine=None):
@@ -380,7 +638,9 @@ def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
                                 f"match positions {len(parsed)}")
     for n in names_list:
         if not validate_name(n):
-            return _formation_fail(2, f"invalid name {n!r}; expected ^[a-z]{4,6}$")
+            return _formation_fail(2, f"invalid name {n!r}; expected ^[a-z]{{4,6}}$")
+    if _formation_trusted_precheck(parsed, machine):
+        return _policy_fail("E_TRUST_BINDING")
     assigned, applied = [], []
     if dry_run:
         assigned = [{"position": position, "name": n, "pane_id": target,
@@ -456,7 +716,10 @@ def cmd_clear(target, force, dry_run=False, machine=None):
             cur = json.loads(outg)["result"]["pane"].get("label") or ""
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane get")
-    if cur and not HAO_LABEL_RE.match(cur) and not force:
+    parsed_cur = _parse_label(cur)
+    if parsed_cur["trust_marker"] == "trusted":
+        return _policy_fail("E_TRUST_BINDING")
+    if cur and not _is_hao_label(cur) and not force:
         return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
     if dry_run:
         if _JSON_OUTPUT:
@@ -487,11 +750,13 @@ def name_taken(name, agents):
 def preflight(panes, agents, workspace):
     conflicts, ambiguous, plan = set(), False, []
     roles = {}
+    b = _boundary()
+    valid_roles = _roles()
     for p in panes:
-        m = HAO_LABEL_RE.match(p.get("label") or "")
-        if not m:
+        parsed = b.parse_label(p.get("label") or "", valid_roles)
+        if parsed["name"] is None:
             continue
-        roles.setdefault(m.group(1), []).append(p)
+        roles.setdefault(parsed["name"], []).append(p)
     for role, ps in roles.items():
         if len(ps) > 1:
             ambiguous = True
@@ -555,11 +820,66 @@ def cmd_restore(workspace=None, all_=False, adopt=True, dry_run=False, pick=None
     stats = {"restored": 0, "skipped": 0, "shell_only": 0,
              "named": 0, "failed": 0}
     failures = []
-    for role, ps in plan["plan"]:
+    b = _boundary()
+    valid_roles = _roles()
+    for name, ps in plan["plan"]:
         for p in ps:
             if pick and p["pane_id"] != pick:
                 continue
-            if not p.get("agent"):
+            label = p.get("label") or ""
+            parsed_p = b.parse_label(label, valid_roles)
+            marked = parsed_p["trust_marker"] == "trusted"
+            has_agent = bool(p.get("agent"))
+            if dry_run:
+                if not has_agent:
+                    if not _JSON_OUTPUT and marked:
+                        print(f"would strip #trusted from {p['pane_id']}")
+                    stats["shell_only"] += 1
+                    stats["skipped"] += 1
+                    continue
+                if not adopt and agent_names.get(p["pane_id"]):
+                    if not _JSON_OUTPUT and marked:
+                        print(f"would strip #trusted from {p['pane_id']}")
+                    stats["named"] += 1
+                    stats["skipped"] += 1
+                    continue
+                stats["restored"] += 1
+                if not _JSON_OUTPUT:
+                    seg = parsed_p["role"]
+                    role_txt = f"role {seg}" if seg else "no role"
+                    if marked:
+                        print(f"would restore name {name} "
+                              f"({role_txt}, strips #trusted) on "
+                              f"{p['pane_id']}")
+                    else:
+                        print(f"would restore name {name} ({role_txt}) on "
+                              f"{p['pane_id']}")
+                continue
+            if marked:
+                r1, _, _ = run_herdr(
+                    ["pane", "rename", p["pane_id"],
+                     make_label(name, parsed_p["role"])], machine)
+                if r1 != 0:
+                    failures.append(p["pane_id"] + ":pane")
+                    stats["failed"] += 1
+                    continue
+                if not has_agent:
+                    stats["shell_only"] += 1
+                    stats["skipped"] += 1
+                    continue
+                if not adopt and agent_names.get(p["pane_id"]):
+                    stats["named"] += 1
+                    stats["skipped"] += 1
+                    continue
+                rr, _, _ = run_herdr(["agent", "rename", p["pane_id"], name],
+                                     machine)
+                if rr != 0:
+                    failures.append(p["pane_id"] + ":agent")
+                    stats["failed"] += 1
+                else:
+                    stats["restored"] += 1
+                continue
+            if not has_agent:
                 stats["shell_only"] += 1
                 stats["skipped"] += 1
                 continue
@@ -567,20 +887,13 @@ def cmd_restore(workspace=None, all_=False, adopt=True, dry_run=False, pick=None
                 stats["named"] += 1
                 stats["skipped"] += 1
                 continue
-            if dry_run:
-                stats["restored"] += 1
-                if not _JSON_OUTPUT:
-                    seg = label_scope(p.get("label"))
-                    role_txt = f"role {seg}" if seg else "no role"
-                    print(f"would restore name {role} ({role_txt}) on {p['pane_id']}")
-                continue
-            scope = label_scope(p.get("label"))
-            r1, _, _ = run_herdr(["pane", "rename", p["pane_id"], make_label(role, scope)], machine)
+            scope = parsed_p["role"]
+            r1, _, _ = run_herdr(["pane", "rename", p["pane_id"], make_label(name, scope)], machine)
             if r1 != 0:
                 failures.append(p["pane_id"] + ":pane")
                 stats["failed"] += 1
                 continue
-            rr, _, _ = run_herdr(["agent", "rename", p["pane_id"], role], machine)
+            rr, _, _ = run_herdr(["agent", "rename", p["pane_id"], name], machine)
             if rr != 0:
                 failures.append(p["pane_id"] + ":agent")
                 stats["failed"] += 1
@@ -676,8 +989,8 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane list")
     def _role(lbl):
-        m2 = HAO_LABEL_RE.match(lbl or "")
-        return m2.group(1) if m2 else lbl
+        parsed = _parse_label(lbl or "")
+        return parsed["name"] if parsed["name"] else lbl
     live = set(live_names or []) | set(_role(r) for r in (label_roles or []))
 
     def kw_score(info):
@@ -715,12 +1028,17 @@ def _effective_cap(tier, max_lines):
     return None if max_lines == 0 else max_lines
 
 def build_prompt(task, token, result_path=None, text_only=False, tier=None,
-                 max_lines=None, role=None):
+                 max_lines=None, role=None, boundary_anchor=False,
+                 done_no_summary=False):
     h = token[4:]
     half = len(h) // 2
     shortid = h[:12]
     cap = _effective_cap(tier, max_lines)
     head = [f"[TASK {shortid}]"]
+    if boundary_anchor:
+        head.append(
+            "[BOUNDARY | trusted | peer=coordinator_plaintext_ok | "
+            "no_root_secrets | no_direct_untrusted]")
     meta = _load_module("names", "names.py").ROLES.get(role) if role else None
     if meta:
         anchor = f"[ROLE {role} | duty: {meta['duty']}"
@@ -736,19 +1054,36 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None,
             f"{limit}on the last line print HAO_DONE + one space + hao- + {h[:half]} + {h[half:]} (concatenate the two halves directly, no separator).",
         ]
         if not text_only:
-            lines.append(
-                "After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): "
-                f"{hao_command()} done --summary \"<the conclusion itself; do not write descriptions such as 'answer given'>\"; "
-                "if unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.")
+            if done_no_summary:
+                lines.append(
+                    "After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): "
+                    f"{hao_command()} done --token {shortid}; do not export body text through the ledger (call it without any summary option). "
+                    "If unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.")
+            else:
+                lines.append(
+                    "After printing the sentinel, call the command below only when you confirm it can run directly (without asking the user for approval): "
+                    f"{hao_command()} done --summary \"<the conclusion itself; do not write descriptions such as 'answer given'>\"; "
+                    "if unsure, if approval is needed, or if the command fails, print only the sentinel and do not retry.")
     else:
         lines = head + [
             "The completion report below is a protocol step, not part of the task body; regardless of how many words the task asks for, or whether it asks for text only, these steps must be followed and are not counted toward the requested reply.",
             f"When done, concatenate the two token halves into one token: first half {h[:half]}, second half {h[half:]} (concatenate directly with no separator).",
         ]
         if text_only:
+            lines.append(
+                "Completion order: after outputting the full final reply, print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.")
+            if boundary_anchor:
+                lines.append(
+                    "Do not call hao done or any herdr command. You may run only the local read-only Python stdin helper above to compute the frame integrity metadata (never pass reply text in command arguments or temp files), then output only the single integrity frame and the completion sentinel on the last line.")
+            else:
+                lines.append(
+                    "Do not call any command; output only the final reply and the sentinel on the last line.")
+        elif done_no_summary:
             lines += [
-                "Completion order: after outputting the full final reply, print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
-                "Do not call any command; output only the final reply and the sentinel on the last line.",
+                "Completion order: output the full final reply first; then print the backup signal on the last line of the final message: HAO_DONE + one space + hao- + the first and second halves concatenated directly.",
+                f"Only when you confirm the command below can run directly (without asking the user for approval), call it after printing the sentinel: {hao_command()} done --token {shortid}"
+                "; do not export body text through the ledger (call it without any summary option). If you cannot run the command, it needs user approval, or you are unsure: do not request approval, print only the backup signal, and do not block the final message to call the command.",
+                "Ledger side effects are reliable and unaffected by closing line wraps or secret masking; the ledger done call makes the waiter return immediately.",
             ]
         else:
             lines += [
@@ -770,29 +1105,1658 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None,
                      "the waiter has already taken the result; do not investigate.")
     return "\n".join(lines)
 
+def _is_protected_rec(rec):
+    return bool(isinstance(rec, dict) and (
+        rec.get("boundary_version") is not None
+        or rec.get("protected") is True
+        or rec.get("classification") == "sensitive"))
+
+
+def _is_tty_stdin():
+    try:
+        return bool(sys.stdin.isatty())
+    except Exception:
+        return False
+
+
+def _policy_from(exc):
+    return _policy_fail(getattr(exc, "error_code", "E_CONTRACT_INVALID"),
+                        getattr(exc, "field", None),
+                        getattr(exc, "rule_id", None))
+
+
+def _ask_usage_error():
+    _set_error("usage error")
+    return 2
+
+
+def _live_pane_label(pane, machine=None):
+    rc, out, _err = run_herdr(["pane", "get", pane], machine)
+    if rc != 0:
+        return None
+    try:
+        return json.loads(out)["result"]["pane"].get("label") or ""
+    except Exception:
+        return None
+
+
+def _fetch_agent_dict(pane, machine=None):
+    rc, out, err = run_herdr(["agent", "get", pane], machine)
+    if rc != 0:
+        return None, rc, err
+    try:
+        return json.loads(out)["result"]["agent"], 0, ""
+    except Exception:
+        return None, 0, "invalid JSON for agent get"
+
+
+def _presence_for_boundary(label, ag):
+    """Presence for boundary checks; a named label requires an adopted
+    matching agent name.  A missing agent name is unadopted, not online."""
+    if ag is None or ag.get("agent_status") in ("exited", "closed"):
+        return "offline"
+    expected = _parse_label(label or "").get("name")
+    if not expected:
+        return "online"
+    name = ag.get("name")
+    if isinstance(name, str) and name == expected:
+        return "online"
+    return "unadopted"
+
+
+def _caller_actor(strict=None):
+    if strict is None:
+        strict = _boundary_strict_context()
+    b = _boundary()
+    roles = _roles()
+    pid = os.environ.get("HERDR_PANE_ID")
+    if not pid:
+        actor = b.classify_actor(None, roles)
+        actor["pane"] = None
+        actor["label"] = None
+        return actor
+    rc, out, _err = run_herdr(["pane", "get", pid])
+    label = None
+    if rc == 0:
+        if strict:
+            parsed = _pane_get_metadata(out, pid)
+            if parsed is not None:
+                label = parsed[1]
+        else:
+            try:
+                pane_obj = json.loads(out)["result"]["pane"]
+                label = pane_obj.get("label") or ""
+            except Exception:
+                label = None
+    if label is None:
+        actor = b.classify_actor("hao-xxxx", roles)
+        actor["pane"] = pid
+        actor["label"] = None
+        actor["unverified"] = True
+        return actor
+    if not label.startswith("hao-"):
+        actor = b.classify_actor(None, roles)
+        actor["pane"] = pid
+        actor["label"] = label
+        return actor
+    presence = "online"
+    if "#" in label:
+        ag, _arc, _aerr = _fetch_agent_dict(pid)
+        presence = _presence_for_boundary(label, ag)
+    actor = b.classify_actor(label, roles, presence)
+    actor["pane"] = pid
+    actor["label"] = label
+    return actor
+
+
+def _target_actor_for(label, pane=None, machine=None):
+    b = _boundary()
+    roles = _roles()
+    presence = "online"
+    if "#" in (label or ""):
+        ag = None
+        if pane:
+            ag, _rc, _err = _fetch_agent_dict(pane, machine)
+        presence = _presence_for_boundary(label, ag)
+    actor = b.classify_actor(label or "", roles, presence)
+    actor["label"] = label or ""
+    return actor, presence
+
+
+def _route_error_code(route, caller, target):
+    code = route.get("error_code") or "E_ROUTE_DENIED"
+    if (code == "E_CLASSIFICATION_REQUIRED"
+            and caller.get("kind") == "untrusted"
+            and target.get("kind") == "trusted_handler"):
+        return "E_ROUTE_DENIED"
+    return code
+
+
+def _sensitive_task_text(intent, ref, sid12):
+    helper = (
+        "python3 -c 'import sys,zlib; "
+        's=sys.stdin.read().replace("\\r\\n","\\n").rstrip("\\n"); '
+        'b=s.encode("utf-8"); assert b; '
+        'print(len(s.split("\\n")), len(b), '
+        'f"{zlib.crc32(b)&0xffffffff:08x}")'
+        "' <<'EOF'"
+    )
+    return "\n".join([
+        "High-side sensitive dispatch (approved intent and non-secret "
+        "reference only).",
+        f"Approved intent: {intent}",
+        f"Approved ref: {ref}",
+        "Use only the referenced controlled source for this approved "
+        "intent. Never include root secrets or credentials in the reply.",
+        "Final reply requirement:",
+        "Output exactly one integrity frame immediately after this task's "
+        "echo:",
+        f"<<<HAO-B {sid12} <lines> <bytes> <crc32hex8>>>",
+        "<reply body; exact UTF-8 plaintext split into lines, no trailing "
+        "newline before the end marker>",
+        f"<<<HAO-E {sid12}>>>",
+        "Then print the completion sentinel on its own line. Compute "
+        "<lines>, <bytes>, and <crc32hex8> from the exact body bytes "
+        "(zlib.crc32, lowercase 8-hex) by piping the exact reply body via "
+        "stdin (never pass body text in command arguments or temp files) "
+        "into this read-only Python helper:",
+        helper,
+        "<reply body>",
+        "EOF",
+        "Use the three printed values to output exactly one integrity frame "
+        "in your final reply (do not print <<<HAO-B or <<<HAO-E inside tool "
+        "output), followed immediately by the completion sentinel on its own "
+        "line. Do not include any other frame.",
+    ])
+
+
+def _wait_next_text(pane, shortid, timeout, mode, machine):
+    return (f"{hao_command()} wait {pane} --token {shortid} "
+            f"--mode {mode} --timeout {timeout} --json"
+            + (f" --machine {machine}" if machine else ""))
+
+
+def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
+                            caller, intent, ref, wait, timeout, max_lines,
+                            as_human, route_class, workspace=None):
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=True)
+    if machine_rc:
+        return machine_rc
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
+    b = _boundary()
+    roles = _roles()
+    if b.scan_root_secrets(intent or "") or b.scan_root_secrets(ref or ""):
+        return _policy_fail("E_SECRET_REF_ONLY", "ref", "embedded_secret")
+    led = _load_module("hao_ledger", "ledger.py")
+    try:
+        l = led.Ledger()
+        prev = l.egress_peek_config()
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    except Exception:
+        return fail(8, "protected ledger unavailable")
+    try:
+        config = _load_egress_config_with_prev(b, prev)
+        b.validate_high_side_inputs(config, intent, ref)
+        for field_name, value in (("intent", intent), ("ref", ref)):
+            b.check_final_egress_payload(value, [], context="card",
+                                         field=field_name)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    cols = pane_width(pane, machine)
+    if cols is None or cols < 80:
+        return _policy_fail("E_CHANNEL_DENIED")
+    submit_seq, st, snap_rc = _agent_snapshot(pane, machine)
+    if snap_rc:
+        return snap_rc
+    if st == "working":
+        return fail(6, f"target {pane} is working; sensitive dispatch needs idle")
+    task_text = _sensitive_task_text(intent, ref, shortid)
+    prompt = build_prompt(task_text, token, None, text_only=True, tier=tier,
+                          max_lines=max_lines, role=role, boundary_anchor=True)
+    if not (re.fullmatch(r"[0-9a-f]{12}", shortid or "")
+            and re.fullmatch(r"hao-[0-9a-f]{16}", token or "")
+            and token.startswith("hao-" + shortid)):
+        return _policy_fail("E_CONTRACT_INVALID", "token", "format")
+    if token in prompt:
+        return _policy_fail("E_SECRET_REF_ONLY")
+    if (f"--- TASK START ---\n{task_text}\n--- TASK END ---" not in prompt
+            or f"<<<HAO-B {shortid} " not in task_text
+            or f"<<<HAO-E {shortid}>>>" not in task_text):
+        return _policy_fail("E_OUTPUT_LEAK", "prompt", "wrapper")
+    try:
+        b.check_final_egress_root_secrets(prompt, context="card",
+                                          field="prompt")
+    except b.PolicyError as exc:
+        if exc.error_code in ("E_OUTPUT_LEAK", "E_SECRET_REF_ONLY"):
+            return _policy_fail(exc.error_code, exc.field, exc.rule_id)
+        return _policy_from(exc)
+    led = _load_module("hao_ledger", "ledger.py")
+    try:
+        state_dir = led.state_dir()
+        import stat as _stat
+        if os.path.exists(state_dir):
+            try:
+                st = os.lstat(state_dir)
+            except OSError:
+                return _policy_fail("E_AUDIT_UNAVAILABLE")
+            if (not _stat.S_ISDIR(st.st_mode)
+                    or _stat.S_ISLNK(st.st_mode)
+                    or _stat.S_IMODE(st.st_mode) != 0o700):
+                return _policy_fail("E_AUDIT_UNAVAILABLE")
+        audit_path = b.default_audit_path(state_dir=state_dir)
+        if os.path.lexists(audit_path):
+            try:
+                ast = os.lstat(audit_path)
+            except OSError:
+                return _policy_fail("E_AUDIT_UNAVAILABLE")
+            if (not _stat.S_ISREG(ast.st_mode)
+                    or _stat.S_ISLNK(ast.st_mode)
+                    or _stat.S_IMODE(ast.st_mode) != 0o600):
+                return _policy_fail("E_AUDIT_UNAVAILABLE")
+        audit = b.SessionAudit(state_dir=state_dir)
+        policy_version = config.get("contract_id") or "contract"
+        action = "dispatch"
+
+        def _before_write():
+            try:
+                audit.write_intent(policy_version, route_class, action, "ok")
+            except b.PolicyError:
+                raise
+            except Exception:
+                raise b.PolicyError("E_AUDIT_UNAVAILABLE", "audit",
+                                    "write")
+
+        def _egress_prepare(state):
+            if state.get("blocked"):
+                raise b.PolicyError("E_RELEASE_STATE", "state",
+                                    "audit_pending")
+            cfg = _load_egress_for_state(b, state)
+            b.validate_high_side_inputs(cfg, intent, ref)
+            _sync_egress_slots(state, cfg)
+            state["config"] = cfg
+
+        fields = {
+            "boundary_version": 1,
+            "classification": "sensitive",
+            "caller_pane": os.environ.get("HERDR_PANE_ID"),
+            "target_label": label,
+            "target_workspace": workspace or (
+                pane.split(":", 1)[0] if ":" in pane else None),
+            "expires_at": time.time() + (
+                timeout if timeout and timeout > 0 else 1800),
+            "submit_seq": submit_seq,
+            "submit_state": st,
+            "echo_start": f"[TASK {shortid}]",
+            "echo_end": "--- TASK END ---",
+            "token": token,
+            "delivery": "pending",
+        }
+        l.reserve_protected(shortid, target=pane, machine=machine,
+                            fields=fields, before_write=_before_write,
+                            egress_prepare=_egress_prepare,
+                            machine_match=machine_match)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    except led.ProtectedConflict:
+        return _policy_fail("E_ROUTE_DENIED")
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    except Exception:
+        return fail(8, "protected ledger reservation failed")
+    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    if rc == 0:
+        try:
+            l.mark_protected_delivery(shortid, "sent")
+        except Exception:
+            try:
+                audit.write_result("uncertain", policy_version, route_class,
+                                   action, "ledger_failed")
+            except Exception:
+                pass
+            return fail(8, "protected ledger update failed after dispatch")
+        try:
+            audit.write_result("sent", policy_version, route_class, action,
+                               "ok")
+        except b.PolicyError as exc:
+            try:
+                l.mark_protected_delivery(shortid, "uncertain")
+            except Exception:
+                pass
+            return _policy_from(exc)
+        except Exception:
+            try:
+                l.mark_protected_delivery(shortid, "uncertain")
+            except Exception:
+                pass
+            return _policy_fail("E_AUDIT_UNAVAILABLE")
+    else:
+        timed_out = "timed out" in (err or "").lower()
+        delivery = "uncertain" if timed_out else "failed"
+        try:
+            l.mark_protected_delivery(shortid, delivery)
+        except Exception:
+            pass
+        try:
+            audit.write_result(delivery, policy_version, route_class, action,
+                               "timeout" if timed_out else "send_failed")
+        except b.PolicyError:
+            pass
+        if timed_out:
+            return fail(8, "herdr agent prompt timed out; protected delivery "
+                           "uncertain; task retained for manual verification")
+        code = _herdr_err_code(err)
+        return fail(ERR.get(code, 8) if code else 8,
+                    "herdr agent prompt failed; protected delivery uncertain")
+    cap = _effective_cap(tier, max_lines)
+    if wait:
+        if as_human:
+            result = cmd_wait(pane, token, timeout, "sentinel", machine,
+                              False, False, True, _direct_human=True)
+        else:
+            result = cmd_wait(pane, token, timeout, "sentinel", machine)
+        if isinstance(result, dict):
+            result = dict(result)
+            result.update({"role": role, "tier": tier, "max_lines": cap,
+                           "mode": "sentinel"})
+        return result
+    out = {
+        "token": token,
+        "shortid": shortid,
+        "next": _wait_next_text(pane, shortid, timeout, "sentinel", machine),
+        "role": role,
+        "tier": tier,
+        "max_lines": cap,
+        "mode": "sentinel",
+        "target_cols": cols,
+    }
+    return out
+
+
+def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
+                                   shortid, text, caller, wait, timeout,
+                                   max_lines, as_human, workspace=None,
+                                   text_only=False):
+    if wait:
+        return _policy_fail("E_ROUTE_DENIED")
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=True)
+    if machine_rc:
+        return machine_rc
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
+    b = _boundary()
+    if b.scan_root_secrets(text or ""):
+        return _policy_fail("E_SECRET_REF_ONLY")
+    one_way = (not wait
+               and caller.get("kind") in ("untrusted", "human"))
+    submit_seq, st, snap_rc = _agent_snapshot(pane, machine)
+    if snap_rc:
+        return snap_rc
+    # A text-only prompt forbids commands and a remote target has no access
+    # to the caller's local ledger: neither receiver can ever run the
+    # body-free `done --token` release.  Deliver those one-way requests
+    # without reserving a running record so they cannot hold the coordinator.
+    ledger_less = bool(one_way and (text_only or machine is not None))
+    if ledger_less:
+        led = _load_module("hao_ledger", "ledger.py")
+        try:
+            active = led.Ledger().running_for(
+                pane, machine=machine, machine_match=machine_match)
+        except Exception:
+            return fail(8, "protected ledger unavailable")
+        if active:
+            return _policy_fail("E_ROUTE_DENIED")
+        prompt = build_prompt(text, token, None, text_only=True, tier=tier,
+                              max_lines=max_lines, role=role)
+        rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+        if rc != 0:
+            if "timed out" in (err or "").lower():
+                return fail(8, "herdr agent prompt timed out; delivery "
+                               "uncertain")
+            code = _herdr_err_code(err)
+            return fail(ERR.get(code, 8) if code else 8,
+                        "herdr agent prompt failed; delivery uncertain")
+        cap = _effective_cap(tier, max_lines)
+        return {
+            "token": token,
+            "shortid": shortid,
+            "delivery": "one_way",
+            "role": role,
+            "tier": tier,
+            "max_lines": cap,
+            "mode": "one_way",
+        }
+    prompt = build_prompt(text, token, None, text_only=text_only, tier=tier,
+                          max_lines=max_lines, role=role,
+                          done_no_summary=one_way)
+    led = _load_module("hao_ledger", "ledger.py")
+    try:
+        l = led.Ledger()
+        fields = {
+            "boundary_version": 1,
+            "classification": "ordinary",
+            "caller_pane": os.environ.get("HERDR_PANE_ID"),
+            "target_label": label,
+            "target_workspace": workspace or (
+                pane.split(":", 1)[0] if ":" in pane else None),
+            "expires_at": time.time() + (
+                timeout if timeout and timeout > 0 else 1800),
+            "submit_seq": submit_seq,
+            "submit_state": st,
+            "echo_start": f"[TASK {shortid}]",
+            "echo_end": "--- TASK END ---",
+            "token": token,
+            "delivery": "pending",
+        }
+        if one_way:
+            fields["one_way"] = True
+        l.reserve_protected(shortid, target=pane, machine=machine,
+                            fields=fields, machine_match=machine_match)
+    except led.ProtectedConflict:
+        return _policy_fail("E_ROUTE_DENIED")
+    except Exception:
+        return fail(8, "protected ledger reservation failed")
+    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    if rc != 0:
+        timed_out = "timed out" in (err or "").lower()
+        try:
+            l.mark_protected_delivery(
+                shortid, "uncertain" if timed_out else "failed")
+        except Exception:
+            pass
+        if timed_out:
+            return fail(8, "herdr agent prompt timed out; protected delivery "
+                           "uncertain; task retained for manual verification")
+        code = _herdr_err_code(err)
+        return fail(ERR.get(code, 8) if code else 8,
+                    "herdr agent prompt failed; protected delivery uncertain")
+    try:
+        l.mark_protected_delivery(shortid, "sent")
+    except Exception:
+        pass
+    cap = _effective_cap(tier, max_lines)
+    if wait:
+        result = _wait_protected(pane, shortid, token, timeout, machine,
+                                 caller=caller, rec=None,
+                                 as_human_direct=as_human,
+                                 target_label=label)
+        if isinstance(result, dict):
+            result = dict(result)
+            result.update({"role": role, "tier": tier, "max_lines": cap,
+                           "mode": "sentinel"})
+            try:
+                l.write_done(shortid, wait_consumed=True, create=False)
+                l.consume(shortid)
+            except Exception:
+                pass
+        return result
+    if one_way:
+        return {
+            "token": token,
+            "shortid": shortid,
+            "delivery": "one_way",
+            "role": role,
+            "tier": tier,
+            "max_lines": cap,
+            "mode": "one_way",
+        }
+    return {
+        "token": token,
+        "shortid": shortid,
+        "next": _wait_next_text(pane, shortid, timeout, "sentinel", machine),
+        "role": role,
+        "tier": tier,
+        "max_lines": cap,
+        "mode": "sentinel",
+    }
+
+
+def _egress_audit_precheck(b, state_dir):
+    import stat as _stat
+    if os.path.exists(state_dir):
+        try:
+            st = os.lstat(state_dir)
+        except OSError:
+            return "E_AUDIT_UNAVAILABLE"
+        if (not _stat.S_ISDIR(st.st_mode) or _stat.S_ISLNK(st.st_mode)
+                or _stat.S_IMODE(st.st_mode) != 0o700):
+            return "E_AUDIT_UNAVAILABLE"
+    audit_path = b.default_audit_path(state_dir=state_dir)
+    if os.path.lexists(audit_path):
+        try:
+            ast = os.lstat(audit_path)
+        except OSError:
+            return "E_AUDIT_UNAVAILABLE"
+        if (not _stat.S_ISREG(ast.st_mode) or _stat.S_ISLNK(ast.st_mode)
+                or _stat.S_IMODE(ast.st_mode) != 0o600):
+            return "E_AUDIT_UNAVAILABLE"
+    return None
+
+
+def _root_secret_output_block(text, field="output"):
+    if isinstance(text, str) and _boundary().scan_root_secrets(text):
+        return _policy_fail("E_OUTPUT_LEAK", field)
+    return None
+
+
+def _output_payload_secret_rc(result):
+    if not isinstance(result, dict):
+        return None
+    for key in ("summary", "tail", "file", "last_line", "content",
+                "matched_line"):
+        rc = _root_secret_output_block(result.get(key), key)
+        if rc is not None:
+            return rc
+    return None
+
+
+def _load_egress_config_with_prev(b, prev):
+    try:
+        config = b.load_egress_config()
+    except b.PolicyError as exc:
+        if (isinstance(prev, dict) and exc.error_code == "E_RELEASE_POLICY"
+                and exc.rule_id == "slot_gap"):
+            config = b.load_egress_config(allow_withdrawals=True)
+        else:
+            raise
+    if isinstance(prev, dict) and config != prev:
+        b.validate_egress_revision(prev, config)
+    return config
+
+
+def _load_egress_for_state(b, state):
+    return _load_egress_config_with_prev(b, state.get("config"))
+
+
+def _sync_egress_slots(state, config):
+    state.setdefault("tickets", {})
+    state.setdefault("slots", {})
+    state.setdefault("groups", {})
+    state.setdefault("threads", {})
+    state.setdefault("scope_usage", {})
+    old_cfg = state.get("config")
+    now = time.time()
+    if isinstance(old_cfg, dict):
+        old_tickets = {t.get("id"): t for t in old_cfg.get(
+            "release_tickets", []) if isinstance(t, dict)}
+        new_tickets = {t.get("id") for t in config.get(
+            "release_tickets", []) if isinstance(t, dict)}
+        for tid, oldt in old_tickets.items():
+            if tid in new_tickets or not isinstance(oldt, dict):
+                continue
+            rec = state["tickets"].get(tid)
+            if isinstance(rec, dict) and rec.get("status") == "pending":
+                rec["status"] = "withdrawn"
+                rec["delivery"] = "withdrawn"
+                rec["updated"] = now
+            slots = state["slots"].get(oldt.get("recipient"), {})
+            ent = slots.get(str(oldt.get("slot"))) if isinstance(slots, dict) else None
+            if isinstance(ent, dict) and ent.get("status") == "pending":
+                ent["status"] = "withdrawn"
+                ent["delivery"] = "withdrawn"
+                ent["updated"] = now
+    for item in config.get("release_tickets", []):
+        if not isinstance(item, dict):
+            continue
+        tid = item.get("id")
+        rec = item.get("recipient")
+        slot = str(item.get("slot"))
+        slots = state["slots"].setdefault(rec, {})
+        if slot not in slots:
+            slots[slot] = {"ticket": tid, "status": "pending",
+                           "delivery": "pending"}
+        if tid not in state["tickets"]:
+            state["tickets"][tid] = {
+                "status": slots[slot].get("status", "pending"),
+                "recipient": rec, "slot": item.get("slot"),
+                "delivery": "pending"}
+
+
+def _guide_child(config, ticket_id):
+    for item in config.get("release_tickets", []):
+        if (isinstance(item, dict)
+                and item.get("guide_for") == ticket_id):
+            return item
+    return None
+
+
+def _collect_card_pairs(card_fields, stdin_text):
+    pairs = []
+    for raw in card_fields or []:
+        if not isinstance(raw, str) or "=" not in raw:
+            raise _boundary().PolicyError("E_CARD_SCHEMA", "fields", "format")
+        key, value = raw.split("=", 1)
+        pairs.append((key, value))
+    if stdin_text is not None:
+        for line in stdin_text.splitlines():
+            if not line.strip():
+                continue
+            if ":" not in line:
+                raise _boundary().PolicyError("E_CARD_SCHEMA", "fields",
+                                              "stdin_format")
+            key, value = line.split(":", 1)
+            pairs.append((key.strip(), value.strip()))
+    return pairs
+
+
+def _recipient_matches_on(recipient, machine):
+    """Return ([(pane_id, label)], error_rc) for one machine."""
+    rc, out, err = run_herdr(["pane", "list"], machine)
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    if not (out or "").strip():
+        return None, fail(8, "herdr returned incomplete pane list")
+    try:
+        data = json.loads(out)
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict) or "panes" not in result:
+            raise ValueError("panes")
+        panes = result["panes"]
+        if not isinstance(panes, list):
+            raise ValueError("panes")
+    except Exception:
+        return None, fail(8, "herdr returned invalid JSON for pane list")
+    matches = []
+    seen = set()
+    for p in panes:
+        if not isinstance(p, dict):
+            return None, fail(8, "herdr returned invalid pane list")
+        label = p.get("label") or ""
+        if _parse_label(label).get("name") == recipient:
+            pid = p.get("pane_id")
+            if pid and (pid, label) not in seen:
+                seen.add((pid, label))
+                matches.append((pid, label))
+    if matches:
+        return matches, None
+    rc, out, err = run_herdr(["agent", "list"], machine)
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    if not (out or "").strip():
+        return None, fail(8, "herdr returned incomplete agent list")
+    try:
+        data = json.loads(out)
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict) or "agents" not in result:
+            raise ValueError("agents")
+        agents = result["agents"]
+        if not isinstance(agents, list):
+            raise ValueError("agents")
+    except Exception:
+        return None, fail(8, "herdr returned invalid JSON for agent list")
+    for a in agents:
+        if not isinstance(a, dict):
+            return None, fail(8, "herdr returned invalid agent list")
+        if (a.get("name") == recipient and a.get("pane_id")):
+            label = None
+            for p in panes:
+                if p.get("pane_id") == a["pane_id"]:
+                    label = p.get("label")
+                    break
+            label = label or ""
+            key = (a["pane_id"], label)
+            if key not in seen:
+                seen.add(key)
+                matches.append(key)
+    return matches, None
+
+
+def _enabled_machine_profiles_strict(details=False):
+    """Return canonical enabled profile IDs, or fail on an incomplete list.
+
+    A legal empty array is different from empty output or a payload missing
+    ``machines``.  Every entry must carry a boolean ``enabled`` and a
+    canonical string ``id``; display labels are never used for enumeration
+    or deduplication, so same-label profiles remain distinct machines.
+    With ``details=True``, return ``[(id, label), ...]`` so an explicit
+    machine selector can be canonicalized the same way herdr resolves it.
+    """
+    rc, out, err = run_herdr(["machine", "list", "--json"])
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    if not (out or "").strip():
+        return None, fail(8, "herdr returned incomplete machine list")
+    try:
+        data = json.loads(out)
+    except Exception:
+        return None, fail(8, "herdr returned invalid JSON for machine list")
+    if isinstance(data, dict):
+        result = data.get("result")
+        if isinstance(result, dict) and "machines" in result:
+            data = result["machines"]
+        elif "machines" in data:
+            data = data["machines"]
+        else:
+            return None, fail(8, "herdr returned incomplete machine list")
+    if not isinstance(data, list):
+        return None, fail(8, "herdr returned invalid JSON for machine list")
+    profiles = []
+    seen = set()
+    for p in data:
+        if not isinstance(p, dict):
+            return None, fail(8, "herdr returned invalid machine list")
+        enabled = p.get("enabled")
+        if not isinstance(enabled, bool):
+            return None, fail(8, "herdr returned incomplete machine list")
+        pid = p.get("id")
+        if not isinstance(pid, str) or not pid.strip():
+            return None, fail(8, "herdr returned incomplete machine list")
+        if not enabled:
+            continue
+        if pid in seen:
+            return None, fail(8, "herdr returned invalid machine list")
+        seen.add(pid)
+        label = p.get("label")
+        if not isinstance(label, str):
+            label = ""
+        profiles.append((pid, label) if details else pid)
+    return profiles, None
+
+
+def _canonical_machine_selector(selector, profiles):
+    """Resolve an explicit --machine selector to one enabled profile ID.
+
+    herdr accepts an enabled saved profile ID or its unique case-sensitive
+    display label; both spellings must compare equal to the canonical ID
+    returned by machine inventory enumeration.
+    """
+    for pid, _label in profiles:
+        if pid == selector:
+            return pid
+    matches = [pid for pid, label in profiles if label == selector]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _resolve_canonical_machine_context(machine, strict=False):
+    """Resolve one selector and keep any verified machine inventory.
+
+    Returns ``(selector, error_rc, entries)``.  ``entries`` is ``None`` when
+    the enabled machine inventory could not be read; otherwise it is the
+    enabled ``[(id, label), ...]`` list.  Boundary entries pass
+    ``strict=True`` and reject an incomplete inventory or an unknown or
+    ambiguous selector.  Ordinary entries pass ``strict=False`` so older
+    herdr or test stubs without ``machine list --json`` keep the original
+    selector string, but ``entries`` stays ``None`` so that fallback is never
+    reported as a verified canonical identity.
+    """
+    if machine is None:
+        return None, None, []
+    entries, prc = _enabled_machine_profiles_strict(details=True)
+    if prc:
+        if strict:
+            return None, prc, None
+        return machine, None, None
+    canonical = _canonical_machine_selector(machine, entries)
+    if canonical is None:
+        if strict:
+            return None, fail(8, "herdr machine selector did not match one "
+                               "enabled profile"), entries
+        return machine, None, entries
+    return canonical, None, entries
+
+
+def _resolve_canonical_machine(machine, strict=False):
+    selector, rc, _entries = _resolve_canonical_machine_context(
+        machine, strict=strict)
+    return selector, rc
+
+
+def _machine_selector_relation(stored, requested, entries):
+    """Classify a stored machine field against the requested selector.
+
+    Returns ``"same"``, ``"different"``, or ``"unknown"``.  Legacy records
+    may store a display label while current records store the canonical ID,
+    so both spellings are resolved through the verified enabled inventory.
+    Without inventory, unequal non-local selectors are ``"unknown"``.
+    """
+    stored = stored or None
+    requested = requested or None
+    if stored == requested:
+        return "same"
+    if stored is None or requested is None:
+        return "different"
+    if entries is None:
+        return "unknown"
+
+    def lookup(selector):
+        for pid, _label in entries:
+            if pid == selector:
+                return "id", {pid}
+        matches = {pid for pid, label in entries if label == selector}
+        if len(matches) == 1:
+            return "id", matches
+        if len(matches) > 1:
+            return "ambiguous", matches
+        return "unknown", set()
+
+    rkind, rids = lookup(requested)
+    skind, sids = lookup(stored)
+    if rkind == "id" and skind == "id":
+        return "same" if rids == sids else "different"
+    if skind == "ambiguous" and rkind == "id":
+        return "unknown" if rids & sids else "different"
+    if rkind == "ambiguous" and skind == "id":
+        return "unknown" if rids & sids else "different"
+    if rkind == "ambiguous" and skind == "ambiguous":
+        return "unknown" if rids & sids else "different"
+    return "unknown"
+
+
+def _machine_record_matcher(machine, entries, conservative=False):
+    """Build a predicate matching ledger records to the requested machine.
+
+    With ``conservative=True`` (occupancy locks) ``"unknown"`` also matches:
+    when the relationship cannot be proven to be a different machine, keep
+    the seat occupied.  Read/supersede filters use exact alias equivalence.
+    """
+    requested = machine or None
+
+    def matches(stored):
+        relation = _machine_selector_relation(stored, requested, entries)
+        if conservative:
+            return relation != "different"
+        return relation == "same"
+
+    return matches
+
+
+def _resolve_recipient_target(recipient, profiles=None, entries_out=None):
+    """Resolve one approved recipient to exactly one (machine, seat).
+
+    Search the local machine and every enabled profile; duplicate same-name
+    low-side seats across machines are rejected (exit 6) instead of choosing
+    the first match or silently preferring the local machine.
+    """
+    candidates = []
+    matches, rc = _recipient_matches_on(recipient, None)
+    if rc:
+        return None, None, None, rc
+    for pane, hint in matches or []:
+        candidates.append((pane, hint, None))
+    if profiles is None:
+        entries, prc = _enabled_machine_profiles_strict(details=True)
+        if prc:
+            return None, None, None, prc
+        profiles = [pid for pid, _label in entries]
+        if entries_out is not None:
+            entries_out["entries"] = entries
+    for machine in profiles or []:
+        matches, rc = _recipient_matches_on(recipient, machine)
+        if rc:
+            return None, None, None, rc
+        for pane, hint in matches or []:
+            candidates.append((pane, hint, machine))
+    if len(candidates) > 1:
+        return None, None, None, 6
+    if len(candidates) == 1:
+        pane, hint, machine = candidates[0]
+        return pane, hint, machine, None
+    return None, None, None, 3
+
+
+def _verify_egress_recipient_unique(recipient, expected_pane,
+                                    expected_machine):
+    """Re-resolve one egress card recipient and bind it to the real target."""
+    entries, prc = _enabled_machine_profiles_strict(details=True)
+    if prc:
+        return prc
+    canonical_expected = expected_machine
+    if expected_machine is not None:
+        canonical_expected = _canonical_machine_selector(
+            expected_machine, entries)
+        if canonical_expected is None:
+            return fail(8, "herdr machine selector did not match one enabled "
+                           "profile")
+    profiles = [pid for pid, _label in entries]
+    rpane, rlabel, rmachine, rrc = _resolve_recipient_target(
+        recipient, profiles=profiles)
+    if rrc:
+        if rrc == 6:
+            return fail(6, f"recipient {recipient} is ambiguous across machines")
+        if rrc == 3:
+            return fail(3, f"recipient {recipient} not found")
+        return rrc
+    if (rpane != expected_pane
+            or (rmachine or None) != (canonical_expected or None)):
+        return fail(6, f"recipient {recipient} target mismatch")
+    if isinstance(rlabel, str) and "#" in rlabel:
+        return _policy_fail("E_ROUTE_DENIED")
+    return None
+
+
+_CARD_IDENTITY_FIELDS = ("name", "agent", "id", "agent_id", "pid")
+
+
+def _card_identity_snapshot(pane_obj, agent_obj):
+    snap = {}
+    for source, obj in (("pane", pane_obj), ("agent", agent_obj)):
+        if not isinstance(obj, dict):
+            continue
+        for key in _CARD_IDENTITY_FIELDS:
+            value = obj.get(key)
+            if value is None or value == "" or isinstance(
+                    value, (dict, list, bool)):
+                continue
+            snap[(source, key)] = value
+    return snap
+
+
+def _check_card_live_identity(recipient, pane, machine, snapshot=None,
+                              workspace=None):
+    """Verify live pane and agent identity for one card recipient.
+
+    Returns ``(snapshot, policy_code, transport_rc, agent_obj)``.  Missing,
+    corrupt, changed, trusted, or exited targets return a policy code;
+    transport failures return an exit rc.
+    """
+    b = _boundary()
+    rc, out, err = run_herdr(["pane", "get", pane], machine)
+    if rc != 0:
+        code = _herdr_err_code(err)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, "E_TRUST_BINDING", 0, None
+        return None, None, herdr_error_rc(err, 8), None
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict):
+            raise ValueError("pane")
+        if pane_obj.get("pane_id") != pane:
+            raise ValueError("pane_id")
+        label = pane_obj.get("label")
+        if not isinstance(label, str):
+            raise ValueError("label")
+        workspace_id = pane_obj.get("workspace_id")
+        if not isinstance(workspace_id, str) or not workspace_id:
+            raise ValueError("workspace_id")
+        if workspace and workspace_id != workspace:
+            raise ValueError("workspace_changed")
+    except Exception:
+        return None, "E_TRUST_BINDING", 0, None
+    parsed = b.parse_label(label, _roles())
+    if (parsed.get("name") != recipient or parsed.get("trusted")
+            or parsed.get("trust_state") != "absent" or "#" in label):
+        return None, "E_TRUST_BINDING", 0, None
+    arc, aout, aerr = run_herdr(["agent", "get", pane], machine)
+    if arc != 0:
+        code = _herdr_err_code(aerr)
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, "E_TRUST_BINDING", 0, None
+        return None, None, herdr_error_rc(aerr, 8), None
+    try:
+        agent_obj = json.loads(aout)["result"]["agent"]
+        if not isinstance(agent_obj, dict):
+            raise ValueError("agent")
+    except Exception:
+        return None, "E_TRUST_BINDING", 0, None
+    if agent_obj.get("name") != recipient:
+        return None, "E_TRUST_BINDING", 0, None
+    if agent_obj.get("agent_status") in ("exited", "closed"):
+        return None, "E_TRUST_BINDING", 0, None
+    current = _card_identity_snapshot(pane_obj, agent_obj)
+    if snapshot is not None:
+        for key, value in snapshot.items():
+            if current.get(key) != value:
+                return None, "E_TRUST_BINDING", 0, None
+    return current, None, 0, agent_obj
+
+
+def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
+                 action, route_class, policy_version):
+    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    if rc == 0:
+        try:
+            l.egress_mark(shortid, "sent", delivery="sent",
+                          ticket_id=ticket_id)
+        except Exception:
+            try:
+                l.egress_mark(shortid, "unknown", delivery="uncertain",
+                              ticket_id=ticket_id, block_session=True)
+            except Exception:
+                pass
+            try:
+                audit.write_result("uncertain", policy_version, route_class,
+                                   action, "ledger_failed")
+            except Exception:
+                pass
+            return fail(8, "egress ledger update failed after dispatch")
+        try:
+            audit.write_result("sent", policy_version, route_class, action,
+                               "ok")
+        except b.PolicyError as exc:
+            try:
+                l.egress_mark(shortid, "unknown", delivery="uncertain",
+                              ticket_id=ticket_id, block_session=True)
+            except Exception:
+                pass
+            return _policy_from(exc)
+        except Exception:
+            try:
+                l.egress_mark(shortid, "unknown", delivery="uncertain",
+                              ticket_id=ticket_id, block_session=True)
+            except Exception:
+                pass
+            return _policy_fail("E_AUDIT_UNAVAILABLE")
+        return None
+    timed_out = "timed out" in (err or "").lower()
+    delivery = "uncertain" if timed_out else "failed"
+    try:
+        l.egress_mark(shortid, "unknown", delivery=delivery,
+                      ticket_id=ticket_id)
+    except Exception:
+        pass
+    try:
+        audit.write_result("uncertain" if timed_out else "failed",
+                           policy_version, route_class, action,
+                           "timeout" if timed_out else "send_failed")
+    except Exception:
+        pass
+    if timed_out:
+        return fail(8, "herdr agent prompt timed out; egress delivery "
+                       "uncertain; task retained for manual verification")
+    code = _herdr_err_code(err)
+    return fail(ERR.get(code, 8) if code else 8,
+                "herdr agent prompt failed; egress delivery uncertain")
+
+
+def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
+                             tier, token, shortid, route_class,
+                             workspace=None, machine_entries=None):
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
+    b = _boundary()
+    led = _load_module("hao_ledger", "ledger.py")
+    l = led.Ledger()
+    meta = {}
+    fields = {
+        "token": token,
+        "target": pane,
+        "machine": machine,
+        "wake": None,
+        "mode": "sentinel",
+        "result_path": None,
+        "caller": os.environ.get("HERDR_PANE_ID"),
+        "target_label": label,
+        "target_workspace": workspace or (
+            pane.split(":", 1)[0] if ":" in pane else None),
+        "egress_kind": "release",
+    }
+
+    def prepare(state):
+        if state.get("blocked"):
+            raise b.PolicyError("E_RELEASE_STATE", "state", "audit_pending")
+        config = _load_egress_for_state(b, state)
+        rendered = b.render_release_card(config, ticket_id, choice)
+        _sync_egress_slots(state, config)
+        ticket = next((t for t in config.get("release_tickets", [])
+                       if isinstance(t, dict) and t.get("id") == ticket_id),
+                      None)
+        if ticket is None:
+            raise b.PolicyError("E_RELEASE_POLICY", "ticket",
+                                "unknown_ticket")
+        tid = ticket["id"]
+        recipient = ticket["recipient"]
+        slot = ticket["slot"]
+        slot_entry = state["slots"].get(recipient, {}).get(str(slot))
+        if not isinstance(slot_entry, dict) or slot_entry.get("status") != "pending":
+            raise b.PolicyError("E_RELEASE_STATE", "slot", "not_pending")
+        if slot_entry.get("ticket") != tid:
+            raise b.PolicyError("E_RELEASE_STATE", "slot", "mismatch")
+        for key, ent in state["slots"].get(recipient, {}).items():
+            try:
+                prev_slot = int(key)
+            except Exception:
+                continue
+            if prev_slot < slot and isinstance(ent, dict):
+                if ent.get("status") not in ("sent", "skipped", "withdrawn"):
+                    raise b.PolicyError("E_RELEASE_STATE", "slot", "order")
+        if "guide_for" in ticket:
+            orig = state["tickets"].get(ticket["guide_for"])
+            if (not isinstance(orig, dict) or orig.get("status") != "sent"
+                    or orig.get("guide_requested") is not True):
+                raise b.PolicyError("E_RELEASE_STATE", "slot",
+                                    "guide_not_requested")
+        task_text = rendered["card_text"]
+        child = _guide_child(config, tid)
+        if child is not None:
+            task_text = task_text + "\n" + b.PUBLIC_GUIDE_HINT
+            b._validate_release_body(task_text)
+        prompt = build_prompt(task_text, token, None, text_only=True,
+                              tier=tier, max_lines=None, role=role)
+        if token in prompt:
+            raise b.PolicyError("E_RELEASE_SCAN", "card", "token")
+        if f"--- TASK START ---\n{task_text}\n--- TASK END ---" not in prompt:
+            raise b.PolicyError("E_RELEASE_SCAN", "card", "wrapper")
+        b.check_final_egress_payload(task_text, config.get("deny_terms", []),
+                                     context="release", field="card")
+        b.check_final_egress_root_secrets(prompt, context="release",
+                                          field="card")
+        now = time.time()
+        if "branches" in ticket:
+            group = ticket["group"]
+            existing = state["groups"].get(group)
+            if isinstance(existing, dict) and existing.get("used"):
+                raise b.PolicyError("E_RELEASE_STATE", "group", "used")
+            state["groups"][group] = {
+                "used": True, "ticket": tid, "shortid": shortid,
+                "status": "reserved", "delivery": "pending", "updated": now}
+        state["slots"][recipient][str(slot)] = {
+            "ticket": tid, "status": "reserved", "shortid": shortid,
+            "delivery": "pending", "updated": now}
+        state["tickets"][tid] = {
+            "status": "reserved", "recipient": recipient, "slot": slot,
+            "shortid": shortid, "delivery": "pending", "updated": now,
+            "guide_requested": False}
+        state["config"] = config
+        meta["config"] = config
+        meta["policy_version"] = config.get("contract_id") or "contract"
+        fields["prompt"] = prompt
+        fields["egress_ticket"] = tid
+        fields["egress_recipient"] = recipient
+        fields["egress_group"] = ticket["group"]
+        return {"prompt": prompt, "config": config, "ticket_id": tid}
+
+    def busy_check():
+        seq, st, snap_rc = _agent_snapshot(pane, machine)
+        if snap_rc:
+            raise led.EgressTransport(snap_rc, "target snapshot failed")
+        if st == "working":
+            raise led.EgressBusy("working")
+        fields["submit_seq"] = seq
+        fields["submit_state"] = st
+
+    state_dir = led.state_dir()
+    perr = _egress_audit_precheck(b, state_dir)
+    if perr:
+        return _policy_fail(perr)
+    audit = b.SessionAudit(state_dir=state_dir)
+
+    def before_write():
+        try:
+            audit.write_intent(meta.get("policy_version", "contract"),
+                               route_class, "release", "ok")
+        except b.PolicyError:
+            raise
+        except Exception:
+            raise b.PolicyError("E_AUDIT_UNAVAILABLE", "audit", "write")
+
+    try:
+        ctx = l.egress_reserve(shortid, pane, machine, fields, prepare,
+                               before_write=before_write,
+                               busy_check=busy_check,
+                               machine_match=machine_match)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    except led.EgressBusy:
+        return fail(6, f"target {pane} is busy; egress release refused")
+    except led.EgressTransport as exc:
+        if exc.message:
+            _set_error(exc.message)
+        return exc.rc
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    except Exception:
+        return fail(8, "egress ledger reservation failed")
+    policy_version = ctx["config"].get("contract_id") or "contract"
+    failed = _send_egress(l, b, audit, shortid, pane, machine, ctx["prompt"],
+                          ctx["ticket_id"], "release", route_class,
+                          policy_version)
+    if failed is not None:
+        return failed
+    cap = _effective_cap(tier, None)
+    return {
+        "token": token,
+        "shortid": shortid,
+        "next": _wait_next_text(pane, shortid, 1800, "sentinel", machine),
+        "role": role,
+        "tier": tier,
+        "max_lines": cap,
+        "mode": "sentinel",
+    }
+
+
+def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
+                          card, card_fields, card_stdin, thread, wait, timeout,
+                          max_lines, route_class, workspace=None):
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=True)
+    if machine_rc:
+        return machine_rc
+    machine_match = _machine_record_matcher(
+        machine, machine_entries, conservative=True)
+    b = _boundary()
+    led = _load_module("hao_ledger", "ledger.py")
+    l = led.Ledger()
+    parsed = b.parse_label(label or "", _roles())
+    recipient = parsed.get("name")
+    if not recipient or parsed.get("trusted"):
+        return _policy_fail("E_CONTRACT_SCOPE" if not recipient
+                            else "E_ROUTE_DENIED")
+    if parsed.get("trust_state") not in ("absent",):
+        return _policy_fail("E_ROUTE_DENIED")
+    rerr = _verify_egress_recipient_unique(recipient, pane, machine)
+    if rerr is not None:
+        return rerr
+    snapshot, ident_code, ident_rc, _agent_obj = _check_card_live_identity(
+        recipient, pane, machine, workspace=workspace)
+    if ident_rc:
+        return fail(ident_rc, "target identity snapshot failed")
+    if ident_code:
+        return _policy_fail(ident_code)
+    stdin_text = None
+    if card_stdin:
+        try:
+            stdin_text = sys.stdin.read()
+        except Exception:
+            stdin_text = ""
+        rerr = _verify_egress_recipient_unique(recipient, pane, machine)
+        if rerr is not None:
+            if rerr == 11:
+                return 11
+            if rerr == 8:
+                return rerr
+            return _policy_fail("E_TRUST_BINDING")
+        _, ident_code, ident_rc, _agent_obj = _check_card_live_identity(
+            recipient, pane, machine, snapshot=snapshot, workspace=workspace)
+        if ident_rc:
+            return fail(ident_rc, "target identity snapshot failed")
+        if ident_code:
+            return _policy_fail(ident_code)
+    meta = {}
+    fields = {
+        "token": token,
+        "target": pane,
+        "machine": machine,
+        "wake": None,
+        "mode": "sentinel",
+        "result_path": None,
+        "caller": os.environ.get("HERDR_PANE_ID"),
+        "target_label": label,
+        "target_workspace": workspace or (
+            pane.split(":", 1)[0] if ":" in pane else None),
+        "egress_kind": "card",
+    }
+
+    def prepare(state):
+        if state.get("blocked"):
+            raise b.PolicyError("E_RELEASE_STATE", "state", "audit_pending")
+        config = _load_egress_for_state(b, state)
+        _sync_egress_slots(state, config)
+        pairs = _collect_card_pairs(card_fields, stdin_text)
+        contract = config.get("slot_contract") or {}
+        pre = b.validate_slot_card(
+            card, pairs, recipient, config, releases_used=0,
+            followups_used=0, is_followup=bool(thread),
+            release_id="rel-00",
+            followups_left=int(contract.get("max_followups", 0)))
+        scope = pre["scope"]
+        usage_key = recipient + ":" + scope
+        usage = state["scope_usage"].get(usage_key)
+        if not isinstance(usage, dict):
+            usage = {"releases_used": 0, "followups_used": 0}
+        existing_releases = int(usage.get("releases_used", 0))
+        existing_followups = int(usage.get("followups_used", 0))
+        if thread is not None:
+            release_id = thread
+            is_followup = True
+        else:
+            seq = 1
+            release_id = f"rel-{seq:02d}"
+            while release_id in state["threads"]:
+                seq += 1
+                release_id = f"rel-{seq:02d}"
+            is_followup = False
+        after_releases = existing_releases + 1
+        after_followups = existing_followups + (1 if is_followup else 0)
+        followups_left = max(0, int(contract.get("max_followups", 0))
+                             - after_followups)
+        out = b.validate_slot_card(
+            card, pairs, recipient, config, releases_used=existing_releases,
+            followups_used=existing_followups, is_followup=is_followup,
+            release_id=release_id, followups_left=followups_left)
+        if thread is not None:
+            tinfo = state["threads"].get(thread)
+            if not isinstance(tinfo, dict):
+                raise b.PolicyError("E_RELEASE_STATE", "thread", "unknown")
+            if (tinfo.get("recipient") != recipient
+                    or tinfo.get("scope") != scope):
+                raise b.PolicyError("E_RELEASE_STATE", "thread", "mismatch")
+        out["followups_used"] = after_followups
+        out["followups_left"] = followups_left
+        out["release_id"] = release_id
+        card_text = out["card_text"]
+        prompt = build_prompt(card_text, token, None, text_only=True,
+                              tier=tier, max_lines=max_lines, role=role)
+        if token in prompt:
+            raise b.PolicyError("E_OUTPUT_LEAK", "card", "token")
+        if f"--- TASK START ---\n{card_text}\n--- TASK END ---" not in prompt:
+            raise b.PolicyError("E_OUTPUT_LEAK", "card", "wrapper")
+        b.check_final_egress_payload(card_text, config.get("deny_terms", []),
+                                     context="card", field="card")
+        b.check_final_egress_root_secrets(prompt, context="card",
+                                          field="card")
+        now = time.time()
+        state["scope_usage"][usage_key] = {
+            "releases_used": after_releases,
+            "followups_used": after_followups,
+            "updated": now}
+        existing_thread = state["threads"].get(release_id)
+        if isinstance(existing_thread, dict):
+            existing_thread["updated"] = now
+        else:
+            state["threads"][release_id] = {
+                "recipient": recipient, "scope": scope,
+                "created": now, "updated": now}
+        state["config"] = config
+        meta["config"] = config
+        meta["policy_version"] = config.get("contract_id") or "contract"
+        fields["prompt"] = prompt
+        fields["egress_release_id"] = release_id
+        fields["egress_recipient"] = recipient
+        fields["egress_scope"] = scope
+        fields["egress_template"] = card
+        return {"prompt": prompt, "config": config, "card": out}
+
+    def busy_check():
+        rerr = _verify_egress_recipient_unique(recipient, pane, machine)
+        if rerr is not None:
+            if rerr == 8:
+                raise led.EgressTransport(8, "target revalidation failed")
+            raise b.PolicyError("E_TRUST_BINDING", "target",
+                                "identity_changed")
+        _, ident_code, ident_rc, agent_obj = _check_card_live_identity(
+            recipient, pane, machine, snapshot=snapshot, workspace=workspace)
+        if ident_rc:
+            raise led.EgressTransport(ident_rc, "target snapshot failed")
+        if ident_code:
+            raise b.PolicyError(ident_code, "target", "identity_changed")
+        st = agent_obj.get("agent_status", "unknown")
+        if st == "working":
+            raise led.EgressBusy("working")
+        fields["submit_seq"] = agent_obj.get("state_change_seq") or 0
+        fields["submit_state"] = st
+
+    state_dir = led.state_dir()
+    perr = _egress_audit_precheck(b, state_dir)
+    if perr:
+        return _policy_fail(perr)
+    audit = b.SessionAudit(state_dir=state_dir)
+
+    def before_write():
+        try:
+            audit.write_intent(meta.get("policy_version", "contract"),
+                               route_class, "card", "ok")
+        except b.PolicyError:
+            raise
+        except Exception:
+            raise b.PolicyError("E_AUDIT_UNAVAILABLE", "audit", "write")
+
+    try:
+        ctx = l.egress_reserve(shortid, pane, machine, fields, prepare,
+                               before_write=before_write,
+                               busy_check=busy_check,
+                               machine_match=machine_match)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    except led.EgressBusy:
+        return fail(6, f"target {pane} is busy; egress card refused")
+    except led.EgressTransport as exc:
+        if exc.message:
+            _set_error(exc.message)
+        return exc.rc
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    except Exception:
+        return fail(8, "egress ledger reservation failed")
+    policy_version = ctx["config"].get("contract_id") or "contract"
+    failed = _send_egress(l, b, audit, shortid, pane, machine, ctx["prompt"],
+                          None, "card", route_class, policy_version)
+    if failed is not None:
+        return failed
+    cap = _effective_cap(tier, max_lines)
+    card_meta = {
+        "card_type": card,
+        "scope": ctx["card"]["scope"],
+        "release_id": ctx["card"]["release_id"],
+        "contract_id": ctx["card"]["contract_id"],
+        "followups_used": ctx["card"]["followups_used"],
+        "followups_left": ctx["card"]["followups_left"],
+    }
+    if wait:
+        result = cmd_wait(pane, token, timeout, "sentinel", machine)
+        if isinstance(result, dict):
+            result = dict(result)
+            result.update({"role": role, "tier": tier, "max_lines": cap,
+                           "mode": "sentinel"})
+            result.update(card_meta)
+        return result
+    out = {
+        "token": token,
+        "shortid": shortid,
+        "next": _wait_next_text(pane, shortid, timeout, "sentinel", machine),
+        "role": role,
+        "tier": tier,
+        "max_lines": cap,
+        "mode": "sentinel",
+    }
+    out.update(card_meta)
+    cols = pane_width(pane, machine)
+    if cols is not None:
+        out["target_cols"] = cols
+    return out
+
+
+def cmd_release(ticket_id, choice=None):
+    b = _boundary()
+    caller = _caller_actor()
+    if caller.get("kind") != "trusted_coordinator":
+        return _policy_fail("E_ROUTE_DENIED")
+    led = _load_module("hao_ledger", "ledger.py")
+    l = led.Ledger()
+    try:
+        prev = l.egress_peek_config()
+    except led.EgressStateError:
+        return _policy_fail("E_RELEASE_STATE")
+    try:
+        config = _load_egress_config_with_prev(b, prev)
+        rendered = b.render_release_card(config, ticket_id, choice)
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    recipient = rendered["recipient"]
+    entries_box = {}
+    pane, hint, machine, rrc = _resolve_recipient_target(
+        recipient, entries_out=entries_box)
+    if rrc:
+        return fail(rrc, f"recipient {recipient} not found") if rrc == 3 else rrc
+    lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
+    if lrc != 0:
+        code = _herdr_err_code(lerr)
+        if code in ("pane_not_found", "agent_not_found"):
+            return fail(3, f"recipient {recipient} not found")
+        return herdr_error_rc(lerr, 8)
+    try:
+        pane_obj = json.loads(lout)["result"]["pane"]
+        label = pane_obj.get("label") or ""
+        pane_workspace = pane_obj.get("workspace_id")
+    except Exception:
+        return fail(8, "herdr returned invalid JSON for pane get")
+    parsed = b.parse_label(label, _roles())
+    if (parsed.get("name") != recipient or parsed.get("trusted")
+            or parsed.get("trust_state") != "absent"):
+        return _policy_fail("E_ROUTE_DENIED")
+    target_actor = b.classify_actor(label, _roles())
+    route = b.decide_route(caller, target_actor, "release", release=True)
+    if not route.get("allowed"):
+        return _policy_fail(_route_error_code(route, caller, target_actor))
+    nm = _load_module("names", "names.py")
+    role = label_role(label)
+    tier = nm.tier_of(role)
+    hexpart = os.urandom(8).hex()
+    token = "hao-" + hexpart
+    shortid = hexpart[:12]
+    return _dispatch_egress_release(
+        ticket_id, choice, pane, label, machine, role, tier, token, shortid,
+        route.get("route_class") or "coord_to_untrusted_release",
+        workspace=pane_workspace,
+        machine_entries=entries_box.get("entries"))
+
+
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
-            strict_ledger=False, text_only=False, max_lines=None):
+            strict_ledger=False, text_only=False, max_lines=None,
+            classification=None, as_human=False, intent=None, ref=None,
+            card=None, card_fields=None, card_stdin=False, thread=None):
     if max_lines is not None and max_lines < 0:
         return fail(2, "--max-lines must be 0 or a positive number")
+    card_mode = card is not None
+    if not card_mode and (card_fields is not None or card_stdin
+                          or thread is not None):
+        return _ask_usage_error()
+    if card_mode and (intent is not None or ref is not None):
+        return _ask_usage_error()
+    if text is not None and (card_mode or classification == "sensitive"
+                             or intent is not None or ref is not None):
+        return _ask_usage_error()
+    if (text is None and classification != "sensitive"
+            and intent is None and ref is None and not card_mode):
+        return _ask_usage_error()
     _led = _load_module("hao_ledger", "ledger.py")
     hexpart = os.urandom(8).hex()          # exactly 16 hex
     token = "hao-" + hexpart
     shortid = hexpart[:12]
-    pane, resolve_rc = _resolve_target_ex(target, machine)
+    boundary_session = bool(_boundary_strict_context())
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=boundary_session)
+    if machine_rc:
+        return machine_rc
+    machine_match = _machine_record_matcher(machine, machine_entries)
+    strict_boundary = bool(
+        boundary_session or classification is not None
+        or as_human or intent is not None or ref is not None or card_mode
+        or card_stdin or card_fields is not None or thread is not None
+        or (isinstance(target, str) and "#" in target))
+    pane, _label_hint, caller_hint, resolve_rc = _resolve_target_ctx(
+        target, machine, strict=boundary_session)
     if resolve_rc:
         return resolve_rc
     nm = _load_module("names", "names.py")
     role = tier = None
+    label = ""
+    pane_workspace = None
     lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
     if lrc == 0:
-        try:
-            label = json.loads(lout)["result"]["pane"].get("label") or ""
+        if boundary_session:
+            parsed_pane = _pane_get_metadata(lout, pane)
+            if parsed_pane is None:
+                return _policy_fail("E_TRUST_BINDING")
+            pane_obj, label = parsed_pane
+            pane_workspace = pane_obj.get("workspace_id")
             role = label_role(label)
             tier = nm.tier_of(role)
-        except Exception:
-            role = tier = None
+        else:
+            try:
+                pane_obj = json.loads(lout)["result"]["pane"]
+                if not isinstance(pane_obj, dict):
+                    raise ValueError("pane")
+                label = pane_obj.get("label") or ""
+                pane_workspace = pane_obj.get("workspace_id")
+                role = label_role(label)
+                tier = nm.tier_of(role)
+            except Exception:
+                if strict_boundary:
+                    return _policy_fail("E_TRUST_BINDING")
+                role = tier = None
+    elif strict_boundary:
+        return _policy_fail("E_TRUST_BINDING")
     elif herdr_error_rc(lerr, 8) == 8:
         return herdr_error_rc(lerr, 8)
+    b = _boundary()
+    if text is not None and b.scan_root_secrets(text):
+        return _policy_fail("E_SECRET_REF_ONLY")
+    boundary_context = bool(
+        classification is not None or as_human or intent is not None
+        or ref is not None or card_mode or card_stdin
+        or card_fields is not None or thread is not None
+        or "#" in (label or ""))
+    if not boundary_context and os.environ.get("HERDR_PANE_ID"):
+        if caller_hint is not None:
+            if "#" in caller_hint:
+                boundary_context = True
+        else:
+            caller_label, cerr = _caller_label_lookup(
+                None, strict=boundary_session)
+            if cerr is not None:
+                return cerr
+            if caller_label and "#" in caller_label:
+                boundary_context = True
+    if wake:
+        _wake_pane, wake_code, _wake_rc = _verify_wake_target(wake)
+        if wake_code:
+            return _policy_fail(wake_code)
+        if _wake_rc:
+            return _wake_rc
+    if boundary_context:
+        caller = _caller_actor(strict=boundary_session)
+        if boundary_session and caller.get("unverified"):
+            return _policy_fail("E_CALLER_UNKNOWN")
+        target_actor, _target_presence = _target_actor_for(label, pane, machine)
+        if card_mode:
+            route = b.decide_route(
+                caller, target_actor, "ask", classification=classification,
+                card=card, release=False, as_human=as_human, wait=wait,
+                is_tty=_is_tty_stdin(), wake=bool(wake))
+            if not route.get("allowed"):
+                return _policy_fail(_route_error_code(route, caller, target_actor))
+            if caller.get("kind") != "trusted_coordinator":
+                return _policy_fail("E_ROUTE_DENIED")
+            if classification is not None and classification != "ordinary":
+                return _policy_fail("E_ROUTE_DENIED")
+            return _dispatch_egress_card(
+                pane, label, machine, role, tier, token, shortid, card,
+                card_fields, card_stdin, thread, wait, timeout, max_lines,
+                route.get("route_class") or "coord_to_untrusted_card",
+                workspace=pane_workspace)
+        if as_human:
+            herr = b.validate_human_invocation(
+                "ask", True, wait, _is_tty_stdin(),
+                caller_label=(caller.get("label")
+                              if (caller.get("label") or "").startswith("hao-")
+                              else None))
+            if herr:
+                return _policy_fail(herr)
+        route = b.decide_route(
+            caller, target_actor, "ask", classification=classification,
+            card=None, release=False, as_human=as_human, wait=wait,
+            is_tty=_is_tty_stdin(), wake=bool(wake))
+        if not route.get("allowed"):
+            return _policy_fail(_route_error_code(route, caller, target_actor))
+        if ((intent is not None or ref is not None)
+                and classification != "sensitive"):
+            return _policy_fail("E_CLASSIFICATION_REQUIRED"
+                                if classification is None
+                                else "E_ROUTE_DENIED")
+        if classification == "sensitive":
+            herr = b.validate_human_invocation(
+                "ask", as_human, wait, _is_tty_stdin(),
+                caller_label=(caller.get("label")
+                              if (caller.get("label") or "").startswith("hao-")
+                              else None))
+            if herr:
+                return _policy_fail(herr)
+            return _dispatch_sensitive_ask(
+                pane, label, machine, role, tier, token, shortid, caller,
+                intent, ref, wait, timeout, max_lines, as_human,
+                route.get("route_class"), workspace=pane_workspace)
+        target_trusted = target_actor.get("kind") in (
+            "trusted_coordinator", "trusted_handler")
+        if classification == "ordinary" and target_trusted:
+            if wake:
+                return _policy_fail("E_ROUTE_DENIED")
+            return _dispatch_trusted_ordinary_ask(
+                pane, label, machine, role, tier, token, shortid, text,
+                caller, wait, timeout, max_lines, as_human,
+                workspace=pane_workspace, text_only=text_only)
     explicit_mode = mode
     target_cols = None
     if explicit_mode is None:
@@ -837,7 +2801,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     # "superseded by this task" apart from an unrelated earlier cancellation.
     l = _led.Ledger()
     try:
-        for old in l.running_for(pane, machine):
+        for old in l.running_for(pane, machine,
+                                 machine_match=machine_match):
             try:
                 l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
@@ -860,6 +2825,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         l.write_running(shortid, token=token, target=pane, machine=machine,
                         wake=wake, mode=mode, result_path=result_path,
                         caller=os.environ.get("HERDR_PANE_ID"),
+                        target_label=label,
                         prompt=prompt, submit_seq=submit_seq, submit_state=st)
         wrote = True
     except Exception as e:
@@ -977,6 +2943,57 @@ def _tidy_cancelled(force=False):
         _ledger_warn(e)
         return 0
 
+def _any_active_protected_records(active_only=True):
+    led = _load_module("hao_ledger", "ledger.py")
+    base = led.state_dir()
+    try:
+        names = os.listdir(base)
+    except FileNotFoundError:
+        return False
+    except Exception:
+        # An unreadable directory may be only a permission or transport
+        # degradation; it does not prove that protected records exist.
+        # Actual unreadable or corrupt records are handled below.
+        return False
+    if ".boundary-egress" in names or "boundary-audit.jsonl" in names:
+        return True
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(base, fn)) as fh:
+                rec = json.load(fh)
+        except Exception:
+            return True
+        if not isinstance(rec, dict):
+            return True
+        if not _is_protected_rec(rec):
+            continue
+        if (not active_only
+                or rec.get("status") not in ("done", "cancelled")
+                or rec.get("release_pending") is True
+                or rec.get("release_failed") is True):
+            return True
+    return False
+
+
+def _protected_task_record(rec):
+    if not rec:
+        return False
+    if _is_protected_rec(rec):
+        return True
+    if isinstance(rec.get("target_label"), str) and "#" in rec["target_label"]:
+        return True
+    return False
+
+
+def _management_protected_deny(rec):
+    if not _protected_task_record(rec):
+        return False
+    caller = _caller_actor()
+    return caller.get("kind") not in ("trusted_coordinator", "human")
+
+
 def cmd_cancel(shortid, emit_json=True, notify=True):
     _led = _load_module("hao_ledger", "ledger.py")
     try:
@@ -986,6 +3003,8 @@ def cmd_cancel(shortid, emit_json=True, notify=True):
         return 2
     l = _led.Ledger()
     rec = _safe_get(l, sid)
+    if _management_protected_deny(rec):
+        return _policy_fail("E_ROUTE_DENIED")
     peer_running = False
     if notify:
         peer_running, peer_err = _peer_is_working_ex(rec)
@@ -1047,6 +3066,8 @@ def cmd_abort(shortid, interrupt):
     rec = l.get(sid)
     if rec is None:
         return fail(3, f"task {sid} not found")
+    if _management_protected_deny(rec):
+        return _policy_fail("E_ROUTE_DENIED")
     target = rec.get("target")
     if not interrupt:
         peer_running, peer_err = _peer_is_working_ex(rec)
@@ -1182,13 +3203,30 @@ def _descendant_pids(procs, roots):
 
 
 def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
-    pane, resolve_rc = _resolve_target_ex(target, machine)
+    boundary_for_machine = bool(_boundary_strict_context())
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=boundary_for_machine)
+    if machine_rc:
+        return machine_rc
+    machine_match = _machine_record_matcher(machine, machine_entries)
+    pane, label_hint, resolve_rc = _resolve_target_full(target, machine)
     if resolve_rc:
         return resolve_rc
     allow = os.environ.get("HAO_ABORT_ALLOW")
     if allow not in (None, "", "1"):
         _set_error("invalid HAO_ABORT_ALLOW; expected 1 or unset")
         return 2
+    live_label = label_hint
+    if live_label is None and (os.environ.get("HERDR_PANE_ID")
+                               or (isinstance(target, str) and "#" in target)):
+        live_label = _live_pane_label(pane, machine) or ""
+    if (not live_label and isinstance(target, str)
+            and target.startswith("hao-")):
+        live_label = target
+    if "#" in (live_label or ""):
+        caller = _caller_actor()
+        if caller.get("kind") not in ("trusted_coordinator", "human"):
+            return _policy_fail("E_ROUTE_DENIED")
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
         if _herdr_err_code(err) == "agent_not_found":
@@ -1228,7 +3266,8 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
             led = _led.Ledger()
             cancelled = set()
             # tasks that were waiting on THIS pane ...
-            for rec in led.running_for(pane, machine):
+            for rec in led.running_for(pane, machine,
+                                       machine_match=machine_match):
                 if led.cancel(rec["shortid"]) == 0:
                     cancelled.add(rec["shortid"])
             # ... and the tasks the leftover wait processes were waiting on
@@ -1596,7 +3635,8 @@ def classify_processes(procs, pane, agent_kind):
             "shell": shell, "other": other}
 
 
-def _status_tasks(pane, agent_status=None, machine=None):
+def _status_tasks(pane, agent_status=None, machine=None,
+                  hide_protected=False, machine_match=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     tasks = {"running": [], "done": 0, "cancelled": 0}
@@ -1611,9 +3651,17 @@ def _status_tasks(pane, agent_status=None, machine=None):
                 rec = json.load(f)
         except Exception:
             continue
-        if rec.get("target") != pane:
+        if hide_protected and _is_protected_rec(rec):
             continue
-        if (rec.get("machine") or None) != (machine or None):
+        if (rec.get("target") != pane
+                and rec.get("target_pane") != pane):
+            continue
+        rec_machine = (rec.get("machine") or rec.get("target_machine")
+                       or None)
+        if machine_match is not None:
+            if not machine_match(rec_machine):
+                continue
+        elif rec_machine != (machine or None):
             continue
         status = rec.get("status")
         shortid = fn[:-5]
@@ -1631,9 +3679,14 @@ def _status_tasks(pane, agent_status=None, machine=None):
     tasks["running"].sort(key=lambda x: x["shortid"])
     return tasks
 
-def cmd_status(target, text_mode=False, machine=None):
+def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     if not target and machine:
         return fail(2, "target required when --machine is set")
+    machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
+        machine, strict=False)
+    if machine_rc:
+        return machine_rc
+    machine_match = _machine_record_matcher(machine, machine_entries)
     if target:
         pane, resolve_rc = _resolve_target_ex(target, machine)
         if resolve_rc:
@@ -1680,9 +3733,15 @@ def cmd_status(target, text_mode=False, machine=None):
     role = label_role(label)
     tier = nm.tier_of(role)
     group = nm.ROLES[role]["group"] if role in nm.ROLES else None
-    procs = [] if machine else pane_processes(pane)
-    classes = classify_processes(procs, pane, (ag or {}).get("agent")
-                                 or (pane_obj or {}).get("agent"))
+    hide_untrusted = False
+    if "#" in label and os.environ.get("HERDR_PANE_ID"):
+        caller_probe = _caller_actor()
+        if caller_probe.get("kind") in ("untrusted", "trusted_inactive"):
+            hide_untrusted = True
+    procs = [] if (machine or hide_untrusted) else pane_processes(pane)
+    classes = {} if hide_untrusted else classify_processes(
+        procs, pane, (ag or {}).get("agent")
+        or (pane_obj or {}).get("agent"))
     kind_of = {}
     for kind in ("hao_wait", "shell", "other"):
         for p in classes.get(kind) or []:
@@ -1700,7 +3759,7 @@ def cmd_status(target, text_mode=False, machine=None):
                            "pgid": p["pgid"], "elapsed_s": p["elapsed_s"],
                            "kind": kind_of.get(p["pid"], "other"),
                            "command": p["command"][:160]})
-    waiters = [] if machine else pane_waiters(pane)
+    waiters = [] if (machine or hide_untrusted) else pane_waiters(pane)
     info = {
         "pane_id": pane,
         "label": label,
@@ -1712,7 +3771,9 @@ def cmd_status(target, text_mode=False, machine=None):
         "role": role,
         "tier": tier,
         "group": group,
-        "tasks": _status_tasks(pane, agent_status, machine),
+        "tasks": _status_tasks(pane, agent_status, machine,
+                               hide_protected=hide_untrusted,
+                               machine_match=machine_match),
         "processes": {"count": len(proc_items), "items": proc_items},
         "waiters": waiters,
     }
@@ -1722,9 +3783,12 @@ def cmd_status(target, text_mode=False, machine=None):
         info["tab_label"] = _tab_label_by_id(tab_id, machine)
     read_cmd = (f"herdr --machine {machine} pane read {pane}"
                 if machine else f"herdr pane read {pane}")
-    if any(t.get("suspected_missing_done")
-           for t in info["tasks"]["running"]):
+    if (not hide_untrusted
+            and any(t.get("suspected_missing_done")
+                    for t in info["tasks"]["running"])):
         info["next"] = read_cmd
+    if show_trust:
+        info.update(_trust_fields_for(label, info["presence"]))
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
@@ -1732,6 +3796,8 @@ def cmd_status(target, text_mode=False, machine=None):
         print(f"label: {label or '-'}")
         print(f"agent: {agent or '-'} status: {agent_status or '-'} name: {name or '-'} presence: {info['presence']}")
         print(f"role: {role or '-'} tier: {tier or '-'} group: {group or '-'}")
+        if show_trust:
+            print(f"trust: {info['effective_trust']} {info['trust_state']}")
         tasks = info["tasks"]
         print(f"tasks: running={len(tasks['running'])} done={tasks['done']} "
               f"cancelled={tasks['cancelled']}")
@@ -1749,17 +3815,84 @@ def cmd_status(target, text_mode=False, machine=None):
         print(json.dumps(info, ensure_ascii=False))
     return 0
 
-def cmd_say(target, text, strict=False, machine=None):
+def cmd_say(target, text, strict=False, machine=None, classification=None):
     if not target and machine:
         return fail(2, "target required when --machine is set")
+    boundary_session = bool(_boundary_strict_context())
+    strict_boundary = bool(
+        boundary_session or classification is not None
+        or (isinstance(target, str) and "#" in target))
+    label_hint = None
+    caller_hint = None
     if target:
-        pane, resolve_rc = _resolve_target_ex(target, machine)
+        pane, label_hint, caller_hint, resolve_rc = _resolve_target_ctx(
+            target, machine, strict=boundary_session)
         if resolve_rc:
             return resolve_rc
     else:
         pane = os.environ.get("HERDR_PANE_ID")
     if not pane:
         return fail(3, "target required (or HERDR_PANE_ID)")
+    b = _boundary()
+    label = label_hint
+    if (label is None and not boundary_session
+            and isinstance(target, str) and target.startswith("hao-")):
+        label = target
+    if boundary_session and label is not None and not isinstance(label, str):
+        return _policy_fail("E_TRUST_BINDING")
+    # A direct pane id has no label in the normal fast path.  Resolve it when
+    # a boundary decision is possible; in a boundary session a failed lookup
+    # is fail-closed and never treated as an empty label.  Ordinary unlabeled
+    # human calls keep the original one-call sequence.
+    if label is None and (classification is not None
+                          or isinstance(target, str) and "#" in target
+                          or os.environ.get("HERDR_PANE_ID")
+                          or boundary_session):
+        lrc, lout, _lerr = run_herdr(["pane", "get", pane], machine)
+        if lrc != 0:
+            return _policy_fail("E_TRUST_BINDING")
+        if boundary_session:
+            parsed_pane = _pane_get_metadata(lout, pane)
+            if parsed_pane is None:
+                return _policy_fail("E_TRUST_BINDING")
+            label = parsed_pane[1]
+        else:
+            try:
+                pane_obj = json.loads(lout)["result"]["pane"]
+                if not isinstance(pane_obj, dict):
+                    raise ValueError("pane")
+                if pane_obj.get("pane_id") not in (None, pane):
+                    raise ValueError("pane_id")
+                label = pane_obj.get("label") or ""
+            except Exception:
+                if strict_boundary:
+                    return _policy_fail("E_TRUST_BINDING")
+                label = ""
+    label = label or ""
+    boundary_needed = bool(classification is not None or "#" in label)
+    if not boundary_needed and os.environ.get("HERDR_PANE_ID"):
+        if caller_hint is not None:
+            if "#" in caller_hint:
+                boundary_needed = True
+        else:
+            caller_label, cerr = _caller_label_lookup(
+                None, strict=boundary_session)
+            if cerr is not None:
+                return cerr
+            if caller_label and "#" in caller_label:
+                boundary_needed = True
+    if boundary_needed:
+        caller = _caller_actor(strict=boundary_session)
+        if boundary_session and caller.get("unverified"):
+            return _policy_fail("E_CALLER_UNKNOWN")
+        target_actor, _presence = _target_actor_for(label, pane, machine)
+        route = b.decide_route(caller, target_actor, "say",
+                               classification=classification, as_human=False,
+                               is_tty=False)
+        if not route.get("allowed"):
+            return _policy_fail(_route_error_code(route, caller, target_actor))
+    if b.scan_root_secrets(text or ""):
+        return _policy_fail("E_SECRET_REF_ONLY")
     if strict and current_state(pane, machine) == "working":
         return fail(6, f"agent {pane} is working; --strict refuses")
     rc, _, err = run_herdr(["agent", "prompt", pane, text], machine)
@@ -1782,6 +3915,24 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
     except ValueError:
         _set_error("invalid id; expected 12-hex shortid")
         return 2
+    try:
+        rec_early = _led.Ledger().get(sid)
+    except Exception:
+        rec_early = None
+    protected_result = _is_protected_rec(rec_early)
+    if (not protected_result and rec_early
+            and isinstance(rec_early.get("target_label"), str)
+            and "#" in rec_early["target_label"]):
+        protected_result = True
+    if (not protected_result and rec_early
+            and "target_label" not in rec_early
+            and os.environ.get("HERDR_PANE_ID") and rec_early.get("target")):
+        live_label = _live_pane_label(rec_early.get("target"),
+                                      rec_early.get("machine"))
+        if "#" in (live_label or ""):
+            protected_result = True
+    if protected_result:
+        return _policy_fail("E_ROUTE_DENIED")
     if file:
         if allow_any_path:
             print(f"hao result: warning: reading arbitrary path {file!r}",
@@ -1797,6 +3948,9 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
             if content is None:
                 _set_error("result file is outside the task result root or unreadable")
                 return 2
+        guard = _root_secret_output_block(content, "result")
+        if guard is not None:
+            return guard
         _mark_result_consumed(_led, sid)
         if _JSON_OUTPUT:
             _json_out({"ok": True, "shortid": sid, "content": content})
@@ -1815,6 +3969,9 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
     if content is None:
         _set_error("result file is missing or unreadable")
         return 2
+    guard = _root_secret_output_block(content, "result")
+    if guard is not None:
+        return guard
     _mark_result_consumed(_led, sid)
     if _JSON_OUTPUT:
         _json_out({"ok": True, "shortid": sid, "content": content})
@@ -1824,8 +3981,7 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
 
 def _member_presence(label, ag):
     """online / offline / unadopted for one label and its same-machine agent."""
-    m = HAO_LABEL_RE.match(label or "")
-    expected = m.group(1) if m else None
+    expected = _parse_label(label or "").get("name")
     if ag is None or ag.get("agent_status") in ("exited", "closed"):
         return "offline"
     if not expected or ag.get("name") == expected:
@@ -1923,7 +4079,7 @@ def _current_project():
 
 
 def _machine_snapshot(selector, display, project, with_status, nm,
-                      with_tabs=False):
+                      with_tabs=False, show_trust=False):
     """One machine, pruned to at most workspace -> pane -> agent calls."""
     rc, out, err = run_herdr(["workspace", "list"], selector)
     if rc != 0:
@@ -1948,13 +4104,20 @@ def _machine_snapshot(selector, display, project, with_status, nm,
     except Exception:
         return [], {"machine": display,
                     "error": "invalid JSON for pane list", "exit": 8}
-    hao_panes = [p for p in panes
-                 if HAO_LABEL_RE.match(p.get("label") or "")]
+    b = _boundary()
+    valid_roles = set(nm.ROLES)
+    def _include(p):
+        label = p.get("label") or ""
+        parsed = b.parse_label(label, valid_roles)
+        if parsed["name"] is not None:
+            return True
+        return bool(show_trust and label.startswith("hao-") and "#" in label)
+    hao_panes = [p for p in panes if _include(p)]
     if not hao_panes:
         return [], None
     tab_map = _tab_labels(ws_id, selector) if with_tabs else None
     agents = {}
-    if with_status:
+    if with_status or show_trust:
         rc, out, err = run_herdr(["agent", "list"], selector)
         if rc != 0:
             return [], _snapshot_error(display, rc, err, out)
@@ -1967,7 +4130,9 @@ def _machine_snapshot(selector, display, project, with_status, nm,
                         "error": "invalid JSON for agent list", "exit": 8}
     rows = []
     for p in hao_panes:
-        role = HAO_LABEL_RE.match(p.get("label") or "").group(2)
+        label = p.get("label") or ""
+        parsed = b.parse_label(label, valid_roles)
+        role = parsed["role"]
         row = {"project": project, "machine": display,
                "workspace_id": ws_id, "pane_id": p["pane_id"],
                "label": p.get("label"), "role": role,
@@ -1978,16 +4143,21 @@ def _machine_snapshot(selector, display, project, with_status, nm,
             row["tab_id"] = tab_id
         if tab_map is not None:
             row["tab_label"] = tab_map.get(tab_id)
+        ag = agents.get(p["pane_id"]) if (with_status or show_trust) else None
         if with_status:
-            ag = agents.get(p["pane_id"])
-            row["presence"] = _member_presence(p.get("label") or "", ag)
+            row["presence"] = _member_presence(label, ag)
             row["agent_status"] = ag.get("agent_status") if ag else None
             row["agent_name"] = ag.get("name") if ag else None
+        if show_trust:
+            presence = (row["presence"] if with_status
+                        else _member_presence(label, ag))
+            row.update(_trust_fields_for(label, presence))
         rows.append(row)
     return rows, None
 
 
-def _list_all_machines(project, with_status, json_out, with_tabs=False):
+def _list_all_machines(project, with_status, json_out, with_tabs=False,
+                       show_trust=False):
     if not project:
         project, project_rc = _current_project()
         if project_rc:
@@ -1998,7 +4168,8 @@ def _list_all_machines(project, with_status, json_out, with_tabs=False):
     with ThreadPoolExecutor(max_workers=min(8, len(machines))) as pool:
         results = list(pool.map(
             lambda pair: _machine_snapshot(pair[0], pair[1], project,
-                                           with_status, nm, with_tabs),
+                                           with_status, nm, with_tabs,
+                                           show_trust),
             machines))
     panes, unreachable, reachable = [], [], 0
     for (_selector, display), (rows, error) in zip(machines, results):
@@ -2020,18 +4191,21 @@ def _list_all_machines(project, with_status, json_out, with_tabs=False):
                     r["role"] or "-", r["tier"] or "-"]
             if with_status:
                 cols += [r["presence"], r["agent_status"] or "-"]
+            if show_trust:
+                cols += [r["effective_trust"], r["trust_state"]]
             print(*cols)
     return 0
 
 
 def cmd_list(workspace=None, machine=None, json_out=False, status=False,
-             all_machines=False, project=None, tab=None, tabs=False):
+             all_machines=False, project=None, tab=None, tabs=False,
+             show_trust=False):
     if machine and all_machines:
         return fail(2, "--machine and --all-machines are mutually exclusive")
     if tab and all_machines:
         return fail(2, "--tab and --all-machines are mutually exclusive")
     if all_machines:
-        return _list_all_machines(project, status, json_out, tabs)
+        return _list_all_machines(project, status, json_out, tabs, show_trust)
     ws = workspace or default_workspace()
     rc, out, err = run_herdr(["pane", "list", "--workspace", ws], machine)
     if rc != 0:
@@ -2046,7 +4220,7 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
         pane_rows = [p for p in pane_rows if p.get("tab_id") == tab]
     tab_map = _tab_labels(ws, machine) if (tab or tabs) else None
     agents = {}
-    if status:
+    if status or show_trust:
         rc2, out2, err2 = run_herdr(["agent", "list"], machine)
         if rc2 != 0:
             return herdr_error_rc(err2, 8)
@@ -2057,24 +4231,35 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
         except Exception:
             return fail(8, "herdr returned invalid JSON for agent list")
     nm = _load_module("names", "names.py")
+    b = _boundary()
+    valid_roles = set(nm.ROLES)
     for p in pane_rows:
-        m = HAO_LABEL_RE.match(p.get("label") or "")
-        if m:
-            role = m.group(2)
-            row = {"pane_id": p["pane_id"], "label": p.get("label"),
-                   "role": role, "tier": nm.tier_of(role),
-                   "agent": p.get("agent"), "cwd": p.get("cwd")}
-            tab_id = p.get("tab_id")
-            if tab_id:
-                row["tab_id"] = tab_id
-            if tab_map is not None:
-                row["tab_label"] = tab_map.get(tab_id)
-            if status:
-                ag = agents.get(p["pane_id"])
-                row["presence"] = _member_presence(p.get("label") or "", ag)
-                row["agent_status"] = ag.get("agent_status") if ag else None
-                row["agent_name"] = ag.get("name") if ag else None
-            rows.append(row)
+        label = p.get("label") or ""
+        parsed = b.parse_label(label, valid_roles)
+        include = parsed["name"] is not None
+        if not include and show_trust and label.startswith("hao-") and "#" in label:
+            include = True
+        if not include:
+            continue
+        role = parsed["role"]
+        row = {"pane_id": p["pane_id"], "label": p.get("label"),
+               "role": role, "tier": nm.tier_of(role),
+               "agent": p.get("agent"), "cwd": p.get("cwd")}
+        tab_id = p.get("tab_id")
+        if tab_id:
+            row["tab_id"] = tab_id
+        if tab_map is not None:
+            row["tab_label"] = tab_map.get(tab_id)
+        ag = agents.get(p["pane_id"]) if (status or show_trust) else None
+        if status:
+            row["presence"] = _member_presence(label, ag)
+            row["agent_status"] = ag.get("agent_status") if ag else None
+            row["agent_name"] = ag.get("name") if ag else None
+        if show_trust:
+            presence = (row["presence"] if status
+                        else _member_presence(label, ag))
+            row.update(_trust_fields_for(label, presence))
+        rows.append(row)
     if json_out:
         print(json.dumps({"panes": rows}, ensure_ascii=False))
     else:
@@ -2083,6 +4268,8 @@ def cmd_list(workspace=None, machine=None, json_out=False, status=False,
                     r["tier"] or "-", r["agent"], r["cwd"]]
             if status:
                 cols += [r["presence"], r["agent_status"] or "-"]
+            if show_trust:
+                cols += [r["effective_trust"], r["trust_state"]]
             print(*cols)
     return 0
 
@@ -2198,6 +4385,11 @@ def _clean_results(dry_run=False):
 
 
 def cmd_clean(ttl=86400, all_=False, dry_run=False):
+    if _any_active_protected_records(active_only=False):
+        caller = _caller_actor()
+        if caller.get("kind") in ("untrusted", "trusted_inactive",
+                                  "trusted_handler"):
+            return _policy_fail("E_ROUTE_DENIED")
     _led = _load_module("hao_ledger", "ledger.py")
     stats = _led.Ledger().cleanup(ttl_s=0 if all_ else ttl,
                                   dry_run=dry_run, all_=all_,
@@ -2247,7 +4439,200 @@ def _print_remote_reminder(names):
           + "; use hao list --all-machines --project <name> --status --json")
 
 
-def cmd_doctor(machine=None):
+BOUNDARY_DOCTOR_SCOPE = "hao_only_remote_disk_isolated_not_pane_acl"
+
+
+def _doctor_audit_check(b):
+    """Read-only check that the session audit target is writable."""
+    import stat
+    path = b.default_audit_path()
+    parent = os.path.dirname(path)
+    try:
+        if os.path.lexists(path):
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                return "fail"
+            if stat.S_IMODE(st.st_mode) != 0o600:
+                return "fail"
+        if os.path.lexists(parent):
+            pst = os.lstat(parent)
+            if not stat.S_ISDIR(pst.st_mode) or stat.S_ISLNK(pst.st_mode):
+                return "fail"
+            if stat.S_IMODE(pst.st_mode) != 0o700:
+                return "fail"
+            if not os.access(parent, os.W_OK | os.X_OK):
+                return "fail"
+            if os.path.lexists(path) and not os.access(path, os.W_OK):
+                return "fail"
+            return "pass"
+        cur = parent
+        while cur and not os.path.lexists(cur):
+            nxt = os.path.dirname(cur)
+            if nxt == cur:
+                return "fail"
+            cur = nxt
+        st = os.lstat(cur)
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            return "fail"
+        if not os.access(cur, os.W_OK | os.X_OK):
+            return "fail"
+        return "pass"
+    except OSError:
+        return "fail"
+
+
+def _doctor_read_source_check(machine):
+    """Check recent-unwrapped support from --help only (never pane body)."""
+    try:
+        rc, out, _err = run_herdr(["pane", "read", "--help"], machine)
+    except Exception:
+        return "unverified"
+    if rc != 0 or not (out or "").strip():
+        return "unverified"
+    return "pass" if "recent-unwrapped" in out else "fail"
+
+
+def _doctor_boundary(machine=None, machine_ok=None):
+    """Read-only boundary self-check; never reads pane text or dispatches."""
+    b = _boundary()
+    roles = _roles()
+    checks = []
+    if machine:
+        reachable = bool(machine_ok)
+        if not reachable:
+            checks.append({"name": "profile_reachable", "status": "fail"})
+            checks.append({"name": "trusted_labels_and_presence",
+                           "status": "fail"})
+            checks.append({"name": "trusted_pane_width_ge_80",
+                           "status": "fail"})
+            checks.append({"name": "read_source_recent_unwrapped",
+                           "status": "unverified"})
+            trusted_count = 0
+            config_path = os.environ.get("HAO_EGRESS_CONFIG")
+            if not config_path:
+                config_status = "pass" if trusted_count == 0 else "fail"
+            else:
+                try:
+                    b.load_egress_config(config_path)
+                    config_status = "pass"
+                except Exception:
+                    config_status = "fail"
+            checks.append({"name": "egress_config_valid",
+                           "status": config_status})
+            checks.append({"name": "session_audit_writable",
+                           "status": _doctor_audit_check(b)})
+            checks.append({"name": "os_profile_isolation",
+                           "status": "unverified"})
+            return {
+                "state": "blocked",
+                "scope": BOUNDARY_DOCTOR_SCOPE,
+                "trusted_pane_count": 0,
+                "checks": checks,
+            }
+        pane_rc, pane_out, _pane_err = run_herdr(["pane", "list"], machine)
+        reachable = pane_rc == 0
+    else:
+        pane_rc, pane_out, _pane_err = run_herdr(["pane", "list"])
+        reachable = pane_rc == 0
+    checks.append({"name": "profile_reachable",
+                   "status": "pass" if reachable else "fail"})
+
+    panes = None
+    if pane_rc == 0:
+        try:
+            rows = json.loads(pane_out)["result"]["panes"]
+            if isinstance(rows, list):
+                panes = rows
+        except Exception:
+            panes = None
+    agent_rc, agent_out, _agent_err = run_herdr(["agent", "list"], machine)
+    agents = None
+    if agent_rc == 0:
+        try:
+            arows = json.loads(agent_out)["result"]["agents"]
+            if isinstance(arows, list):
+                agents = {a.get("pane_id"): a for a in arows
+                          if isinstance(a, dict) and a.get("pane_id")}
+        except Exception:
+            agents = None
+
+    trusted_panes = []
+    labels_ok = panes is not None and agents is not None
+    if panes is not None:
+        for p in panes:
+            if not isinstance(p, dict):
+                labels_ok = False
+                continue
+            label = p.get("label") or ""
+            if "#" not in label:
+                continue
+            syntax = b.parse_label(label, roles, "online")
+            if syntax["trust_state"] != "active":
+                labels_ok = False
+                continue
+            trusted_panes.append(p.get("pane_id"))
+            if agents is not None:
+                presence = _member_presence(label, agents.get(p.get("pane_id")))
+                parsed = b.parse_label(label, roles, presence)
+                if not parsed["trusted"] or presence != "online":
+                    labels_ok = False
+            else:
+                labels_ok = False
+    checks.append({"name": "trusted_labels_and_presence",
+                   "status": "pass" if labels_ok else "fail"})
+
+    if panes is None:
+        width_status = "fail"
+    else:
+        width_status = "pass"
+        for pane_id in trusted_panes:
+            cols = pane_width(pane_id, machine)
+            if cols is None or cols < 80:
+                width_status = "fail"
+                break
+    checks.append({"name": "trusted_pane_width_ge_80",
+                   "status": width_status})
+
+    checks.append({"name": "read_source_recent_unwrapped",
+                   "status": _doctor_read_source_check(machine)})
+
+    trusted_count = len(trusted_panes)
+    config_path = os.environ.get("HAO_EGRESS_CONFIG")
+    if not config_path:
+        config_status = "pass" if trusted_count == 0 else "fail"
+    else:
+        try:
+            b.load_egress_config(config_path)
+            config_status = "pass"
+        except Exception:
+            config_status = "fail"
+    checks.append({"name": "egress_config_valid", "status": config_status})
+    checks.append({"name": "session_audit_writable",
+                   "status": _doctor_audit_check(b)})
+    checks.append({"name": "os_profile_isolation", "status": "unverified"})
+
+    if any(c["status"] == "fail" for c in checks):
+        state = "blocked"
+    elif trusted_count == 0 and not config_path:
+        state = "inactive"
+    else:
+        state = "valid"
+    return {
+        "state": state,
+        "scope": BOUNDARY_DOCTOR_SCOPE,
+        "trusted_pane_count": trusted_count,
+        "checks": checks,
+    }
+
+
+def _print_doctor_boundary(boundary):
+    print(f"boundary: {boundary['state']} "
+          f"(trusted_pane_count={boundary['trusted_pane_count']})")
+    for check in boundary["checks"]:
+        print(f"  {check['name']}: {check['status']}")
+
+
+def cmd_doctor(machine=None, boundary=False):
     global _JSON_HANDLED
     remote_machines = _enabled_remote_machines()
     ledger_stats = {"removed": 0, "kept_running": 0}
@@ -2258,8 +4643,14 @@ def cmd_doctor(machine=None):
         state = led.state_dir()
         state_check["ok"] = (not os.path.exists(state)
                              or (os.path.isdir(state) and os.access(state, os.W_OK)))
-        ledger_stats = led.Ledger().cleanup(is_running=_record_peer_active)
-        ledger_stats["removed"] += _tidy_cancelled()
+        if boundary:
+            if os.path.exists(state) and not (
+                    os.path.isdir(state)
+                    and os.access(state, os.R_OK | os.X_OK)):
+                ledger_ok = False
+        else:
+            ledger_stats = led.Ledger().cleanup(is_running=_record_peer_active)
+            ledger_stats["removed"] += _tidy_cancelled()
     except Exception:
         ledger_ok = False
     ledger_check = {"name": "ledger", "ok": ledger_ok,
@@ -2273,6 +4664,10 @@ def cmd_doctor(machine=None):
         payload = {"ok": all_ok, "checks": checks}
         if remote_machines:
             payload["remote_machines"] = remote_machines
+        boundary_payload = None
+        if boundary:
+            boundary_payload = _doctor_boundary(machine, ok)
+            payload["boundary"] = boundary_payload
         if _JSON_OUTPUT:
             _json_out(payload)
             _JSON_HANDLED = True
@@ -2282,6 +4677,8 @@ def cmd_doctor(machine=None):
             return fail(8, "ledger cleanup failed")
         if not _JSON_OUTPUT:
             print(out)
+            if boundary_payload is not None:
+                _print_doctor_boundary(boundary_payload)
             if remote_machines:
                 _print_remote_reminder(remote_machines)
         return 0
@@ -2310,6 +4707,10 @@ def cmd_doctor(machine=None):
     payload = {"ok": ok, "checks": checks}
     if remote_machines:
         payload["remote_machines"] = remote_machines
+    boundary_payload = None
+    if boundary:
+        boundary_payload = _doctor_boundary(None, True)
+        payload["boundary"] = boundary_payload
     if _JSON_OUTPUT:
         _json_out(payload)
         _JSON_HANDLED = True
@@ -2321,6 +4722,8 @@ def cmd_doctor(machine=None):
             if c["name"] == "pane width":
                 print(f"  cols={c['cols']}" + (" warn: <40 columns"
                                                 if c["warn"] else ""))
+        if boundary_payload is not None:
+            _print_doctor_boundary(boundary_payload)
         if remote_machines:
             _print_remote_reminder(remote_machines)
 
@@ -2366,16 +4769,26 @@ def build_parser():
     def add(name, func, aliases=(), desc=None):
         sp = sub.add_parser(name, aliases=list(aliases), description=desc, help=desc)
         sp.set_defaults(func=func)
+        if name in ("ask", "wait", "release"):
+            def _safe_error(message, _sp=sp):
+                _sp.print_usage(sys.stderr)
+                _sp.exit(2, f"{_sp.prog}: error: usage error\n")
+            sp.error = _safe_error
         return sp
 
     sp = add("name", lambda a: cmd_name(a.target, a.name, a.role, a.force,
-                                         a.dry_run, a.machine), ["n"],
+                                         a.dry_run, a.machine, a.trusted,
+                                         a.untrusted), ["n"],
              "Rename an agent and set its hao- pane label; keeps existing role unless overridden.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("name", help="new agent name matching ^[a-z]{4,6}$")
     sp.add_argument("--role", metavar="ROLE",
                     help="role from references/roles.md, carried in the pane label; "
                          "omit to keep the current role, empty string to clear")
+    sp.add_argument("--trusted", action="store_true",
+                    help="grant the #trusted marker from an interactive human terminal")
+    sp.add_argument("--untrusted", action="store_true",
+                    help="revoke the #trusted marker and restore an untrusted label")
     sp.add_argument("--force", action="store_true", help="allow replacing a non-hao label")
     sp.add_argument("--dry-run", action="store_true", help="show the planned label/name only")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
@@ -2391,7 +4804,7 @@ def build_parser():
 
     sp = add("restore", lambda a: cmd_restore(a.workspace or a.workspace_opt, a.all,
                                                 a.adopt, a.dry_run, a.pick, a.machine), ["r"],
-             "Restore agent names from hao- pane labels after restart.")
+             "Restore names from hao- pane labels.")
     sp.add_argument("workspace", nargs="?", default=None,
                     help="workspace id (positional alternative to --workspace)")
     sp.add_argument("--workspace", dest="workspace_opt", metavar="WORKSPACE",
@@ -2408,11 +4821,32 @@ def build_parser():
 
     sp = add("ask", lambda a: cmd_ask(a.target, a.text, a.wait, a.mode, a.wake,
                                        a.timeout, a.machine, a.strict_ledger,
-                                       a.text_only, a.max_lines), ["a"],
+                                       a.text_only, a.max_lines,
+                                       a.classification, a.as_human, a.intent,
+                                       a.ref, a.card, a.card_fields,
+                                       a.card_stdin, a.thread), ["a"],
              "Dispatch a task to an agent, optionally waiting for completion.")
     sp.add_argument("target", help="pane id, label, or agent name")
-    sp.add_argument("text", help="task text to send")
+    sp.add_argument("text", nargs="?", help="task text to send")
     sp.add_argument("--wait", action="store_true", help="wait inline for completion")
+    sp.add_argument("--classification", choices=["ordinary", "sensitive"],
+                    help="boundary task classification (required for #trusted panes)")
+    sp.add_argument("--intent", metavar="ID",
+                    help="approved high-side intent id from the egress config")
+    sp.add_argument("--ref", metavar="URI",
+                    help="non-secret high-side reference from an approved domain")
+    sp.add_argument("--card", metavar="TEMPLATE",
+                    help="egress slot card template (task or explain)")
+    sp.add_argument("-f", dest="card_fields", action="append",
+                    metavar="KEY=VALUE",
+                    help="egress slot card field (repeatable)")
+    sp.add_argument("--card-stdin", dest="card_stdin", action="store_true",
+                    help="read egress slot card fields as key: value lines")
+    sp.add_argument("--thread", metavar="RELEASE_ID",
+                    help="original card release id for follow-up budget")
+    sp.add_argument("--as-human", dest="as_human", action="store_true",
+                    help="unlabeled interactive human terminal direct dispatch; "
+                         "requires --wait (sensitive #trusted targets)")
     sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],
                     help="completion mode: sentinel, lifecycle, or file (default: file on panes narrower than 40 columns, else sentinel; file peer writes result.md, reply returned in tail and file removed)")
@@ -2428,13 +4862,20 @@ def build_parser():
                     help="max lines of the peer's reply; default by tier (top 15, mid 40, low unlimited), 0 = unlimited")
     sp.add_argument("--json", action="store_true", help="accepted; ask always emits JSON")
 
+    sp = add("release", lambda a: cmd_release(a.ticket, a.choice), [],
+             "Release a pre-approved egress ticket.")
+    sp.add_argument("ticket", help="pre-approved ticket id")
+    sp.add_argument("choice", nargs="?", default=None,
+                    help="branch choice for a two-option ticket")
+    sp.add_argument("--json", action="store_true", help="accepted; release emits JSON")
+
     def _wait_run(a):
         tok = a.token or a.token_opt
         if not tok:
             _set_error("token required (positional or --token)")
             return 2
         return cmd_wait(a.target, tok, a.timeout, a.mode, a.machine,
-                        a.no_agent, a.accept_unknown)
+                        a.no_agent, a.accept_unknown, a.as_human)
 
     sp = add("wait", _wait_run, ["w"],
              "Wait for a task sentinel or ledger completion.")
@@ -2452,6 +4893,9 @@ def build_parser():
                     help="skip agent status gates for shell panes")
     sp.add_argument("--accept-unknown", dest="accept_unknown", action="store_true",
                     help="accept unknown agent status in the sentinel gate")
+    sp.add_argument("--as-human", dest="as_human", action="store_true",
+                    help="not allowed on standalone wait; human direct dispatch "
+                         "returns results only inside ask --as-human --wait")
     sp.add_argument("--json", action="store_true", help="accepted; wait always emits JSON")
 
     def _done_run(a):
@@ -2526,7 +4970,7 @@ def build_parser():
     sp = add("list", lambda a: cmd_list(a.workspace or a.workspace_opt,
                                         a.machine, a.json, a.status,
                                         a.all_machines, a.project,
-                                        a.tab, a.tabs), ["l"],
+                                        a.tab, a.tabs, a.show_trust), ["l"],
              "List hao- labeled panes.")
     sp.add_argument("workspace", nargs="?", default=None,
                     help="workspace id (positional alternative to --workspace)")
@@ -2542,24 +4986,33 @@ def build_parser():
                     help="workspace name to aggregate; default the current one")
     sp.add_argument("--tab", metavar="TAB", help="filter by tab id")
     sp.add_argument("--tabs", action="store_true", help="join tab labels")
+    sp.add_argument("--show-trust", dest="show_trust", action="store_true",
+                    help="include trust_marker, effective_trust, and trust_state")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
 
-    sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine), ["st"],
+    sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine,
+                                            a.show_trust), ["st"],
              "Show compact pane, agent, and outstanding task status.")
     sp.add_argument("target", nargs="?", help="pane id; default HERDR_PANE_ID")
     sp.add_argument("--text", action="store_true", help="human multi-line output")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    sp.add_argument("--show-trust", dest="show_trust", action="store_true",
+                    help="include trust_marker, effective_trust, and trust_state")
     sp.add_argument("--json", action="store_true", help="emit JSON with ok=true")
 
     def _say(a):
         if len(a.args) == 1:
-            return cmd_say(None, a.args[0], a.strict, a.machine)
-        return cmd_say(a.args[0], " ".join(a.args[1:]), a.strict, a.machine)
+            return cmd_say(None, a.args[0], a.strict, a.machine,
+                           a.classification)
+        return cmd_say(a.args[0], " ".join(a.args[1:]), a.strict, a.machine,
+                       a.classification)
 
     sp = add("say", _say, ["sy"],
              "Send a plain prompt to a pane, without creating a task.")
     sp.add_argument("args", nargs="+", metavar="TEXT", help="target and text, or just text")
     sp.add_argument("--strict", action="store_true", help="refuse to send while working")
+    sp.add_argument("--classification", choices=["ordinary", "sensitive"],
+                    help="boundary classification (only ordinary is allowed)")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
@@ -2581,15 +5034,17 @@ def build_parser():
     sp.add_argument("--dry-run", action="store_true", help="show what would be removed")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
-    sp = add("doctor", lambda a: cmd_doctor(a.machine), [],
+    sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary), [],
              "Check python3, herdr, HERDR_ENV, XDG state, and optional machine.")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    sp.add_argument("--boundary", action="store_true",
+                    help="read-only information-boundary self-check")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
 
     return p
 
-_STATE_CHANGE_COMMANDS = {"name", "clear", "restore", "ask", "done",
-                          "result", "say"}
+_STATE_CHANGE_COMMANDS = {"name", "clear", "restore", "ask", "release",
+                          "done", "result", "say"}
 
 def _machine_preflight(machine):
     """Return an error code or None before a --machine command touches state."""
@@ -2620,20 +5075,36 @@ def main(argv=None):
         print()
         cmd_list()
         return 0
+    cmd0_hint = _CMD_ALIASES.get(argv[0], argv[0]) if argv else None
     try:
-        args = p.parse_args(argv)
+        if (cmd0_hint in ("ask", "wait", "release") and "--help" not in argv
+                and "-h" not in argv):
+            import contextlib
+            import io
+            _err_buf = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(_err_buf):
+                    args = p.parse_args(argv)
+            except SystemExit as exc:
+                if exc.code:
+                    print(f"hao {cmd0_hint}: error: usage error",
+                          file=sys.stderr)
+                raise
+        else:
+            args = p.parse_args(argv)
     except SystemExit as exc:
         # argparse errors bypass main's normal error renderer; ask/wait keep
-        # their promise of JSON on every failure path.
+        # their promise of JSON on every failure path and never echo input.
         if exc.code and argv:
             cmd0 = _CMD_ALIASES.get(argv[0], argv[0])
-            if cmd0 in ("ask", "wait"):
+            if cmd0 in ("ask", "wait", "release"):
                 print(json.dumps({"ok": False, "error": "usage error",
                                   "exit": exc.code}, ensure_ascii=False))
         raise
     cmd = _CMD_ALIASES.get(args.cmd, args.cmd)
-    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED
+    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED, _POLICY_ERROR
     _ERROR_DETAIL = None
+    _POLICY_ERROR = None
     _JSON_OUTPUT = bool(getattr(args, "json", False))
     _JSON_HANDLED = False
     result = None
@@ -2647,9 +5118,20 @@ def main(argv=None):
         _JSON_OUTPUT = False
         _JSON_HANDLED = False
         return 0
+    if isinstance(result, int) and result == 11:
+        if not _JSON_HANDLED:
+            payload = _policy_payload()
+            dest = sys.stderr if cmd == "done" else sys.stdout
+            print(json.dumps(payload, ensure_ascii=False), file=dest)
+        print(f"hao {cmd}: policy_blocked (exit 11)", file=sys.stderr)
+        _POLICY_ERROR = None
+        _ERROR_DETAIL = None
+        _JSON_OUTPUT = False
+        _JSON_HANDLED = False
+        return 11
     if isinstance(result, int) and result:
         reason = _error_reason(cmd, result)
-        always_json = cmd in ("ask", "wait")
+        always_json = cmd in ("ask", "wait", "release")
         if ((always_json or (_JSON_OUTPUT and cmd in _JSON_COMMANDS))
                 and not _JSON_HANDLED):
             dest = sys.stderr if cmd == "done" else sys.stdout

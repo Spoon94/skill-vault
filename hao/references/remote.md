@@ -45,6 +45,107 @@ hao say <pane> "..." --machine <m>        # send one plain prompt
 
 ## Limitations
 
-- The cross-machine `ask`/`wait` completion channel does not exist: the remote cannot run the caller's hao or ledger. Cross-machine collaboration sends tasks with `--text-only` only; results use the text channel.
+- The ordinary cross-machine `ask`/`wait` completion channel does not exist: the remote cannot run the caller's hao or ledger. Ordinary cross-machine collaboration sends tasks with `--text-only` only; results use the text channel. The protected `#trusted` path described below uses local `hao` with `--machine` and validated `recent-unwrapped` reads instead.
 - `status --machine` does not scan the remote process tree; `processes` / `waiters` are empty; `stop --machine` likewise does not end remote local processes.
-- This machine stores no remote machine profile; these paths are stub-verified only and have not been tested end to end on real machines.
+- These paths are stub-verified only when the local machine has no real remote profile; the first real-machine run needs a human watching.
+
+## Protected `#trusted` path across machines
+
+Full rules are in `boundary.md`. The local coordinator runs `hao`, while a remote trusted seat is identified by its live pane label (for example `'hao-raven-analyst-#trusted'`) and `presence == "online"`:
+
+- **Width hard gate**: before dispatching to or reading a remote `#trusted` pane, run the 80-column check. A pane narrower than 80 columns or of unknown width rejects with exit 11 (`E_CHANNEL_DENIED`); there is no automatic narrow-pane `file` fallback.
+- **Protected read**: metadata comes from `herdr --machine <profile> pane get <pane>` JSON (`pane_id` equals the target; non-empty `workspace_id` equals the task record). Body text comes from `pane read <pane> --source recent-unwrapped`, which returns plain text to non-TTY callers in `herdr` v0.9.5: start with 200 lines, and only when the returned line count reaches the limit and extraction fails with a recoverable truncation/frame rule, re-check width and target binding and allow one bounded expansion to 400 lines. Empty text, a stdout `{"error": ...}` object, malformed `pane get` JSON, wrong coordinates, or a failed frame check is refused; raw stdout fallback (`tail` fallback) is forbidden.
+- **Sender integrity frame**: the remote trusted seat emits one plaintext frame after the task echo boundary `[TASK <sid12>]` ... `--- TASK END ---`: `<<<HAO-B <sid12> <lines> <bytes> <crc32hex8>>>`, the LF-normalized UTF-8 body (1-16384 bytes), `<<<HAO-E <sid12>>>`, then the complete sentinel `HAO_DONE hao-<16hex>`. The high-side prompt permits only a one-shot local read-only Python stdin helper that reads the body from stdin and prints the `<lines> <bytes> <crc32hex8>` triple (`hao` does not put the body in its own command arguments or temporary files; the helper prints no frame markers; what the enclosing shell or tool records or stores, including the heredoc wrapper, is outside this guarantee), forbids `hao done` and every `herdr` command, and requires the single frame plus sentinel in the final reply. Local `hao` normalizes every frame line in fixed order: strip trailing horizontal whitespace, remove at most one trailing TUI box border (`│┃║▕▎▏`), strip trailing horizontal whitespace again, then require and remove the header-derived left gutter (leading horizontal whitespace, or a single left box-border prefix) shared by every frame line; body lines keep indentation after the gutter, are joined with LF, and are checked against lines, UTF-8 bytes, and CRC32. Protocol lines must fullmatch strictly, and exactly one complete frame and matching token are required. Only the verified plaintext returns to the coordinator; frame metadata stays in memory and is never written to audit.
+- **Refusals**: missing or multiple frames, altered or dropped lines, wrong `sid12` or token, approval overlay, width drop during the task, or a Tier-1 secret hit reject with exit 11 (`E_REMOTE_FRAME` / `E_OUTPUT_LEAK` / `E_TRUST_BINDING`) with zero body echo and no automatic redispatch. Connection or machine failures keep exit 7/8. Before claiming and before delivery, the reader re-checks the recorded dispatcher pane, active coordinator status, expiry, adopted named online target, and refuses `blocked`/`unknown` targets. CRC32 detects accidental corruption only; it does not authenticate the author.
+- **High-side inputs**: `--classification sensitive --intent <id> --ref <scheme://approved-domain/item>` only; allowed intents and ref domains come from `high_side_inputs` in `$HAO_EGRESS_CONFIG`. Free task text and credentials are refused before any transport.
+- **Remote trust lifecycle**: `hao name <pane> <name> --role <role> --trusted --machine <profile>` and `--untrusted` run from the human terminal; a remote grant requires known width >= 80 columns. `restore` strips the marker from online and unadopted trusted panes in range before restoring plain names.
+
+## Boundary self-check (`hao doctor --boundary`)
+
+Run from the human or coordinator terminal:
+
+```bash
+hao doctor --machine <profile> --boundary --json
+```
+
+It is a read-only self-check: it does not read a running pane body, dispatch tasks, create sessions, modify SSH settings, install components, or clean the ledger in boundary mode. It keeps the existing `ok` and exit semantics and adds:
+
+```json
+{
+  "ok": true,
+  "checks": [{"name": "machine", "ok": true}, {"name": "ledger", "ok": true}],
+  "boundary": {
+    "state": "valid",
+    "scope": "hao_only_remote_disk_isolated_not_pane_acl",
+    "trusted_pane_count": 1,
+    "checks": [
+      {"name": "profile_reachable", "status": "pass"},
+      {"name": "trusted_labels_and_presence", "status": "pass"},
+      {"name": "trusted_pane_width_ge_80", "status": "pass"},
+      {"name": "read_source_recent_unwrapped", "status": "pass"},
+      {"name": "egress_config_valid", "status": "pass"},
+      {"name": "session_audit_writable", "status": "pass"},
+      {"name": "os_profile_isolation", "status": "unverified"}
+    ]
+  }
+}
+```
+
+`boundary.state` is `inactive` (no trusted panes and no egress config), `valid`, or `blocked` (any check `fail`). Conditions that cannot be proven read-only, such as OS/profile isolation and CLI logging policy, stay `unverified`; the human must confirm them against the checklist below. A missing `$HAO_EGRESS_CONFIG` blocks only when trusted panes exist. `--boundary` without `--machine` checks the local machine.
+
+## Before real sensitive data: acceptance checklist
+
+Any unchecked item means synthetic drills only. The human verifies and signs off each item; `hao doctor --boundary` passing is necessary but not sufficient.
+
+| # | Item | Release criterion (human-verified) |
+|---|---|---|
+| 1 | Who can read remote panes | The remote herdr session is reachable only by the high-side isolated account; low-trust principals on this or other machines cannot run `herdr --machine <profile> pane read`, `agent read`, or `pane rename`. |
+| 2 | Low-side agents hold no remote profile | The OS user or sandbox running low-side CLI agents has no remote herdr profile, SSH private key, SSH agent socket, passwordless hop config, and its tool allowlist forbids the local high-side `herdr`. |
+| 3 | Coordinator isolation | The coordinator runs under a separate OS identity or equivalent strong isolation, exclusively owns the high-side herdr socket, remote high-side profile, and session audit write access; `$HAO_EGRESS_CONFIG` is read-only for coordinator and low side (prevents post-approval edits or quota reset). |
+| 4 | Logs, cache, telemetry | For every high-side seat and coordinator CLI, the human confirms vendor terms (no training, no unauthorized retention), local/remote history and cache permissions and cleanup, and disabled or audited telemetry; model names are not written into hao. |
+| 5 | Screen minimization and root secrets | High side resolves non-secret references with controlled tools outside `hao`, never places root secrets in any channel, and prints only distilled plaintext conclusions rather than raw dumps. |
+| 6 | Width and self-check | Every `#trusted` pane with a real trusted handler or coordinator is measured at >= 80 columns; `hao doctor --machine <profile> --boundary --json` reports `boundary.state == "valid"` with all technical checks `pass`. |
+
+## Remote preparation (human-run)
+
+Agents must never run SSH authentication, `herdr machine add`, `herdr machine reconnect`, or `herdr server stop`. The human performs:
+
+1. In an interactive terminal, verify the host and complete SSH login/MFA plus `herdr machine add` / `reconnect`; confirm the profile shows `enabled: true` and a compatible version in `herdr machine list --json`.
+2. Create a same-named workspace remotely and leave a pane of at least 80 columns for each high-side seat; start a human-accepted CLI there.
+3. From an interactive terminal grant the marker, for example `hao name <remote-pane> raven --role analyst --trusted --machine <profile>` (full label becomes `'hao-raven-analyst-#trusted'`; keep shell quotes) and revoke with `--untrusted`.
+4. Run `hao doctor --machine <profile> --boundary --json`, confirm all technical checks pass, and run one synthetic drill before deciding on real data against the checklist above.
+
+## Sanitized issue diagnostics template
+
+Never include raw pane dumps, business data, `deny_terms` values, credentials, secret references, prompts, replies, payload lengths, hashes, full logs, hostnames, IPs, profile names, absolute paths, task IDs, accounts, or model names.
+
+```markdown
+## Environment (Sanitized Only)
+- `hao` commit / revision:
+- Local & remote `herdr --version`:
+- Coarse OS (local / remote, e.g. macOS / Linux):
+- Path & stage: local-to-remote / remote-to-local; stage (`authorize` / `dispatch` / `extract_frame` / `release` / `card` / `audit` / `doctor`)
+- Reproducibility: always / intermittent
+
+## Enumerated Diagnostics (No Raw Text)
+- Exit code & `error_code`: (e.g. `11` / `E_REMOTE_FRAME`)
+- `field` / `rule_id` (if card rejection):
+- Profile reachable: `yes` / `no`
+- Target `#trusted` marker & `presence`: `active` / `unadopted` / `invalid` / `offline`
+- Target pane width bucket: `<40` / `40-79` / `>=80`
+- Tail & frame status: `ok` / `null` / `truncated` / `approval_ui` / `missing_frame` / `multi_frame` / `secret_hit`
+- Audit pre-write / post-write status: `ok` / `failed`
+
+## Synthetic Repro Steps
+1. ...
+2. Expected vs actual behavior:
+
+## Redaction Self-Check (MUST confirm before submitting)
+- [ ] Zero real hostnames/IPs, profile names, absolute home paths, pane/task IDs, accounts, or model names
+- [ ] Zero business data, `deny_terms` values, root secrets or secret references
+- [ ] Zero raw `pane read` dumps, prompts, replies, payload lengths, hashes, or full logs
+```
+
+## Honest boundary: remote isolation is disk placement, not pane ACL
+
+`herdr` v0.9.5 has no per-pane access control by caller pane, role, or label. With a shared remote profile, a low-trust agent can bypass `hao` and run `herdr --machine <profile> pane read` or `pane rename` directly. **Remote isolation separates where data is stored, not who can read a remote pane.** Mitigations: apply checklist items 1-4 before real data, keep each high-side seat on an isolated remote OS account/profile, and re-run `hao doctor --boundary` after any change. Same-user local processes can likewise forge `HERDR_PANE_ID`, fool `isatty()` with a pseudo-terminal, or edit same-UID temporary files; see `boundary.md` for the full honest-limits list.
