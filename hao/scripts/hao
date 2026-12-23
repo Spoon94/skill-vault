@@ -1673,6 +1673,10 @@ _TRUST_BINDING_MESSAGES = {
                 "cleanup; revoke and grant again"),
 }
 
+_TRUST_DELEGATE_HUMAN_HINT = (
+    "delegated trust needs a native session binding on both ends; "
+    "a human must grant --trusted from an interactive terminal")
+
 
 def _trust_binding_raw_identity(pane_obj, agent_obj, key):
     for obj in (pane_obj, agent_obj):
@@ -1976,7 +1980,8 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
 
 def _caller_trust_observation(hint_pane, roles, snapshot=None,
                               expected_binding=None, binding_first=False,
-                              in_trust_lock=False):
+                              in_trust_lock=False,
+                              require_session_anchor=False):
     binding = None
     if binding_first:
         if snapshot is None or not isinstance(snapshot.get("agent_kind"), str):
@@ -2023,6 +2028,11 @@ def _caller_trust_observation(hint_pane, roles, snapshot=None,
         if message:
             print(f"hao name: {message}", file=sys.stderr)
         return None, "E_TRUST_AUTHORITY"
+    if (require_session_anchor
+            and (not isinstance(record, dict)
+                 or record.get("anchor_kind") != "session")):
+        print(f"hao name: {_TRUST_DELEGATE_HUMAN_HINT}", file=sys.stderr)
+        return None, "E_TRUST_AUTHORITY"
     grant_id = record.get("grant_id")
     instance_fields = _trust_instance_snapshot(meta["pane_obj"], agent_obj)
     if snapshot is not None:
@@ -2059,7 +2069,8 @@ def _caller_trust_observation(hint_pane, roles, snapshot=None,
 
 
 def _authorize_delegated_trust_grant(hint_pane, target_pane, roles):
-    observation, err = _caller_trust_observation(hint_pane, roles)
+    observation, err = _caller_trust_observation(
+        hint_pane, roles, require_session_anchor=True)
     if err:
         return None, None, err
     binding = dict(observation["binding"])
@@ -2099,7 +2110,8 @@ def _recheck_trust_endpoints(snapshot, caller_snapshot, expected_name,
             snapshot=caller_snapshot,
             expected_binding=caller_snapshot["binding"],
             binding_first=caller_binding_first,
-            in_trust_lock=True)
+            in_trust_lock=True,
+            require_session_anchor=True)
         if call_err:
             return "E_TRUST_AUTHORITY", None
     if check_width and machine is not None:
@@ -2316,6 +2328,9 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
     snapshot, snap_err = _capture_trust_target_snapshot(pane, machine, meta)
     if snap_err is not None:
         return _trust_recheck_result(snap_err)
+    if managed and snapshot["anchor"]["kind"] != "session":
+        print(f"hao name: {_TRUST_DELEGATE_HUMAN_HINT}", file=sys.stderr)
+        return _policy_fail("E_TRUST_AUTHORITY")
     _led = _load_module("hao_ledger", "ledger.py")
     target_binding = None
     if machine is None:

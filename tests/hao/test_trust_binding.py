@@ -247,11 +247,22 @@ class TestBindingStorage(BindingCase):
         world.add_pane("w3:p3", label="", workspace="w3",
                        kind="claude", name="alder")
         world.connect_caller(a["agent_pid"])
+        old_table = self.load_bindings()
+        world.calls = []
         rc, out, err = self.delegate(world, caller_pane="w1:p1",
                                      target_pane="w2:p9", name="cedar")
-        self.assertEqual(rc, 0, (out, err))
-        world.calls = []
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("a human must grant --trusted from an interactive "
+                      "terminal", err)
+        self.assertEqual(world.renames(), [])
+        self.assertEqual(self.load_bindings(), old_table)
+        # terminal rotation still invalidates this seat's other permissions
         a["agent"]["terminal_id"] = "term-rotated"
+        self.assertEqual(hao._verify_trust_binding(
+            None, "w1:p1", a["pane"], a["agent"], hao._roles()), "changed")
+        world.calls = []
         rc, out, err = self.delegate(world, caller_pane="w1:p1",
                                      target_pane="w3:p3", name="dune")
         self.assertEqual(rc, 11, (out, err))
@@ -1164,6 +1175,70 @@ class TestDelegatedBindingVerification(BindingCase):
         self.assertEqual(rc, 0, (out, err))
         self.assertEqual(world.renames(("pane", "rename"))[-1][3],
                          "hao-cedar-analyst-#trusted")
+
+    def test_delegated_grant_target_terminal_only_rejected(self):
+        world, a, b = self.setup_delegating_world()
+        b["pane"]["agent_session"] = None
+        b["agent"]["agent_session"] = None
+        old_table = self.load_bindings()
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("a human must grant --trusted from an interactive "
+                      "terminal", err)
+        self.assertEqual(world.renames(), [])
+        self.assertEqual(b["pane"]["label"], "")
+        self.assertEqual(b["agent"]["name"], "alder")
+        self.assertNotIn("granted_by", out)
+        self.assertEqual(self.load_bindings(), old_table)
+
+    def test_human_grant_allows_sessionless_seat(self):
+        world = self.world()
+        b = world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="codex", name="alder")
+        b["agent"]["agent_session"] = None
+        rc, out, err, gate = self.grant_human(
+            world, pane="w2:p9", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        gate.assert_called_once()
+        self.assertEqual(b["pane"]["label"], "hao-raven-analyst-#trusted")
+        rec = self.load_bindings()["bindings"]["local|w2:p9"]
+        self.assertEqual(rec["anchor_kind"], "terminal")
+        self.assertIsNone(rec["session"])
+        self.assertEqual(rec["granted_by"], "human")
+
+    def test_native_session_chain_delegates_a_to_b_to_c(self):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="claude", name="alder")
+        b = world.add_pane("w2:p2", label="", workspace="w2",
+                           kind="claude", name="alder")
+        c = world.add_pane("w3:p3", label="", workspace="w3",
+                           kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(a["agent_pid"])
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p2", name="birch",
+            role="developer")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(b["agent_pid"])
+        rc, out, err = self.delegate(
+            world, caller_pane="w2:p2", target_pane="w3:p3", name="cedar",
+            role="reviewer")
+        self.assertEqual(rc, 0, (out, err))
+        table = self.load_bindings()
+        self.assertEqual(sorted(table["bindings"]),
+                         ["local|w1:p1", "local|w2:p2", "local|w3:p3"])
+        self.assertEqual(table["bindings"]["local|w2:p2"]["granted_by"],
+                         "agent:raven")
+        self.assertEqual(table["bindings"]["local|w3:p3"]["granted_by"],
+                         "agent:birch")
+        self.assertEqual(c["pane"]["label"], "hao-cedar-reviewer-#trusted")
 
     def test_verification_rejects_agent_kind_conflict_and_malformed(self):
         world = self.world()
