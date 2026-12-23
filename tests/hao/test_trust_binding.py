@@ -1210,6 +1210,45 @@ class TestDelegatedBindingVerification(BindingCase):
         self.assertIsNone(rec["session"])
         self.assertEqual(rec["granted_by"], "human")
 
+    def test_delegated_grant_anchorless_target_reports_authority(self):
+        world, a, b = self.setup_delegating_world()
+        b["pane"]["agent_session"] = None
+        b["pane"]["terminal_id"] = None
+        b["agent"]["agent_session"] = None
+        b["agent"]["terminal_id"] = None
+        old_table = self.load_bindings()
+        world.calls = []
+        rc, out, err = self.delegate(
+            world, caller_pane="w1:p1", target_pane="w2:p9", name="birch")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("a human must grant --trusted from an interactive "
+                      "terminal", err)
+        self.assertEqual(world.renames(), [])
+        self.assertEqual(b["pane"]["label"], "")
+        self.assertEqual(b["agent"]["name"], "alder")
+        self.assertNotIn("granted_by", out)
+        self.assertEqual(self.load_bindings(), old_table)
+
+    def test_human_grant_anchorless_target_keeps_binding_error(self):
+        world = self.world()
+        b = world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="codex", name="alder")
+        b["agent"]["agent_session"] = None
+        b["agent"]["terminal_id"] = None
+        gate = mock.Mock(side_effect=AssertionError("gate must not run"))
+        rc, out, err = self.run_full(
+            world, ["name", "w2:p9", "raven", "--role", "analyst",
+                    "--trusted", "--json"], patch_gate=gate)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_BINDING")
+        self.assertNotIn("a human must grant --trusted", err)
+        gate.assert_not_called()
+        self.assertEqual(world.renames(), [])
+        self.assertFalse(os.path.exists(self.binding_path()))
+
     def test_native_session_chain_delegates_a_to_b_to_c(self):
         world = self.world()
         a = world.add_pane("w1:p1", label="", workspace="w1",

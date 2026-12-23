@@ -1585,7 +1585,7 @@ def _trust_read_error_rc(err, fallback=8):
     return rc
 
 
-def _capture_trust_target_snapshot(pane, machine, meta):
+def _capture_trust_target_snapshot(pane, machine, meta, managed=False):
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
         if _herdr_err_code(err) in ("agent_not_found", "pane_not_found"):
@@ -1596,6 +1596,15 @@ def _capture_trust_target_snapshot(pane, machine, meta):
         return None, "E_TRUST_BINDING"
     snapshot = _build_trust_target_snapshot(pane, meta, agent_obj)
     if snapshot is None:
+        if (managed
+                and not _trust_identity_conflict(meta["pane_obj"], agent_obj)
+                and _trust_agent_coords_match(
+                    agent_obj, pane, meta["workspace_id"])
+                and _target_agent_kind(meta["pane_obj"], agent_obj)
+                and _trust_anchor_from_identity(
+                    meta["pane_obj"], agent_obj) is None):
+            print(f"hao name: {_TRUST_DELEGATE_HUMAN_HINT}", file=sys.stderr)
+            return None, "E_TRUST_AUTHORITY"
         return None, "E_TRUST_BINDING"
     return snapshot, None
 
@@ -2325,7 +2334,8 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         record_machine, scope_rc = _trust_binding_scope(machine)
         if scope_rc:
             return scope_rc
-    snapshot, snap_err = _capture_trust_target_snapshot(pane, machine, meta)
+    snapshot, snap_err = _capture_trust_target_snapshot(
+        pane, machine, meta, managed=managed)
     if snap_err is not None:
         return _trust_recheck_result(snap_err)
     if managed and snapshot["anchor"]["kind"] != "session":
