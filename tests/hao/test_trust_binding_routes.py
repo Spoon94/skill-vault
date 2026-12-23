@@ -2417,5 +2417,325 @@ class TestProtectedManagementLock(RoutesCase):
                         "running")
 
 
+class TestStatusBindingFields(RoutesCase):
+    """status --show-trust reports the live session binding separately."""
+
+    def status_argv(self, pane, *extra):
+        return ["status", pane, *extra, "--json"]
+
+    def assert_no_identity(self, text):
+        table = self.binding_table()
+        if table is not None:
+            self.assertNotIn(table["salt"], text)
+            for rec in table["bindings"].values():
+                grant_id = rec.get("grant_id")
+                if grant_id:
+                    self.assertNotIn(grant_id, text)
+        for pane in ("w1:p1", "w1:p2"):
+            self.assertNotIn("sess-" + pane.replace(":", "_"), text)
+            self.assertNotIn("term-" + pane.replace(":", "_"), text)
+        self.assertNotIn("sess-LEAK", text)
+
+    def test_session_switch_and_restore_change_binding(self):
+        world = self.trusted_pair()
+        original = dict(world.agent("w1:p2")["agent_session"])
+        self.change_session(world, "w1:p2")
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2", "--show-trust"))
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["trust_state"], "active")
+        self.assertEqual(data["effective_trust"], "trusted")
+        self.assertEqual(data["binding"], "changed")
+        self.assertEqual(
+            data["binding_hint"], hao._TRUST_BINDING_MESSAGES["changed"])
+        self.assert_no_identity(out + err)
+        self.restore_session(world, "w1:p2", original)
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2", "--show-trust"))
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["binding"], "active")
+        self.assertNotIn("binding_hint", data)
+        self.assert_no_identity(out + err)
+
+    def test_marker_without_record_reports_unbound(self):
+        world = self.trusted_pair()
+        self.assertTrue(hao._trust_binding_remove("local", "w1:p2"))
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2", "--show-trust"))
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["trust_state"], "active")
+        self.assertEqual(data["binding"], "unbound")
+        self.assertEqual(data["binding_hint"],
+                         hao._TRUST_BINDING_MESSAGES["unbound"])
+        self.assert_no_identity(out + err)
+
+    def test_ordinary_label_reports_absent_without_table_read(self):
+        world = World(
+            local_panes=[
+                {"pane_id": "w2:p1", "label": "hao-alder-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w2:p1", "name": "alder",
+                 "agent_status": "idle"}])
+        with mock.patch.object(ledger_module(), "load_trust_bindings",
+                               side_effect=AssertionError("no table read")):
+            rc, out, err = self.run_world(
+                world, self.status_argv("w2:p1", "--show-trust"))
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["binding"], "absent")
+        self.assertNotIn("binding_hint", data)
+
+    def test_without_show_trust_omits_binding_keys(self):
+        world = self.trusted_pair()
+        rc, out, err = self.run_world(world, self.status_argv("w1:p2"))
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertNotIn("binding", data)
+        self.assertNotIn("binding_hint", data)
+
+    def test_text_mode_prints_binding_line_and_hint(self):
+        world = self.trusted_pair()
+        original = dict(world.agent("w1:p2")["agent_session"])
+        self.change_session(world, "w1:p2")
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2", "--show-trust", "--text"))
+        self.assertEqual(rc, 0, (out, err))
+        self.assertTrue(any(line.startswith("binding: changed")
+                            for line in out.splitlines()), out)
+        self.assertIn(hao._TRUST_BINDING_MESSAGES["changed"], out)
+        self.assert_no_identity(out + err)
+        self.restore_session(world, "w1:p2", original)
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2", "--show-trust", "--text"))
+        self.assertEqual(rc, 0, (out, err))
+        binding_lines = [ln for ln in out.splitlines()
+                         if ln.startswith("binding:")]
+        self.assertEqual(len(binding_lines), 1, out)
+        self.assertEqual(binding_lines[0], "binding: active")
+
+    def test_visibility_for_low_trust_self_coordinator_and_human(self):
+        world = World(
+            seed_fixture=True,
+            local_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p2",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p3", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "raven",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p3", "name": "birch",
+                 "agent_status": "idle"}],
+            widths={"w1:p2": 112})
+        world.seed_fixture = False
+        cases = (
+            ("human", {"HERDR_PANE_ID": None}, True),
+            ("coordinator", {"HERDR_PANE_ID": "w1:p1"}, True),
+            ("self", {"HERDR_PANE_ID": "w1:p2"}, True),
+            ("low_trust", {"HERDR_PANE_ID": "w1:p3"}, False),
+        )
+        for label, env, visible in cases:
+            with self.subTest(case=label):
+                rc, out, err = self.run_world(
+                    world, self.status_argv("w1:p2", "--show-trust"),
+                    env=env)
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                if visible:
+                    self.assertEqual(data["binding"], "active")
+                else:
+                    self.assertNotIn("binding", data)
+                    self.assertNotIn("binding_hint", data)
+                self.assert_no_identity(out + err)
+        with self.subTest(case="changed_cross_seat"):
+            self.change_session(world, "w1:p1")
+            rc, out, err = self.run_world(
+                world, self.status_argv("w1:p2", "--show-trust"),
+                env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip())
+            self.assertNotIn("binding", data)
+            self.assertNotIn("binding_hint", data)
+        with self.subTest(case="changed_self"):
+            self.change_session(world, "w1:p2")
+            rc, out, err = self.run_world(
+                world, self.status_argv("w1:p2", "--show-trust"),
+                env={"HERDR_PANE_ID": "w1:p2"})
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip())
+            self.assertEqual(data["binding"], "changed")
+            self.assertEqual(
+                data["binding_hint"],
+                hao._TRUST_BINDING_MESSAGES["changed"])
+
+    def test_local_status_herdr_call_sequence_unchanged(self):
+        world = self.trusted_pair()
+        world.reset_calls()
+        rc, out, err = self.run_world(world, self.status_argv("w1:p2"))
+        self.assertEqual(rc, 0, (out, err))
+        plain_calls = list(world.calls)
+        world.reset_calls()
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2", "--show-trust"))
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(world.calls, plain_calls)
+        self.assertEqual(world.calls_for(["machine", "list"]), [])
+        self.assertEqual(
+            [a[:3] for _m, a in world.calls],
+            [("agent", "get", "w1:p2"), ("pane", "get", "w1:p2")])
+
+    def test_unresolvable_remote_selector_reports_invalid(self):
+        world = self.trusted_pair()
+        rc, out, err = self.run_world(
+            world, ["status", "w1:p2", "--machine", "nosuch",
+                    "--show-trust", "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["binding"], "invalid")
+        self.assertEqual(data["binding_hint"],
+                         hao._TRUST_BINDING_MESSAGES["invalid"])
+        self.assertNotEqual(data["binding"], "active")
+
+    def _terminal_world(self):
+        world = World(
+            seed_fixture=True,
+            local_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo",
+                 "terminal_id": "term-w1_p1", "agent_session": None},
+                {"pane_id": "w1:p2",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar",
+                 "agent_status": "idle", "terminal_id": "term-w1_p1",
+                 "agent_session": None},
+                {"pane_id": "w1:p2", "name": "raven",
+                 "agent_status": "idle"}],
+            widths={"w1:p2": 112})
+        world.seed_fixture = False
+        return world
+
+    def test_terminal_anchor_reporting_session_is_read_only(self):
+        world = self._terminal_world()
+        session = {"source": "herdr:agent", "agent": "agent",
+                   "kind": "id", "value": "sess-LEAK-late"}
+        world.pane("w1:p1")["agent_session"] = dict(session)
+        world.agent("w1:p1")["agent_session"] = dict(session)
+        binding_path = os.path.join(self.state, ".trust-bindings")
+        with open(binding_path, "rb") as fh:
+            before_table = fh.read()
+        before_listing = sorted(os.listdir(self.state))
+        lock = mock.Mock(
+            side_effect=AssertionError("status must not take the lock"))
+        with mock.patch.object(hao, "_trust_mutation_lock", lock):
+            rc, out, err = self.run_world(
+                world, self.status_argv("w1:p1", "--show-trust"))
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["binding"], "changed")
+        self.assertEqual(data["binding_hint"],
+                         hao._TRUST_BINDING_MESSAGES["changed"])
+        self.assert_no_identity(out + err)
+        lock.assert_not_called()
+        with open(binding_path, "rb") as fh:
+            self.assertEqual(fh.read(), before_table)
+        self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+        self.assertFalse(any(
+            fn.startswith(".trust-pending.")
+            for fn in os.listdir(self.state)))
+
+    def test_caller_probe_terminal_anchor_is_read_only(self):
+        world = self._terminal_world()
+        session = {"source": "herdr:agent", "agent": "agent",
+                   "kind": "id", "value": "sess-LEAK-late"}
+        world.pane("w1:p1")["agent_session"] = dict(session)
+        world.agent("w1:p1")["agent_session"] = dict(session)
+        binding_path = os.path.join(self.state, ".trust-bindings")
+        with open(binding_path, "rb") as fh:
+            before_table = fh.read()
+        before_listing = sorted(os.listdir(self.state))
+        lock = mock.Mock(
+            side_effect=AssertionError("status must not take the lock"))
+        with mock.patch.object(hao, "_trust_mutation_lock", lock):
+            rc, out, err = self.run_world(
+                world, self.status_argv("w1:p2", "--show-trust"),
+                env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertNotIn("binding", data)
+        self.assertNotIn("binding_hint", data)
+        self.assert_no_identity(out + err)
+        lock.assert_not_called()
+        with open(binding_path, "rb") as fh:
+            self.assertEqual(fh.read(), before_table)
+        self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+        self.assertFalse(any(
+            fn.startswith(".trust-pending.")
+            for fn in os.listdir(self.state)))
+
+    def test_pending_cleanup_states_are_read_only(self):
+        with self.subTest(case="pending_marker"):
+            self.reset_state()
+            world = self._terminal_world()
+            rec = self.binding_table()["bindings"]["local|w1:p1"]
+            grant_id = rec["grant_id"]
+            marker = ledger_module().write_trust_pending_marker(grant_id)
+            self.assertTrue(marker)
+            binding_path = os.path.join(self.state, ".trust-bindings")
+            with open(binding_path, "rb") as fh:
+                before_table = fh.read()
+            before_listing = sorted(os.listdir(self.state))
+            lock = mock.Mock(
+                side_effect=AssertionError("status must not take the lock"))
+            with mock.patch.object(hao, "_trust_mutation_lock", lock):
+                rc, out, err = self.run_world(
+                    world, self.status_argv("w1:p1", "--show-trust"))
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip())
+            self.assertEqual(data["binding"], "cleanup")
+            self.assertEqual(data["binding_hint"],
+                             hao._TRUST_BINDING_MESSAGES["cleanup"])
+            lock.assert_not_called()
+            with open(binding_path, "rb") as fh:
+                self.assertEqual(fh.read(), before_table)
+            self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+        with self.subTest(case="in_table_pending"):
+            self.reset_state()
+            world = self._terminal_world()
+
+            def mark(table):
+                table["bindings"]["local|w1:p1"]["pending_cleanup"] = True
+
+            self.edit_bindings(mark)
+            binding_path = os.path.join(self.state, ".trust-bindings")
+            with open(binding_path, "rb") as fh:
+                before_table = fh.read()
+            before_listing = sorted(os.listdir(self.state))
+            lock = mock.Mock(
+                side_effect=AssertionError("status must not take the lock"))
+            with mock.patch.object(hao, "_trust_mutation_lock", lock):
+                rc, out, err = self.run_world(
+                    world, self.status_argv("w1:p1", "--show-trust"))
+            self.assertEqual(rc, 0, (out, err))
+            data = json.loads(out.strip())
+            self.assertEqual(data["binding"], "cleanup")
+            lock.assert_not_called()
+            with open(binding_path, "rb") as fh:
+                self.assertEqual(fh.read(), before_table)
+            self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+
+
 if __name__ == "__main__":
     unittest.main()

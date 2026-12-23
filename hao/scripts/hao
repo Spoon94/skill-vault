@@ -1692,7 +1692,7 @@ def _trust_binding_raw_identity(pane_obj, agent_obj, key):
 
 
 def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles,
-                          in_trust_lock=False):
+                          in_trust_lock=False, read_only=False):
     """Verify the live identity against the recorded session binding.
 
     Returns one of ``active``, ``changed``, ``suspended``, ``unbound``,
@@ -1700,7 +1700,7 @@ def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles,
     """
     status, _record = _verify_trust_binding_record(
         machine, pane, pane_obj, agent_obj, roles,
-        in_trust_lock=in_trust_lock)
+        in_trust_lock=in_trust_lock, read_only=read_only)
     return status
 
 
@@ -1829,11 +1829,14 @@ def _recheck_terminal_binding_record(led, record_machine, pane, key,
 
 
 def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
-                                 record_machine=None, in_trust_lock=False):
+                                 record_machine=None, in_trust_lock=False,
+                                 read_only=False):
     """Return ``(status, record)`` for the live identity check.
 
     ``in_trust_lock`` tells the terminal invalidation path that this call
     already holds ``_trust_mutation_lock`` so it must not re-open it.
+    ``read_only`` never takes the lock, writes the table, or creates or
+    removes pending markers.
     """
     led = _load_module("hao_ledger", "ledger.py")
     if record_machine is None:
@@ -1863,6 +1866,8 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
         return "invalid", record
     grant_id = record.get("grant_id")
     if led.trust_pending_marker_exists(grant_id):
+        if read_only:
+            return "cleanup", record
         if _trust_binding_raw_identity(
                 pane_obj, agent_obj, "agent_session") is not None:
             if _invalidate_terminal_grant(
@@ -1870,6 +1875,8 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
                 return "changed", record
         return "cleanup", record
     if record.get("pending_cleanup") is True:
+        if read_only:
+            return "cleanup", record
         if _trust_binding_raw_identity(
                 pane_obj, agent_obj, "agent_session") is not None:
             if _invalidate_terminal_grant(
@@ -1947,6 +1954,8 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
         return "active", record
     if anchor_kind == "terminal":
         if live_session is not None:
+            if read_only:
+                return "changed", record
             if not _invalidate_terminal_grant(
                     record_machine, pane, record.get("grant_id"), led,
                     in_trust_lock):
@@ -3607,7 +3616,7 @@ def _recheck_caller_grant(kinds, expected_grant_id, expected_pane=None,
     return None
 
 
-def _caller_actor(strict=None, in_trust_lock=False):
+def _caller_actor(strict=None, in_trust_lock=False, read_only=False):
     if strict is None:
         strict = _boundary_strict_context()
     b = _boundary()
@@ -3658,7 +3667,7 @@ def _caller_actor(strict=None, in_trust_lock=False):
         status, record = _verify_trust_binding_record(
             None, pid, pane_obj if isinstance(pane_obj, dict) else {},
             agent_obj if isinstance(agent_obj, dict) else {}, roles,
-            in_trust_lock=in_trust_lock)
+            in_trust_lock=in_trust_lock, read_only=read_only)
         actor["binding"] = status
         if status == "active" and isinstance(record, dict):
             actor["grant_id"] = record.get("grant_id")
@@ -6455,6 +6464,45 @@ def _status_tasks(pane, agent_status=None, machine=None,
     tasks["running"].sort(key=lambda x: x["shortid"])
     return tasks
 
+_TRUST_BINDING_STATES = ("active", "changed", "suspended", "unbound",
+                         "invalid", "cleanup")
+
+
+def _status_binding_fields(pane, pane_obj, agent_obj, machine,
+                           machine_entries):
+    """Read-only session binding fields for ``status --show-trust``.
+
+    ``binding`` reports whether the live session matches the recorded
+    binding; it does not by itself prove eligibility to delegate.  Never
+    takes the trust lock, writes the binding table, or touches pending
+    markers.
+    """
+    if machine is None:
+        record_machine = "local"
+    else:
+        if (not isinstance(machine_entries, list)
+                or _canonical_machine_selector(machine, machine_entries)
+                != machine):
+            return {"binding": "invalid",
+                    "binding_hint": _TRUST_BINDING_MESSAGES["invalid"]}
+        record_machine = _trust_binding_record_machine(machine)
+    try:
+        status, _record = _verify_trust_binding_record(
+            machine, pane,
+            pane_obj if isinstance(pane_obj, dict) else {},
+            agent_obj if isinstance(agent_obj, dict) else {},
+            _roles(), record_machine=record_machine, read_only=True)
+    except Exception:
+        status = "invalid"
+    if status not in _TRUST_BINDING_STATES:
+        status = "invalid"
+    out = {"binding": status}
+    if status not in ("active", "absent"):
+        out["binding_hint"] = _TRUST_BINDING_MESSAGES.get(
+            status, _TRUST_BINDING_MESSAGES["invalid"])
+    return out
+
+
 def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     if not target and machine:
         return fail(2, "target required when --machine is set")
@@ -6510,8 +6558,9 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     tier = nm.tier_of(role)
     group = nm.ROLES[role]["group"] if role in nm.ROLES else None
     hide_untrusted = False
+    caller_probe = None
     if "#" in label and os.environ.get("HERDR_PANE_ID"):
-        caller_probe = _caller_actor()
+        caller_probe = _caller_actor(read_only=True)
         if (caller_probe.get("kind") in ("untrusted", "trusted_inactive")
                 or ("binding" in caller_probe
                     and caller_probe.get("binding") != "active")):
@@ -6567,6 +6616,22 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
         info["next"] = read_cmd
     if show_trust:
         info.update(_trust_fields_for(label, info["presence"]))
+        show_binding = True
+        caller_pane = os.environ.get("HERDR_PANE_ID")
+        if "#" in label and caller_pane:
+            own_pane = bool(machine is None and caller_pane == pane)
+            show_binding = bool(
+                own_pane
+                or (caller_probe is not None
+                    and (caller_probe.get("kind") == "human"
+                         or caller_probe.get("binding") == "active")))
+        if show_binding:
+            if (info["trust_state"] == "active"
+                    and info["trust_marker"] == "trusted"):
+                info.update(_status_binding_fields(
+                    pane, pane_obj, ag, machine, machine_entries))
+            else:
+                info["binding"] = "absent"
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
@@ -6576,6 +6641,12 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
         print(f"role: {role or '-'} tier: {tier or '-'} group: {group or '-'}")
         if show_trust:
             print(f"trust: {info['effective_trust']} {info['trust_state']}")
+            if "binding" in info:
+                hint = info.get("binding_hint")
+                if hint:
+                    print(f"binding: {info['binding']} ({hint})")
+                else:
+                    print(f"binding: {info['binding']}")
         tasks = info["tasks"]
         print(f"tasks: running={len(tasks['running'])} done={tasks['done']} "
               f"cancelled={tasks['cancelled']}")
