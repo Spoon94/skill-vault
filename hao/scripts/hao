@@ -6694,7 +6694,8 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
             own_pane = bool(machine is None and caller_pane == pane)
             show_binding = bool(
                 own_pane
-                or (caller_probe is not None
+                or (not hide_untrusted
+                    and caller_probe is not None
                     and (caller_probe.get("kind") == "human"
                          or caller_probe.get("binding") == "active")))
         if show_binding:

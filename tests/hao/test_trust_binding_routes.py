@@ -2856,6 +2856,28 @@ class TestStatusBindingFields(RoutesCase):
                     hao._TRUST_BINDING_MESSAGES["invalid"])
                 self.assert_no_identity(out + err)
 
+    def test_caller_unknown_status_hides_binding_fields(self):
+        world = self.trusted_pair()
+        orig = world.fake
+
+        def fake(args, machine=None, _orig=orig):
+            res = _orig(args, machine)
+            if (res[0] == 0
+                    and list(args)[:3] == ["agent", "get", "w1:p1"]):
+                data = json.loads(res[1])
+                data["result"]["agent"].pop("agent_status", None)
+                return res[0], json.dumps(data), res[2]
+            return res
+
+        world.fake = fake
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2", "--show-trust"),
+            env={"HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertNotIn("binding", data)
+        self.assertNotIn("binding_hint", data)
+
     def test_status_double_query_failure_is_redacted(self):
         world = self.trusted_pair()
         leak = "term-LEAK-secret"
