@@ -2312,6 +2312,187 @@ class TestProtectedManagementLock(RoutesCase):
                 ledger.get("111111111111")["status"], "cancelled")
             self.assertEqual(ledger.get(sid)["status"], "cancelled")
 
+    def test_stop_waits_waiter_candidate_revoked_during_status_query(self):
+        with self.lock_root():
+            world = self.trusted_pair()
+            world.panes[None].append({
+                "pane_id": "w1:p3", "label": "hao-rowan-analyst",
+                "agent": "agent", "cwd": "repo"})
+            world.agents[None].append({
+                "pane_id": "w1:p3", "name": "rowan", "agent": "agent",
+                "agent_status": "working"})
+            rc, out, err = self.run_world(
+                world, self.dispatch_argv(), env=self.coord_env())
+            self.assertEqual(rc, 0, (out, err))
+            sid = json.loads(out.strip())["shortid"]
+            wait_proc = {
+                "pid": 300, "ppid": 102, "pgid": 300, "elapsed_s": 20,
+                "command": f"python3 hao wait w1:p2 --token {sid}"}
+            procs = [
+                {"pid": 102, "ppid": 1, "pgid": 102, "elapsed_s": 9,
+                 "command": "claude"},
+                wait_proc,
+            ]
+            classes = {
+                "root": [], "shell": [], "other": [],
+                "agent": {"pid": 102},
+                "hao_wait": [dict(wait_proc)],
+            }
+            record_path = os.path.join(self.state, sid + ".json")
+            with open(record_path, "rb") as fh:
+                before = fh.read()
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:3] == ["agent", "get", "w1:p3"],
+                lambda: self.revoke_and_regrant(world),
+                nth=1)
+            cancel = mock.Mock()
+            terminate = mock.Mock()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(
+                    routing.hao, "pane_processes", return_value=procs))
+                stack.enter_context(mock.patch.object(
+                    routing.hao, "classify_processes",
+                    return_value=classes))
+                stack.enter_context(mock.patch.object(
+                    ledger_module().Ledger, "cancel", cancel))
+                stack.enter_context(mock.patch.object(
+                    routing.hao, "_terminate_pids", terminate))
+                stack.enter_context(mock.patch.object(
+                    routing.hao, "_settled_status",
+                    return_value=("idle", True)))
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p3", "--waits", "--json"],
+                    env=self.coord_env())
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            cancel.assert_not_called()
+            terminate.assert_not_called()
+            self.assertEqual(
+                world.calls_for(["agent", "send-keys"]), [])
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "running")
+            with open(record_path, "rb") as fh:
+                self.assertEqual(fh.read(), before)
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(
+                    routing.hao, "pane_processes", return_value=procs))
+                stack.enter_context(mock.patch.object(
+                    routing.hao, "classify_processes",
+                    return_value=classes))
+                terminate2 = stack.enter_context(mock.patch.object(
+                    routing.hao, "_terminate_pids", mock.Mock()))
+                stack.enter_context(mock.patch.object(
+                    routing.hao, "_settled_status",
+                    return_value=("idle", True)))
+                rc2, out2, err2 = self.run_world(
+                    world, ["stop", "w1:p3", "--waits", "--json"],
+                    env=self.coord_env())
+            terminate2.assert_called()
+            self.assertEqual(rc2, 0, (out2, err2))
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "cancelled")
+
+    def test_stop_waits_consumed_protected_pre_scan_is_not_stale(self):
+        with self.lock_root():
+            world = World(
+                seed_fixture=False,
+                local_panes=[
+                    {"pane_id": "w1:p3", "label": "hao-rowan-analyst",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p4", "label": "hao-birch-developer",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w1:p3", "name": "rowan",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p4", "name": "birch",
+                     "agent_status": "idle"}])
+            ledger = ledger_module().Ledger()
+            ledger.write_running("222222222222", target="w1:p3",
+                                 status="running", protected=True,
+                                 created=1.0)
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:3] == ["agent", "get", "w1:p3"],
+                lambda: ledger_module().Ledger().consume("222222222222"),
+                nth=1)
+            terminate = mock.Mock()
+            with mock.patch.object(
+                    routing.hao, "pane_processes", return_value=[]), \
+                    mock.patch.object(
+                        routing.hao, "classify_processes",
+                        return_value={"root": [], "shell": [], "other": [],
+                                      "agent": None, "hao_wait": []}), \
+                    mock.patch.object(
+                        routing.hao, "_terminate_pids", terminate):
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p3", "--waits", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p4"})
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 0, (out, err))
+            terminate.assert_not_called()
+            self.assertEqual(
+                world.calls_for(["agent", "send-keys"]), [])
+            self.assertIsNone(ledger.get("222222222222"))
+
+    def test_stop_waits_new_protected_during_query_rejects(self):
+        with self.lock_root():
+            world = World(
+                seed_fixture=False,
+                local_panes=[
+                    {"pane_id": "w1:p1",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo"},
+                    {"pane_id": "w1:p3", "label": "hao-rowan-analyst",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "cedar",
+                     "agent_status": "idle"},
+                    {"pane_id": "w1:p3", "name": "rowan",
+                     "agent_status": "working"}])
+            ledger = ledger_module().Ledger()
+
+            def add_protected():
+                ledger.write_running("333333333333", target="w1:p3",
+                                     status="running", protected=True,
+                                     created=1.0)
+
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:3] == ["agent", "get", "w1:p3"],
+                add_protected, nth=1)
+            cancel = mock.Mock()
+            terminate = mock.Mock()
+            with mock.patch.object(
+                    routing.hao, "pane_processes", return_value=[]), \
+                    mock.patch.object(
+                        routing.hao, "classify_processes",
+                        return_value={"root": [], "shell": [], "other": [],
+                                      "agent": {"pid": 102},
+                                      "hao_wait": []}), \
+                    mock.patch.object(
+                        ledger_module().Ledger, "cancel", cancel), \
+                    mock.patch.object(
+                        routing.hao, "_terminate_pids", terminate), \
+                    mock.patch.object(
+                        routing.hao, "_settled_status",
+                        return_value=("idle", True)):
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p3", "--waits", "--json"],
+                    env=self.coord_env())
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            cancel.assert_not_called()
+            terminate.assert_not_called()
+            self.assertEqual(
+                world.calls_for(["agent", "send-keys"]), [])
+            self.assertEqual(
+                ledger.get("333333333333")["status"], "running")
+
     def test_stop_waits_mixed_candidates_revoked_keeps_both(self):
         for timing, nth in (("collection", 2), ("recheck", 3)):
             with self.subTest(timing=timing):
