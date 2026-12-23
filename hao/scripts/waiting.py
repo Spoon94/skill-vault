@@ -1305,7 +1305,7 @@ def _protected_pane_read(pane, machine, lines):
     return out, len(out.splitlines()) >= lines, None
 
 
-def _protected_target_check(pane, machine, rec):
+def _protected_target_check(pane, machine, rec, in_trust_lock=False):
     """Re-check live target trust, presence, and binding for protected reads."""
     b = _boundary()
     rc, out, err = run_herdr(["pane", "get", pane], machine)
@@ -1313,7 +1313,7 @@ def _protected_target_check(pane, machine, rec):
         code = _herdr_err_code(err)
         if code in ("pane_not_found", "agent_not_found"):
             return None, None, None, _policy_fail("E_TRUST_BINDING")
-        return None, None, None, herdr_error_rc(err, 8)
+        return None, None, None, _trust_read_error_rc(err)
     try:
         pane_obj = json.loads(out)["result"]["pane"]
         if not isinstance(pane_obj, dict):
@@ -1339,7 +1339,7 @@ def _protected_target_check(pane, machine, rec):
         if code in ("agent_not_found", "pane_not_found"):
             ag = None
         else:
-            return None, None, None, herdr_error_rc(aerr, 8)
+            return None, None, None, _trust_read_error_rc(aerr)
     else:
         try:
             ag = json.loads(aout)["result"]["agent"]
@@ -1349,11 +1349,32 @@ def _protected_target_check(pane, machine, rec):
             status = ag.get("agent_status")
         elif ag is not None:
             return None, None, None, _policy_fail("E_TRUST_BINDING")
-    presence = _presence_for_boundary(label, ag)
+    if ag is None or ag.get("agent_status") in ("exited", "closed"):
+        presence = "offline"
+    else:
+        expected_name = _parse_label(label or "").get("name")
+        if not expected_name:
+            presence = "online"
+        elif (isinstance(ag.get("name"), str)
+              and ag.get("name") == expected_name):
+            presence = "online"
+        else:
+            presence = "unadopted"
     actor = b.classify_actor(label, _roles(), presence)
     if (not actor.get("trusted") or actor.get("trust_state") != "active"
             or presence != "online"):
         return None, None, None, _policy_fail("E_TRUST_BINDING")
+    binding_status, binding_record = _verify_trust_binding_record(
+        None, pane, pane_obj, ag if isinstance(ag, dict) else {}, _roles(),
+        record_machine=_trust_binding_record_machine(machine),
+        in_trust_lock=in_trust_lock)
+    if binding_status != "active":
+        if binding_status == "cleanup":
+            print(_TRUST_BINDING_MESSAGES["cleanup"], file=sys.stderr)
+        return None, None, None, _policy_fail("E_TRUST_BINDING")
+    actor["binding"] = binding_status
+    if isinstance(binding_record, dict):
+        actor["grant_id"] = binding_record.get("grant_id")
     return actor, presence, status, None
 
 
@@ -1371,7 +1392,7 @@ def _protected_expired(rec):
 
 
 def _protected_claim_check(l, sid, pane, machine, as_human_direct,
-                           machine_entries=None):
+                           machine_entries=None, in_trust_lock=False):
     """Re-verify the live claim and target before reading or delivering.
 
     The current caller must equal the original dispatcher pane recorded in
@@ -1390,7 +1411,7 @@ def _protected_claim_check(l, sid, pane, machine, as_human_direct,
         return rec_now, None, None, 10
     if _protected_expired(rec_now):
         return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
-    caller = _caller_actor()
+    caller = _caller_actor(in_trust_lock=in_trust_lock)
     ck = caller.get("kind")
     rec_caller = rec_now.get("caller_pane")
     if as_human_direct:
@@ -1399,6 +1420,8 @@ def _protected_claim_check(l, sid, pane, machine, as_human_direct,
     else:
         if ck != "trusted_coordinator":
             return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
+        if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
+            return rec_now, None, None, _policy_fail("E_TRUST_AUTHORITY")
         if not isinstance(rec_caller, str) or not rec_caller:
             return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
         if caller.get("pane") != rec_caller:
@@ -1413,9 +1436,28 @@ def _protected_claim_check(l, sid, pane, machine, as_human_direct,
             rec_machine, machine, machine_entries) != "same":
         return rec_now, None, None, _policy_fail("E_ROUTE_DENIED")
     actor, presence, status, err = _protected_target_check(
-        pane, machine, rec_now)
+        pane, machine, rec_now, in_trust_lock=in_trust_lock)
     if err is not None:
         return rec_now, None, None, err
+    target_grant = actor.get("grant_id")
+    if as_human_direct:
+        stored_target = rec_now.get("target_grant_id")
+        if (not isinstance(stored_target, str) or not stored_target
+                or not isinstance(target_grant, str)
+                or stored_target != target_grant):
+            return rec_now, None, None, _policy_fail("E_TRUST_BINDING")
+    else:
+        stored_caller = rec_now.get("caller_grant_id")
+        stored_target = rec_now.get("target_grant_id")
+        if (not isinstance(stored_caller, str) or not stored_caller
+                or not isinstance(stored_target, str) or not stored_target):
+            return rec_now, None, None, _policy_fail("E_TRUST_BINDING")
+        caller_grant = caller.get("grant_id")
+        if not isinstance(caller_grant, str) or stored_caller != caller_grant:
+            return rec_now, None, None, _policy_fail("E_TRUST_AUTHORITY")
+        if (not isinstance(target_grant, str)
+                or stored_target != target_grant):
+            return rec_now, None, None, _policy_fail("E_TRUST_BINDING")
     if not as_human_direct:
         route = b.decide_route(caller, actor, "wait")
         if not route.get("allowed"):
@@ -1430,6 +1472,33 @@ def _protected_status_reject(pane, status):
         return fail(9, f"target {pane} status is {status or 'unknown'}; "
                        f"refusing protected result")
     return None
+
+
+def _protected_delivery_recheck(l, sid, pane, machine, as_human_direct,
+                                machine_entries=None, in_trust_lock=False):
+    """Final claim recheck before protected wait delivery; returns rc or None."""
+    _rec, _actor, status, err = _protected_claim_check(
+        l, sid, pane, machine, as_human_direct,
+        machine_entries=machine_entries, in_trust_lock=in_trust_lock)
+    if err is not None:
+        return err
+    return _protected_status_reject(pane, status)
+
+
+def _wait_consume_cancelled(sid):
+    try:
+        _led = _load_module("hao_ledger", "ledger.py")
+        _l10 = _led.Ledger()
+        rec10 = _safe_get(_l10, sid) or {}
+        if rec10:
+            if rec10.get("superseded_by"):
+                # SG1-F1: say why, so the waiter knows a newer dispatch to
+                # the same pane took over rather than someone cancelling it
+                _set_error(f"task {sid} was superseded by a newer dispatch "
+                           f"to the same pane (task {rec10['superseded_by']})")
+            _l10.consume(sid)
+    except Exception as e:
+        _ledger_warn(e)
 
 
 def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
@@ -1496,14 +1565,6 @@ def _wait_protected(pane, sid, token, timeout, machine, caller=None, rec=None,
                     text, sid, token=token, require_echo=True)
             except b.PolicyError as exc2:
                 return _policy_from(exc2)
-        _, _, status2, err3 = _protected_claim_check(
-            l, sid, pane, machine, as_human_direct,
-            machine_entries=machine_entries)
-        if err3 is not None:
-            return err3
-        rejected2 = _protected_status_reject(pane, status2)
-        if rejected2 is not None:
-            return rejected2
         body = frame["body"]
         body_lines = body.split("\n")
         return {
@@ -1627,6 +1688,9 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         else:
             if caller.get("kind") != "trusted_coordinator":
                 return _policy_fail("E_ROUTE_DENIED")
+            if not _trusted_caller_allowed(
+                    caller, ("trusted_coordinator",)):
+                return _policy_fail("E_TRUST_AUTHORITY")
             result = _wait_protected(pane, sid, token, timeout, machine,
                                      caller=caller, rec=rec0,
                                      machine_entries=machine_entries)
@@ -1690,18 +1754,49 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
         except Exception as e:
             l = None
             _ledger_warn(e)
-        if l is not None:
-            try:
-                l.write_done(sid, wait_consumed=True, create=False)
-            except Exception as e:
-                _ledger_warn(e)
         is_protected_result = bool(
             protected_wait or (isinstance(result, dict)
                                and result.get("via") == "frame"))
-        consume_now = False
         if is_protected_result:
-            consume_now = True
+            if l is None:
+                return fail(8, "protected ledger unavailable")
+
+            def _deliver(in_trust_lock):
+                fail_rc = _protected_delivery_recheck(
+                    l, sid, pane, machine, _direct_human,
+                    machine_entries=machine_entries,
+                    in_trust_lock=in_trust_lock)
+                if fail_rc is not None:
+                    return fail_rc
+                try:
+                    l.write_done(sid, wait_consumed=True, create=False)
+                except Exception as e:
+                    _ledger_warn(e)
+                try:
+                    l.consume(sid)
+                except Exception as e:
+                    _ledger_warn(e)
+                return None
+
+            if _direct_human:
+                fail_rc = _deliver(False)
+            else:
+                try:
+                    with _trust_mutation_lock():
+                        fail_rc = _deliver(True)
+                except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+                    return _trust_lock_fail(exc)
+            if fail_rc is not None:
+                if fail_rc == 10:
+                    _wait_consume_cancelled(sid)
+                return fail_rc
         else:
+            if l is not None:
+                try:
+                    l.write_done(sid, wait_consumed=True, create=False)
+                except Exception as e:
+                    _ledger_warn(e)
+            consume_now = False
             if l is not None and isinstance(result, dict):
                 reply_text = None
                 for key in ("summary", "tail", "file"):
@@ -1720,27 +1815,18 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                 guard = _output_payload_secret_rc(result)
                 if guard is not None:
                     return guard
-        if l is not None and consume_now:
-            try:
-                l.consume(sid)
-            except Exception as e:
-                _ledger_warn(e)
+            if l is not None and consume_now:
+                try:
+                    l.consume(sid)
+                except Exception as e:
+                    _ledger_warn(e)
     elif result == 10:
-        try:
-            _led = _load_module("hao_ledger", "ledger.py")
-            _l10 = _led.Ledger()
-            rec10 = _safe_get(_l10, sid) or {}
-            if rec10:
-                if rec10.get("superseded_by"):
-                    # SG1-F1: say why, so the waiter knows a newer dispatch to
-                    # the same pane took over rather than someone cancelling it
-                    _set_error(f"task {sid} was superseded by a newer dispatch "
-                               f"to the same pane (task {rec10['superseded_by']})")
-                _l10.consume(sid)
-        except Exception as e:
-            _ledger_warn(e)
+        _wait_consume_cancelled(sid)
     if result == 4 and timeout:
-        _set_error(_WAIT_DIAG or f"timeout after {timeout}s")
+        if _WAIT_DIAG:
+            _set_error(_WAIT_DIAG)
+        elif not _ERROR_DETAIL:
+            _set_error(f"timeout after {timeout}s")
     return result
 
 def _verify_wake_target(wake):
@@ -1806,6 +1892,48 @@ def _verify_wake_target(wake):
     # query is a transport failure: refuse the notification and report its
     # exit code.
     return wake_pane, None, herdr_error_rc(_err, 8)
+
+
+def _protected_done_generation_error(rec, caller):
+    """Return a policy error code when the completing seat's side, machine,
+    or grant generation does not match the sensitive task record."""
+    if not isinstance(rec, dict) or rec.get("classification") != "sensitive":
+        return None
+    caller_pane = caller.get("pane") if isinstance(caller, dict) else None
+    rec_target = (rec.get("target_pane") if "target_pane" in rec
+                  else rec.get("target"))
+    rec_machine = (rec.get("target_machine")
+                   if "target_machine" in rec else rec.get("machine"))
+    rec_caller = rec.get("caller_pane")
+    target_local = rec_machine in (None, "")
+    sides = []
+    if isinstance(caller_pane, str) and caller_pane:
+        if caller_pane == rec_target and target_local:
+            sides.append("target")
+        if caller_pane == rec_caller:
+            sides.append("caller")
+    if not sides:
+        return "E_ROUTE_DENIED"
+    if caller.get("kind") == "trusted_handler" and "target" not in sides:
+        return "E_ROUTE_DENIED"
+    live_grant = caller.get("grant_id")
+    for side in sides:
+        if side == "target":
+            stored = rec.get("target_grant_id")
+            if (not isinstance(stored, str) or not stored
+                    or not isinstance(live_grant, str) or not live_grant):
+                return "E_TRUST_BINDING"
+            if stored != live_grant:
+                return "E_TRUST_BINDING"
+        else:
+            stored = rec.get("caller_grant_id")
+            if not isinstance(stored, str) or not stored:
+                return "E_TRUST_BINDING"
+            if not isinstance(live_grant, str) or not live_grant:
+                return "E_TRUST_AUTHORITY"
+            if stored != live_grant:
+                return "E_TRUST_AUTHORITY"
+    return None
 
 
 def cmd_done(token, summary, final=False):
@@ -1875,6 +2003,9 @@ def cmd_done(token, summary, final=False):
         ck = caller.get("kind")
         if ck not in ("trusted_coordinator", "trusted_handler"):
             return _policy_fail("E_ROUTE_DENIED")
+        if not _trusted_caller_allowed(
+                caller, ("trusted_coordinator", "trusted_handler")):
+            return _policy_fail("E_TRUST_AUTHORITY")
         if ck == "trusted_handler":
             if not (rec and caller.get("pane") == rec.get("target_pane")):
                 return _policy_fail("E_ROUTE_DENIED")
@@ -1882,6 +2013,9 @@ def cmd_done(token, summary, final=False):
             if (ck != "trusted_coordinator"
                     or caller.get("pane") != rec.get("target_pane")):
                 return _policy_fail("E_ROUTE_DENIED")
+        gen_err = _protected_done_generation_error(rec, caller)
+        if gen_err is not None:
+            return _policy_fail(gen_err)
         if summary is not None:
             return _policy_fail("E_ROUTE_DENIED")
     if (summary is not None and not protected_done
@@ -1896,56 +2030,90 @@ def cmd_done(token, summary, final=False):
             st = current_state(target, mach)
             if st not in ("idle", "done"):
                 return fail(5, f"agent {target} is {st}; --final requires idle or done")
+    locked_final = bool(protected_done and final)
     one_way_done = bool(protected_done and rec
                         and rec.get("one_way") is True)
     ledger_done_written = False
     release_failed = False
-    if one_way_done and l is not None:
-        try:
-            if l.mark_release_pending(sid) is None:
-                raise OSError("task record missing")
-        except Exception as e:
-            _ledger_warn(e)
-            release_failed = True
-    try:
-        if l is not None and not release_failed:
-            if protected_done:
-                l.write_done(sid, create=False)
-            else:
-                l.write_done(sid, summary=summary, create=False)
-            ledger_done_written = True
-    except Exception as e:
-        # r8#3: the sentinel printed below is the fallback evidence —
-        # a ledger failure must never swallow it
-        _ledger_warn(e)
-        if one_way_done:
-            release_failed = True
-    if one_way_done:
-        if l is not None and ledger_done_written:
-            removed = False
+
+    def _complete_done(in_trust_lock):
+        nonlocal ledger_done_written, release_failed
+        if locked_final:
+            fresh = _caller_actor(in_trust_lock=in_trust_lock)
+            fck = fresh.get("kind")
+            if fck not in ("trusted_coordinator", "trusted_handler"):
+                return _policy_fail("E_ROUTE_DENIED")
+            if not _trusted_caller_allowed(
+                    fresh, ("trusted_coordinator", "trusted_handler")):
+                return _policy_fail("E_TRUST_AUTHORITY")
+            if fck == "trusted_handler":
+                if not (rec and fresh.get("pane") == rec.get("target_pane")):
+                    return _policy_fail("E_ROUTE_DENIED")
+            if rec and rec.get("one_way") is True:
+                if (fck != "trusted_coordinator"
+                        or fresh.get("pane") != rec.get("target_pane")):
+                    return _policy_fail("E_ROUTE_DENIED")
+            gen_err = _protected_done_generation_error(rec, fresh)
+            if gen_err is not None:
+                return _policy_fail(gen_err)
+        if one_way_done and l is not None:
             try:
-                removed = bool(l.consume(sid))
+                if l.mark_release_pending(sid) is None:
+                    raise OSError("task record missing")
             except Exception as e:
                 _ledger_warn(e)
-            still_there = True
-            if removed:
-                try:
-                    still_there = l.get(sid) is not None
-                except Exception:
-                    still_there = True
-            if not removed or still_there:
                 release_failed = True
+        try:
+            if l is not None and not release_failed:
+                if protected_done:
+                    l.write_done(sid, create=False)
+                else:
+                    l.write_done(sid, summary=summary, create=False)
+                ledger_done_written = True
+        except Exception as e:
+            # r8#3: the sentinel printed below is the fallback evidence —
+            # a ledger failure must never swallow it
+            _ledger_warn(e)
+            if one_way_done:
+                release_failed = True
+        if one_way_done:
+            if l is not None and ledger_done_written:
+                removed = False
                 try:
-                    l.mark_release_failed(sid)
-                except Exception:
-                    pass
-        else:
-            release_failed = True
-            if l is not None and not ledger_done_written:
-                try:
-                    l.mark_release_failed(sid)
-                except Exception:
-                    pass
+                    removed = bool(l.consume(sid))
+                except Exception as e:
+                    _ledger_warn(e)
+                still_there = True
+                if removed:
+                    try:
+                        still_there = l.get(sid) is not None
+                    except Exception:
+                        still_there = True
+                if not removed or still_there:
+                    release_failed = True
+                    try:
+                        l.mark_release_failed(sid)
+                    except Exception:
+                        pass
+            else:
+                release_failed = True
+                if l is not None and not ledger_done_written:
+                    try:
+                        l.mark_release_failed(sid)
+                    except Exception:
+                        pass
+        return None
+
+    if locked_final:
+        try:
+            with _trust_mutation_lock():
+                done_rc = _complete_done(True)
+        except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+            return _trust_lock_fail(exc)
+    else:
+        done_rc = _complete_done(False)
+    if done_rc is not None:
+        return done_rc
     if l is not None and rec is not None and summary is not None:
         try:
             exact = _boundary().is_public_guide_reply(

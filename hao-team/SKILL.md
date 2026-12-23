@@ -57,7 +57,7 @@ Ask in order, one at a time; proceed to the next question only after the user an
 
 1. **Project and scope**: project name (the cross-machine workspace name, default current workspace name); local only or including remote machines (which `<m>`), and the isolation boundary (which seats are high side and which are low side). Run full-machine inventory first: reuse existing same-role `online` members in the same project; if `unreachable` is non-empty, stop and report. Then ask two sub-items: **Where**: default to splitting sibling panes in the current tab without renaming the user's tab; for a team >=4 panes, or when any cell under the chosen layout is <80 columns, ask whether to open a new dedicated semantic tab (user decides; do not open automatically; may reuse an existing empty tab). **Working directory and branch**: for coding members recommend a separate worktree by default (not mandatory; the confirmation table may change to the same directory; read-only roles may stay in the main checkout).
 2. **Problem and scale**: What problem are we solving now? A small job done in one step, work to split into multiple cards and gates, or does it touch specialized areas like security, interaction, or performance? If sensitive handling is involved, ask whether the team needs pre-approved release cards or a slot contract, what the approved envelopes are, and which assets are forbidden (root secrets never enter any channel).
-3. **Team shape**: first run `hao formation --json` to read current formations, then recommend from the scenario decision table at the top of `<hao-skill-dir>/references/workflow.md`: lightweight (no team), `compact` (3 panes), `standard` (4 panes), extended (`projectmanager` + `reviewer`), stacking special gates as needed. Use `hao suggest "<task>" --json` to pick names. Mark which seats need human-granted `#trusted` labels; agents never grant them. After choosing the headcount, offer the three equal-split presets from `references/layouts.md` (default equal; for `>5` panes ask before splitting into two tabs). Do not copy formation or role tables inside this skill.
+3. **Team shape**: first run `hao formation --json` to read current formations, then recommend from the scenario decision table at the top of `<hao-skill-dir>/references/workflow.md`: lightweight (no team), `compact` (3 panes), `standard` (4 panes), extended (`projectmanager` + `reviewer`), stacking special gates as needed. Use `hao suggest "<task>" --json` to pick names. Mark which seats need `#trusted` labels: the first grant comes from a human interactive terminal, then an active trusted seat that passes the `hao` local process-binding checks may delegate `--trusted` to another online local pane (untrusted agents never grant; revocation stays human-only). After choosing the headcount, offer the three equal-split presets from `references/layouts.md` (default equal; for `>5` panes ask before splitting into two tabs). Do not copy formation or role tables inside this skill.
 4. **CLI and model per slot**: ask CLI kind for each position (from the `--kind` list of `herdr agent start --help`) and model parameters (probe on the spot per `references/cli-launch.md`; the user may choose "switch in the UI after startup"). For `#trusted` seats, also complete the human verification list in `references/cli-launch.md` (endpoint, account/tenant, tool permissions, shell, mounts, logs, cache, telemetry, retention policy) and re-verify after any UI model switch.
 
 State the recommendation rationale and alternatives together; if the user changes their mind, return to the corresponding question and do not silently change the plan.
@@ -70,7 +70,7 @@ Put the plan into one table and ask the user to confirm it; **create resources o
 |---|---|---|---|---|---|---|---|---|---|---|
 | `<project>` | `local` / `<m>` | reuse/new | current / new `<name>` | `<preset>` | `<p1>` new | `<role>` | `<name>` | `<kind>` | `--model <value>` or switch manually after start | `<dir>` / `<branch>` |
 
-When the plan involves sensitive data or `#trusted` seats, add columns for **planned `#trusted`** (yes/no), **isolation evidence / unverified items**, and **permission level** (synthetic drill / real data), and attach the previewed release cards and slot contract. Human approval of the pre-formation Boundary Gate in `references/boundary-gate.md` is required before creating any resource; only a human in an unlabeled interactive terminal grants `--trusted` after startup.
+When the plan involves sensitive data or `#trusted` seats, add columns for **planned `#trusted`** (yes/no), **isolation evidence / unverified items**, and **permission level** (synthetic drill / real data), and attach the previewed release cards and slot contract. Human approval of the pre-formation Boundary Gate in `references/boundary-gate.md` is required before creating any resource; the first `--trusted` grant and every revocation are done by a human in an unlabeled interactive terminal, while later seats may be delegated by an active trusted agent that passes the `hao` local process-binding and target-instance checks.
 
 Actions before confirmation may only be read-only: `hao formation --json`, `hao suggest "<task>" --json`, `hao doctor`, `herdr ... list`, `command -v`, `--help`. Only after confirmation may `workspace create`, `pane split`, `agent start` run. If the user has not said "confirm / start / go ahead", keep waiting; do not treat silence as consent.
 
@@ -96,7 +96,7 @@ hao name <pane> <name> --role <role>
 hao list --tabs --json
 herdr pane layout --pane <p1>
 
-# 7. Boundary teams only: post-start self-check (human grants #trusted separately)
+# 7. Boundary teams only: post-start self-check (first #trusted grant human; later local delegated grants per hao boundary rules)
 hao doctor --machine <profile> --boundary --json
 ```
 
@@ -118,7 +118,7 @@ Hard red line: **humans handle SSH authentication**; agents never run `herdr mac
    - `hao formation compact coordinator=<p1> architect=<p2> worker=<p3> --names <a>,<b>,<c> --machine <m>`, or `hao name <pane> <name> --role <role> --machine <m>` for adjustments.
 4. **Verify alive**: `hao list --all-machines --project <project> --status --json`.
 5. **Limitations**: cross-machine `ask`/`wait` use `--text-only` only; `status --machine` does not report remote processes; without a remote profile on this machine this path is **stub-verified only**, first real-machine operation needs a human watching.
-6. **Boundary remote teams**: complete the human-run preparation and pre-real-data isolation checklist in `references/boundary-gate.md`; every high-side seat needs >=80 columns and a human-granted `#trusted` label, then run `hao doctor --machine <profile> --boundary --json`. `herdr` v0.9.5 has no pane-level access control, so remote disk isolation is not pane read isolation.
+6. **Boundary remote teams**: complete the human-run preparation and pre-real-data isolation checklist in `references/boundary-gate.md`; every high-side seat needs >=80 columns and a `#trusted` label (first grant human; later local delegated grants follow `hao` boundary rules; remote targets always require interactive human grants), then run `hao doctor --machine <profile> --boundary --json`. `herdr` v0.9.5 has no pane-level access control, so remote disk isolation is not pane read isolation.
 
 Remote completion channel does not exist (no caller hao or ledger remotely); cross-machine collaboration follows the text-channel contract in `<hao-skill-dir>/references/remote.md`.
 
@@ -129,7 +129,7 @@ Remote completion channel does not exist (no caller hao or ledger remotely); cro
 - Active agents should preferably exit gracefully by the human in the UI; do not guess exit keys.
 - Never close the caller's own pane; never automatically add `workspace close --group`.
 - The 7-step teardown (inventory -> list and consent -> stop in-flight -> agent exit -> `hao clear <pane>` -> re-check pane/tab/workspace -> final re-verify) is in `references/teardown.md`.
-- For `#trusted` teams, stop dispatch, revoke markers with `hao name <pane> <name> --untrusted --machine <profile>`, verify zero high-side result/session-audit residue, then run the 7-step teardown; never reuse a session that held high-side context for a low-side role.
+- For `#trusted` teams, stop dispatch, revoke markers with `hao name <pane> <name> --untrusted --machine <profile>` from a human interactive terminal (delegated grants never revoke), verify zero high-side result/session-audit residue, then run the 7-step teardown; never reuse a session that held high-side context for a low-side role.
 - Single-member move pane (context >=75%), expand, shrink, and worktree cleanup are also in `references/teardown.md`; worktrees are never auto-cleaned.
 
 ## Boundaries with hao / herdr (four anti-coupling constraints)

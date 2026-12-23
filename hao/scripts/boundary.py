@@ -17,6 +17,7 @@ path, and no error payload includes raw input, matched fragments, or values.
 
 import copy
 import datetime
+import io
 import json
 import os
 import posixpath
@@ -104,6 +105,7 @@ OLD_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
 TRUSTED_LABEL_RE = re.compile(r"hao-([a-z]{4,6})-([a-z]{7,20})-#trusted")
 TRUST_STATES = ("active", "absent", "unadopted", "stale", "invalid")
 COORDINATOR_ROLES = frozenset({"techlead", "orchestrator"})
+ACTIVE_AGENT_STATUSES = frozenset({"idle", "working", "done", "blocked"})
 
 
 def parse_label(label, valid_roles, presence="online"):
@@ -459,9 +461,17 @@ def authorize_trust_grant(machine, pane, name, role, instance=None, *,
     stream = tty
     if stream is None:
         try:
-            stream = open("/dev/tty", "r+", encoding="utf-8")
-            close = True
+            raw = open("/dev/tty", "r+b", buffering=0)
         except OSError:
+            return "E_TRUST_AUTHORITY"
+        try:
+            stream = io.TextIOWrapper(raw, encoding="utf-8")
+            close = True
+        except Exception:
+            try:
+                raw.close()
+            except Exception:
+                pass
             return "E_TRUST_AUTHORITY"
     try:
         if action == "revoke":
@@ -501,6 +511,112 @@ def authorize_trust_revoke(machine, pane, name, role=None, instance=None,
     """Run the human authorization gates for ``--untrusted``."""
     return authorize_trust_grant(machine, pane, name, role,
                                  instance=instance, action="revoke", **kw)
+
+
+def _binding_value(binding, key, index):
+    if isinstance(binding, dict):
+        return binding.get(key)
+    if isinstance(binding, (tuple, list)) and len(binding) > index:
+        return binding[index]
+    return None
+
+
+def _endpoint_parts(endpoint):
+    if isinstance(endpoint, dict):
+        return endpoint.get("service_id"), endpoint.get("pane_id")
+    if isinstance(endpoint, (tuple, list)) and len(endpoint) >= 2:
+        return endpoint[0], endpoint[1]
+    return None, None
+
+
+def _service_token(value):
+    if not isinstance(value, str):
+        return None
+    token = value.strip()
+    if not token or token.lower() in ("unknown", "indistinguishable"):
+        return None
+    return token
+
+
+def authorize_delegated_grant(caller_actor, caller_binding, target_endpoint,
+                              valid_roles):
+    """Authorize a managed trusted caller to grant ``#trusted``.
+
+    ``caller_actor`` is the parsed caller label plus its live agent status;
+    ``caller_binding`` carries the process-tree anchor and endpoint identity;
+    ``target_endpoint`` identifies the target service/session and pane.
+    Returns ``(None, "agent:<name>")`` on success, otherwise
+    ``("E_TRUST_AUTHORITY", None)``.
+    """
+    failure = ("E_TRUST_AUTHORITY", None)
+    if not isinstance(caller_actor, dict):
+        return failure
+    name = caller_actor.get("name")
+    role = caller_actor.get("role")
+    status = caller_actor.get("status", caller_actor.get("agent_status"))
+    if (caller_actor.get("trusted") is not True
+            or caller_actor.get("trust_state") != "active"
+            or caller_actor.get("trust_marker") != "trusted"
+            or not isinstance(name, str) or not name.strip()
+            or valid_roles is None or role not in set(valid_roles)
+            or not isinstance(status, str)
+            or status not in ACTIVE_AGENT_STATUSES):
+        return failure
+
+    agent_pid = _binding_value(caller_binding, "agent_pid", 0)
+    agent_start = _binding_value(caller_binding, "agent_start", 1)
+    shell_pid = _binding_value(caller_binding, "shell_pid", 2)
+    shell_start = _binding_value(caller_binding, "shell_start", 3)
+    herdr_pid = _binding_value(caller_binding, "herdr_pid", 4)
+    for pid in (agent_pid, shell_pid):
+        if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0):
+            return failure
+    if (not isinstance(herdr_pid, int) or isinstance(herdr_pid, bool)
+            or herdr_pid <= 1):
+        return failure
+    if len({agent_pid, shell_pid, herdr_pid}) != 3:
+        return failure
+    for start in (agent_start, shell_start):
+        valid = ((isinstance(start, str) and bool(start.strip()))
+                 or (isinstance(start, (int, float))
+                     and not isinstance(start, bool)))
+        if not valid:
+            return failure
+    if isinstance(caller_binding, dict):
+        if (caller_binding.get("conflict_pane")
+                or caller_binding.get("env_conflict")
+                or caller_binding.get("conflict")):
+            return failure
+
+    caller_endpoint = None
+    if isinstance(caller_binding, dict):
+        caller_endpoint = (caller_binding.get("endpoint")
+                           or caller_binding.get("caller_endpoint"))
+    caller_service, caller_pane = _endpoint_parts(caller_endpoint)
+    if isinstance(caller_binding, dict):
+        if caller_service is None:
+            caller_service = (caller_binding.get("service_id")
+                              or caller_binding.get("service"))
+        if caller_pane is None:
+            caller_pane = (caller_binding.get("pane_id")
+                           or caller_binding.get("caller_pane"))
+    if isinstance(caller_actor, dict):
+        if caller_service is None:
+            caller_service = (caller_actor.get("service_id")
+                              or caller_actor.get("service"))
+        if caller_pane is None:
+            caller_pane = caller_actor.get("pane_id")
+    target_service, target_pane = _endpoint_parts(target_endpoint)
+    if not isinstance(target_pane, str) or not target_pane.strip():
+        return failure
+    if (isinstance(caller_pane, str) and caller_pane
+            and caller_pane == target_pane):
+        caller_token = _service_token(caller_service)
+        target_token = _service_token(target_service)
+        if (caller_token is None or target_token is None
+                or caller_token == target_token):
+            return failure
+    return None, f"agent:{name}"
 
 
 def validate_human_invocation(action, as_human, wait, is_tty,

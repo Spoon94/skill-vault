@@ -35,7 +35,7 @@ Before a seat is granted `#trusted`, the human verifies and records:
 - **CLI and runtime**: installed CLI version, provider terms (no training on data, retention limits), local and remote history/cache/log locations and permissions, cleanup policy, and disabled or audited telemetry. Never record provider model identifiers in `hao`.
 - **Tools, shell, and mounts**: allowed tools and command allowlist, shell configuration, mounted directories, forbidden paths/credentials; high side resolves non-secret references with controlled tools outside `hao`.
 - **Login and approval screens**: if a login/approval dialog blocks startup, report only the category to the human; never transcribe the raw prompt or any credential. Re-run this verification after any UI model switch, account change, or CLI replacement.
-- Only a human in an unlabeled interactive terminal grants or revokes the marker with `hao name <pane> <name> --role <role> --trusted` or `hao name <pane> <name> --untrusted`; agents never self-grant trust.
+- The first `--trusted` grant and every `--untrusted` revocation are done by a human in an unlabeled interactive terminal with `hao name <pane> <name> --role <role> --trusted` or `hao name <pane> <name> --untrusted`; after the first grant, an active trusted agent that passes `hao`'s local process-binding and target-generation checks may delegate `--trusted` to another online local pane, while untrusted agents never grant, agents never self-grant, and remote targets always require human confirmation.
 
 ## Do not hard-code
 
