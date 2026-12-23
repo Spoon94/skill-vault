@@ -5960,8 +5960,9 @@ def _stop_prescan_entry(pane, machine, machine_match):
 
     Covers both stop --waits candidate sources: records targeting ``pane`` and
     records awaited by local ``hao wait`` processes on ``pane`` via --token.
-    Returns the entry caller actor, or None when no protected candidate could
-    be found or the ledger could not be read.
+    Returns ``(entry_caller, failed)``.  ``failed`` is True when the ledger
+    could not be read; ``entry_caller`` is None unless a protected candidate
+    was found.
     """
     _led = _load_module("hao_ledger", "ledger.py")
     led = _led.Ledger()
@@ -5970,9 +5971,9 @@ def _stop_prescan_entry(pane, machine, machine_match):
         waiting = led.running_for(
             pane, machine, machine_match=machine_match, failures=failures)
     except Exception:
-        return None
+        return None, True
     if failures:
-        return None
+        return None, True
     protected = any(isinstance(rec, dict) and _protected_task_record(rec)
                     for rec in waiting)
     if not protected and machine is None:
@@ -5984,17 +5985,17 @@ def _stop_prescan_entry(pane, machine, machine_match):
             try:
                 rec = led.get(sid)
             except Exception:
-                return None
+                return None, True
             if rec is None:
                 continue
             if not isinstance(rec, dict):
-                return None
+                return None, True
             if _protected_task_record(rec):
                 protected = True
                 break
     if not protected:
-        return None
-    return _caller_actor()
+        return None, False
+    return _caller_actor(), False
 
 
 def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
@@ -6011,6 +6012,16 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if allow not in (None, "", "1"):
         _set_error("invalid HAO_ABORT_ALLOW; expected 1 or unset")
         return 2
+    stop_snapshot = None
+    stop_caller_override = None
+    pre_caller = None
+    pre_scan_done = False
+    pre_scan_failed = False
+    if (waits and not dry_run and os.environ.get("HERDR_PANE_ID")
+            and (label_hint is None or isinstance(label_hint, str))):
+        pre_scan_done = True
+        pre_caller, pre_scan_failed = _stop_prescan_entry(
+            pane, machine, machine_match)
     live_label = label_hint
     label_error = None
     if live_label is not None and not isinstance(live_label, str):
@@ -6026,13 +6037,9 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if (not live_label and isinstance(target, str)
             and target.startswith("hao-")):
         live_label = target
-    stop_snapshot = None
-    stop_caller_override = None
-    pre_caller = None
-    pre_scan_done = False
     label_trusted = bool(label_error is None and "#" in (live_label or ""))
     if label_trusted:
-        caller = _caller_actor()
+        caller = pre_caller if pre_caller is not None else _caller_actor()
         ck = caller.get("kind")
         if ck == "trusted_coordinator":
             if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
@@ -6041,10 +6048,6 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                              "grant_id": caller.get("grant_id")}
         elif ck != "human":
             return _policy_fail("E_ROUTE_DENIED")
-    elif (label_error is None and waits and not dry_run
-            and os.environ.get("HERDR_PANE_ID")):
-        pre_scan_done = True
-        pre_caller = _stop_prescan_entry(pane, machine, machine_match)
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
         if _herdr_err_code(err) == "agent_not_found":
@@ -6085,6 +6088,10 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if waits and not dry_run:
         _led = _load_module("hao_ledger", "ledger.py")
         led = _led.Ledger()
+        if pre_scan_failed and label_trusted:
+            return fail(
+                8, "protected ledger read failed; nothing was cancelled "
+                   "or stopped")
         failures = []
         try:
             waiting_on = led.running_for(
@@ -6134,10 +6141,10 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
             candidates.append((sid, rec))
         has_protected = any(
             _protected_task_record(rec) for _sid, rec in candidates)
+        if pre_scan_done and has_protected and pre_caller is None:
+            return _policy_fail("E_TRUST_AUTHORITY")
         if not label_trusted and pre_scan_done:
             if has_protected:
-                if pre_caller is None:
-                    return _policy_fail("E_TRUST_AUTHORITY")
                 stop_caller_override = pre_caller
                 if (pre_caller.get("kind") == "trusted_coordinator"
                         and pre_caller.get("binding") == "active"):
