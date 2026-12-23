@@ -5940,6 +5940,32 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if allow not in (None, "", "1"):
         _set_error("invalid HAO_ABORT_ALLOW; expected 1 or unset")
         return 2
+    live_label = label_hint
+    label_error = None
+    if live_label is not None and not isinstance(live_label, str):
+        label_error = _policy_fail("E_TRUST_BINDING")
+        live_label = None
+    elif live_label is None and (os.environ.get("HERDR_PANE_ID")
+                                 or (isinstance(target, str)
+                                     and "#" in target)):
+        live_label, label_rc = _stop_live_label(pane, machine)
+        if label_rc is not None:
+            label_error = label_rc
+            live_label = None
+    if (not live_label and isinstance(target, str)
+            and target.startswith("hao-")):
+        live_label = target
+    stop_snapshot = None
+    if label_error is None and "#" in (live_label or ""):
+        caller = _caller_actor()
+        ck = caller.get("kind")
+        if ck == "trusted_coordinator":
+            if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
+                return _policy_fail("E_TRUST_AUTHORITY")
+            stop_snapshot = {"pane": caller.get("pane"),
+                             "grant_id": caller.get("grant_id")}
+        elif ck != "human":
+            return _policy_fail("E_ROUTE_DENIED")
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
         if _herdr_err_code(err) == "agent_not_found":
@@ -5956,28 +5982,8 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
         return fail(9, f"pane {pane} agent status unknown; refusing to send keys")
     if status not in ("working", "blocked", "idle", "done", "exited", "closed"):
         return fail(9, f"pane {pane} has unsupported agent status {status!r}; refusing to send keys")
-    live_label = label_hint
-    if live_label is not None and not isinstance(live_label, str):
-        return _policy_fail("E_TRUST_BINDING")
-    if live_label is None and (os.environ.get("HERDR_PANE_ID")
-                               or (isinstance(target, str) and "#" in target)):
-        live_label, label_rc = _stop_live_label(pane, machine)
-        if label_rc is not None:
-            return label_rc
-    if (not live_label and isinstance(target, str)
-            and target.startswith("hao-")):
-        live_label = target
-    stop_snapshot = None
-    if "#" in (live_label or ""):
-        caller = _caller_actor()
-        ck = caller.get("kind")
-        if ck == "trusted_coordinator":
-            if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
-                return _policy_fail("E_TRUST_AUTHORITY")
-            stop_snapshot = {"pane": caller.get("pane"),
-                             "grant_id": caller.get("grant_id")}
-        elif ck != "human":
-            return _policy_fail("E_ROUTE_DENIED")
+    if label_error is not None:
+        return label_error
     blocked = status == "blocked"
     if blocked and not _stop_approved(pane):
         return fail(5, f"pane {pane} agent is blocked; stop requires TTY or 0600 approval")

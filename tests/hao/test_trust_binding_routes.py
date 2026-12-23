@@ -2226,6 +2226,34 @@ class TestProtectedManagementLock(RoutesCase):
             self.assertEqual(
                 world.calls_for(["agent", "send-keys"]), [])
 
+    def test_stop_waits_revoke_and_regrant_during_target_status_query(self):
+        with self.lock_root():
+            world, sid, _data = self.prepare_world()
+            world.agent("w1:p2")["agent_status"] = "working"
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:3] == ["agent", "get", "w1:p2"],
+                lambda: self.revoke_and_regrant(world),
+                nth=1)
+            cancel = mock.Mock()
+            with mock.patch.object(
+                    ledger_module().Ledger, "cancel", cancel), \
+                    mock.patch.object(
+                        routing.hao, "_settled_status",
+                        return_value=("idle", True)):
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p2", "--waits", "--json"],
+                    env=self.coord_env())
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            cancel.assert_not_called()
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "running")
+            self.assertEqual(
+                world.calls_for(["agent", "send-keys"]), [])
+
     def test_stop_waits_mixed_candidates_revoked_keeps_both(self):
         for timing, nth in (("collection", 2), ("recheck", 3)):
             with self.subTest(timing=timing):
