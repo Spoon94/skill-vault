@@ -2197,6 +2197,225 @@ class TestProtectedManagementLock(RoutesCase):
             self.assertEqual(
                 ledger_module().Ledger().get(sid)["status"], "cancelled")
 
+    def test_abort_interrupt_regrant_during_confirmation_rejects(self):
+        with self.lock_root():
+            world, sid, _data = self.prepare_world()
+            world.agent("w1:p2")["agent_status"] = "blocked"
+            confirmed = {"called": False}
+
+            def confirm(_sid):
+                confirmed["called"] = True
+                self.revoke_and_regrant(world)
+                return True
+
+            cancel = mock.Mock()
+            with mock.patch.object(
+                    routing.hao, "_abort_approved", side_effect=confirm), \
+                    mock.patch.object(
+                        ledger_module().Ledger, "cancel", cancel):
+                rc, out, err = self.run_world(
+                    world, ["abort", sid, "--interrupt", "--json"],
+                    env=self.coord_env())
+            self.assertTrue(confirmed["called"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            cancel.assert_not_called()
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "running")
+            self.assertEqual(
+                world.calls_for(["agent", "send-keys"]), [])
+
+    def test_stop_waits_mixed_candidates_revoked_keeps_both(self):
+        for timing, nth in (("collection", 2), ("recheck", 3)):
+            with self.subTest(timing=timing):
+                with self.lock_root():
+                    world, sid, _data = self.prepare_world()
+                    world.agent("w1:p2")["agent_status"] = "working"
+                    led = ledger_module().Ledger()
+                    led.write_running("111111111111", target="w1:p2",
+                                      status="running", created=1.0)
+                    ordinary_path = os.path.join(
+                        self.state, "111111111111.json")
+                    with open(ordinary_path, "rb") as fh:
+                        ordinary_before = fh.read()
+                    protected_path = os.path.join(self.state, sid + ".json")
+                    with open(protected_path, "rb") as fh:
+                        protected_before = fh.read()
+                    fired = self.install_hook(
+                        world,
+                        lambda call, m: call[:3] == ["pane", "get", "w1:p1"],
+                        lambda: self.revoke_caller(world), nth=nth)
+                    cancel = mock.Mock()
+                    with mock.patch.object(
+                            ledger_module().Ledger, "cancel", cancel), \
+                            mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)):
+                        rc, out, err = self.run_world(
+                            world, ["stop", "w1:p2", "--waits", "--json"],
+                            env=self.coord_env())
+                    self.assertTrue(fired["fired"])
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    cancel.assert_not_called()
+                    self.assertEqual(led.get("111111111111")["status"],
+                                     "running")
+                    self.assertEqual(led.get(sid)["status"], "running")
+                    with open(ordinary_path, "rb") as fh:
+                        self.assertEqual(fh.read(), ordinary_before)
+                    with open(protected_path, "rb") as fh:
+                        self.assertEqual(fh.read(), protected_before)
+                    self.assertEqual(
+                        world.calls_for(["agent", "send-keys"]), [])
+
+    def test_ordinary_ask_refuses_protected_inflight_and_read_failure(self):
+        with self.subTest(case="protected_inflight"):
+            with self.lock_root():
+                world, sid, _data = self.prepare_world()
+                world.pane("w1:p2")["label"] = "hao-raven-analyst"
+                path = os.path.join(self.state, sid + ".json")
+                with open(path, "rb") as fh:
+                    before = fh.read()
+                world.reset_calls()
+                rc, out, err = self.run_world(
+                    world, ["ask", "w1:p2", "hello", "--mode", "sentinel",
+                            "--json"], env={"HERDR_PANE_ID": None})
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy(out)["error_code"],
+                                 "E_ROUTE_DENIED")
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), before)
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(len(self.all_records()), 1)
+        with self.subTest(case="read_failure"):
+            with self.lock_root():
+                world, sid, _data = self.prepare_world()
+                world.pane("w1:p2")["label"] = "hao-raven-analyst"
+                dead = os.path.join(self.state, "dddddddddddd.json")
+                with open(dead, "w", encoding="utf-8") as fh:
+                    fh.write("{not json")
+                world.reset_calls()
+                rc, out, err = self.run_world(
+                    world, ["ask", "w1:p2", "hello", "--mode", "sentinel",
+                            "--json"], env={"HERDR_PANE_ID": None})
+                self.assertEqual(rc, 8, (out, err))
+                self.assertIn("protected ledger read failed", out + err)
+                self.assertEqual(world.prompt_calls(), [])
+                self.assertEqual(
+                    sorted(fn for fn in os.listdir(self.state)
+                           if fn.endswith(".json")),
+                    sorted([sid + ".json", "dddddddddddd.json"]))
+                self.assertEqual(
+                    ledger_module().Ledger().get(sid)["status"], "running")
+
+    def test_labeled_stop_revoked_during_confirmation_blocks_actions(self):
+        with self.lock_root():
+            world, _sid, _data = self.prepare_world()
+            world.agent("w1:p2")["agent_status"] = "blocked"
+            confirmed = {"called": False}
+
+            def approve(_pane):
+                confirmed["called"] = True
+                self.revoke_caller(world)
+                return True
+
+            terminate = mock.Mock()
+            with mock.patch.object(
+                    routing.hao, "_stop_approved", side_effect=approve), \
+                    mock.patch.object(
+                        routing.hao, "_terminate_pids", terminate):
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p2", "--json"],
+                    env=self.coord_env())
+            self.assertTrue(confirmed["called"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            terminate.assert_not_called()
+            self.assertEqual(
+                world.calls_for(["agent", "send-keys"]), [])
+
+    def test_done_final_handler_revoked_during_state_query(self):
+        with self.lock_root():
+            world, sid, data = self.prepare_world()
+            world.agent("w1:p2")["agent_status"] = "idle"
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:3] == ["agent", "get", "w1:p2"],
+                lambda: self.revoke_caller(
+                    world, "w1:p2", "hao-raven-analyst"),
+                nth=2)
+            rc, out, err = self.run_world(
+                world, ["done", data["token"], "--final", "--json"],
+                env={"HERDR_PANE_ID": "w1:p2"})
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertNotIn("HAO_DONE", out)
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "running")
+
+    def test_protected_wait_handler_revoked_during_delivery_read(self):
+        with self.lock_root():
+            world, sid, data = self.prepare_world()
+            body = "SECRET-BODY-MUST-NOT-LEAK"
+            mutated = {"done": False}
+
+            def read_fn(w, machine, pane, lines, source):
+                if not mutated["done"]:
+                    mutated["done"] = True
+                    self.revoke_caller(
+                        world, "w1:p2", "hao-raven-analyst")
+                return routing.frame_text(sid, data["token"][4:], body=body)
+
+            world.read_fn = read_fn
+            rc, out, err = self.run_world(
+                world,
+                ["wait", "w1:p2", "--token", data["token"],
+                 "--timeout", "2", "--json"], env=self.coord_env())
+            self.assertTrue(mutated["done"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertNotIn("HAO_DONE", out + err)
+            self.assertNotIn(body, out + err)
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "running")
+
+    def test_protected_done_final_and_wait_take_trust_lock(self):
+        with self.lock_root():
+            for case in ("done_final", "wait"):
+                with self.subTest(case=case):
+                    self.reset_state()
+                    world, sid, data = self.prepare_world()
+                    world.agent("w1:p2")["agent_status"] = "idle"
+                    body = "SECRET-BODY-MUST-NOT-LEAK"
+                    if case == "wait":
+                        world.read_fn = lambda w, m, p, l, s: (
+                            routing.frame_text(sid, data["token"][4:],
+                                               body=body))
+                        argv = ["wait", "w1:p2", "--token", data["token"],
+                                "--timeout", "2", "--json"]
+                        env = self.coord_env()
+                    else:
+                        argv = ["done", data["token"], "--final", "--json"]
+                        env = {"HERDR_PANE_ID": "w1:p2"}
+                    with self.held_trust_lock(), \
+                            mock.patch.object(
+                                hao, "_TRUST_LOCK_TIMEOUT", 0.2):
+                        rc, out, err = self.run_world(
+                            world, argv, env=env)
+                    self.assertEqual(rc, 11, (out, err))
+                    payload = self.policy_done(out, err)
+                    self.assertEqual(payload["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertEqual(payload.get("field"),
+                                     "trust_write_lock")
+                    self.assertNotIn("HAO_DONE", out + err)
+                    self.assertNotIn(body, out + err)
+                    self.assertEqual(
+                        ledger_module().Ledger().get(sid)["status"],
+                        "running")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5396,14 +5396,32 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     # "superseded by this task" apart from an unrelated earlier cancellation.
     l = _led.Ledger()
     try:
-        for old in l.running_for(pane, machine,
-                                 machine_match=machine_match):
+        running_for = l.running_for
+    except AttributeError as le:
+        _ledger_warn(le)
+        running_for = None
+    if running_for is not None:
+        failures = []
+        try:
+            old_running = running_for(
+                pane, machine, machine_match=machine_match,
+                failures=failures)
+        except Exception:
+            return fail(
+                8, "protected ledger read failed; nothing was cancelled or "
+                   "sent")
+        if failures:
+            return fail(
+                8, "protected ledger read failed; nothing was cancelled or "
+                   "sent")
+        for old in old_running:
+            if _protected_task_record(old):
+                return _policy_fail("E_ROUTE_DENIED")
+        for old in old_running:
             try:
                 l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
                 _ledger_warn(ce)
-    except Exception as le:
-        _ledger_warn(le)
     result_path = None
     if mode == "file":
         result_path = _led.pane_result_path(pane)
@@ -5953,6 +5971,8 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if orphans:
         shell_pids = [p["pid"] for p in classes.get("shell") or []]
         kill_pids.extend(_descendant_pids(procs, shell_pids))
+    candidates = []
+    led = None
     if waits and not dry_run:
         _led = _load_module("hao_ledger", "ledger.py")
         led = _led.Ledger()
@@ -6003,13 +6023,11 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                     8, "protected ledger read failed; nothing was "
                        "cancelled or stopped")
             candidates.append((sid, rec))
-        protected_candidates = False
         for _sid, rec in candidates:
             deny, cand_snapshot = _management_entry(rec)
             if deny:
                 return _policy_fail(deny)
             if cand_snapshot is not None:
-                protected_candidates = True
                 if stop_snapshot is None:
                     stop_snapshot = cand_snapshot
                 elif (cand_snapshot.get("grant_id")
@@ -6019,20 +6037,6 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                     print(_TRUST_BINDING_MESSAGES["changed"],
                           file=sys.stderr)
                     return _policy_fail("E_TRUST_AUTHORITY")
-        if protected_candidates and stop_snapshot is not None:
-            try:
-                with _trust_mutation_lock():
-                    fail_rc = _recheck_entry_snapshot(
-                        stop_snapshot, in_trust_lock=True)
-                    if fail_rc is not None:
-                        return fail_rc
-                    for sid, _rec in candidates:
-                        led.cancel(sid)
-            except (_TrustLockBusy, _TrustLockUnavailable) as exc:
-                return _trust_lock_fail(exc)
-        else:
-            for sid, _rec in candidates:
-                led.cancel(sid)
     kill_set = set(kill_pids)
     for p in leftovers:
         p["will_end"] = p["pid"] in kill_set
@@ -6049,52 +6053,70 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                 tag = "would end" if p["will_end"] else "keep"
                 print(f"  {tag} {p['pid']} {p['kind']} {p['command']}")
         return 0
-    if kill_pids:
-        _terminate_pids(kill_pids)
-        for p in leftovers:
+    will_mutate = bool(candidates) or bool(kill_pids) or status not in (
+        "idle", "done", "exited", "closed")
+    stack = contextlib.ExitStack()
+    try:
+        if stop_snapshot is not None and will_mutate:
+            try:
+                stack.enter_context(_trust_mutation_lock())
+            except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+                return _trust_lock_fail(exc)
+            fail_rc = _recheck_entry_snapshot(
+                stop_snapshot, in_trust_lock=True)
+            if fail_rc is not None:
+                return fail_rc
+        for sid, _rec in candidates:
+            led.cancel(sid)
+        if kill_pids:
+            _terminate_pids(kill_pids)
+            for p in leftovers:
+                if _JSON_OUTPUT:
+                    break
+                if p["will_end"]:
+                    print(f"  ended {p['pid']} {p['kind']} {p['command']}")
+        if status in ("idle", "done", "exited", "closed"):
+            payload = {"ok": True, "pane_id": pane,
+                       "agent_status_before": status, "sent": [],
+                       "agent_status_after": status,
+                       "leftovers": leftovers, "ended": sorted(kill_set)}
             if _JSON_OUTPUT:
-                break
-            if p["will_end"]:
-                print(f"  ended {p['pid']} {p['kind']} {p['command']}")
-
-    if status in ("idle", "done", "exited", "closed"):
+                _json_out(payload)
+            else:
+                print(f"{pane}: already idle ({status})")
+                for p in leftovers:
+                    if not p["will_end"]:
+                        print(f"  keep {p['pid']} {p['kind']} "
+                              f"{p['command']}")
+            return 0
+        sent = []
+        r1, _, e1 = run_herdr(["agent", "send-keys", pane, "esc"], machine)
+        if r1 != 0:
+            return herdr_error_rc(e1, 8)
+        sent.append("esc")
+        r2, _, e2 = run_herdr(
+            ["agent", "send-keys", pane, "ctrl+c"], machine)
+        if r2 != 0:
+            return herdr_error_rc(e2, 8)
+        sent.append("ctrl+c")
+        stack.close()
+        after, changed = _settled_status(pane, status, machine)
+        if not changed:
+            _settle_warning("stop", pane)
         payload = {"ok": True, "pane_id": pane,
-                   "agent_status_before": status, "sent": [],
-                   "agent_status_after": status,
+                   "agent_status_before": status, "sent": sent,
+                   "agent_status_after": after,
                    "leftovers": leftovers, "ended": sorted(kill_set)}
         if _JSON_OUTPUT:
             _json_out(payload)
         else:
-            print(f"{pane}: already idle ({status})")
+            print(f"{pane}: sent {', '.join(sent)} ({status} -> {after})")
             for p in leftovers:
-                if not p["will_end"]:
-                    print(f"  keep {p['pid']} {p['kind']} {p['command']}")
+                tag = "ended" if p["will_end"] else "keep"
+                print(f"  {tag} {p['pid']} {p['kind']} {p['command']}")
         return 0
-
-    sent = []
-    r1, _, e1 = run_herdr(["agent", "send-keys", pane, "esc"], machine)
-    if r1 != 0:
-        return herdr_error_rc(e1, 8)
-    sent.append("esc")
-    r2, _, e2 = run_herdr(["agent", "send-keys", pane, "ctrl+c"], machine)
-    if r2 != 0:
-        return herdr_error_rc(e2, 8)
-    sent.append("ctrl+c")
-    after, changed = _settled_status(pane, status, machine)
-    if not changed:
-        _settle_warning("stop", pane)
-    payload = {"ok": True, "pane_id": pane,
-               "agent_status_before": status, "sent": sent,
-               "agent_status_after": after,
-               "leftovers": leftovers, "ended": sorted(kill_set)}
-    if _JSON_OUTPUT:
-        _json_out(payload)
-    else:
-        print(f"{pane}: sent {', '.join(sent)} ({status} -> {after})")
-        for p in leftovers:
-            tag = "ended" if p["will_end"] else "keep"
-            print(f"  {tag} {p['pid']} {p['kind']} {p['command']}")
-    return 0
+    finally:
+        stack.close()
 
 def lifecycle_gate(submit_seq, current_seq, final):
     """Activity evidence only (fast coverage); never a completion signal."""
