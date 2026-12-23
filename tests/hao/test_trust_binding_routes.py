@@ -2254,6 +2254,64 @@ class TestProtectedManagementLock(RoutesCase):
             self.assertEqual(
                 world.calls_for(["agent", "send-keys"]), [])
 
+    def test_stop_waits_stripped_target_regrant_during_status_query_rejects(self):
+        with self.lock_root():
+            world, sid, _data = self.prepare_world()
+            world.agent("w1:p2")["agent_status"] = "working"
+            ledger = ledger_module().Ledger()
+            ledger.write_running("111111111111", target="w1:p2",
+                                 status="running", created=1.0)
+            world.pane("w1:p2")["label"] = "hao-raven-analyst"
+            ordinary_path = os.path.join(self.state, "111111111111.json")
+            protected_path = os.path.join(self.state, sid + ".json")
+            with open(ordinary_path, "rb") as fh:
+                ordinary_before = fh.read()
+            with open(protected_path, "rb") as fh:
+                protected_before = fh.read()
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:3] == ["agent", "get", "w1:p2"],
+                lambda: self.revoke_and_regrant(world),
+                nth=1)
+            cancel = mock.Mock()
+            terminate = mock.Mock()
+            with mock.patch.object(
+                    ledger_module().Ledger, "cancel", cancel), \
+                    mock.patch.object(
+                        routing.hao, "_terminate_pids", terminate), \
+                    mock.patch.object(
+                        routing.hao, "_settled_status",
+                        return_value=("idle", True)):
+                rc, out, err = self.run_world(
+                    world, ["stop", "w1:p2", "--waits", "--json"],
+                    env=self.coord_env())
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            cancel.assert_not_called()
+            terminate.assert_not_called()
+            self.assertEqual(ledger.get("111111111111")["status"], "running")
+            self.assertEqual(ledger.get(sid)["status"], "running")
+            with open(ordinary_path, "rb") as fh:
+                self.assertEqual(fh.read(), ordinary_before)
+            with open(protected_path, "rb") as fh:
+                self.assertEqual(fh.read(), protected_before)
+            self.assertEqual(
+                world.calls_for(["agent", "send-keys"]), [])
+            with mock.patch.object(
+                    routing.hao, "_terminate_pids", mock.Mock()), \
+                    mock.patch.object(
+                        routing.hao, "_settled_status",
+                        return_value=("idle", True)):
+                rc2, out2, err2 = self.run_world(
+                    world, ["stop", "w1:p2", "--waits", "--json"],
+                    env=self.coord_env())
+            self.assertEqual(rc2, 0, (out2, err2))
+            self.assertEqual(
+                ledger.get("111111111111")["status"], "cancelled")
+            self.assertEqual(ledger.get(sid)["status"], "cancelled")
+
     def test_stop_waits_mixed_candidates_revoked_keeps_both(self):
         for timing, nth in (("collection", 2), ("recheck", 3)):
             with self.subTest(timing=timing):
@@ -2763,6 +2821,62 @@ class TestStatusBindingFields(RoutesCase):
             with open(binding_path, "rb") as fh:
                 self.assertEqual(fh.read(), before_table)
             self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+
+
+    def test_unknown_agent_status_reports_invalid_binding(self):
+        for case in ("missing", "unknown"):
+            with self.subTest(case=case):
+                self.reset_state()
+                world = self.trusted_pair()
+                if case == "missing":
+                    orig = world.fake
+
+                    def fake(args, machine=None, _orig=orig):
+                        res = _orig(args, machine)
+                        if list(args)[:3] == ["agent", "get", "w1:p2"]:
+                            data = json.loads(res[1])
+                            data["result"]["agent"].pop(
+                                "agent_status", None)
+                            return res[0], json.dumps(data), res[2]
+                        return res
+
+                    world.fake = fake
+                else:
+                    world.agent("w1:p2")["agent_status"] = "unknown"
+                rc, out, err = self.run_world(
+                    world, self.status_argv("w1:p2", "--show-trust"))
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                self.assertEqual(data["trust_marker"], "trusted")
+                self.assertEqual(data["effective_trust"], "trusted")
+                self.assertEqual(data["trust_state"], "active")
+                self.assertEqual(data["binding"], "invalid")
+                self.assertEqual(
+                    data["binding_hint"],
+                    hao._TRUST_BINDING_MESSAGES["invalid"])
+                self.assert_no_identity(out + err)
+
+    def test_status_double_query_failure_is_redacted(self):
+        world = self.trusted_pair()
+        leak = "term-LEAK-secret"
+
+        def fake(args, machine=None):
+            call = list(args)
+            if call[:2] == ["agent", "get"]:
+                return 1, "", ('{"error":{"code":"backend_error",'
+                               '"message":"%s-agent"}}' % leak)
+            if call[:2] == ["pane", "get"]:
+                return 1, "", ('{"error":{"code":"backend_error",'
+                               '"message":"%s-pane"}}' % leak)
+            return 0, "{}", ""
+
+        world.fake = fake
+        rc, out, err = self.run_world(
+            world, self.status_argv("w1:p2"))
+        self.assertEqual(rc, 8, (out, err))
+        self.assertNotIn("LEAK", out + err)
+        self.assertIn("status query failed", err)
+        self.assertEqual(json.loads(out.strip())["exit"], 8)
 
 
 if __name__ == "__main__":
