@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -1834,6 +1835,367 @@ class TestCleanupRoutes(RoutesCase):
             self.assertIn("the session binding of this trusted pane needs "
                           "manual cleanup; revoke and grant again", err)
             self.assertNotIn(body, out + err)
+
+
+class TestProtectedManagementLock(RoutesCase):
+    """Locked re-verification before protected management writes."""
+
+    def lock_root(self):
+        @contextlib.contextmanager
+        def cm():
+            root = tempfile.mkdtemp(dir=self.tmp.name)
+            os.chmod(root, 0o700)
+            with mock.patch.object(hao, "_trust_lock_root",
+                                   return_value=root):
+                yield root
+        return cm()
+
+    @contextlib.contextmanager
+    def held_trust_lock(self):
+        ready = threading.Event()
+        release = threading.Event()
+
+        def holder():
+            with hao._trust_mutation_lock():
+                ready.set()
+                release.wait(10)
+
+        thread = threading.Thread(target=holder, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(10))
+        try:
+            yield
+        finally:
+            release.set()
+            thread.join(10)
+
+    def prepare_world(self, terminal_caller=False):
+        self.reset_state()
+        if terminal_caller:
+            world = World(
+                seed_fixture=True,
+                local_panes=[
+                    {"pane_id": "w1:p1",
+                     "label": "hao-cedar-techlead-#trusted",
+                     "agent": "agent", "cwd": "repo",
+                     "terminal_id": "term-w1_p1", "agent_session": None},
+                    {"pane_id": "w1:p2",
+                     "label": "hao-raven-analyst-#trusted",
+                     "agent": "agent", "cwd": "repo"}],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "cedar",
+                     "agent_status": "idle", "terminal_id": "term-w1_p1",
+                     "agent_session": None},
+                    {"pane_id": "w1:p2", "name": "raven",
+                     "agent_status": "idle"}],
+                widths={"w1:p2": 112})
+        else:
+            world = self.trusted_pair()
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        world.reset_calls()
+        return world, data["shortid"], data
+
+    def install_hook(self, world, predicate, action, nth=1):
+        orig = world.fake
+        state = {"n": 0, "fired": False}
+
+        def fake(args, machine=None):
+            res = orig(args, machine)
+            call = list(args)
+            if not state["fired"] and predicate(call, machine):
+                state["n"] += 1
+                if state["n"] == nth:
+                    state["fired"] = True
+                    action()
+            return res
+
+        world.fake = fake
+        return state
+
+    def revoke_caller(self, world, pane="w1:p1",
+                      stripped="hao-cedar-techlead"):
+        self.assertTrue(hao._trust_binding_remove("local", pane))
+        world.pane(pane)["label"] = stripped
+
+    def revoke_and_regrant(self, world, pane="w1:p1",
+                           stripped="hao-cedar-techlead",
+                           restored="hao-cedar-techlead-#trusted",
+                           new_grant_id="b" * 32):
+        original_table = self.binding_table()
+        record = json.loads(json.dumps(
+            original_table["bindings"]["local|" + pane]))
+        self.revoke_caller(world, pane, stripped)
+        record["grant_id"] = new_grant_id
+        table = self.binding_table()
+        if table is None:
+            table = json.loads(json.dumps(original_table))
+            table["bindings"] = {"local|" + pane: record}
+        else:
+            table["bindings"]["local|" + pane] = record
+        ledger_module().write_trust_bindings(table)
+        world.pane(pane)["label"] = restored
+        return original_table["bindings"]["local|" + pane]["grant_id"], \
+            new_grant_id
+
+    def management_cases(self):
+        return (
+            ("cancel", lambda sid: ["cancel", sid, "--json"]),
+            ("abort", lambda sid: ["abort", sid, "--json"]),
+            ("abort_interrupt",
+             lambda sid: ["abort", sid, "--interrupt", "--json"]),
+            ("stop_waits",
+             lambda sid: ["stop", "w1:p2", "--waits", "--json"]),
+        )
+
+    def install_revoke_hook(self, world, command, action):
+        if command == "stop_waits":
+            predicate = lambda call, m: call[:3] == ["pane", "get", "w1:p1"]
+            nth = 3
+        else:
+            predicate = lambda call, m: call[:3] == [
+                "agent", "get", "w1:p2"]
+            nth = 1
+        return self.install_hook(world, predicate, action, nth=nth)
+
+    def test_revoke_during_status_query_blocks_management_write(self):
+        for command, argv_fn in self.management_cases():
+            with self.subTest(command=command):
+                with self.lock_root():
+                    world, sid, _data = self.prepare_world()
+                    if command == "stop_waits":
+                        world.agent("w1:p2")["agent_status"] = "working"
+                    fired = self.install_revoke_hook(
+                        world, command, lambda: self.revoke_caller(world))
+                    cancel = mock.Mock()
+                    with mock.patch.object(
+                            ledger_module().Ledger, "cancel", cancel), \
+                            mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)):
+                        rc, out, err = self.run_world(
+                            world, argv_fn(sid), env=self.coord_env())
+                    self.assertTrue(fired["fired"])
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    cancel.assert_not_called()
+                    self.assertEqual(
+                        ledger_module().Ledger().get(sid)["status"],
+                        "running")
+                    self.assertEqual(
+                        world.calls_for(["agent", "send-keys"]), [])
+
+    def test_revoke_and_regrant_during_query_rejects_old_request(self):
+        for command, argv_fn in self.management_cases():
+            with self.subTest(command=command):
+                with self.lock_root():
+                    world, sid, _data = self.prepare_world()
+                    if command == "stop_waits":
+                        world.agent("w1:p2")["agent_status"] = "working"
+                    fired = self.install_revoke_hook(
+                        world, command,
+                        lambda: self.revoke_and_regrant(world))
+                    cancel = mock.Mock()
+                    with mock.patch.object(
+                            ledger_module().Ledger, "cancel", cancel), \
+                            mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)):
+                        rc, out, err = self.run_world(
+                            world, argv_fn(sid), env=self.coord_env())
+                    self.assertTrue(fired["fired"])
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    cancel.assert_not_called()
+                    self.assertEqual(
+                        ledger_module().Ledger().get(sid)["status"],
+                        "running")
+                    self.assertEqual(
+                        world.calls_for(["agent", "send-keys"]), [])
+                    with mock.patch.object(
+                            routing.hao, "_settled_status",
+                            return_value=("idle", True)):
+                        rc2, out2, err2 = self.run_world(
+                            world, argv_fn(sid), env=self.coord_env())
+                    self.assertEqual(rc2, 0, (out2, err2))
+                    self.assertEqual(
+                        ledger_module().Ledger().get(sid)["status"],
+                        "cancelled")
+
+    def test_authorization_valid_throughout_cancels_as_before(self):
+        for command, argv_fn in self.management_cases():
+            with self.subTest(command=command):
+                with self.lock_root():
+                    world, sid, _data = self.prepare_world()
+                    if command == "stop_waits":
+                        world.agent("w1:p2")["agent_status"] = "working"
+                    with mock.patch.object(
+                            routing.hao, "_settled_status",
+                            return_value=("idle", True)):
+                        rc, out, err = self.run_world(
+                            world, argv_fn(sid), env=self.coord_env())
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertEqual(
+                        ledger_module().Ledger().get(sid)["status"],
+                        "cancelled")
+
+    def test_trust_lock_busy_refuses_management_write(self):
+        for command, argv_fn in self.management_cases():
+            with self.subTest(command=command):
+                with self.lock_root():
+                    world, sid, _data = self.prepare_world()
+                    if command == "stop_waits":
+                        world.agent("w1:p2")["agent_status"] = "working"
+                    with self.held_trust_lock(), \
+                            mock.patch.object(
+                                hao, "_TRUST_LOCK_TIMEOUT", 0.2), \
+                            mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)):
+                        rc, out, err = self.run_world(
+                            world, argv_fn(sid), env=self.coord_env())
+                    self.assertEqual(rc, 11, (out, err))
+                    payload = self.policy(out)
+                    self.assertEqual(payload["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertEqual(payload.get("field"),
+                                     "trust_write_lock")
+                    self.assertEqual(
+                        ledger_module().Ledger().get(sid)["status"],
+                        "running")
+                    self.assertEqual(
+                        world.calls_for(["agent", "send-keys"]), [])
+
+    def test_unreadable_record_refuses_cancel_and_abort(self):
+        cases = (
+            ("cancel", lambda sid: ["cancel", sid, "--json"]),
+            ("abort", lambda sid: ["abort", sid, "--json"]),
+            ("abort_interrupt",
+             lambda sid: ["abort", sid, "--interrupt", "--json"]),
+        )
+        for command, argv_fn in cases:
+            for mode in ("invalid_json", "read_error"):
+                with self.subTest(command=command, mode=mode):
+                    with self.lock_root():
+                        world, sid, _data = self.prepare_world()
+                        path = os.path.join(self.state, sid + ".json")
+                        if mode == "invalid_json":
+                            with open(path, "w", encoding="utf-8") as fh:
+                                fh.write("{not json")
+                        with open(path, "rb") as fh:
+                            expected = fh.read()
+                        cancel = mock.Mock()
+                        patches = [mock.patch.object(
+                            ledger_module().Ledger, "cancel", cancel)]
+                        if mode == "read_error":
+                            real_open = open
+
+                            def guarded(file, *args, **kwargs):
+                                try:
+                                    target = os.fspath(file)
+                                except TypeError:
+                                    target = None
+                                if target == path:
+                                    raise PermissionError("unreadable")
+                                return real_open(file, *args, **kwargs)
+
+                            patches.append(mock.patch(
+                                "builtins.open", side_effect=guarded))
+                        with contextlib.ExitStack() as stack:
+                            for p in patches:
+                                stack.enter_context(p)
+                            rc, out, err = self.run_world(
+                                world, argv_fn(sid), env=self.coord_env())
+                        self.assertEqual(rc, 8, (out, err))
+                        self.assertIn("task record could not be read",
+                                      out + err)
+                        cancel.assert_not_called()
+                        with open(path, "rb") as fh:
+                            self.assertEqual(fh.read(), expected)
+
+    def test_terminal_anchor_reporting_session_rejects_without_deadlock(self):
+        with self.lock_root():
+            world, sid, _data = self.prepare_world(terminal_caller=True)
+
+            def appear():
+                session = {"source": "herdr:agent", "agent": "agent",
+                           "kind": "id", "value": "sess-LATE-session"}
+                for obj in (world.pane("w1:p1"), world.agent("w1:p1")):
+                    obj["agent_session"] = dict(session)
+
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:3] == ["agent", "get", "w1:p2"],
+                appear)
+            started = time.monotonic()
+            rc, out, err = self.run_world(
+                world, ["cancel", sid, "--json"], env=self.coord_env())
+            elapsed = time.monotonic() - started
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertLess(elapsed, 2.0)
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "running")
+            self.assertNotIn("sess-LATE", out + err)
+
+    def test_cancel_waits_for_trust_lock_then_succeeds(self):
+        with self.lock_root() as root:
+            world, sid, _data = self.prepare_world()
+            status_returned = threading.Event()
+            lock_held = threading.Event()
+            orig = world.fake
+
+            def fake(args, machine=None):
+                res = orig(args, machine)
+                call = list(args)
+                if (call[:3] == ["agent", "get", "w1:p2"]
+                        and not status_returned.is_set()):
+                    status_returned.set()
+                    if not lock_held.wait(10):
+                        raise AssertionError("trust lock was not acquired")
+                return res
+
+            world.fake = fake
+            result = {}
+
+            def run_cancel():
+                try:
+                    result["value"] = self.run_world(
+                        world, ["cancel", sid, "--json"],
+                        env=self.coord_env())
+                except BaseException as exc:
+                    result["error"] = exc
+
+            thread = threading.Thread(target=run_cancel, daemon=True)
+            thread.start()
+            self.assertTrue(status_returned.wait(10))
+            fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_held.set()
+                time.sleep(0.3)
+                self.assertEqual(
+                    ledger_module().Ledger().get(sid)["status"], "running")
+            finally:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                os.close(fd)
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            if "error" in result:
+                raise result["error"]
+            rc, out, err = result["value"]
+            self.assertEqual(rc, 0, (out, err))
+            self.assertEqual(
+                ledger_module().Ledger().get(sid)["status"], "cancelled")
 
 
 if __name__ == "__main__":

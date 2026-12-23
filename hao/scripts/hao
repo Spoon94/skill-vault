@@ -1691,14 +1691,16 @@ def _trust_binding_raw_identity(pane_obj, agent_obj, key):
     return None
 
 
-def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles):
+def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles,
+                          in_trust_lock=False):
     """Verify the live identity against the recorded session binding.
 
     Returns one of ``active``, ``changed``, ``suspended``, ``unbound``,
     or ``invalid``.
     """
     status, _record = _verify_trust_binding_record(
-        machine, pane, pane_obj, agent_obj, roles)
+        machine, pane, pane_obj, agent_obj, roles,
+        in_trust_lock=in_trust_lock)
     return status
 
 
@@ -1828,7 +1830,11 @@ def _recheck_terminal_binding_record(led, record_machine, pane, key,
 
 def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
                                  record_machine=None, in_trust_lock=False):
-    """Return ``(status, record)`` for the live identity check."""
+    """Return ``(status, record)`` for the live identity check.
+
+    ``in_trust_lock`` tells the terminal invalidation path that this call
+    already holds ``_trust_mutation_lock`` so it must not re-open it.
+    """
     led = _load_module("hao_ledger", "ledger.py")
     if record_machine is None:
         record_machine, scope_rc = _trust_binding_scope(machine)
@@ -3577,13 +3583,15 @@ def _verify_trusted_target_identity(pane, machine, record_machine=None,
     return agent_obj, record, None
 
 
-def _recheck_caller_grant(kinds, expected_grant_id):
+def _recheck_caller_grant(kinds, expected_grant_id, expected_pane=None,
+                          in_trust_lock=False):
     """Re-read the caller live identity and pin its grant generation.
 
     Returns None when allowed, otherwise a policy failure rc.  Always prints
-    the fixed status message before failing.
+    the fixed status message before failing.  ``expected_pane`` additionally
+    pins the caller pane when the command has already fixed it.
     """
-    fresh = _caller_actor()
+    fresh = _caller_actor(in_trust_lock=in_trust_lock)
     if not isinstance(fresh, dict) or fresh.get("kind") not in kinds:
         print(_trust_binding_message(fresh), file=sys.stderr)
         return _policy_fail("E_TRUST_AUTHORITY")
@@ -3593,10 +3601,13 @@ def _recheck_caller_grant(kinds, expected_grant_id):
             or fresh.get("grant_id") != expected_grant_id):
         print(_TRUST_BINDING_MESSAGES["changed"], file=sys.stderr)
         return _policy_fail("E_TRUST_AUTHORITY")
+    if expected_pane is not None and fresh.get("pane") != expected_pane:
+        print(_TRUST_BINDING_MESSAGES["changed"], file=sys.stderr)
+        return _policy_fail("E_TRUST_AUTHORITY")
     return None
 
 
-def _caller_actor(strict=None):
+def _caller_actor(strict=None, in_trust_lock=False):
     if strict is None:
         strict = _boundary_strict_context()
     b = _boundary()
@@ -3646,7 +3657,8 @@ def _caller_actor(strict=None):
     if "#" in label:
         status, record = _verify_trust_binding_record(
             None, pid, pane_obj if isinstance(pane_obj, dict) else {},
-            agent_obj if isinstance(agent_obj, dict) else {}, roles)
+            agent_obj if isinstance(agent_obj, dict) else {}, roles,
+            in_trust_lock=in_trust_lock)
         actor["binding"] = status
         if status == "active" and isinstance(record, dict):
             actor["grant_id"] = record.get("grant_id")
@@ -5570,21 +5582,64 @@ def _protected_task_record(rec):
     return False
 
 
-def _management_protected_deny(rec):
+def _management_entry(rec):
+    """Authorize one management action on ``rec`` and pin the caller.
+
+    Returns ``(deny, snapshot)``.  ``deny`` is a policy error code or None.
+    ``snapshot`` is None for human callers and ordinary records; for an
+    active trusted coordinator on a protected record it holds the caller
+    pane and the binding generation authorized at entry.
+    """
     if not _protected_task_record(rec):
-        return None
+        return None, None
     caller = _caller_actor()
     ck = caller.get("kind")
     if ck == "human":
-        return None
+        return None, None
     if ck == "trusted_coordinator":
         if _trusted_caller_allowed(caller, ("trusted_coordinator",)):
-            return None
-        return "E_TRUST_AUTHORITY"
-    return "E_ROUTE_DENIED"
+            return None, {"pane": caller.get("pane"),
+                          "grant_id": caller.get("grant_id")}
+        return "E_TRUST_AUTHORITY", None
+    return "E_ROUTE_DENIED", None
 
 
-def cmd_cancel(shortid, emit_json=True, notify=True):
+def _management_protected_deny(rec):
+    deny, _snapshot = _management_entry(rec)
+    return deny
+
+
+def _recheck_entry_snapshot(snapshot, in_trust_lock=False):
+    """Re-verify the caller pane and grant generation pinned at entry."""
+    return _recheck_caller_grant(
+        ("trusted_coordinator",), snapshot.get("grant_id"),
+        expected_pane=snapshot.get("pane"), in_trust_lock=in_trust_lock)
+
+
+def _locked_recheck_entry(snapshot):
+    """Take the trust lock and re-verify ``snapshot``; return rc or None."""
+    try:
+        with _trust_mutation_lock():
+            return _recheck_entry_snapshot(snapshot, in_trust_lock=True)
+    except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+        return _trust_lock_fail(exc)
+
+
+def _read_record_strict(l, sid):
+    """Read a task record without hiding read or parse errors.
+
+    Returns ``(rec, error_rc)``.  A missing record gives ``(None, None)``; an
+    existing record that cannot be read or parsed gives ``(None, 8)`` with
+    nothing cancelled.
+    """
+    try:
+        return l.get(sid), None
+    except Exception:
+        return None, fail(
+            8, "task record could not be read; nothing was cancelled")
+
+
+def cmd_cancel(shortid, emit_json=True, notify=True, expected_grant_id=None):
     _led = _load_module("hao_ledger", "ledger.py")
     try:
         sid = normalize_id(shortid)
@@ -5592,16 +5647,35 @@ def cmd_cancel(shortid, emit_json=True, notify=True):
         _set_error("invalid id; expected 12-hex shortid")
         return 2
     l = _led.Ledger()
-    rec = _safe_get(l, sid)
-    deny = _management_protected_deny(rec)
-    if deny:
-        return _policy_fail(deny)
+    rec, record_err = _read_record_strict(l, sid)
+    if record_err is not None:
+        return record_err
+    if expected_grant_id is not None and _protected_task_record(rec):
+        # cmd_abort already authorized this request at its own entry and
+        # pinned the generation; the locked re-check below is authoritative.
+        snapshot = {"pane": os.environ.get("HERDR_PANE_ID"),
+                    "grant_id": expected_grant_id}
+    else:
+        deny, snapshot = _management_entry(rec)
+        if deny:
+            return _policy_fail(deny)
     peer_running = False
     if notify:
         peer_running, peer_err = _peer_is_working_ex(rec)
         if peer_err:
             return peer_err
-    rc = l.cancel(sid)
+    if snapshot is not None:
+        try:
+            with _trust_mutation_lock():
+                fail_rc = _recheck_entry_snapshot(
+                    snapshot, in_trust_lock=True)
+                if fail_rc is not None:
+                    return fail_rc
+                rc = l.cancel(sid)
+        except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+            return _trust_lock_fail(exc)
+    else:
+        rc = l.cancel(sid)
     if rc == 3:
         return fail(3, f"task {sid} not found")
     if rc == 6:
@@ -5654,10 +5728,12 @@ def cmd_abort(shortid, interrupt):
         _set_error("invalid HAO_ABORT_ALLOW; expected 1 or unset")
         return 2
     l = _led.Ledger()
-    rec = l.get(sid)
+    rec, record_err = _read_record_strict(l, sid)
+    if record_err is not None:
+        return record_err
     if rec is None:
         return fail(3, f"task {sid} not found")
-    deny = _management_protected_deny(rec)
+    deny, snapshot = _management_entry(rec)
     if deny:
         return _policy_fail(deny)
     target = rec.get("target")
@@ -5665,7 +5741,18 @@ def cmd_abort(shortid, interrupt):
         peer_running, peer_err = _peer_is_working_ex(rec)
         if peer_err:
             return peer_err
-        rc = l.cancel(sid)
+        if snapshot is not None:
+            try:
+                with _trust_mutation_lock():
+                    fail_rc = _recheck_entry_snapshot(
+                        snapshot, in_trust_lock=True)
+                    if fail_rc is not None:
+                        return fail_rc
+                    rc = l.cancel(sid)
+            except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+                return _trust_lock_fail(exc)
+        else:
+            rc = l.cancel(sid)
         if rc == 3:
             return fail(3, f"task {sid} not found")
         if rc == 6:
@@ -5688,7 +5775,10 @@ def cmd_abort(shortid, interrupt):
         # aborting a blocked agent may discard its approval UI: needs user auth
         if status_before == "blocked" and not _abort_approved(sid):
             return fail(5, f"task {sid} agent is blocked; interrupt requires TTY or 0600 approval")
-    rc = cmd_cancel(sid, emit_json=False, notify=False)
+    rc = cmd_cancel(
+        sid, emit_json=False, notify=False,
+        expected_grant_id=(snapshot.get("grant_id")
+                           if snapshot is not None else None))
     if rc != 0:
         return rc
     if not target:
@@ -5835,12 +5925,15 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
     if (not live_label and isinstance(target, str)
             and target.startswith("hao-")):
         live_label = target
+    stop_snapshot = None
     if "#" in (live_label or ""):
         caller = _caller_actor()
         ck = caller.get("kind")
         if ck == "trusted_coordinator":
             if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
                 return _policy_fail("E_TRUST_AUTHORITY")
+            stop_snapshot = {"pane": caller.get("pane"),
+                             "grant_id": caller.get("grant_id")}
         elif ck != "human":
             return _policy_fail("E_ROUTE_DENIED")
     blocked = status == "blocked"
@@ -5910,12 +6003,36 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                     8, "protected ledger read failed; nothing was "
                        "cancelled or stopped")
             candidates.append((sid, rec))
+        protected_candidates = False
         for _sid, rec in candidates:
-            deny = _management_protected_deny(rec)
+            deny, cand_snapshot = _management_entry(rec)
             if deny:
                 return _policy_fail(deny)
-        for sid, _rec in candidates:
-            led.cancel(sid)
+            if cand_snapshot is not None:
+                protected_candidates = True
+                if stop_snapshot is None:
+                    stop_snapshot = cand_snapshot
+                elif (cand_snapshot.get("grant_id")
+                      != stop_snapshot.get("grant_id")
+                      or cand_snapshot.get("pane")
+                      != stop_snapshot.get("pane")):
+                    print(_TRUST_BINDING_MESSAGES["changed"],
+                          file=sys.stderr)
+                    return _policy_fail("E_TRUST_AUTHORITY")
+        if protected_candidates and stop_snapshot is not None:
+            try:
+                with _trust_mutation_lock():
+                    fail_rc = _recheck_entry_snapshot(
+                        stop_snapshot, in_trust_lock=True)
+                    if fail_rc is not None:
+                        return fail_rc
+                    for sid, _rec in candidates:
+                        led.cancel(sid)
+            except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+                return _trust_lock_fail(exc)
+        else:
+            for sid, _rec in candidates:
+                led.cancel(sid)
     kill_set = set(kill_pids)
     for p in leftovers:
         p["will_end"] = p["pid"] in kill_set
