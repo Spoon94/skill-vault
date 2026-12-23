@@ -16,6 +16,8 @@ import sys
 
 import contextlib
 
+import contextvars
+
 import errno
 
 import fcntl
@@ -1686,6 +1688,62 @@ _TRUST_DELEGATE_HUMAN_HINT = (
     "delegated trust needs a native session binding on both ends; "
     "a human must grant --trusted from an interactive terminal")
 
+_TRUST_CALLER_ENTRY = contextvars.ContextVar(
+    "hao_trust_caller_entry", default=None)
+
+
+def _trust_entry_command_applies(cmd, args):
+    """True when a managed caller command may use caller trust identity."""
+    if cmd in ("release", "stop", "cancel", "abort", "clean", "wait",
+               "done"):
+        return True
+    if cmd == "name":
+        return bool(getattr(args, "trusted", False))
+    if cmd == "ask":
+        return (getattr(args, "classification", None) is not None
+                or getattr(args, "card", None) is not None)
+    if cmd == "say":
+        return getattr(args, "classification", None) is not None
+    if cmd == "status":
+        return True
+    return False
+
+
+def _capture_trust_caller_entry(cmd, args):
+    """Snapshot the managed caller's local binding generation at entry.
+
+    Runs before any backend call and never calls herdr.  Missing table files
+    are recorded as ``absent`` without reading them.
+    """
+    pane = os.environ.get("HERDR_PANE_ID")
+    if not pane or not _trust_entry_command_applies(cmd, args):
+        return None
+    led = _load_module("hao_ledger", "ledger.py")
+    try:
+        path = os.path.join(led.state_dir(), led.TRUST_BINDINGS_NAME)
+        os.lstat(path)
+    except FileNotFoundError:
+        return {"pane": pane, "status": "absent", "grant_id": None}
+    except Exception:
+        return {"pane": pane, "status": "invalid", "grant_id": None}
+    try:
+        table = led.load_trust_bindings()
+    except led.TrustBindingError:
+        return {"pane": pane, "status": "invalid", "grant_id": None}
+    if table is None:
+        return {"pane": pane, "status": "absent", "grant_id": None}
+    bindings = table.get("bindings")
+    record = (bindings.get(f"local|{pane}")
+              if isinstance(bindings, dict) else None)
+    if not isinstance(record, dict):
+        return {"pane": pane, "status": "absent", "grant_id": None}
+    return {"pane": pane, "status": "present",
+            "grant_id": record.get("grant_id")}
+
+
+def _trust_caller_entry():
+    return _TRUST_CALLER_ENTRY.get()
+
 
 def _trust_binding_raw_identity(pane_obj, agent_obj, key):
     for obj in (pane_obj, agent_obj):
@@ -1705,7 +1763,8 @@ def _trust_binding_raw_identity(pane_obj, agent_obj, key):
 
 
 def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles,
-                          in_trust_lock=False, read_only=False):
+                          in_trust_lock=False, read_only=False,
+                          caller_entry=None):
     """Verify the live identity against the recorded session binding.
 
     Returns one of ``active``, ``changed``, ``suspended``, ``unbound``,
@@ -1713,7 +1772,8 @@ def _verify_trust_binding(machine, pane, pane_obj, agent_obj, roles,
     """
     status, _record = _verify_trust_binding_record(
         machine, pane, pane_obj, agent_obj, roles,
-        in_trust_lock=in_trust_lock, read_only=read_only)
+        in_trust_lock=in_trust_lock, read_only=read_only,
+        caller_entry=caller_entry)
     return status
 
 
@@ -1843,13 +1903,15 @@ def _recheck_terminal_binding_record(led, record_machine, pane, key,
 
 def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
                                  record_machine=None, in_trust_lock=False,
-                                 read_only=False):
+                                 read_only=False, caller_entry=None):
     """Return ``(status, record)`` for the live identity check.
 
     ``in_trust_lock`` tells the terminal invalidation path that this call
     already holds ``_trust_mutation_lock`` so it must not re-open it.
     ``read_only`` never takes the lock, writes the table, or creates or
-    removes pending markers.
+    removes pending markers.  ``caller_entry`` is passed only for the
+    caller-side check; it pins the grant generation recorded when the
+    command started and is never inferred from matching pane ids.
     """
     led = _load_module("hao_ledger", "ledger.py")
     if record_machine is None:
@@ -1867,6 +1929,9 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
         table = led.load_trust_bindings()
     except led.TrustBindingError:
         return "invalid", None
+    if (caller_entry is not None
+            and caller_entry.get("status") == "invalid"):
+        return "invalid", None
     if table is None:
         return "unbound", None
     key = _trust_binding_key(record_machine, pane)
@@ -1878,6 +1943,12 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
             or record.get("pane_id") != pane):
         return "invalid", record
     grant_id = record.get("grant_id")
+    if caller_entry is not None:
+        entry_status = caller_entry.get("status")
+        if entry_status != "present":
+            return "unbound", record
+        if grant_id != caller_entry.get("grant_id"):
+            return "changed", record
     if led.trust_pending_marker_exists(grant_id):
         if read_only:
             return "cleanup", record
@@ -2031,7 +2102,8 @@ def _caller_trust_observation(hint_pane, roles, snapshot=None,
         return None, "E_TRUST_AUTHORITY"
     status, record = _verify_trust_binding_record(
         None, hint_pane, meta["pane_obj"], agent_obj, roles,
-        in_trust_lock=in_trust_lock)
+        in_trust_lock=in_trust_lock,
+        caller_entry=_trust_caller_entry())
     if status != "active":
         message = _TRUST_BINDING_MESSAGES.get(status)
         if message:
@@ -3692,7 +3764,8 @@ def _caller_actor(strict=None, in_trust_lock=False, read_only=False):
         status, record = _verify_trust_binding_record(
             None, pid, pane_obj if isinstance(pane_obj, dict) else {},
             agent_obj if isinstance(agent_obj, dict) else {}, roles,
-            in_trust_lock=in_trust_lock, read_only=read_only)
+            in_trust_lock=in_trust_lock, read_only=read_only,
+            caller_entry=_trust_caller_entry())
         actor["binding"] = status
         if status == "active" and isinstance(record, dict):
             actor["grant_id"] = record.get("grant_id")
@@ -8086,52 +8159,59 @@ def main(argv=None):
     _POLICY_ERROR = None
     _JSON_OUTPUT = bool(getattr(args, "json", False))
     _JSON_HANDLED = False
-    result = None
-    if cmd != "doctor" and getattr(args, "machine", None):
-        result = _machine_preflight(args.machine)
-    if result is None:
-        result = args.func(args)
-    if isinstance(result, dict):
+    entry_token = _TRUST_CALLER_ENTRY.set(
+        _capture_trust_caller_entry(cmd, args))
+    try:
+        result = None
+        if cmd != "doctor" and getattr(args, "machine", None):
+            result = _machine_preflight(args.machine)
+        if result is None:
+            result = args.func(args)
+        if isinstance(result, dict):
+            _post_state_change(cmd, args)
+            print(json.dumps(result, ensure_ascii=False))
+            _JSON_OUTPUT = False
+            _JSON_HANDLED = False
+            return 0
+        if isinstance(result, int) and result == 11:
+            if not _JSON_HANDLED:
+                payload = _policy_payload()
+                dest = sys.stderr if cmd == "done" else sys.stdout
+                print(json.dumps(payload, ensure_ascii=False), file=dest)
+            policy_info = _POLICY_ERROR or {}
+            if (policy_info.get("error_code") == "E_TRUST_AUTHORITY"
+                    and policy_info.get("field") == "trust_write_lock"
+                    and _ERROR_DETAIL):
+                print(f"hao {cmd}: {_ERROR_DETAIL} (exit 11)",
+                      file=sys.stderr)
+            else:
+                print(f"hao {cmd}: policy_blocked (exit 11)",
+                      file=sys.stderr)
+            _POLICY_ERROR = None
+            _ERROR_DETAIL = None
+            _JSON_OUTPUT = False
+            _JSON_HANDLED = False
+            return 11
+        if isinstance(result, int) and result:
+            reason = _error_reason(cmd, result)
+            always_json = cmd in ("ask", "wait", "release")
+            if ((always_json or (_JSON_OUTPUT and cmd in _JSON_COMMANDS))
+                    and not _JSON_HANDLED):
+                dest = sys.stderr if cmd == "done" else sys.stdout
+                payload = {"ok": False, "error": reason, "exit": result}
+                if cmd == "wait" and result == 4 and _WAIT_MISSING_DONE:
+                    payload["suspected_missing_done"] = True
+                print(json.dumps(payload, ensure_ascii=False), file=dest)
+            print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
+            _JSON_OUTPUT = False
+            _JSON_HANDLED = False
+            return result
         _post_state_change(cmd, args)
-        print(json.dumps(result, ensure_ascii=False))
         _JSON_OUTPUT = False
         _JSON_HANDLED = False
         return 0
-    if isinstance(result, int) and result == 11:
-        if not _JSON_HANDLED:
-            payload = _policy_payload()
-            dest = sys.stderr if cmd == "done" else sys.stdout
-            print(json.dumps(payload, ensure_ascii=False), file=dest)
-        policy_info = _POLICY_ERROR or {}
-        if (policy_info.get("error_code") == "E_TRUST_AUTHORITY"
-                and policy_info.get("field") == "trust_write_lock"
-                and _ERROR_DETAIL):
-            print(f"hao {cmd}: {_ERROR_DETAIL} (exit 11)", file=sys.stderr)
-        else:
-            print(f"hao {cmd}: policy_blocked (exit 11)", file=sys.stderr)
-        _POLICY_ERROR = None
-        _ERROR_DETAIL = None
-        _JSON_OUTPUT = False
-        _JSON_HANDLED = False
-        return 11
-    if isinstance(result, int) and result:
-        reason = _error_reason(cmd, result)
-        always_json = cmd in ("ask", "wait", "release")
-        if ((always_json or (_JSON_OUTPUT and cmd in _JSON_COMMANDS))
-                and not _JSON_HANDLED):
-            dest = sys.stderr if cmd == "done" else sys.stdout
-            payload = {"ok": False, "error": reason, "exit": result}
-            if cmd == "wait" and result == 4 and _WAIT_MISSING_DONE:
-                payload["suspected_missing_done"] = True
-            print(json.dumps(payload, ensure_ascii=False), file=dest)
-        print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
-        _JSON_OUTPUT = False
-        _JSON_HANDLED = False
-        return result
-    _post_state_change(cmd, args)
-    _JSON_OUTPUT = False
-    _JSON_HANDLED = False
-    return 0
+    finally:
+        _TRUST_CALLER_ENTRY.reset(entry_token)
 
 if __name__ == "__main__":
     raise SystemExit(main())

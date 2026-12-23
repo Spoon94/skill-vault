@@ -9,6 +9,7 @@ import stat
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -2435,6 +2436,239 @@ class TestTerminalInvalidationHardening(BindingCase):
         good = dict(a["agent"], pane_id="w1:p1", workspace_id="w1")
         self.assertEqual(hao._verify_trust_binding(
             None, "w1:p1", a["pane"], good, roles), "active")
+
+
+class TestCommandStartCallerGeneration(BindingCase):
+    """The caller grant generation is pinned when the command starts."""
+
+    def delegating_world(self, target_label=""):
+        world = self.world()
+        a = world.add_pane("w1:p1", label="", workspace="w1",
+                           kind="claude", name="alder")
+        b = world.add_pane("w2:p9", label=target_label, workspace="w2",
+                           kind="claude", name="alder")
+        rc, out, err, _gate = self.grant_human(
+            world, pane="w1:p1", name="raven", role="analyst")
+        self.assertEqual(rc, 0, (out, err))
+        world.connect_caller(a["agent_pid"])
+        world.calls = []
+        return world, a, b
+
+    def mutate_caller_grant(self, new_grant="b" * 32):
+        led = self.ledger()
+        table = led.load_trust_bindings()
+        table["bindings"]["local|w1:p1"]["grant_id"] = new_grant
+        led.write_trust_bindings(table)
+
+    def after_call(self, world, prefix, action, nth=1):
+        state = {"n": 0, "fired": False}
+
+        def hook(w, call, machine):
+            if state["fired"]:
+                return
+            if list(call)[:len(prefix)] == prefix:
+                state["n"] += 1
+                if state["n"] == nth:
+                    state["fired"] = True
+                    action()
+
+        world.after_hooks.append(hook)
+        return state
+
+    def assert_delegated_rejected(self, world, b, target_label, rc, out,
+                                  err):
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy_payload(out)["error_code"],
+                         "E_TRUST_AUTHORITY")
+        self.assertIn("not the one trust was granted to", err)
+        self.assertEqual(world.renames(), [])
+        self.assertEqual(b["pane"]["label"], target_label)
+        self.assertEqual(b["agent"]["name"], "alder")
+        self.assertNotIn("granted_by", out)
+
+    def test_delegated_resolution_regrant_rejected_for_name_and_label(self):
+        cases = (
+            ("name", "alder", "", ["pane", "list"], "name"),
+            ("name", "alder", "", ["agent", "list"], "name"),
+            ("label", "hao-alder-developer", "hao-alder-developer",
+             ["pane", "list"], "name"),
+            ("label", "hao-alder-developer", "hao-alder-developer",
+             ["agent", "list"], "name"),
+            ("alias", "alder", "", ["pane", "list"], "n"),
+        )
+        for label, target, target_label, prefix, cmd in cases:
+            with self.subTest(selector=label, query=prefix[0]):
+                self.reset_state()
+                world, _a, b = self.delegating_world(
+                    target_label=target_label)
+                seen = {}
+
+                def mutate():
+                    self.mutate_caller_grant("b" * 32)
+                    seen["table"] = json.loads(json.dumps(
+                        self.load_bindings()))
+
+                fired = self.after_call(world, prefix, mutate, nth=1)
+                argv = [cmd, target, "birch", "--role", "analyst",
+                        "--trusted", "--json"]
+                rc, out, err = self.run_full(
+                    world, argv, env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertTrue(fired["fired"], (label, prefix))
+                self.assert_delegated_rejected(
+                    world, b, target_label, rc, out, err)
+                self.assertEqual(self.load_bindings(), seen["table"])
+                rc2, out2, err2 = self.run_full(
+                    world, argv, env={"HERDR_PANE_ID": "w1:p1"})
+                self.assertEqual(rc2, 0, (out2, err2))
+                data = json.loads(out2.strip().splitlines()[-1])
+                self.assertEqual(data["granted_by"], "agent:raven")
+                self.assertEqual(b["pane"]["label"],
+                                 "hao-birch-analyst-#trusted")
+                self.assertEqual(b["agent"]["name"], "birch")
+
+    def test_delegated_caller_self_query_regrant_rejected(self):
+        for prefix in (["pane", "get", "w1:p1"],
+                       ["agent", "get", "w1:p1"]):
+            with self.subTest(query=prefix):
+                self.reset_state()
+                world, _a, b = self.delegating_world()
+                fired = self.after_call(
+                    world, prefix,
+                    lambda: self.mutate_caller_grant("b" * 32), nth=1)
+                rc, out, err = self.delegate(
+                    world, caller_pane="w1:p1", target_pane="alder",
+                    name="birch")
+                self.assertTrue(fired["fired"], prefix)
+                self.assert_delegated_rejected(world, b, "", rc, out, err)
+                rc2, out2, err2 = self.delegate(
+                    world, caller_pane="w1:p1", target_pane="alder",
+                    name="birch")
+                self.assertEqual(rc2, 0, (out2, err2))
+                self.assertEqual(b["pane"]["label"],
+                                 "hao-birch-analyst-#trusted")
+
+    def test_delegated_entry_states_absent_and_invalid_rejected(self):
+        for case in ("absent", "invalid", "new_generation"):
+            with self.subTest(case=case):
+                self.reset_state()
+                world, _a, b = self.delegating_world()
+                led = self.ledger()
+                saved = json.loads(json.dumps(self.load_bindings()))
+                binding_path = os.path.join(self.state, ".trust-bindings")
+                if case == "absent":
+                    led.remove_trust_bindings_file()
+
+                    def restore():
+                        led.write_trust_bindings(
+                            json.loads(json.dumps(saved)))
+                elif case == "invalid":
+                    self.write_raw("{corrupt")
+                    os.chmod(binding_path, 0o600)
+
+                    def restore():
+                        led.write_trust_bindings(
+                            json.loads(json.dumps(saved)))
+                else:
+                    def restore():
+                        self.mutate_caller_grant("b" * 32)
+
+                fired = self.after_call(
+                    world, ["pane", "list"], restore, nth=1)
+                rc, out, err = self.delegate(
+                    world, caller_pane="w1:p1", target_pane="alder",
+                    name="birch")
+                self.assertTrue(fired["fired"], case)
+                self.assertEqual(rc, 11, (out, err))
+                self.assertEqual(self.policy_payload(out)["error_code"],
+                                 "E_TRUST_AUTHORITY")
+                if case == "absent":
+                    self.assertIn("without a recorded session binding", err)
+                elif case == "invalid":
+                    self.assertIn("trust binding record cannot be read", err)
+                else:
+                    self.assertIn("not the one trust was granted to", err)
+                self.assertEqual(world.renames(), [])
+                self.assertEqual(b["pane"]["label"], "")
+                self.assertEqual(b["agent"]["name"], "alder")
+                self.assertNotIn("granted_by", out)
+                current = self.load_bindings()
+                if case == "new_generation":
+                    expected = json.loads(json.dumps(saved))
+                    expected["bindings"]["local|w1:p1"]["grant_id"] = \
+                        "b" * 32
+                    self.assertEqual(current, expected)
+                else:
+                    self.assertEqual(current, saved)
+                rc2, out2, err2 = self.delegate(
+                    world, caller_pane="w1:p1", target_pane="alder",
+                    name="birch")
+                self.assertEqual(rc2, 0, (out2, err2))
+                self.assertEqual(b["pane"]["label"],
+                                 "hao-birch-analyst-#trusted")
+                self.assertEqual(b["agent"]["name"], "birch")
+
+    def test_entry_capture_scope_and_lstat_shortcut(self):
+        self.reset_state()
+        fake_args = types.SimpleNamespace()
+        old_pane = os.environ.get("HERDR_PANE_ID")
+        try:
+            os.environ["HERDR_PANE_ID"] = "w2:p9"
+            with mock.patch.object(
+                    self.ledger(), "load_trust_bindings",
+                    side_effect=AssertionError("no read")), \
+                    mock.patch.object(
+                        hao, "run_herdr",
+                        side_effect=AssertionError("no herdr call")):
+                snap = hao._capture_trust_caller_entry("stop", fake_args)
+                self.assertEqual(snap["status"], "absent")
+                self.assertIsNone(snap["grant_id"])
+                self.assertEqual(snap["pane"], "w2:p9")
+            world = self.world()
+            world.add_pane("w2:p9", label="", workspace="w2",
+                           kind="claude", name="alder")
+            rc, out, err, _gate = self.grant_human(world, name="raven")
+            self.assertEqual(rc, 0, (out, err))
+            with mock.patch.object(
+                    hao, "run_herdr",
+                    side_effect=AssertionError("no herdr call")):
+                snap = hao._capture_trust_caller_entry("stop", fake_args)
+                self.assertEqual(snap["status"], "present")
+                table = self.load_bindings()
+                self.assertEqual(
+                    snap["grant_id"],
+                    table["bindings"]["local|w2:p9"]["grant_id"])
+                self.assertEqual(
+                    hao._capture_trust_caller_entry(
+                        "name", types.SimpleNamespace(trusted=True))[
+                        "status"], "present")
+                self.assertEqual(
+                    hao._capture_trust_caller_entry(
+                        "ask", types.SimpleNamespace(
+                            classification="sensitive", card=None))[
+                        "status"], "present")
+                self.assertIsNone(hao._capture_trust_caller_entry(
+                    "name", types.SimpleNamespace(trusted=False)))
+                self.assertIsNone(hao._capture_trust_caller_entry(
+                    "ask", types.SimpleNamespace(
+                        classification=None, card=None)))
+                self.assertIsNone(hao._capture_trust_caller_entry(
+                    "say", types.SimpleNamespace(classification=None)))
+                self.assertEqual(
+                    hao._capture_trust_caller_entry(
+                        "status", types.SimpleNamespace(show_trust=False))[
+                        "status"], "present")
+                self.assertIsNone(hao._capture_trust_caller_entry(
+                    "list", fake_args))
+                self.assertIsNone(hao._capture_trust_caller_entry(
+                    "doctor", fake_args))
+            os.environ.pop("HERDR_PANE_ID", None)
+            self.assertIsNone(hao._capture_trust_caller_entry(
+                "stop", fake_args))
+        finally:
+            if old_pane is None:
+                os.environ.pop("HERDR_PANE_ID", None)
+            else:
+                os.environ["HERDR_PANE_ID"] = old_pane
 
 
 if __name__ == "__main__":

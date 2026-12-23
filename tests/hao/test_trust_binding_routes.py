@@ -1661,7 +1661,7 @@ class TestProtectedDoneFinalRecheck(RoutesCase):
                     world, argv(data), env={"HERDR_PANE_ID": "w1:p2"})
                 self.assertEqual(rc, 11, (out, err))
                 self.assertEqual(self.policy_done(out, err)["error_code"],
-                                 "E_TRUST_BINDING")
+                                 "E_TRUST_AUTHORITY")
                 self.assertNotIn("HAO_DONE", out)
                 rec = ledger_module().Ledger().get(data["shortid"])
                 self.assertEqual(rec["status"], "running")
@@ -3203,6 +3203,778 @@ class TestStatusBindingFields(RoutesCase):
         self.assertNotIn("LEAK", out + err)
         self.assertIn("status query failed", err)
         self.assertEqual(json.loads(out.strip())["exit"], 8)
+
+
+class TestCommandStartCallerGeneration(RoutesCase):
+    """Entry generation snapshot recorded in main() before backend calls."""
+
+    def lock_root(self):
+        @contextlib.contextmanager
+        def cm():
+            root = tempfile.mkdtemp(dir=self.tmp.name)
+            os.chmod(root, 0o700)
+            with mock.patch.object(hao, "_trust_lock_root",
+                                   return_value=root):
+                yield root
+        return cm()
+
+    def install_hook(self, world, predicate, action, nth=1):
+        orig = world.fake
+        state = {"n": 0, "fired": False}
+
+        def fake(args, machine=None):
+            res = orig(args, machine)
+            call = list(args)
+            if not state["fired"] and predicate(call, machine):
+                state["n"] += 1
+                if state["n"] == nth:
+                    state["fired"] = True
+                    action()
+            return res
+
+        world.fake = fake
+        return state
+
+    def revoke_and_regrant(self, world, pane="w1:p1",
+                           stripped="hao-cedar-techlead",
+                           restored="hao-cedar-techlead-#trusted",
+                           new_grant_id="b" * 32):
+        original_table = self.binding_table()
+        record = json.loads(json.dumps(
+            original_table["bindings"]["local|" + pane]))
+        self.assertTrue(hao._trust_binding_remove("local", pane))
+        world.pane(pane)["label"] = stripped
+        record["grant_id"] = new_grant_id
+        table = self.binding_table()
+        if table is None:
+            table = json.loads(json.dumps(original_table))
+            table["bindings"] = {"local|" + pane: record}
+        else:
+            table["bindings"]["local|" + pane] = record
+        ledger_module().write_trust_bindings(table)
+        world.pane(pane)["label"] = restored
+
+    def prepare_protected_world(self):
+        self.reset_state()
+        world = self.trusted_pair()
+        rc, out, err = self.run_world(
+            world, self.dispatch_argv(), env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        world.reset_calls()
+        return world, data["shortid"]
+
+    def sensitive_by_name_argv(self, cmd="ask"):
+        return [cmd, "raven", "--classification", "sensitive",
+                "--intent", "inspect_failure",
+                "--ref", "ref://local-readonly/demo-batch-07", "--json"]
+
+    def test_stop_waits_regrant_during_resolution_and_target_read(self):
+        modes = (
+            ("pane", "w1:p2", (
+                ("caller_pane_get", ["pane", "get", "w1:p1"]),
+                ("caller_agent_get", ["agent", "get", "w1:p1"]),
+                ("target_pane_get", ["pane", "get", "w1:p2"]),
+                ("target_agent_get", ["agent", "get", "w1:p2"]),
+            )),
+            ("name", "raven", (
+                ("resolve_pane_list", ["pane", "list"]),
+                ("resolve_agent_list", ["agent", "list"]),
+                ("target_agent_get", ["agent", "get", "w1:p2"]),
+            )),
+            ("label", "hao-raven-analyst-#trusted", (
+                ("resolve_pane_list", ["pane", "list"]),
+                ("target_agent_get", ["agent", "get", "w1:p2"]),
+            )),
+        )
+        for mode_name, target, timings in modes:
+            for timing, prefix in timings:
+                with self.subTest(mode=mode_name, timing=timing):
+                    with self.lock_root():
+                        world, sid = self.prepare_protected_world()
+                        world.agent("w1:p2")["agent_status"] = "working"
+                        path = os.path.join(self.state, sid + ".json")
+                        with open(path, "rb") as fh:
+                            before = fh.read()
+                        fired = self.install_hook(
+                            world,
+                            lambda call, m, _p=prefix:
+                                call[:len(_p)] == _p,
+                            lambda: self.revoke_and_regrant(world),
+                            nth=1)
+                        cancel = mock.Mock()
+                        terminate = mock.Mock()
+                        with contextlib.ExitStack() as stack:
+                            stack.enter_context(mock.patch.object(
+                                ledger_module().Ledger, "cancel", cancel))
+                            stack.enter_context(mock.patch.object(
+                                routing.hao, "_terminate_pids", terminate))
+                            stack.enter_context(mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)))
+                            rc, out, err = self.run_world(
+                                world,
+                                ["stop", target, "--waits", "--json"],
+                                env=self.coord_env())
+                        self.assertTrue(fired["fired"], (mode_name, timing))
+                        self.assertEqual(rc, 11, (out, err))
+                        self.assertEqual(self.policy(out)["error_code"],
+                                         "E_TRUST_AUTHORITY")
+                        self.assertIn(
+                            "the calling session is not the one trust was "
+                            "granted to; revoke and grant again", err)
+                        cancel.assert_not_called()
+                        terminate.assert_not_called()
+                        self.assertEqual(
+                            world.calls_for(["agent", "send-keys"]), [])
+                        self.assertEqual(
+                            ledger_module().Ledger().get(sid)["status"],
+                            "running")
+                        with open(path, "rb") as fh:
+                            self.assertEqual(fh.read(), before)
+                        world.reset_calls()
+                        with contextlib.ExitStack() as stack:
+                            stack.enter_context(mock.patch.object(
+                                routing.hao, "_terminate_pids",
+                                mock.Mock()))
+                            stack.enter_context(mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)))
+                            rc2, out2, err2 = self.run_world(
+                                world,
+                                ["stop", target, "--waits", "--json"],
+                                env=self.coord_env())
+                        self.assertEqual(rc2, 0, (out2, err2))
+                        self.assertEqual(
+                            ledger_module().Ledger().get(sid)["status"],
+                            "cancelled")
+
+    def test_stop_without_waits_marked_target_regrant_in_resolution(self):
+        cases = (
+            ("name", "raven", (
+                ("resolve_pane_list", ["pane", "list"]),
+                ("resolve_agent_list", ["agent", "list"]),
+            )),
+            ("label", "hao-raven-analyst-#trusted", (
+                ("resolve_pane_list", ["pane", "list"]),
+            )),
+        )
+        for mode, target, timings in cases:
+            for timing, prefix in timings:
+                with self.subTest(mode=mode, timing=timing):
+                    with self.lock_root():
+                        self.reset_state()
+                        world = self.trusted_pair()
+                        world.agent("w1:p2")["agent_status"] = "working"
+                        fired = self.install_hook(
+                            world,
+                            lambda call, m, _p=prefix:
+                                call[:len(_p)] == _p,
+                            lambda: self.revoke_and_regrant(world),
+                            nth=1)
+                        terminate = mock.Mock()
+                        with contextlib.ExitStack() as stack:
+                            stack.enter_context(mock.patch.object(
+                                routing.hao, "_terminate_pids", terminate))
+                            stack.enter_context(mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)))
+                            rc, out, err = self.run_world(
+                                world, ["stop", target, "--json"],
+                                env=self.coord_env())
+                        self.assertTrue(fired["fired"])
+                        self.assertEqual(rc, 11, (out, err))
+                        self.assertEqual(self.policy(out)["error_code"],
+                                         "E_TRUST_AUTHORITY")
+                        self.assertIn(
+                            "the calling session is not the one trust was "
+                            "granted to; revoke and grant again", err)
+                        terminate.assert_not_called()
+                        self.assertEqual(
+                            world.calls_for(["agent", "send-keys"]), [])
+                        world.reset_calls()
+                        with mock.patch.object(
+                                routing.hao, "_settled_status",
+                                return_value=("idle", True)):
+                            rc2, out2, err2 = self.run_world(
+                                world, ["stop", target, "--json"],
+                                env=self.coord_env())
+                        self.assertEqual(rc2, 0, (out2, err2))
+                        keys = world.calls_for(["agent", "send-keys"])
+                        self.assertEqual([c[-1] for c in keys],
+                                         ["esc", "ctrl+c"])
+
+    def test_ask_sensitive_name_regrant_during_resolution_rejected(self):
+        cases = (
+            ("pane_list", "ask", ["pane", "list"]),
+            ("agent_list", "ask", ["agent", "list"]),
+            ("alias_pane_list", "a", ["pane", "list"]),
+        )
+        for label, cmd, prefix in cases:
+            with self.subTest(case=label):
+                with self.lock_root():
+                    self.reset_state()
+                    world = self.trusted_pair()
+                    fired = self.install_hook(
+                        world,
+                        lambda call, m, _p=prefix: call[:len(_p)] == _p,
+                        lambda: self.revoke_and_regrant(world), nth=1)
+                    argv = self.sensitive_by_name_argv(cmd=cmd)
+                    rc, out, err = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertTrue(fired["fired"])
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertIn(
+                        "the calling session is not the one trust was granted "
+                        "to; revoke and grant again", err)
+                    self.assert_no_artifacts(world)
+                    rc2, out2, err2 = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertEqual(rc2, 0, (out2, err2))
+                    self.assertEqual(self.prompt_count(world), 1)
+                    recs = self.all_records()
+                    self.assertEqual(len(recs), 1)
+                    self.assertEqual(recs[0]["status"], "running")
+
+    def test_card_and_release_regrant_during_resolution_rejected(self):
+        cases = (
+            ("card_pane_list", "card", ["pane", "list"]),
+            ("card_agent_list", "card", ["agent", "list"]),
+            ("release_pane_list", "release", ["pane", "list"]),
+            ("release_agent_list", "release", ["agent", "list"]),
+        )
+        for label, command, prefix in cases:
+            with self.subTest(case=label):
+                with self.lock_root():
+                    self.reset_state()
+                    world = self.low_target_world()
+                    fired = self.install_hook(
+                        world,
+                        lambda call, m, _p=prefix: call[:len(_p)] == _p,
+                        lambda: self.revoke_and_regrant(world), nth=1)
+                    argv = (self.card_argv() if command == "card"
+                            else ["release", "formatcheck", "ready",
+                                  "--json"])
+                    rc, out, err = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertTrue(fired["fired"], label)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertIn(
+                        "the calling session is not the one trust was granted "
+                        "to; revoke and grant again", err)
+                    self.assert_no_artifacts(world)
+                    world.reset_calls()
+                    rc2, out2, err2 = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertEqual(rc2, 0, (out2, err2))
+                    self.assertEqual(self.prompt_count(world), 1)
+
+    def _remote_stop_world(self):
+        world = World(
+            seed_fixture=True,
+            local_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar",
+                 "agent_status": "idle"}],
+            remote_panes=[
+                {"pane_id": "w2:p9",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"}],
+            remote_agents=[
+                {"pane_id": "w2:p9", "name": "raven",
+                 "agent_status": "working"}],
+            widths={("lab", "w2:p9"): 112})
+        world.seed_fixture = False
+        return world
+
+    def test_machine_preflight_regrant_rejected_then_retry_succeeds(self):
+        cases = (
+            ("machine_status", ["machine", "status"]),
+            ("machine_list", ["machine", "list"]),
+        )
+        for label, prefix in cases:
+            with self.subTest(case=label):
+                with self.lock_root():
+                    self.reset_state()
+                    world = self._remote_stop_world()
+                    self.assertEqual(
+                        sorted(self.binding_table()["bindings"]),
+                        ["local|w1:p1", "machine:lab|w2:p9"])
+                    fired = self.install_hook(
+                        world,
+                        lambda call, m, _p=prefix: call[:len(_p)] == _p,
+                        lambda: self.revoke_and_regrant(world), nth=1)
+                    with mock.patch.object(
+                            routing.hao, "_settled_status",
+                            return_value=("idle", True)):
+                        rc, out, err = self.run_world(
+                            world, ["stop", "w2:p9", "--machine", "lab",
+                                    "--json"], env=self.coord_env())
+                    self.assertTrue(fired["fired"], label)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertIn(
+                        "the calling session is not the one trust was "
+                        "granted to; revoke and grant again", err)
+                    self.assertEqual(
+                        world.calls_for(["agent", "send-keys"]), [])
+                    world.reset_calls()
+                    with mock.patch.object(
+                            routing.hao, "_settled_status",
+                            return_value=("idle", True)):
+                        rc2, out2, err2 = self.run_world(
+                            world, ["stop", "w2:p9", "--machine", "lab",
+                                    "--json"], env=self.coord_env())
+                    self.assertEqual(rc2, 0, (out2, err2))
+                    keys = world.calls_for(["agent", "send-keys"])
+                    self.assertEqual([c[-1] for c in keys],
+                                     ["esc", "ctrl+c"])
+
+    def test_caller_self_query_regrant_rejected_for_ask_and_release(self):
+        cases = (
+            ("ask_pane_get", "ask", ["pane", "get", "w1:p1"]),
+            ("ask_agent_get", "ask", ["agent", "get", "w1:p1"]),
+            ("release_pane_get", "release", ["pane", "get", "w1:p1"]),
+            ("release_agent_get", "release", ["agent", "get", "w1:p1"]),
+        )
+        for label, command, prefix in cases:
+            with self.subTest(case=label):
+                with self.lock_root():
+                    self.reset_state()
+                    world = (self.trusted_pair() if command == "ask"
+                             else self.low_target_world())
+                    fired = self.install_hook(
+                        world,
+                        lambda call, m, _p=prefix: call[:len(_p)] == _p,
+                        lambda: self.revoke_and_regrant(world), nth=1)
+                    argv = (self.sensitive_by_name_argv()
+                            if command == "ask"
+                            else ["release", "formatcheck", "ready",
+                                  "--json"])
+                    rc, out, err = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertTrue(fired["fired"], label)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertIn(
+                        "the calling session is not the one trust was granted "
+                        "to; revoke and grant again", err)
+                    self.assert_no_artifacts(world)
+                    rc2, out2, err2 = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertEqual(rc2, 0, (out2, err2))
+                    self.assertEqual(self.prompt_count(world), 1)
+
+    def test_ask_inline_wait_uses_outer_entry(self):
+        with self.lock_root():
+            self.reset_state()
+            world = self.trusted_pair()
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:2] == ["agent", "prompt"],
+                lambda: self.revoke_and_regrant(world), nth=1)
+            rc, out, err = self.run_world(
+                world,
+                ["ask", "w1:p2", "--classification", "sensitive",
+                 "--wait", "--intent", "inspect_failure",
+                 "--ref", "ref://local-readonly/demo-batch-07",
+                 "--timeout", "2", "--json"],
+                env=self.coord_env())
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("not the one trust was granted to", err)
+            self.assertEqual(self.prompt_count(world), 1)
+
+    def test_management_and_clean_self_query_regrant_rejected(self):
+        for command in ("cancel", "abort", "clean"):
+            with self.subTest(command=command):
+                with self.lock_root():
+                    world, sid = self.prepare_protected_world()
+                    path = os.path.join(self.state, sid + ".json")
+                    with open(path, "rb") as fh:
+                        before = fh.read()
+                    fired = self.install_hook(
+                        world,
+                        lambda call, m: call[:3] == ["pane", "get", "w1:p1"],
+                        lambda: self.revoke_and_regrant(world), nth=1)
+                    argv = (["clean", "--json"] if command == "clean"
+                            else [command, sid, "--json"])
+                    terminate = mock.Mock()
+                    with mock.patch.object(
+                            routing.hao, "_terminate_pids", terminate):
+                        rc, out, err = self.run_world(
+                            world, argv, env=self.coord_env())
+                    self.assertTrue(fired["fired"], command)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertIn(
+                        "the calling session is not the one trust was "
+                        "granted to; revoke and grant again", err)
+                    terminate.assert_not_called()
+                    self.assertEqual(
+                        world.calls_for(["agent", "send-keys"]), [])
+                    self.assertEqual(
+                        ledger_module().Ledger().get(sid)["status"],
+                        "running")
+                    with open(path, "rb") as fh:
+                        self.assertEqual(fh.read(), before)
+                    world.reset_calls()
+                    rc2, out2, err2 = self.run_world(
+                        world, argv, env=self.coord_env())
+                    self.assertEqual(rc2, 0, (out2, err2))
+
+    def test_entry_state_absent_granted_mid_command_rejected(self):
+        for case in ("missing_file", "missing_record"):
+            with self.subTest(case=case):
+                with self.lock_root():
+                    self.reset_state()
+                    world = self.trusted_pair()
+                    world.agent("w1:p2")["agent_status"] = "working"
+                    saved = json.loads(json.dumps(self.binding_table()))
+                    caller_record = json.loads(json.dumps(
+                        saved["bindings"]["local|w1:p1"]))
+                    ledger = ledger_module()
+                    binding_path = os.path.join(self.state,
+                                                ".trust-bindings")
+                    if case == "missing_file":
+                        os.remove(binding_path)
+
+                        def restore():
+                            ledger.write_trust_bindings(
+                                json.loads(json.dumps(saved)))
+                    else:
+                        part = json.loads(json.dumps(saved))
+                        part["bindings"].pop("local|w1:p1")
+                        ledger.write_trust_bindings(part)
+
+                        def restore():
+                            current = ledger.load_trust_bindings()
+                            current["bindings"]["local|w1:p1"] = \
+                                json.loads(json.dumps(caller_record))
+                            ledger.write_trust_bindings(current)
+                    fired = self.install_hook(
+                        world,
+                        lambda call, m: call[:2] == ["pane", "list"],
+                        restore, nth=1)
+                    with mock.patch.object(
+                            routing.hao, "_settled_status",
+                            return_value=("idle", True)):
+                        rc, out, err = self.run_world(
+                            world, ["stop", "raven", "--json"],
+                            env=self.coord_env())
+                    self.assertTrue(fired["fired"], case)
+                    self.assertEqual(rc, 11, (out, err))
+                    self.assertEqual(self.policy(out)["error_code"],
+                                     "E_TRUST_AUTHORITY")
+                    self.assertIn("without a recorded session binding", err)
+                    self.assertEqual(
+                        world.calls_for(["agent", "send-keys"]), [])
+                    world.reset_calls()
+                    with mock.patch.object(
+                            routing.hao, "_settled_status",
+                            return_value=("idle", True)):
+                        rc2, out2, err2 = self.run_world(
+                            world, ["stop", "raven", "--json"],
+                            env=self.coord_env())
+                    self.assertEqual(rc2, 0, (out2, err2))
+                    keys = world.calls_for(["agent", "send-keys"])
+                    self.assertEqual([c[-1] for c in keys],
+                                     ["esc", "ctrl+c"])
+
+    def test_entry_state_invalid_repaired_mid_command_rejected(self):
+        with self.lock_root():
+            self.reset_state()
+            world = self.trusted_pair()
+            world.agent("w1:p2")["agent_status"] = "working"
+            saved = json.loads(json.dumps(self.binding_table()))
+            binding_path = os.path.join(self.state, ".trust-bindings")
+            with open(binding_path, "w", encoding="utf-8") as fh:
+                fh.write("{corrupt")
+            os.chmod(binding_path, 0o600)
+            ledger = ledger_module()
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:2] == ["pane", "list"],
+                lambda: ledger.write_trust_bindings(
+                    json.loads(json.dumps(saved))), nth=1)
+            with mock.patch.object(
+                    routing.hao, "_settled_status",
+                    return_value=("idle", True)):
+                rc, out, err = self.run_world(
+                    world, ["stop", "raven", "--json"],
+                    env=self.coord_env())
+            self.assertTrue(fired["fired"])
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("trust binding record cannot be read", err)
+            self.assertEqual(world.calls_for(["agent", "send-keys"]), [])
+            self.assertEqual(self.binding_table(), saved)
+            world.reset_calls()
+            with mock.patch.object(
+                    routing.hao, "_settled_status",
+                    return_value=("idle", True)):
+                rc2, out2, err2 = self.run_world(
+                    world, ["stop", "raven", "--json"],
+                    env=self.coord_env())
+            self.assertEqual(rc2, 0, (out2, err2))
+            keys = world.calls_for(["agent", "send-keys"])
+            self.assertEqual([c[-1] for c in keys], ["esc", "ctrl+c"])
+
+    def test_nested_cli_revoke_regrant_keeps_outer_entry(self):
+        with self.lock_root():
+            self.reset_state()
+            world = self.trusted_pair()
+            old_grant = self.binding_table()["bindings"]["local|w1:p1"][
+                "grant_id"]
+            nested = {}
+
+            def nested_revoke_regrant():
+                allow = lambda *args, **kwargs: None
+                rc1, out1, err1 = self.run_with_gate(
+                    world,
+                    ["name", "w1:p1", "cedar", "--role", "techlead",
+                     "--untrusted", "--json"],
+                    allow, env={"HERDR_PANE_ID": None})
+                rc2, out2, err2 = self.run_with_gate(
+                    world,
+                    ["name", "w1:p1", "cedar", "--role", "techlead",
+                     "--trusted", "--json"],
+                    allow, env={"HERDR_PANE_ID": None})
+                nested["rc"] = (rc1, rc2)
+                nested["text"] = (out1, out2, err1, err2)
+
+            fired = self.install_hook(
+                world,
+                lambda call, m: call[:2] == ["pane", "list"],
+                nested_revoke_regrant, nth=1)
+            argv = self.sensitive_by_name_argv()
+            rc, out, err = self.run_world(
+                world, argv, env=self.coord_env())
+            self.assertTrue(fired["fired"])
+            self.assertEqual(nested["rc"], (0, 0), nested["text"])
+            new_grant = self.binding_table()["bindings"]["local|w1:p1"][
+                "grant_id"]
+            self.assertNotEqual(new_grant, old_grant)
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"],
+                             "E_TRUST_AUTHORITY")
+            self.assertIn("the calling session is not the one trust was "
+                          "granted to; revoke and grant again", err)
+            self.assert_no_artifacts(world)
+            rc2, out2, err2 = self.run_world(
+                world, argv, env=self.coord_env())
+            self.assertEqual(rc2, 0, (out2, err2))
+            self.assertEqual(self.prompt_count(world), 1)
+
+    def test_status_show_trust_generation_change_display_rules(self):
+        for label, cmd, env, own in (
+                ("cross_seat", "status", self.coord_env(), False),
+                ("cross_seat_alias", "st", self.coord_env(), False),
+                ("self_check", "status", {"HERDR_PANE_ID": "w1:p2"}, True)):
+            with self.subTest(case=label):
+                self.reset_state()
+                world = self.trusted_pair()
+                if own:
+                    action = lambda: self.revoke_and_regrant(
+                        world, "w1:p2", stripped="hao-raven-analyst",
+                        restored="hao-raven-analyst-#trusted")
+                else:
+                    action = lambda: self.revoke_and_regrant(world)
+                fired = self.install_hook(
+                    world,
+                    lambda call, m: call[:3] == ["agent", "get", "w1:p2"],
+                    action, nth=1)
+                rc, out, err = self.run_world(
+                    world, [cmd, "w1:p2", "--show-trust", "--json"],
+                    env=env)
+                self.assertTrue(fired["fired"], label)
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                if own:
+                    self.assertEqual(data["binding"], "active")
+                    self.assertNotIn("binding_hint", data)
+                else:
+                    self.assertNotIn("binding", data)
+                    self.assertNotIn("binding_hint", data)
+
+    def test_status_without_show_trust_hides_details_after_regrant(self):
+        for timing, prefix in (
+                ("resolve_pane_list", ["pane", "list"]),
+                ("resolve_agent_list", ["agent", "list"])):
+            with self.subTest(timing=timing):
+                self.reset_state()
+                world, sid = self.prepare_protected_world()
+                binding_before = json.loads(json.dumps(self.binding_table()))
+                path = os.path.join(self.state, sid + ".json")
+                with open(path, "rb") as fh:
+                    record_before = fh.read()
+                fired = self.install_hook(
+                    world,
+                    lambda call, m, _p=prefix: call[:len(_p)] == _p,
+                    lambda: self.revoke_and_regrant(world), nth=1)
+                lock = mock.Mock(
+                    side_effect=AssertionError("status must be read-only"))
+                with mock.patch.object(hao, "_trust_mutation_lock", lock):
+                    rc, out, err = self.run_world(
+                        world, ["status", "raven", "--json"],
+                        env=self.coord_env())
+                lock.assert_not_called()
+                self.assertTrue(fired["fired"], timing)
+                self.assertEqual(rc, 0, (out, err))
+                data = json.loads(out.strip())
+                self.assertEqual(data["pane_id"], "w1:p2")
+                self.assertEqual(data["processes"]["count"], 0)
+                self.assertEqual(data["processes"]["items"], [])
+                self.assertEqual(data["waiters"], [])
+                self.assertEqual(data["tasks"]["running"], [])
+                self.assertNotIn("binding", data)
+                self.assertNotIn("binding_hint", data)
+                self.assertNotIn(sid, out)
+                self.assertNotIn("next", data)
+                self.assertEqual(
+                    ledger_module().Ledger().get(sid)["status"], "running")
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), record_before)
+                after_binding = self.binding_table()
+                self.assertEqual(
+                    sorted(after_binding["bindings"]),
+                    sorted(binding_before["bindings"]))
+                self.assertNotEqual(
+                    after_binding["bindings"]["local|w1:p1"]["grant_id"],
+                    binding_before["bindings"]["local|w1:p1"]["grant_id"])
+                self.assertEqual(
+                    after_binding["bindings"]["local|w1:p2"],
+                    binding_before["bindings"]["local|w1:p2"])
+                rc2, out2, err2 = self.run_world(
+                    world, ["status", "raven", "--json"],
+                    env=self.coord_env())
+                self.assertEqual(rc2, 0, (out2, err2))
+                data2 = json.loads(out2.strip())
+                self.assertEqual(
+                    [t["shortid"] for t in data2["tasks"]["running"]],
+                    [sid])
+                self.assertNotIn("binding", data2)
+                self.assertNotIn("binding_hint", data2)
+
+    def test_remote_same_pane_id_target_side_not_restricted(self):
+        self.reset_state()
+        world = World(
+            seed_fixture=True,
+            local_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-cedar-techlead-#trusted",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar",
+                 "agent_status": "idle"}],
+            remote_panes=[
+                {"pane_id": "w1:p1",
+                 "label": "hao-raven-analyst-#trusted",
+                 "agent": "agent", "cwd": "repo"}],
+            remote_agents=[
+                {"pane_id": "w1:p1", "name": "raven",
+                 "agent_status": "idle"}],
+            widths={("lab", "w1:p1"): 112})
+        world.seed_fixture = False
+        table = self.binding_table()
+        self.assertEqual(sorted(table["bindings"]),
+                         ["local|w1:p1", "machine:lab|w1:p1"])
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w1:p1", "--machine", "lab", "--classification",
+             "sensitive", "--intent", "inspect_failure",
+             "--ref", "ref://local-readonly/demo-batch-07", "--json"],
+            env=self.coord_env())
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(self.prompt_count(world), 1)
+        calls = world.prompt_calls()
+        self.assertEqual(calls[0][0], "lab")
+        self.assertEqual(calls[0][1], "w1:p1")
+        data = json.loads(out.strip())
+        rec = ledger_module().Ledger().get(data["shortid"])
+        self.assertEqual(rec["caller_grant_id"],
+                         table["bindings"]["local|w1:p1"]["grant_id"])
+        self.assertEqual(rec["target_grant_id"],
+                         table["bindings"]["machine:lab|w1:p1"]["grant_id"])
+
+    def test_status_entry_capture_absent_table_skips_binding_read(self):
+        self.reset_state()
+        world = World(
+            local_panes=[
+                {"pane_id": "w2:p1", "label": "hao-alder-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w2:p1", "name": "alder",
+                 "agent_status": "idle"}],
+            widths={"w2:p1": 112})
+        world.seed_fixture = False
+        led = ledger_module()
+        with mock.patch.object(led, "load_trust_bindings",
+                               side_effect=AssertionError("no table read")):
+            rc, out, err = self.run_world(
+                world, ["status", "w2:p1", "--show-trust", "--json"],
+                env={"HERDR_PANE_ID": "w2:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        self.assertEqual(data["binding"], "absent")
+        self.assertEqual(
+            [a[:3] for _m, a in world.calls],
+            [("agent", "get", "w2:p1"), ("pane", "get", "w2:p1")])
+
+    def test_ordinary_commands_with_table_present_never_read_bindings(self):
+        self.reset_state()
+        world = World(
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p2", "label": "hao-alder-developer",
+                 "agent": "agent", "cwd": "repo"}],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "alder",
+                 "agent_status": "idle"}],
+            widths={"w1:p2": 112})
+        world.seed_fixture = False
+        os.makedirs(self.state, mode=0o700, exist_ok=True)
+        os.chmod(self.state, 0o700)
+        led = ledger_module()
+        led.write_trust_bindings(
+            {"schema_version": 1, "salt": "0" * 64, "bindings": {}})
+        with mock.patch.object(led, "load_trust_bindings",
+                               side_effect=AssertionError("no read")), \
+                mock.patch.object(led, "write_trust_bindings",
+                                  side_effect=AssertionError("no write")):
+            for argv, extra in (
+                    (["ask", "w1:p2", "hello", "--mode", "sentinel",
+                      "--json"], {}),
+                    (["say", "w1:p2", "hello", "--json"], {}),
+                    (["name", "w1:p2", "cedar", "--json"], {}),
+                    (["list", "--json"], {}),
+                    (["doctor", "--json"], {"HERDR_ENV": "1"})):
+                with self.subTest(argv=argv[0]):
+                    env = {"HERDR_PANE_ID": "w1:p1"}
+                    env.update(extra)
+                    rc, out, err = self.run_world(
+                        world, argv, env=env)
+                    if argv[0] == "doctor":
+                        self.assertIn(rc, (0, 8), (out, err))
+                        self.assertIn("checks", json.loads(out.strip()))
+                    else:
+                        self.assertEqual(rc, 0, (out, err))
 
 
 if __name__ == "__main__":
