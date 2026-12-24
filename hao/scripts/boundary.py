@@ -233,14 +233,14 @@ def _route_actor(value, valid_roles, presence):
 
 def decide_route(caller, target, cmd, classification=None, card=None,
                  release=False, as_human=False, wait=False, is_tty=False,
-                 wake=False):
+                 wake=False, *, enhanced=False):
     """Apply the information-boundary route matrix to one command.
 
     ``caller`` and ``target`` are actor dictionaries from ``classify_actor``.
     Returns ``{"allowed", "error_code", "route_class"}``.  This is pure: it
     never touches herdr, the ledger, or the file system.
     """
-    if wake and cmd not in ("wake",):
+    if wake and cmd not in ("wake", "ask"):
         cmd = "wake"
     ck = caller.get("kind")
     tk = target.get("kind")
@@ -248,8 +248,11 @@ def decide_route(caller, target, cmd, classification=None, card=None,
                             "trusted_inactive")
     caller_trusted = ck in ("trusted_coordinator", "trusted_handler")
 
-    if target.get("trust_state") in ("unadopted", "stale"):
+    if target.get("trust_state") in ("unadopted", "stale", "invalid"):
         return _deny("E_TRUST_BINDING", "denied")
+
+    if ck == "trusted_inactive" and (target_trusted or cmd in ("ask", "say")):
+        return _deny("E_TRUST_AUTHORITY", "denied")
 
     if cmd in ("cancel", "abort", "stop", "clean", "status", "list",
                "name", "clear", "restore", "formation", "doctor"):
@@ -258,7 +261,9 @@ def decide_route(caller, target, cmd, classification=None, card=None,
 
     if cmd == "release":
         if ck == "trusted_coordinator" and not target_trusted:
-            return _allow("coord_to_untrusted_release")
+            if enhanced:
+                return _allow("coord_to_untrusted_release")
+            return _deny("E_CONTRACT_INVALID", "coord_to_untrusted")
         return _deny("E_ROUTE_DENIED", "denied")
 
     if cmd == "wake":
@@ -268,11 +273,15 @@ def decide_route(caller, target, cmd, classification=None, card=None,
 
     if cmd == "say":
         return _decide_say(ck, tk, target_trusted, classification,
-                           as_human, target)
+                           as_human, target, enhanced=enhanced)
 
     if cmd == "ask":
-        return _decide_ask(ck, tk, target_trusted, classification, card,
-                           as_human, wait, is_tty)
+        decision = _decide_ask(ck, tk, target_trusted, classification, card,
+                               as_human, wait, is_tty, enhanced=enhanced)
+        if (wake and decision.get("allowed")
+                and decision.get("route_class") == "trusted_to_trusted_free"):
+            return _deny("E_ROUTE_DENIED", "denied")
+        return decision
 
     if cmd in ("wait", "result", "done"):
         return _decide_read(ck, tk, target_trusted, cmd)
@@ -280,7 +289,8 @@ def decide_route(caller, target, cmd, classification=None, card=None,
     return _deny("E_ROUTE_DENIED", "denied")
 
 
-def _decide_say(ck, tk, target_trusted, classification, as_human, target):
+def _decide_say(ck, tk, target_trusted, classification, as_human, target,
+                enhanced=False):
     if ck == "human":
         if not target_trusted:
             if classification == "sensitive":
@@ -290,27 +300,26 @@ def _decide_say(ck, tk, target_trusted, classification, as_human, target):
             return _allow("human_to_trusted")
         return _deny("E_CALLER_UNKNOWN", "denied")
     if ck == "untrusted":
+        if target_trusted:
+            return _deny("E_ROUTE_DENIED", "denied")
+        if classification == "sensitive":
+            return _deny("E_ROUTE_DENIED", "denied")
+        return _allow("untrusted_to_untrusted")
+    if ck in ("trusted_coordinator", "trusted_handler"):
+        if tk == "trusted_inactive":
+            return _deny("E_TRUST_BINDING", "denied")
         if not target_trusted:
-            if classification == "sensitive":
-                return _deny("E_ROUTE_DENIED", "denied")
-            return _allow("untrusted_to_untrusted")
-        if classification is None:
-            return _deny("E_CLASSIFICATION_REQUIRED", "denied")
-        if (tk == "trusted_coordinator" and classification == "ordinary"
-                and not as_human):
-            return _allow("untrusted_to_coord_ordinary")
-        return _deny("E_ROUTE_DENIED", "denied")
-    # Trusted callers never use say across the boundary; the route matrix
-    # forbids say for both coordinators and trusted handlers.
-    if ck == "trusted_coordinator" and not target_trusted:
-        return _deny("E_ROUTE_DENIED", "denied")
-    if ck == "trusted_handler":
+            return _deny("E_ROUTE_DENIED", "denied")
+        if enhanced or classification == "sensitive":
+            return _deny("E_ROUTE_DENIED", "denied")
+        if classification is None or classification == "ordinary":
+            return _allow("trusted_to_trusted_say")
         return _deny("E_ROUTE_DENIED", "denied")
     return _deny("E_ROUTE_DENIED", "denied")
 
 
 def _decide_ask(ck, tk, target_trusted, classification, card, as_human,
-                wait, is_tty):
+                wait, is_tty, enhanced=False):
     if ck == "human":
         if not target_trusted:
             if classification == "sensitive":
@@ -324,48 +333,66 @@ def _decide_ask(ck, tk, target_trusted, classification, card, as_human,
                     return _deny("E_ROUTE_DENIED", "denied")
                 return _allow("human_to_trusted_coord_ordinary")
             return _deny("E_CALLER_UNKNOWN", "denied")
-        # sensitive: the human gate requires all three explicit conditions.
-        if not (as_human and wait and is_tty):
-            return _deny("E_CALLER_UNKNOWN", "denied")
-        return _allow("human_to_trusted")
-    if ck == "untrusted":
-        if not target_trusted:
-            if classification == "sensitive":
-                return _deny("E_ROUTE_DENIED", "denied")
-            return _allow("untrusted_to_untrusted")
-        if classification is None:
-            return _deny("E_CLASSIFICATION_REQUIRED", "denied")
-        if classification != "ordinary" or as_human:
-            return _deny("E_ROUTE_DENIED", "denied")
-        if tk != "trusted_coordinator" or wait:
-            return _deny("E_ROUTE_DENIED", "denied")
-        return _allow("untrusted_to_coord_ordinary")
-    if ck == "trusted_coordinator":
-        if not target_trusted:
-            if classification is None:
-                return _deny("E_CARD_REQUIRED", "coord_to_untrusted")
-            if classification == "sensitive":
-                return _deny("E_ROUTE_DENIED", "denied")
-            if card is not None:
-                if classification != "ordinary":
-                    return _deny("E_ROUTE_DENIED", "denied")
-                return _allow("coord_to_untrusted_card")
-            return _deny("E_CARD_REQUIRED", "coord_to_untrusted")
-        if classification is None:
-            return _deny("E_CLASSIFICATION_REQUIRED", "denied")
         if classification == "sensitive":
-            if wait or card is None:
-                return _allow("coord_to_trusted")
+            if not (as_human and wait and is_tty):
+                return _deny("E_CALLER_UNKNOWN", "denied")
+            if not enhanced:
+                return _deny("E_CONTRACT_INVALID", "denied")
+            return _allow("human_to_trusted")
+        return _deny("E_ROUTE_DENIED", "denied")
+    if ck == "untrusted":
+        if target_trusted:
+            return _deny("E_ROUTE_DENIED", "denied")
+        if classification == "sensitive" or card is not None:
+            return _deny("E_ROUTE_DENIED", "denied")
+        return _allow("untrusted_to_untrusted")
+    if ck in ("trusted_coordinator", "trusted_handler"):
+        if tk == "trusted_inactive":
+            return _deny("E_TRUST_BINDING", "denied")
+        if target_trusted:
+            if card is not None or classification == "sensitive":
+                if classification != "sensitive":
+                    return _deny("E_ROUTE_DENIED", "denied")
+                if ck == "trusted_handler" and tk != "trusted_coordinator":
+                    return _deny("E_ROUTE_DENIED", "denied")
+                if not enhanced:
+                    return _deny("E_CONTRACT_INVALID",
+                                 "coord_to_trusted"
+                                 if ck == "trusted_coordinator"
+                                 else "trusted_to_coord")
+                if ck == "trusted_coordinator":
+                    if wait or card is None:
+                        return _allow("coord_to_trusted")
+                    return _deny("E_ROUTE_DENIED", "denied")
+                if as_human:
+                    return _deny("E_ROUTE_DENIED", "denied")
+                return _allow("trusted_to_coord")
+            if classification is None:
+                if enhanced:
+                    if ck == "trusted_coordinator":
+                        return _deny("E_CLASSIFICATION_REQUIRED", "denied")
+                    return _deny("E_ROUTE_DENIED", "denied")
+                return _allow("trusted_to_trusted_free")
+            if classification == "ordinary":
+                if enhanced:
+                    return _deny("E_ROUTE_DENIED", "denied")
+                return _allow("trusted_to_trusted_free")
+            return _deny("E_ROUTE_DENIED", "denied")
+        if classification == "sensitive":
+            return _deny("E_ROUTE_DENIED", "denied")
+        if card is not None:
+            if ck == "trusted_coordinator" and classification == "ordinary":
+                if not enhanced:
+                    return _deny("E_CONTRACT_INVALID", "coord_to_untrusted")
+                return _allow("coord_to_untrusted_card")
+            return _deny("E_ROUTE_DENIED", "denied")
+        if classification is None or classification == "ordinary":
+            if not enhanced:
+                return _allow("trusted_to_untrusted_default")
+            if ck == "trusted_coordinator":
+                return _deny("E_CARD_REQUIRED", "coord_to_untrusted")
             return _deny("E_ROUTE_DENIED", "denied")
         return _deny("E_ROUTE_DENIED", "denied")
-    if ck == "trusted_handler":
-        if not target_trusted:
-            return _deny("E_ROUTE_DENIED", "denied")
-        if tk != "trusted_coordinator":
-            return _deny("E_ROUTE_DENIED", "denied")
-        if classification != "sensitive":
-            return _deny("E_ROUTE_DENIED", "denied")
-        return _allow("trusted_to_coord")
     return _deny("E_ROUTE_DENIED", "denied")
 
 
@@ -421,7 +448,8 @@ def check_management_route(caller, target, cmd, *, as_human=False,
 def check_route(caller, target, valid_roles=None, cmd="ask",
                 classification=None, card=None, release=False, as_human=False,
                 wait=False, is_tty=False, wake=False,
-                caller_presence="online", target_presence="online"):
+                caller_presence="online", target_presence="online", *,
+                enhanced=False):
     """Convenience wrapper accepting labels (or None) and returning a decision."""
     if valid_roles is None:
         valid_roles = ()
@@ -429,7 +457,26 @@ def check_route(caller, target, valid_roles=None, cmd="ask",
     t = _route_actor(target, valid_roles, target_presence)
     return decide_route(c, t, cmd, classification=classification, card=card,
                         release=release, as_human=as_human, wait=wait,
-                        is_tty=is_tty, wake=wake)
+                        is_tty=is_tty, wake=wake, enhanced=enhanced)
+
+
+_OSC_SEQ_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CSI_SEQ_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ESC_SEQ_RE = re.compile(r"\x1b[@-_]")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def sanitize_untrusted_reply(text):
+    """Strip ANSI/C0-C1 controls except newline/tab and cap at 4000 chars."""
+    if text is None:
+        text = ""
+    if not isinstance(text, str):
+        text = str(text)
+    text = _OSC_SEQ_RE.sub("", text)
+    text = _CSI_SEQ_RE.sub("", text)
+    text = _ESC_SEQ_RE.sub("", text)
+    text = _CTRL_CHARS_RE.sub("", text)
+    return text[:4000]
 
 
 # ---------------------------------------------------------------------------

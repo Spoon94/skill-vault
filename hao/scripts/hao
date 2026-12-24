@@ -221,6 +221,139 @@ def _pane_get_metadata(out, expected_pane):
         return None
     return pane_obj, label
 
+def _reject_dup_json_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate json key")
+        out[key] = value
+    return out
+
+
+def _reject_json_constant(value):
+    raise ValueError("non-finite json constant")
+
+
+def _boundary_mode_state():
+    """Read-only boundary mode probe returning (mode, data).
+
+    ``mode`` is ``"default"``, ``"enhanced"``, or ``"invalid"``.  Never
+    creates directories, lock files, or config files.
+    """
+    env_present = "HAO_EGRESS_CONFIG" in os.environ
+
+    def _miss():
+        return ("enhanced", None) if env_present else ("default", None)
+
+    def _bad():
+        return ("enhanced", None) if env_present else ("invalid", None)
+
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+    except Exception:
+        led = None
+    sd_fn = getattr(led, "state_dir", None)
+    if callable(sd_fn):
+        try:
+            base = sd_fn()
+        except Exception:
+            return _bad()
+    else:
+        base = os.environ.get("HAO_STATE_DIR")
+        if not base:
+            return _miss()
+
+    try:
+        st = os.lstat(base)
+    except FileNotFoundError:
+        return _miss()
+    except OSError:
+        return _bad()
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+            or st.st_uid != os.getuid()
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        return _miss()
+    try:
+        dir_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY
+                         | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return _miss()
+    except OSError:
+        return _bad()
+    try:
+        try:
+            dst = os.fstat(dir_fd)
+        except OSError:
+            return _bad()
+        if dst.st_dev != st.st_dev or dst.st_ino != st.st_ino:
+            return _bad()
+        try:
+            ffd = os.open(".boundary-egress",
+                          os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                          dir_fd=dir_fd)
+        except FileNotFoundError:
+            return _miss()
+        except OSError:
+            return _bad()
+        try:
+            fst = os.fstat(ffd)
+            if (not stat.S_ISREG(fst.st_mode)
+                    or fst.st_uid != os.getuid()
+                    or stat.S_IMODE(fst.st_mode) != 0o600
+                    or fst.st_size > 2 * 1024 * 1024):
+                return ("invalid", None)
+            chunks = []
+            while True:
+                chunk = os.read(ffd, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+        except OSError:
+            return ("invalid", None)
+        finally:
+            try:
+                os.close(ffd)
+            except OSError:
+                pass
+    finally:
+        try:
+            os.close(dir_fd)
+        except OSError:
+            pass
+
+    try:
+        data = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_reject_dup_json_keys,
+            parse_constant=_reject_json_constant)
+    except (ValueError, UnicodeDecodeError):
+        return ("invalid", None)
+    if not isinstance(data, dict) or not data:
+        return ("invalid", None)
+    if "mode" in data and data.get("mode") != "enhanced":
+        return ("invalid", None)
+    cfg = data.get("config")
+    if not isinstance(cfg, dict):
+        return ("invalid", None)
+    for key in ("schema_version", "contract_id", "revision", "expires_at",
+                "allowed_recipients", "release_tickets", "deny_terms"):
+        if key not in cfg:
+            return ("invalid", None)
+    if not isinstance(cfg.get("contract_id"), str):
+        return ("invalid", None)
+    if not isinstance(cfg.get("release_tickets"), list):
+        return ("invalid", None)
+    for key in ("tickets", "slots", "groups", "threads", "scope_usage"):
+        if not isinstance(data.get(key), dict):
+            return ("invalid", None)
+    return ("enhanced", data)
+
+
+def _boundary_enhanced_mode():
+    return _boundary_mode_state()[0] != "default"
+
+
 def _boundary_strict_context():
     """True when a boundary session is active.
 
@@ -228,8 +361,11 @@ def _boundary_strict_context():
     missing, malformed, or unverified endpoint metadata is fail-closed inside
     them.  Ordinary sessions keep the legacy metadata handling.
     """
-    if os.environ.get("HAO_EGRESS_CONFIG"):
-        return True
+    try:
+        if _boundary_mode_state()[0] == "enhanced":
+            return True
+    except Exception:
+        pass
     try:
         return _any_active_protected_records(active_only=False)
     except AttributeError:
@@ -5311,7 +5447,8 @@ def cmd_release(ticket_id, choice=None):
             or parsed.get("trust_state") != "absent"):
         return _policy_fail("E_ROUTE_DENIED")
     target_actor = b.classify_actor(label, _roles())
-    route = b.decide_route(caller, target_actor, "release", release=True)
+    route = b.decide_route(caller, target_actor, "release", release=True,
+                           enhanced=True)
     if not route.get("allowed"):
         return _policy_fail(_route_error_code(route, caller, target_actor))
     nm = _load_module("names", "names.py")
@@ -5430,7 +5567,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             route = b.decide_route(
                 caller, target_actor, "ask", classification=classification,
                 card=card, release=False, as_human=as_human, wait=wait,
-                is_tty=_is_tty_stdin(), wake=bool(wake))
+                is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=True)
             if not route.get("allowed"):
                 return _policy_fail(_route_error_code(route, caller, target_actor))
             if caller.get("kind") == "trusted_coordinator":
@@ -5463,7 +5600,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         route = b.decide_route(
             caller, target_actor, "ask", classification=classification,
             card=None, release=False, as_human=as_human, wait=wait,
-            is_tty=_is_tty_stdin(), wake=bool(wake))
+            is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=True)
         if not route.get("allowed"):
             return _policy_fail(_route_error_code(route, caller, target_actor))
         if ((intent is not None or ref is not None)
@@ -6976,7 +7113,7 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         target_actor, _presence = _target_actor_for(label, pane, machine)
         route = b.decide_route(caller, target_actor, "say",
                                classification=classification, as_human=False,
-                               is_tty=False)
+                               is_tty=False, enhanced=True)
         if not route.get("allowed"):
             return _policy_fail(_route_error_code(route, caller, target_actor))
     if b.scan_root_secrets(text or ""):

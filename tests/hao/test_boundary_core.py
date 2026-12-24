@@ -228,26 +228,19 @@ class TestRoutes(unittest.TestCase):
                                     classification="sensitive")["allowed"])
 
     def test_untrusted_to_coordinator(self):
-        d = self.route(self.UNTRUSTED, self.COORD, "ask",
-                       classification="ordinary")
-        self.assertTrue(d["allowed"])
-        self.assertEqual(d["route_class"], "untrusted_to_coord_ordinary")
-        self.assertEqual(
-            self.route(self.UNTRUSTED, self.COORD, "ask",
-                       classification="ordinary", wait=True)["error_code"],
-            "E_ROUTE_DENIED")
-        self.assertEqual(
-            self.route(self.UNTRUSTED, self.COORD, "ask",
-                       classification="ordinary", as_human=True)["error_code"],
-            "E_ROUTE_DENIED")
-        self.assertEqual(
-            self.route(self.UNTRUSTED, self.COORD, "ask")["error_code"],
-            "E_CLASSIFICATION_REQUIRED")
-        self.assertTrue(self.route(self.UNTRUSTED, self.COORD, "say",
-                                   classification="ordinary")["allowed"])
-        self.assertEqual(
-            self.route(self.UNTRUSTED, self.COORD, "wait")["error_code"],
-            "E_ROUTE_DENIED")
+        for enhanced in (False, True):
+            for cmd in ("ask", "say"):
+                for cls in (None, "ordinary", "sensitive"):
+                    d = self.route(self.UNTRUSTED, self.COORD, cmd,
+                                   classification=cls, enhanced=enhanced)
+                    self.assertFalse(d["allowed"])
+                    self.assertEqual(d["error_code"], "E_ROUTE_DENIED")
+            for kw in ({"wait": True}, {"as_human": True},
+                       {"classification": "ordinary", "wait": True}):
+                d = self.route(self.UNTRUSTED, self.COORD, "ask",
+                               enhanced=enhanced, **kw)
+                self.assertFalse(d["allowed"])
+                self.assertEqual(d["error_code"], "E_ROUTE_DENIED")
 
     def test_untrusted_to_handler_always_denied(self):
         for cmd in ("ask", "say", "wait", "done", "result"):
@@ -259,57 +252,77 @@ class TestRoutes(unittest.TestCase):
                 self.assertEqual(d["error_code"], "E_ROUTE_DENIED")
 
     def test_coordinator_to_untrusted_requires_card_or_release(self):
+        d_def = self.route(self.COORD, self.UNTRUSTED, "ask", classification="ordinary")
+        self.assertTrue(d_def["allowed"])
+        self.assertEqual(d_def["route_class"], "trusted_to_untrusted_default")
+        self.assertEqual(self.route(self.COORD, self.UNTRUSTED, "ask",
+                                    classification="sensitive")["error_code"],
+                         "E_ROUTE_DENIED")
+        self.assertEqual(self.route(self.COORD, self.UNTRUSTED, "ask",
+                                    classification="ordinary", card="task")["error_code"],
+                         "E_CONTRACT_INVALID")
+        self.assertEqual(self.route(self.COORD, self.UNTRUSTED, "release")["error_code"],
+                         "E_CONTRACT_INVALID")
+        self.assertEqual(self.route(self.COORD, self.UNTRUSTED, "say",
+                                    classification="ordinary")["error_code"],
+                         "E_ROUTE_DENIED")
         self.assertEqual(
             self.route(self.COORD, self.UNTRUSTED, "ask",
-                       classification="ordinary")["error_code"],
+                       classification="ordinary", enhanced=True)["error_code"],
             "E_CARD_REQUIRED")
-        self.assertEqual(
-            self.route(self.COORD, self.UNTRUSTED, "ask",
-                       classification="sensitive")["error_code"],
-            "E_ROUTE_DENIED")
         card = self.route(self.COORD, self.UNTRUSTED, "ask",
-                          classification="ordinary", card="task")
+                          classification="ordinary", card="task", enhanced=True)
         self.assertTrue(card["allowed"])
         self.assertEqual(card["route_class"], "coord_to_untrusted_card")
-        self.assertTrue(self.route(self.COORD, self.UNTRUSTED, "release")[
-            "allowed"])
+        self.assertTrue(self.route(self.COORD, self.UNTRUSTED, "release", enhanced=True)["allowed"])
         self.assertEqual(
             self.route(self.COORD, self.UNTRUSTED, "say",
-                       classification="ordinary")["error_code"],
+                       classification="ordinary", enhanced=True)["error_code"],
             "E_ROUTE_DENIED")
         self.assertEqual(
-            self.route(self.COORD, self.UNTRUSTED, "wake")["error_code"],
+            self.route(self.COORD, self.UNTRUSTED, "wake", enhanced=True)["error_code"],
             "E_ROUTE_DENIED")
 
     def test_coordinator_to_trusted_sensitive(self):
         for target in (self.COORD, self.HANDLER):
             with self.subTest(target=target):
                 d = self.route(self.COORD, target, "ask",
-                               classification="sensitive")
+                               classification="sensitive", enhanced=True)
                 self.assertTrue(d["allowed"])
-                self.assertTrue(self.route(self.COORD, target, "wait")[
-                    "allowed"])
+                self.assertTrue(self.route(self.COORD, target, "wait",
+                                           enhanced=True)["allowed"])
                 self.assertFalse(self.route(self.COORD, target, "say",
-                                            classification="sensitive")[
-                    "allowed"])
+                                            classification="sensitive",
+                                            enhanced=True)["allowed"])
         self.assertEqual(
-            self.route(self.COORD, self.HANDLER, "ask")["error_code"],
+            self.route(self.COORD, self.HANDLER, "ask", enhanced=True)["error_code"],
             "E_CLASSIFICATION_REQUIRED")
+        self.assertEqual(
+            self.route(self.COORD, self.HANDLER, "ask",
+                       classification="sensitive")["error_code"],
+            "E_CONTRACT_INVALID")
+        self.assertTrue(self.route(self.COORD, self.HANDLER, "ask")["allowed"])
 
     def test_handler_star_topology(self):
         self.assertEqual(
             self.route(self.HANDLER, self.UNTRUSTED, "ask",
-                       classification="sensitive")["error_code"],
+                       classification="sensitive", enhanced=True)["error_code"],
             "E_ROUTE_DENIED")
         self.assertEqual(
             self.route(self.HANDLER, self.HANDLER, "ask",
-                       classification="sensitive")["error_code"],
+                       classification="sensitive", enhanced=True)["error_code"],
             "E_ROUTE_DENIED")
-        d = self.route(self.HANDLER, self.COORD, "wait")
+        d = self.route(self.HANDLER, self.COORD, "wait", enhanced=True)
         self.assertTrue(d["allowed"])
         self.assertEqual(d["route_class"], "trusted_to_coord")
         self.assertEqual(
             self.route(self.HANDLER, self.COORD, "say",
+                       classification="sensitive", enhanced=True)["error_code"],
+            "E_ROUTE_DENIED")
+        self.assertTrue(self.route(self.HANDLER, self.UNTRUSTED, "ask",
+                                   classification="ordinary")["allowed"])
+        self.assertEqual(
+            self.route(self.HANDLER, self.UNTRUSTED, "ask",
                        classification="sensitive")["error_code"],
             "E_ROUTE_DENIED")
 
@@ -332,12 +345,17 @@ class TestRoutes(unittest.TestCase):
             "E_CALLER_UNKNOWN")
         d = self.route(None, self.HANDLER, "ask",
                        classification="sensitive", as_human=True, wait=True,
-                       is_tty=True)
+                       is_tty=True, enhanced=True)
         self.assertTrue(d["allowed"])
         self.assertEqual(d["route_class"], "human_to_trusted")
-        d = self.route(None, self.COORD, "ask", classification="sensitive",
-                       as_human=True, wait=True, is_tty=True)
-        self.assertTrue(d["allowed"])
+        self.assertEqual(
+            self.route(None, self.HANDLER, "ask",
+                       classification="sensitive", as_human=True, wait=True,
+                       is_tty=True)["error_code"],
+            "E_CONTRACT_INVALID")
+        self.assertTrue(self.route(None, self.COORD, "ask",
+                                   classification="sensitive", as_human=True,
+                                   wait=True, is_tty=True, enhanced=True)["allowed"])
         self.assertEqual(
             self.route(None, self.COORD, "wait")["error_code"],
             "E_ROUTE_DENIED")

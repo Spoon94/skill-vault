@@ -8,8 +8,11 @@ The ledger is runtime-only: it lives in a system temporary directory, only
 exists while tasks do, and is removed as soon as a waiter/result consumes it.
 The state directory is resolved per call (env changes take effect immediately).
 """
+import errno
 import fcntl
+import hmac
 import json
+import math
 import os
 import re
 import copy
@@ -118,6 +121,39 @@ def _is_protected_rec(rec):
     return (rec.get("boundary_version") is not None
             or rec.get("protected") is True
             or rec.get("classification") == "sensitive")
+
+
+def _is_controlled_rec(rec):
+    return isinstance(rec, dict) and (
+        rec.get("record_kind") in ("trusted_peer", "cross_tier_downlink")
+        or rec.get("egress_kind") in ("card", "release", "sensitive")
+        or _is_protected_rec(rec)
+    )
+
+
+def _flock_ex_bounded(fd, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EINTR):
+                raise
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("ledger lock timeout")
+            time.sleep(min(0.05, left))
+
+
+class ControlledTransitionError(Exception):
+    """A controlled ledger transition was rejected (fixed safe metadata)."""
+
+    def __init__(self, exit_code, code="E_ROUTE_DENIED", reason=""):
+        super().__init__(reason or code)
+        self.exit_code = int(exit_code)
+        self.code = code
+        self.reason = reason
 
 
 def _record_occupies_seat(rec):
@@ -636,6 +672,223 @@ class Ledger:
             fcntl.flock(lf, fcntl.LOCK_UN)
         return rec
 
+    def _controlled_txn(self, shortid, mutate_fn, now=None):
+        """Run one single-record controlled transition under ``.json.lock``.
+
+        Never creates the record file, never unlinks the lock file, and never
+        writes to disk when ``mutate_fn`` rejects or leaves the record
+        unchanged.
+        """
+        p = _path(shortid)
+        lp = p + ".lock"
+        base = os.path.dirname(p)
+        fd = None
+        locked = False
+        tmp = None
+        try:
+            try:
+                fd = os.open(lp, os.O_CREAT | os.O_RDWR
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "lock_failed")
+                _flock_ex_bounded(fd, timeout=5.0)
+                locked = True
+            except ControlledTransitionError:
+                raise
+            except (OSError, TimeoutError):
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "lock_failed")
+            if not os.path.exists(p):
+                raise ControlledTransitionError(3, "E_ROUTE_DENIED", "missing")
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+                if not isinstance(rec, dict):
+                    raise ValueError("record is not an object")
+            except (OSError, ValueError):
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "read_failed")
+            ts = time.time() if now is None else now
+            result, changed = mutate_fn(rec, ts)
+            if not changed:
+                return result
+            try:
+                tmp = f"{p}.tmp.{os.getpid()}.{os.urandom(4).hex()}"
+                wfd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                              | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                try:
+                    with os.fdopen(wfd, "w", encoding="utf-8") as fh:
+                        wfd = None
+                        json.dump(rec, fh, separators=(",", ":"))
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                finally:
+                    if wfd is not None:
+                        os.close(wfd)
+                os.replace(tmp, p)
+                tmp = None
+                dfd = os.open(base, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except ControlledTransitionError:
+                raise
+            except Exception:
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "write_failed")
+            return result
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            if fd is not None:
+                if locked:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _controlled_expiry_ok(rec, ts):
+        expires = rec.get("expires_at")
+        return (not isinstance(expires, bool)
+                and isinstance(expires, (int, float))
+                and math.isfinite(expires) and ts < expires)
+
+    def complete_controlled_once(self, shortid, *, expected_kind,
+                                 expected_token, expected_caller_grant_id,
+                                 expected_target_grant_id, expected_snapshot,
+                                 summary, now=None):
+        def mutate(rec, ts):
+            if rec.get("record_kind") != expected_kind:
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "wrong_kind")
+            if rec.get("status") == "consumed":
+                raise ControlledTransitionError(3, "E_ROUTE_DENIED", "consumed")
+            if rec.get("status") != "running":
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "not_running")
+            if rec.get("delivery") != "sent":
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "not_sent")
+            if not self._controlled_expiry_ok(rec, ts):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "expired")
+            if not hmac.compare_digest(str(rec.get("token") or ""),
+                                       str(expected_token or "")):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
+            if rec.get("caller_grant_id") != expected_caller_grant_id:
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "caller")
+            if (expected_kind == "trusted_peer"
+                    and rec.get("target_grant_id") != expected_target_grant_id):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "target")
+            if isinstance(expected_snapshot, dict):
+                for key, value in expected_snapshot.items():
+                    if rec.get(key) != value:
+                        raise ControlledTransitionError(
+                            11, "E_ROUTE_DENIED", "snapshot")
+            rec.update(status="done", summary=summary, done_at=ts,
+                       updated=ts, reply_version=1)
+            return ({"ok": True, "shortid": shortid, "status": "done",
+                     "reply_version": 1}, True)
+        return self._controlled_txn(shortid, mutate, now=now)
+
+    def claim_and_consume_controlled(self, shortid, *, expected_kind,
+                                     expected_token,
+                                     expected_caller_grant_id,
+                                     expected_target_grant_id,
+                                     expected_snapshot,
+                                     expected_reply_version, now=None):
+        def mutate(rec, ts):
+            if rec.get("record_kind") != expected_kind:
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "wrong_kind")
+            if rec.get("status") == "consumed":
+                raise ControlledTransitionError(3, "E_ROUTE_DENIED", "consumed")
+            if rec.get("status") != "done":
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "not_done")
+            if not self._controlled_expiry_ok(rec, ts):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "expired")
+            if not hmac.compare_digest(str(rec.get("token") or ""),
+                                       str(expected_token or "")):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
+            if rec.get("caller_grant_id") != expected_caller_grant_id:
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "caller")
+            if (expected_kind == "trusted_peer"
+                    and rec.get("target_grant_id") != expected_target_grant_id):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "target")
+            if isinstance(expected_snapshot, dict):
+                for key, value in expected_snapshot.items():
+                    if rec.get(key) != value:
+                        raise ControlledTransitionError(
+                            11, "E_ROUTE_DENIED", "snapshot")
+            if rec.get("reply_version") != expected_reply_version:
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "reply_version")
+            out = {"shortid": shortid, "status": "done",
+                   "summary": rec.get("summary"),
+                   "reply_version": rec.get("reply_version")}
+            saved = {key: rec.get(key) for key in (
+                "record_kind", "target", "target_pane", "machine",
+                "target_machine", "caller_pane")}
+            rec.clear()
+            rec.update({
+                "record_kind": saved["record_kind"],
+                "status": "consumed",
+                "shortid": shortid,
+                "target": saved["target"],
+                "target_pane": saved["target_pane"],
+                "machine": saved["machine"],
+                "target_machine": saved["target_machine"],
+                "caller_pane": saved["caller_pane"],
+                "consumed_at": ts,
+                "updated": ts,
+            })
+            return (out, True)
+        return self._controlled_txn(shortid, mutate, now=now)
+
+    def cancel_controlled_running(self, shortid, *, expected_kind,
+                                  expected_token, expected_caller_grant_id,
+                                  expected_target_grant_id, now=None):
+        def mutate(rec, ts):
+            if rec.get("record_kind") != expected_kind:
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "wrong_kind")
+            if rec.get("status") == "consumed":
+                raise ControlledTransitionError(3, "E_ROUTE_DENIED", "consumed")
+            status = rec.get("status")
+            if status == "done":
+                raise ControlledTransitionError(
+                    6, "E_ROUTE_DENIED", "already_done")
+            if status == "cancelled":
+                return ({"changed": False, "status": "cancelled"}, False)
+            if status != "running":
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "not_running")
+            if not hmac.compare_digest(str(rec.get("token") or ""),
+                                       str(expected_token or "")):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
+            if rec.get("caller_grant_id") != expected_caller_grant_id:
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "caller")
+            if (expected_kind == "trusted_peer"
+                    and rec.get("target_grant_id") != expected_target_grant_id):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "target")
+            rec["status"] = "cancelled"
+            rec["cancelled_at"] = ts
+            rec["updated"] = ts
+            rec.pop("summary", None)
+            return ({"changed": True, "status": "cancelled"}, True)
+        return self._controlled_txn(shortid, mutate, now=now)
+
     def write_running(self, shortid, **fields):
         def go(rec):
             if rec.get("status") == "done":
@@ -938,7 +1191,7 @@ class Ledger:
                     rec = json.load(f)
             except Exception:
                 continue
-            if _is_protected_rec(rec):
+            if _is_controlled_rec(rec):
                 continue
             if rec.get("status") != "cancelled":
                 continue
@@ -1222,7 +1475,7 @@ class Ledger:
                         rec = json.load(f)
                 except Exception:
                     continue  # skip bad JSON
-                if _is_protected_rec(rec):
+                if _is_controlled_rec(rec):
                     stats["kept_protected"] = stats.get("kept_protected", 0) + 1
                     stats["kept_running"] += 1
                     continue
