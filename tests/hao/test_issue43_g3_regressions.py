@@ -658,3 +658,93 @@ class TestG3Round2StatusRouteAndResult(G3RegressionCase):
                         w, ["result", sid, "--file", fp, "--json"], "w1:p5")
                     self.assertEqual(rc, 0, (out, err))
                     self.assertIn(marker, out)
+
+
+class TestG3Round3Closure(G3RegressionCase):
+    def test_wait_without_anchor_field_still_requires_caller_process(self):
+        w = self.seed_into_state()
+        rec = self._dispatch_one(w, "w1:p2", "task without anchor field", "w1:p1", "cross_tier_downlink")
+        rc_d, _, _ = self.run_env(w, ["done", rec["token"], "--summary", "secret summary text", "--json"], "w1:p2")
+        self.assertEqual(rc_d, 0)
+        p = self._sid_path(rec)
+        data = json.load(open(p, encoding="utf-8"))
+        data.pop("caller_anchor", None)
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        with mock.patch.object(hao, "_caller_process_binding", return_value=None):
+            rc_w, out_w, err_w = self.run_env(
+                w, ["wait", "w1:p2", rec["token"], "--timeout", "1", "--json"], "w1:p1")
+        self.assertNotEqual(rc_w, 0, (out_w, err_w))
+        self.assertNotIn("secret summary text", out_w)
+        cur = json.load(open(p, encoding="utf-8"))
+        self.assertEqual(cur.get("status"), "done", cur)
+
+    def test_status_listdir_error_hides_nonempty_processes_and_waiters(self):
+        w = self.seed_into_state()
+        real_listdir = os.listdir
+        state_real = os.path.realpath(self.state)
+        fake_classes = {
+            "shell": [{"pid": 4244, "command": "ordinary-worker-cmdline-flag"}],
+            "hao_wait": [],
+            "agent": [],
+            "other": [],
+        }
+
+        def guarded_listdir(p):
+            if p and os.path.realpath(p) == state_real:
+                raise PermissionError("denied state listing")
+            return real_listdir(p)
+
+        with mock.patch("os.listdir", side_effect=guarded_listdir), \
+                mock.patch.object(hao, "pane_processes", return_value=[{"pid": 4244, "ppid": 1, "pgid": 4244, "elapsed_s": 5, "command": "ordinary-worker-cmdline-flag"}]), \
+                mock.patch.object(hao, "pane_waiters", return_value=[{"pid": 4245, "elapsed_s": 3, "command": "waiter-task-argument"}]), \
+                mock.patch.object(hao, "classify_processes", return_value=fake_classes):
+            rc, out, err = self.run_env(w, ["status", "w1:p2", "--json"], "w1:p5")
+        self.assertNotIn("Traceback", out + err)
+        if rc == 0:
+            data = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(data.get("processes", {}).get("items"), [], data)
+            self.assertEqual(data.get("waiters"), [], data)
+        self.assertNotIn("ordinary-worker-cmdline-flag", out)
+        self.assertNotIn("waiter-task-argument", out)
+
+    def test_status_other_target_tombstone_does_not_change_plain_status(self):
+        w = self.seed_into_state()
+        r1 = self._dispatch_one(w, "w1:p2", "tombstone on other target", "w1:p4", "cross_tier_downlink")
+        self.run_env(w, ["done", r1["token"], "--summary", "other body", "--json"], "w1:p2")
+        self.run_env(w, ["wait", "w1:p2", r1["token"], "--timeout", "2", "--json"], "w1:p4")
+        tomb_path = self._sid_path(r1)
+        self.assertTrue(os.path.exists(tomb_path))
+
+        def seq():
+            return [tuple(c[1][:3] if c[1][:2] == ("agent", "prompt") else c[1]) for c in w.calls]
+
+        w.reset_calls()
+        rc1, out1, err1 = self.run_env(w, ["status", "w1:p5", "--json"], "w1:p3")
+        calls1 = seq()
+        os.remove(tomb_path)
+        w.reset_calls()
+        rc2, out2, err2 = self.run_env(w, ["status", "w1:p5", "--json"], "w1:p3")
+        calls2 = seq()
+        self.assertEqual((rc1, rc2), (0, 0), (out1, err1, out2, err2))
+        self.assertEqual(out1, out2, (out1, out2))
+        self.assertEqual(calls1, calls2, (calls1, calls2))
+
+    def test_contract_invalid_target_precheck_is_read_only(self):
+        w = self.seed_into_state()
+        before_pend = sorted(f for f in os.listdir(self.state) if f.startswith(".trust-pending"))
+        with mock.patch.object(
+                hao, "_verify_trust_binding_record",
+                wraps=hao._verify_trust_binding_record) as spy_v:
+            rc, out, err = self.run_env(
+                w, ["ask", "w1:p4", "--classification", "sensitive",
+                    "--intent", "inspect_failure",
+                    "--ref", "ref://local-readonly/demo-batch-07", "--json"], "w1:p1")
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_CONTRACT_INVALID", (out, err))
+        self.assertGreater(len(spy_v.call_args_list), 0)
+        not_ro = [c for c in spy_v.call_args_list if c.kwargs.get("read_only", False) is not True]
+        self.assertEqual(not_ro, [], f"precheck made non-read_only binding checks: {len(not_ro)} calls")
+        after_pend = sorted(f for f in os.listdir(self.state) if f.startswith(".trust-pending"))
+        self.assertEqual(before_pend, after_pend)
+        self.assertEqual(w.prompt_calls(), [])

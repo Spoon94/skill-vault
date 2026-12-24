@@ -1714,8 +1714,27 @@ def _controlled_caller_check(rec, in_trust_lock=False):
     if (caller.get("pane") != rec.get("caller_pane")
             or caller.get("grant_id") != rec.get("caller_grant_id")):
         return None, "E_TRUST_AUTHORITY"
-    if not _originator_anchor_ok(rec):
-        return None, "E_TRUST_BINDING"
+    ag, _rc, _err = _fetch_agent_dict(caller.get("pane"))
+    kind = "claude"
+    if (isinstance(ag, dict) and isinstance(ag.get("agent"), str)
+            and ag.get("agent").strip()):
+        kind = ag.get("agent")
+    binding = _caller_process_binding(caller.get("pane"), kind)
+    if not isinstance(binding, dict):
+        return None, "E_TRUST_AUTHORITY"
+    if binding.get("pane_id") not in (None, caller.get("pane")):
+        return None, "E_TRUST_AUTHORITY"
+    anchor = rec.get("caller_anchor")
+    anchor_proc = anchor.get("process") if isinstance(anchor, dict) else None
+    if isinstance(anchor_proc, dict):
+        for key in ("agent_pid", "shell_pid"):
+            if key in anchor_proc and binding.get(key) != anchor_proc.get(key):
+                return None, "E_TRUST_BINDING"
+        for key in ("agent_start", "shell_start"):
+            expected = anchor_proc.get(key)
+            if (isinstance(expected, str) and expected
+                    and binding.get(key) != expected):
+                return None, "E_TRUST_BINDING"
     return caller, None
 
 

@@ -3947,7 +3947,7 @@ def _verify_trusted_target_identity(pane, machine, record_machine=None,
 def _verify_trusted_pane(pane, machine=None, expected_grant_id=None, *,
                          expected_label=None, expected_workspace=None,
                          require_trusted=True, in_trust_lock=False,
-                         pane_obj_out=None):
+                         pane_obj_out=None, read_only=False):
     """Verify one specified pane's live label, agent, and binding.
 
     Returns ``(agent_obj, record, error_rc)``.  ``require_trusted=True``
@@ -4012,7 +4012,7 @@ def _verify_trusted_pane(pane, machine=None, expected_grant_id=None, *,
         status, record = _verify_trust_binding_record(
             None, pane, pane_obj, agent_obj, roles,
             record_machine=_trust_binding_record_machine(machine),
-            in_trust_lock=in_trust_lock)
+            in_trust_lock=in_trust_lock, read_only=read_only)
         if status != "active":
             if status == "cleanup":
                 print(_TRUST_BINDING_MESSAGES["cleanup"], file=sys.stderr)
@@ -6023,7 +6023,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             if caller_label and "#" in caller_label:
                 boundary_context = True
     if boundary_context:
-        caller = _caller_actor(strict=boundary_session)
+        caller = _caller_actor(strict=boundary_session, read_only=True)
         if boundary_session and caller.get("unverified"):
             return _policy_fail("E_CALLER_UNKNOWN")
         bmode = _boundary_mode_state()[0]
@@ -6041,11 +6041,13 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 card=card, release=False, as_human=as_human, wait=wait,
                 is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=enhanced)
             if not route.get("allowed"):
+                if caller.get("binding") not in (None, "active"):
+                    caller = _caller_actor(strict=boundary_session)
                 if (route.get("error_code") == "E_CONTRACT_INVALID"
                         and isinstance(label, str) and "#" in label):
                     _ag, _rec, terr = _verify_trusted_pane(
                         pane, machine=machine, expected_label=label,
-                        require_trusted=True, in_trust_lock=False)
+                        require_trusted=True, in_trust_lock=False, read_only=True)
                     if terr is not None:
                         return terr
                 return _policy_fail(_route_error_code(route, caller, target_actor))
@@ -6083,11 +6085,13 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             card=None, release=False, as_human=as_human, wait=wait,
             is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=enhanced)
         if not route.get("allowed"):
+            if caller.get("binding") not in (None, "active"):
+                caller = _caller_actor(strict=boundary_session)
             if (route.get("error_code") == "E_CONTRACT_INVALID"
                     and isinstance(label, str) and "#" in label):
                 _ag, _rec, terr = _verify_trusted_pane(
                     pane, machine=machine, expected_label=label,
-                    require_trusted=True, in_trust_lock=False)
+                    require_trusted=True, in_trust_lock=False, read_only=True)
                 if terr is not None:
                     return terr
             return _policy_fail(_route_error_code(route, caller, target_actor))
@@ -7509,7 +7513,8 @@ def classify_processes(procs, pane, agent_kind):
 
 def _status_tasks(pane, agent_status=None, machine=None,
                   hide_protected=False, machine_match=None,
-                  allow_controlled=True, controlled_viewer=None):
+                  allow_controlled=True, controlled_viewer=None,
+                  meta_out=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     tasks = {"running": [], "done": 0, "cancelled": 0}
@@ -7518,10 +7523,11 @@ def _status_tasks(pane, agent_status=None, machine=None,
     try:
         names = os.listdir(base)
     except OSError:
+        if isinstance(meta_out, dict):
+            meta_out["hide_untrusted"] = True
         return tasks
     viewer_ready = not callable(controlled_viewer)
     viewer = None if callable(controlled_viewer) else controlled_viewer
-    lazy_hide_protected = False
     now = time.time()
     for fn in names:
         if not fn.endswith(".json"):
@@ -7531,21 +7537,31 @@ def _status_tasks(pane, agent_status=None, machine=None,
                 rec = json.load(f)
         except Exception:
             continue
-        if not viewer_ready and _is_new_controlled(rec):
-            viewer, lazy_hide_protected = controlled_viewer()
-            viewer_ready = True
-        if _is_new_controlled(rec):
+        is_ctrl = _is_new_controlled(rec)
+        if is_ctrl:
             if rec.get("status") == "consumed":
                 continue
             if not allow_controlled:
                 continue
+            if (rec.get("target") != pane
+                    and rec.get("target_pane") != pane):
+                continue
+            rec_machine = (rec.get("machine") or rec.get("target_machine")
+                           or None)
+            if machine_match is not None:
+                if not machine_match(rec_machine):
+                    continue
+            elif rec_machine != (machine or None):
+                continue
+            if not viewer_ready:
+                viewer = controlled_viewer()[0]
+                viewer_ready = True
             if viewer is not None:
                 if (rec.get("caller_pane") != viewer[0]
                         or rec.get("caller_grant_id")
                         != viewer[1]):
                     continue
-        elif ((hide_protected or lazy_hide_protected)
-              and led._is_controlled_rec(rec)):
+        elif hide_protected and led._is_controlled_rec(rec):
             continue
         if (rec.get("target") != pane
                 and rec.get("target_pane") != pane):
@@ -7729,7 +7745,8 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                           hide_protected=hide_untrusted,
                           machine_match=machine_match,
                           allow_controlled=allow_controlled,
-                          controlled_viewer=controlled_viewer)
+                          controlled_viewer=controlled_viewer,
+                          meta_out=viewer_box)
     if viewer_box["hide_untrusted"]:
         hide_untrusted = True
     procs = [] if (machine or hide_untrusted) else pane_processes(pane)
