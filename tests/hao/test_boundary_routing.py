@@ -908,7 +908,7 @@ class TestSensitiveDispatch(BoundaryCase):
 
     def test_audit_post_send_failure_keeps_intent_and_no_resend(self):
         world = self.remote_world()
-        with mock.patch("os.fsync", side_effect=[None,
+        with mock.patch("os.fsync", side_effect=[None, None, None,
                                                   OSError("disk full")]):
             rc, out, err = self.run_world(
                 world,

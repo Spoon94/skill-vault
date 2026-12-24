@@ -261,6 +261,15 @@ def _write_json_atomic(path, obj, sync=True):
 
 def _write_egress_state(base, state, sync=True):
     _write_json_atomic(os.path.join(base, EGRESS_STATE_NAME), state, sync=sync)
+    if sync:
+        try:
+            dfd = os.open(base, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass
 
 
 TRUST_BINDINGS_NAME = ".trust-bindings"
@@ -960,13 +969,114 @@ class Ledger:
             os.replace(tmp, p)
             if new_egress is not None:
                 try:
-                    _write_egress_state(base, new_egress, sync=False)
+                    _write_egress_state(base, new_egress, sync=True)
                 except Exception:
                     _remove(p)
                     raise
             return rec
         finally:
             _unlock(lf)
+
+    def seat_busy_controlled(self, target, machine, machine_match=None):
+        """True when a controlled or protected active task owns ``target``."""
+        base = state_dir()
+        if not os.path.isdir(base):
+            return False
+        try:
+            names = os.listdir(base)
+        except OSError:
+            raise ControlledTransitionError(8, "E_ROUTE_DENIED", "bad_record")
+        now = time.time()
+        for fn in names:
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(base, fn)) as f:
+                    rec = json.load(f)
+            except Exception:
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "bad_record")
+            if not isinstance(rec, dict):
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "bad_record")
+            if (rec.get("target_pane") or rec.get("target")) != target:
+                continue
+            if not _same_machine(rec, machine, machine_match,
+                                 target_machine=True):
+                continue
+            if not _record_occupies_seat(rec):
+                continue
+            if rec.get("record_kind") in ("trusted_peer",
+                                          "cross_tier_downlink"):
+                expires = rec.get("expires_at")
+                if (rec.get("status") == "running"
+                        and not isinstance(expires, bool)
+                        and isinstance(expires, (int, float))
+                        and math.isfinite(expires) and now >= expires):
+                    continue
+            return True
+        return False
+
+    def create_controlled_exclusive(self, shortid, fields):
+        """Atomically create one new controlled record without overwriting."""
+        p = _path(shortid)
+        base = os.path.dirname(p)
+        rec = dict(fields)
+        rec["shortid"] = shortid
+        tmp = f"{p}.tmp.{os.getpid()}.{os.urandom(4).hex()}"
+        fd = None
+        try:
+            data = json.dumps(rec, ensure_ascii=True, separators=(",", ":"))
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            raw = data.encode("ascii")
+            written = 0
+            while written < len(raw):
+                written += os.write(fd, raw[written:])
+            os.fsync(fd)
+            os.close(fd)
+            fd = None
+            if os.path.lexists(p):
+                raise ControlledTransitionError(
+                    11, "E_ROUTE_DENIED", "duplicate_sid")
+            os.replace(tmp, p)
+            try:
+                dfd = os.open(base, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
+            return rec
+        except ControlledTransitionError:
+            raise
+        except Exception:
+            raise ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "create_failed")
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def mark_controlled_failed(self, shortid, expected_token, delivery="failed"):
+        """Mark one running controlled record failed after a prompt error."""
+        def mutate(rec, ts):
+            if rec.get("status") != "running":
+                return ({"changed": False, "status": rec.get("status")}, False)
+            if not hmac.compare_digest(str(rec.get("token") or ""),
+                                       str(expected_token or "")):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
+            rec["status"] = "cancelled"
+            rec["delivery"] = delivery
+            rec["updated"] = ts
+            return ({"changed": True, "status": "cancelled"}, True)
+        return self._controlled_txn(shortid, mutate)
 
     def mark_protected_delivery(self, shortid, delivery):
         if delivery not in ("pending", "sent", "uncertain", "failed"):
@@ -1475,7 +1585,7 @@ class Ledger:
                         rec = json.load(f)
                 except Exception:
                     continue  # skip bad JSON
-                if _is_controlled_rec(rec):
+                if _is_controlled_rec(rec) and rec.get("status") != "consumed":
                     stats["kept_protected"] = stats.get("kept_protected", 0) + 1
                     stats["kept_running"] += 1
                     continue

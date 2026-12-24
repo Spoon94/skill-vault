@@ -2623,6 +2623,12 @@ class TestCommandStartCallerGeneration(BindingCase):
                 self.assertEqual(snap["status"], "absent")
                 self.assertIsNone(snap["grant_id"])
                 self.assertEqual(snap["pane"], "w2:p9")
+                bask = hao._capture_trust_caller_entry(
+                    "ask", types.SimpleNamespace(classification=None, card=None))
+                self.assertEqual(bask["status"], "absent")
+                bsay = hao._capture_trust_caller_entry(
+                    "say", types.SimpleNamespace(classification=None))
+                self.assertEqual(bsay["status"], "absent")
             world = self.world()
             world.add_pane("w2:p9", label="", workspace="w2",
                            kind="claude", name="alder")
@@ -2634,9 +2640,8 @@ class TestCommandStartCallerGeneration(BindingCase):
                 snap = hao._capture_trust_caller_entry("stop", fake_args)
                 self.assertEqual(snap["status"], "present")
                 table = self.load_bindings()
-                self.assertEqual(
-                    snap["grant_id"],
-                    table["bindings"]["local|w2:p9"]["grant_id"])
+                expected_grant = table["bindings"]["local|w2:p9"]["grant_id"]
+                self.assertEqual(snap["grant_id"], expected_grant)
                 self.assertEqual(
                     hao._capture_trust_caller_entry(
                         "name", types.SimpleNamespace(trusted=True))[
@@ -2648,11 +2653,14 @@ class TestCommandStartCallerGeneration(BindingCase):
                         "status"], "present")
                 self.assertIsNone(hao._capture_trust_caller_entry(
                     "name", types.SimpleNamespace(trusted=False)))
-                self.assertIsNone(hao._capture_trust_caller_entry(
-                    "ask", types.SimpleNamespace(
-                        classification=None, card=None)))
-                self.assertIsNone(hao._capture_trust_caller_entry(
-                    "say", types.SimpleNamespace(classification=None)))
+                bare_ask = hao._capture_trust_caller_entry(
+                    "ask", types.SimpleNamespace(classification=None, card=None))
+                self.assertEqual(bare_ask["status"], "present")
+                self.assertEqual(bare_ask["grant_id"], expected_grant)
+                bare_say = hao._capture_trust_caller_entry(
+                    "say", types.SimpleNamespace(classification=None))
+                self.assertEqual(bare_say["status"], "present")
+                self.assertEqual(bare_say["grant_id"], expected_grant)
                 self.assertEqual(
                     hao._capture_trust_caller_entry(
                         "status", types.SimpleNamespace(show_trust=False))[

@@ -636,16 +636,21 @@ class TestOrdinaryAndRemoteRoutes(RoutesCase):
             widths={"w1:p2": 112})
         routing._ensure_fixture_identities(world)
         led = ledger_module()
+        # Human callers (no HERDR_PANE_ID) never read or write the binding table
         with mock.patch.object(led, "load_trust_bindings",
                                side_effect=AssertionError("no read")), \
                 mock.patch.object(led, "write_trust_bindings",
                                   side_effect=AssertionError("no write")):
             rc, out, err = self.run_world(
                 world, ["ask", "w1:p2", "hello", "--mode", "sentinel",
-                        "--json"], env={"HERDR_PANE_ID": "w1:p1"})
+                        "--json"], env={"HERDR_PANE_ID": None})
             self.assertEqual(rc, 0, (out, err))
             rc, out, err = self.run_world(
                 world, ["say", "w1:p2", "hello", "--json"],
+                env={"HERDR_PANE_ID": None})
+            self.assertEqual(rc, 0, (out, err))
+            rc, out, err = self.run_world(
+                world, ["name", "w1:p2", "cedar", "--json"],
                 env={"HERDR_PANE_ID": "w1:p1"})
             self.assertEqual(rc, 0, (out, err))
 
@@ -3934,7 +3939,7 @@ class TestCommandStartCallerGeneration(RoutesCase):
             [a[:3] for _m, a in world.calls],
             [("agent", "get", "w2:p1"), ("pane", "get", "w2:p1")])
 
-    def test_ordinary_commands_with_table_present_never_read_bindings(self):
+    def test_ordinary_commands_binding_table_read_rules(self):
         self.reset_state()
         world = World(
             local_panes=[
@@ -3959,22 +3964,40 @@ class TestCommandStartCallerGeneration(RoutesCase):
                 mock.patch.object(led, "write_trust_bindings",
                                   side_effect=AssertionError("no write")):
             for argv, extra in (
-                    (["ask", "w1:p2", "hello", "--mode", "sentinel",
-                      "--json"], {}),
-                    (["say", "w1:p2", "hello", "--json"], {}),
                     (["name", "w1:p2", "cedar", "--json"], {}),
                     (["list", "--json"], {}),
                     (["doctor", "--json"], {"HERDR_ENV": "1"})):
                 with self.subTest(argv=argv[0]):
-                    env = {"HERDR_PANE_ID": "w1:p1"}
-                    env.update(extra)
-                    rc, out, err = self.run_world(
-                        world, argv, env=env)
+                    env = {"HERDR_PANE_ID": "w1:p1", **extra}
+                    rc, out, err = self.run_world(world, argv, env=env)
                     if argv[0] == "doctor":
                         self.assertIn(rc, (0, 8), (out, err))
                         self.assertIn("checks", json.loads(out.strip()))
                     else:
                         self.assertEqual(rc, 0, (out, err))
+        for argv in (["ask", "w1:p2", "hello", "--mode", "sentinel", "--json"],
+                     ["say", "w1:p2", "hello", "--json"]):
+            with self.subTest(bare=argv[0]):
+                with mock.patch.object(led, "write_trust_bindings",
+                                       side_effect=AssertionError("no write")):
+                    with mock.patch.object(led, "load_trust_bindings",
+                                           wraps=led.load_trust_bindings) as loader:
+                        self.run_world(world, argv, env={"HERDR_PANE_ID": "w1:p1"})
+                        self.assertEqual(loader.call_count, 1,
+                                         (argv[0], loader.call_count))
+        world.reset_calls()
+        self.run_world(world, ["ask", "w1:p2", "hello", "--mode", "sentinel", "--json"],
+                       env={"HERDR_PANE_ID": "w1:p1"})
+        def _seq(calls):
+            return [(c[1][:3] if c[1][:2] == ("agent", "prompt") else c[1])
+                    for c in calls]
+        with_table_seq = _seq(world.calls)
+        world.reset_calls()
+        os.remove(os.path.join(self.state, ".trust-bindings"))
+        self.run_world(world, ["ask", "w1:p2", "hello", "--mode", "sentinel", "--json"],
+                       env={"HERDR_PANE_ID": "w1:p1"})
+        no_table_seq = _seq(world.calls)
+        self.assertEqual(with_table_seq, no_table_seq)
 
 
 if __name__ == "__main__":
