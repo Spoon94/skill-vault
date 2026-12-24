@@ -122,6 +122,16 @@ class TestFormationCmd(FormationCase):
         self.assertEqual(rc, 2)
         self.assertIn("names", str(data))
 
+    def test_formation_json_includes_role_catalog(self):
+        rc, data, _, _ = self.call(None, [], [])
+        self.assertEqual(rc, 0)
+        self.assertIn("roles", data)
+        self.assertEqual(len(data["roles"]), 76)
+        self.assertEqual(data["formations"]["standard"]["worker"], "developer")
+        self.assertEqual(data["roles"]["fullstackdeveloper"]["tier"], "low")
+        self.assertTrue(data["roles"]["accountant"]["deliverable"])
+        self.assertTrue(data["roles"]["developer"]["forbid"])
+
 
 class TestCompactFormation(FormationCase):
     def test_compact_three_pane_dry_run(self):

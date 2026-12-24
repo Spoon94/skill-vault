@@ -2926,7 +2926,7 @@ def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
     nm = _load_module("names", "names.py")
     if not name:
         if _JSON_OUTPUT:
-            _json_out({"formations": nm.FORMATIONS})
+            _json_out({"formations": nm.FORMATIONS, "roles": nm.ROLES})
         else:
             for fname, slots in nm.FORMATIONS.items():
                 print(f"{fname}: " + ", ".join(
