@@ -7634,17 +7634,14 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
         coordinator = bool(
             active_binding
             and caller_probe.get("kind") == "trusted_coordinator")
-        requester_match = bool(
-            active_binding
-            and any(r.get("caller_pane") == cpane
-                    for r in controlled_here))
-        if coordinator and not requester_match:
+        if coordinator:
             controlled_viewer = None
+            allow_controlled = True
         else:
             allow_controlled = True
-            controlled_viewer = (cpane, cgrant)
-            if not coordinator:
-                hide_untrusted = True
+            controlled_viewer = ((cpane, cgrant) if active_binding
+                                 else (None, None))
+            hide_untrusted = True
     procs = [] if (machine or hide_untrusted) else pane_processes(pane)
     classes = {} if hide_untrusted else classify_processes(
         procs, pane, (ag or {}).get("agent")
@@ -7846,10 +7843,8 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                 and isinstance(caller_ag.get("agent"), str)
                 and caller_ag.get("agent").strip()):
             caller_agent_kind = caller_ag.get("agent")
-        if (caller.get("kind") == "trusted_coordinator"
-                or target_actor.get("kind") == "trusted_coordinator"):
-            if _caller_process_binding(caller_pane, caller_agent_kind) is None:
-                return _policy_fail("E_TRUST_AUTHORITY")
+        if _caller_process_binding(caller_pane, caller_agent_kind) is None:
+            return _policy_fail("E_TRUST_AUTHORITY")
         _tag, _trec, terr = _verify_trusted_pane(
             pane, machine=machine, expected_label=label,
             require_trusted=True, in_trust_lock=False)
@@ -7879,12 +7874,9 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                         in_trust_lock=True)
                     if rc_chk is not None:
                         return rc_chk
-                    if (caller.get("kind") == "trusted_coordinator"
-                            or target_actor.get("kind")
-                            == "trusted_coordinator"):
-                        if _caller_process_binding(
-                                caller_pane, caller_agent_kind) is None:
-                            return _policy_fail("E_TRUST_AUTHORITY")
+                    if _caller_process_binding(
+                            caller_pane, caller_agent_kind) is None:
+                        return _policy_fail("E_TRUST_AUTHORITY")
                     _tag2, _trec2, terr2 = _verify_trusted_pane(
                         pane, machine=machine,
                         expected_grant_id=peer_target_grant,

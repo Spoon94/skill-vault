@@ -141,12 +141,14 @@ class TestR2PeerSayLockAndOwnership(G3RegressionCase):
         self.assertEqual(seen[0][0], 0, seen)   # L1 released before prompt
 
     def test_peer_say_refuses_when_caller_process_does_not_match(self):
-        w = self.seed_into_state()
-        with mock.patch.object(hao, "_caller_process_binding", return_value=None):
-            rc, out, err = self.run_env(
-                w, ["say", "w1:p4", "plain peer message for review", "--json"], "w1:p1")
-        self.assertNotEqual(rc, 0, (out, err))
-        self.assertEqual(w.prompt_calls(), [])
+        for caller, target in (("w1:p1", "w1:p4"), ("w1:p4", "w1:p3")):
+            with self.subTest(caller=caller, target=target):
+                w = self.seed_into_state()
+                with mock.patch.object(hao, "_caller_process_binding", return_value=None):
+                    rc, out, err = self.run_env(
+                        w, ["say", target, "plain peer message for review", "--json"], caller)
+                self.assertNotEqual(rc, 0, (out, err))
+                self.assertEqual(w.prompt_calls(), [])
 
 
 class TestR3AnchorsAndTokenChecks(G3RegressionCase):
@@ -312,17 +314,31 @@ class TestR6R7LedgerLifecycle(G3RegressionCase):
 class TestR8R9StatusAndRoutes(G3RegressionCase):
     def test_status_hides_other_requesters_new_task_from_previous_requester(self):
         w = self.seed_into_state()
-        r1 = self._dispatch_one(w, "w1:p2", "task from first requester", "w1:p1", "cross_tier_downlink")
+        r1 = self._dispatch_one(w, "w1:p2", "task from first requester", "w1:p4", "cross_tier_downlink")
         self.run_env(w, ["done", r1["token"], "--summary", "reply one", "--json"], "w1:p2")
-        self.run_env(w, ["wait", "w1:p2", r1["token"], "--timeout", "2", "--json"], "w1:p1")
+        self.run_env(w, ["wait", "w1:p2", r1["token"], "--timeout", "2", "--json"], "w1:p4")
         r2 = self._dispatch_one(w, "w1:p2", "secret detail from second requester", "w1:p3", "cross_tier_downlink")
         sid2 = r2.get("shortid") or r2.get("_shortid")
-        rc_old, out_old, err_old = self.run_env(w, ["status", "w1:p2", "--json"], "w1:p1")
+        rc_old, out_old, err_old = self.run_env(w, ["status", "w1:p2", "--json"], "w1:p4")
         self.assertEqual(rc_old, 0, (out_old, err_old))
         self.assertNotIn(sid2, out_old)
         rc_own, out_own, err_own = self.run_env(w, ["status", "w1:p2", "--json"], "w1:p3")
         self.assertEqual(rc_own, 0, (out_own, err_own))
         self.assertIn(sid2, out_own)
+        rc_c, out_c, err_c = self.run_env(w, ["status", "w1:p2", "--json"], "w1:p1")
+        self.assertEqual(rc_c, 0, (out_c, err_c))
+        self.assertIn(sid2, out_c)
+
+    def test_status_active_coordinator_with_history_still_sees_all_non_tombstone(self):
+        w = self.seed_into_state()
+        r0 = self._dispatch_one(w, "w1:p2", "earlier task by coordinator", "w1:p1", "cross_tier_downlink")
+        self.run_env(w, ["done", r0["token"], "--summary", "earlier reply", "--json"], "w1:p2")
+        self.run_env(w, ["wait", "w1:p2", r0["token"], "--timeout", "2", "--json"], "w1:p1")
+        r2 = self._dispatch_one(w, "w1:p2", "new handler task detail", "w1:p3", "cross_tier_downlink")
+        sid2 = r2.get("shortid") or r2.get("_shortid")
+        rc_c, out_c, err_c = self.run_env(w, ["status", "w1:p2", "--json"], "w1:p1")
+        self.assertEqual(rc_c, 0, (out_c, err_c))
+        self.assertIn(sid2, out_c)
 
     def test_stop_prescan_listdir_error_fails_closed_without_keys(self):
         w = self.seed_into_state()

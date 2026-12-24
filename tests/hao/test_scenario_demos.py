@@ -25,7 +25,7 @@ hao = TBR.hao
 class ScenarioDemoCase(TBR.RoutesCase):
     @contextlib.contextmanager
     def proc_sim(self):
-        state = {"proc_pane": None, "gen": {}}
+        state = {"proc_pane": "w1:p1", "gen": {}}
 
         def _sample_for(pane):
             base = state["gen"].get(pane)
