@@ -132,6 +132,26 @@ class TestFormationCmd(FormationCase):
         self.assertTrue(data["roles"]["accountant"]["deliverable"])
         self.assertTrue(data["roles"]["developer"]["forbid"])
 
+    def test_formation_names_denylist_precheck_zero_partial_rename(self):
+        bad_cases = (
+            ["heron", "cor" + "set", "wren", "falcon"],
+            ["heron", "muse", "wren", "falcon"],
+            ["heron", "wait", "wren", "falcon"],
+        )
+        for bad_names in bad_cases:
+            with self.subTest(bad=bad_names[1]):
+                for dry in (False, True):
+                    rc, data, text, calls = self.call(
+                        "standard", PAIRS, bad_names, dry_run=dry)
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(
+                        data.get("error"),
+                        "--names contains a reserved or disallowed name")
+                    self.assertNotIn(bad_names[1], text)
+                    writes = [c for c in calls
+                              if c[:2] in (["agent", "rename"], ["pane", "rename"])]
+                    self.assertEqual(writes, [])
+
 
 class TestCompactFormation(FormationCase):
     def test_compact_three_pane_dry_run(self):

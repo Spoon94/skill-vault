@@ -1,4 +1,5 @@
 import unittest
+import hashlib
 import os
 import types
 from importlib.machinery import SourceFileLoader
@@ -50,6 +51,39 @@ class TestName(unittest.TestCase):
             return 0, "{}", ""
         with mock.patch.object(hao, "run_herdr", side_effect=stub):
             self.assertEqual(cmd_clear("w2:p9", False, True), 0)  # dry_run=True, no real clear
+
+    def test_name_blocks_reserved_cli_and_sensitive_names_with_zero_calls(self):
+        names_mod = hao._load_module("names", "names.py")
+        cases = [("wait", {}), ("muse", {}), ("cor" + "set", {}),
+                 ("ci" + "gar", {"role": "analyst", "trusted": True})]
+        with mock.patch.object(names_mod, "GRAY_DIGESTS",
+                               names_mod.GRAY_DIGESTS | {hashlib.sha256(b"quux").hexdigest()}):
+            cases.append(("quux", {}))
+            for bad_name, extra_kw in cases:
+                with self.subTest(bad=bad_name):
+                    hao._ERROR_DETAIL = None
+                    with mock.patch.object(hao, "run_herdr",
+                                           side_effect=AssertionError("no herdr call allowed")):
+                        rc = hao.cmd_name("w2:p9", bad_name, **extra_kw)
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(hao._ERROR_DETAIL,
+                                     "name is reserved or not allowed")
+                    self.assertNotIn(bad_name, hao._ERROR_DETAIL)
+                    hao._ERROR_DETAIL = None
+
+    def test_name_benign_custom_names_still_pass_dry_run(self):
+        for good in ("bilbo", "hawk", "quux"):
+            def stub(args, machine=None):
+                if args[:2] == ["agent", "list"]:
+                    return 0, '{"result":{"agents":[]}}', ""
+                if args[:2] == ["pane", "list"]:
+                    return 0, '{"result":{"panes":[]}}', ""
+                if args[:2] == ["pane", "get"]:
+                    return 0, '{"result":{"pane":{"pane_id":"w2:p9","label":""}}}', ""
+                return 0, "{}", ""
+            with mock.patch.object(hao, "run_herdr", side_effect=stub):
+                self.assertEqual(
+                    hao.cmd_name("w2:p9", good, role="developer", dry_run=True), 0)
 
 
 if __name__ == "__main__":

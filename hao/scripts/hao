@@ -2588,6 +2588,9 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
         _set_error(f"invalid name {name!r}; expected ^[a-z]{{4,6}}$")
         return 2
     nm = _load_module("names", "names.py")
+    if nm.is_blocked_name(name, nm.RESERVED):
+        _set_error("name is reserved or not allowed")
+        return 2
     b = _boundary()
     roles = set(nm.ROLES)
     clear_role = role == ""
@@ -2966,6 +2969,8 @@ def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
     for n in names_list:
         if not validate_name(n):
             return _formation_fail(2, f"invalid name {n!r}; expected ^[a-z]{{4,6}}$")
+        if nm.is_blocked_name(n, nm.RESERVED):
+            return _formation_fail(2, "--names contains a reserved or disallowed name")
     if _formation_trusted_precheck(parsed, machine):
         return _policy_fail("E_TRUST_BINDING")
     assigned, applied = [], []
@@ -3341,10 +3346,10 @@ _LOAD_MODULE_SELF = _load_module.__code__.co_filename
 def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
                 custom=None):
     nm = _load_module("names", "names.py")
-    NAMES, RESERVED, GRAY = nm.NAMES, nm.RESERVED, nm.GRAY
+    NAMES = nm.NAMES
     if custom is not None:
-        if not validate_name(custom) or custom in RESERVED or custom in GRAY:
-            _set_error("invalid custom name; expected ^[a-z]{4,6}$ and not reserved/gray")
+        if not validate_name(custom) or nm.is_blocked_name(custom, nm.RESERVED):
+            _set_error("invalid custom name; expected ^[a-z]{4,6}$ and not on reserved/cli-kind/sensitive denylist")
             return 2
         cands = [custom]
         out = {"group": "custom", "reason": "custom name",
@@ -3390,7 +3395,7 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
         if score > best_score:
             best, best_score = g, score
     info = NAMES[best]
-    cands = [n for n in info["names"] if n not in live and n not in RESERVED and n not in GRAY]
+    cands = [n for n in info["names"] if n not in live and not nm.is_blocked_name(n, nm.RESERVED)]
     out = {
         "group": best,
         "reason": f"keywords matched {best_score}",
