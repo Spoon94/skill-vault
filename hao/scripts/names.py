@@ -449,3 +449,180 @@ FORMATIONS = _load_formations()
 
 def formation_of(name):
     return FORMATIONS.get(name)
+
+
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+def dedup_keywords(seq):
+    """Deduplicate keywords preserving first appearance (case-insensitive for ASCII)."""
+    seen, out = set(), []
+    for item in seq:
+        if not item:
+            continue
+        key = item.lower() if item.isascii() else item
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def score_keywords(task, kw_zh, kw_en):
+    """Score ``task`` against zh/en keyword sequences.
+
+    - Deduplicates each list separately preserving first order.
+    - Pure-ASCII keywords in EITHER list match on case-insensitive word boundaries
+      (weight: len(k.replace(" ", "")) * 2 for multi-word phrases, else len(k)).
+    - CJK-containing keywords match by substring (weight: len(k)**2 if len>=3 else len(k)).
+    """
+    score = 0
+    matched = []
+    for k in dedup_keywords(kw_zh):
+        if CJK_RE.search(k):
+            if k in task:
+                score += (len(k) * len(k) if len(k) >= 3 else len(k))
+                matched.append(k)
+        else:
+            if re.search(r"\b" + re.escape(k) + r"\b", task, re.IGNORECASE):
+                score += (len(k.replace(" ", "")) * 2 if " " in k else len(k))
+                matched.append(k)
+    for k in dedup_keywords(kw_en):
+        if re.search(r"\b" + re.escape(k) + r"\b", task, re.IGNORECASE):
+            score += (len(k.replace(" ", "")) * 2 if " " in k else len(k))
+            matched.append(k)
+    return score, matched
+
+
+ROLE_HINTS = {
+    'strategist': (('战略规划', '方向决策', '路线取舍'), ('strategy', 'tradeoff', 'roadmap direction')),
+    'prodmanager': (('产品需求', '需求范围', '产品规划', '优先级'), ('product requirement', 'prd', 'product scope')),
+    'planner': (('规格说明', '验收标准', '实施方案'), ('specification', 'acceptance criteria', 'implementation plan')),
+    'architect': (('系统架构', '技术架构', '架构设计', '技术方案'), ('system architecture', 'architecture design', 'technical design')),
+    'arbiter': (('终审裁决', '最终裁决', '方案仲裁'), ('final review', 'adjudication', 'arbiter')),
+    'domainarchitect': (('领域建模', '微服务边界', '领域边界', '限界上下文'), ('ddd', 'bounded context', 'domain modeling', 'microservice boundary')),
+    'projectmanager': (('项目排期', '任务拆解', '进度跟踪', '里程碑'), ('project schedule', 'milestone', 'sprint planning')),
+    'orchestrator': (('任务编排', '跨席协调', '路由调度'), ('orchestration', 'dispatch', 'handoff')),
+    'techlead': (('拆卡验收', '交付门禁', '技术负责'), ('tech lead', 'delivery gate', 'task breakdown')),
+    'synthesizer': (('多方汇总', '综合提炼', '观点收敛'), ('synthesize', 'distill', 'consolidation')),
+    'execassistant': (('下周日程', '日程安排', '差旅安排', '行程安排', '日程'), ('schedule', 'itinerary', 'travel')),
+    'supplyplanner': (('门店补货', '安全库存', '补货计划', '库存计划', '缺货预警'), ('replenishment', 'safety stock', 'inventory plan')),
+    'campaignplanner': (('品牌活动', '活动策划', '投放排期', '营销活动'), ('campaign', 'brand event', 'launch campaign')),
+    'incidentcommander': (('线上故障', '故障止血', '故障处置', '协调止损', '根因复盘', '故障复盘'), ('incident command', 'outage', 'sev1', 'postmortem')),
+    'designer': (('模块设计', '数据结构设计', '组件设计'), ('component design', 'interface design')),
+    'uxdesigner': (('交互设计', '用户体验', '页面流程'), ('ux design', 'interaction design', 'wireframe')),
+    'reviewer': (('代码评审', '代码审查', '审查', '审阅'), ('code review', 'review', 'pr')),
+    'evaluator': (('质量评分', '打分评估', '效果评估'), ('scorecard', 'quality evaluation')),
+    'analyst': (('定量分析', '指标趋势', '问题定位'), ('metrics analysis', 'trend analysis')),
+    'auditor': (('合规审计', '安全审计', '制度检查'), ('compliance audit', 'security audit')),
+    'businessanalyst': (('毛利下滑', '毛利变化', '毛利', '经营复盘', '季度经营', '归因表', '业务分析'), ('gross margin', 'attribution', 'business analysis')),
+    'financeanalyst': (('预算偏差', '核对预算', '现金流', '预算执行', '财务分析', '季度经营', '经营复盘'), ('budget variance', 'cashflow', 'financial analysis')),
+    'contractreviewer': (('采购合同', '违约条款', '合同审阅', '审阅合同', '合同条款'), ('contract review', 'clause', 'breach', 'nda')),
+    'procurementanalyst': (('供应商', '报价和交期', '比价表', '采购比价', '供应商报价'), ('vendor quote', 'supplier', 'procurement')),
+    'coursedesigner': (('入职课程', '新员工入职', '课程大纲', '培训课程', '课程设计'), ('onboarding course', 'curriculum', 'syllabus', 'training course')),
+    'uxresearcher': (('用户反馈', '用户研究', '可用性测试', '用户访谈'), ('user feedback', 'usability', 'ux research')),
+    'pricinganalyst': (('定价策略', '新品定价', '价格区间', '敏感性分析'), ('pricing strategy', 'price tier', 'elasticity')),
+    'factchecker': (('学术论文', '核对引文', '引文核对', '事实核查'), ('fact check', 'citation', 'academic paper', 'verify sources')),
+    'apidesigner': (('接口兼容', '版本演进', '契约设计', '接口契约', '兼容性'), ('api', 'openapi', 'graphql', 'versioning', 'compatibility')),
+    'reconanalyst': (('支付对账', '退款差异', '资金差异', '核对资金', '对账'), ('reconciliation', 'recon', 'settlement variance', 'refund diff')),
+    'aievalengineer': (('大模型评测', '工具调用回归', '评测标准', '回归报告', '模型评测'), ('llm eval', 'tool regression', 'eval rubric')),
+    'developer': (('功能开发', '功能实现', '编写代码'), ('implement', 'build', 'adapter', 'feature')),
+    'frontenddeveloper': (('前端开发', '前端页面', '前端组件'), ('frontend', 'css', 'typescript ui')),
+    'backenddeveloper': (('后端开发', '后端服务', '服务端接口'), ('backend', 'service endpoint', 'rest api')),
+    'debugger': (('缺陷修复', '排错', '定位缺陷', '调试修复'), ('debug', 'bugfix', 'fix bug', 'troubleshoot')),
+    'refactorer': (('代码重构', '结构优化', '重构清理'), ('refactor', 'cleanup', 'deduplicate')),
+    'testengineer': (('单元测试', '集成测试', '补充测试', '测试用例'), ('unit test', 'integration test', 'test fixture')),
+    'accessibilitytester': (('无障碍走查', '无障碍', '浏览器兼容', '读屏'), ('accessibility', 'a11y', 'wcag', 'screen reader')),
+    'mobiledeveloper': (('客户端适配', '移动端', '安卓适配', '苹果适配'), ('ios', 'android', 'mobile', 'flutter', 'swift', 'kotlin')),
+    'desktopdeveloper': (('桌面端', '内存泄漏', '桌面应用'), ('desktop', 'electron', 'memory leak')),
+    'jvmengineer': (('并发排障', '死锁', '线程竞争', '垃圾回收'), ('java', 'jvm', 'gc', 'jstack', 'thread dump')),
+    'middlewareengineer': (('分布式事务', '消息幂等', '消息队列', '补偿机制'), ('distributed transaction', 'idempotency', 'middleware', 'kafka')),
+    'databaseengineer': (('慢查询优化', '慢查询', '索引设计', '执行计划'), ('sql', 'slow query', 'index design', 'postgres', 'mysql')),
+    'migrationengineer': (('分库分表', '不停机迁移', '数据迁移', '零停机迁移'), ('sharding', 'zero downtime', 'data migration')),
+    'performanceengineer': (('容量压测', '性能调优', '压测模型', '容量基线'), ('load test', 'capacity', 'performance tuning', 'profiling', 'benchmark')),
+    'automationtester': (('自动化回归', '端到端用例', '自动化测试'), ('e2e', 'automation', 'regression suite', 'playwright')),
+    'identityengineer': (('会话鉴权', '授权矩阵', '身份认证', '权限边界'), ('authn', 'authz', 'identity', 'session binding', 'oauth')),
+    'agentengineer': (('会话鉴权', '工具调用边界', '多代理', '智能体编排'), ('multi agent', 'agent workflow', 'tool calling', 'mcp')),
+    'paymentengineer': (('支付对账', '支付故障', '支付链路', '交易链路', '退款差异', '支付'), ('payment', 'refund', 'settlement', 'checkout')),
+    'retrievalengineer': (('知识库召回', '召回优化', '排序效果', '检索评测'), ('rag', 'retrieval', 'vector search', 'rerank', 'recall')),
+    'fullstackdeveloper': (('全栈开发', '全栈功能', '前后端贯通'), ('fullstack', 'full stack')),
+    'mlengineer': (('模型训练', '微调模型', '推理服务', '特征管道'), ('model training', 'finetune', 'inference serving')),
+    'securityengineer': (('漏洞修复', '安全加固', '沙箱隔离', '加密实现'), ('security fix', 'hardening', 'sandbox', 'vulnerability fix')),
+    'explorer': (('代码搜索', '仓库摸底', '目录定位'), ('codebase search', 'explore repo')),
+    'researcher': (('文献调研', '资料查证', '技术调研'), ('literature research', 'technical research')),
+    'docwriter': (('技术文档', '使用指南', '说明文档'), ('readme', 'documentation', 'docs')),
+    'devopsengineer': (('运维部署', '流水线维护', '基础设施运维'), ('devops', 'deployment', 'ci pipeline')),
+    'dataengineer': (('数据管道', '离线数仓', '数据同步'), ('etl', 'data pipeline', 'warehouse')),
+    'promptengineer': (('提示词优化', '提示词', '系统提示'), ('prompt', 'system prompt', 'prompt template')),
+    'memorycurator': (('记忆整理', '知识库归档', '上下文沉淀'), ('memory curation', 'knowledge base')),
+    'minuteswriter': (('会议纪要', '行动清单', '纪要整理'), ('meeting minutes', 'action items')),
+    'accountant': (('月末关账', '费用报销', '报销核对', '凭证核对', '关账'), ('month end', 'expense claim', 'voucher', 'accounting')),
+    'recruiter': (('面试提纲', '候选人', '岗位能力', '招聘面试'), ('interview guide', 'recruiting', 'hiring', 'candidate')),
+    'presalesconsultant': (('客户拜访', '售前演示', '演示脚本', '售前方案'), ('presales', 'demo script', 'client discovery')),
+    'supportspecialist': (('整理客诉', '客诉', '客户投诉', '回复草稿'), ('customer complaint', 'support ticket', 'escalation')),
+    'copywriter': (('新品种草', '种草文案', '渠道文案', '文案撰写'), ('copywriting', 'marketing copy', 'tagline')),
+    'videoeditor': (('短视频', '分镜', '剪辑方案', '视频剪辑'), ('short video', 'storyboard', 'video editing')),
+    'translator': (('英译中', '中译英', '翻译', '统一术语', '术语表'), ('translate', 'translation', 'glossary', 'l10n')),
+    'marketresearcher': (('竞品定价', '竞品矩阵', '竞品分析', '市场调研'), ('competitor', 'market research')),
+    'slidedesigner': (('演示文稿', '汇报演示', '汇报材料', '经营汇报', '季度经营', '经营复盘'), ('slide deck', 'slides', 'presentation')),
+    'releaseengineer': (('灰度发布', '回滚演练', '发布检查', '发布演练'), ('ci/cd', 'cicd', 'canary', 'rollback', 'release pipeline')),
+    'platformengineer': (('容器排障', '容器调度', '平台工程'), ('kubernetes', 'k8s', 'helm', 'container', 'platform')),
+    'reliabilityengineer': (('线上故障', '故障止血', '根因复盘', '故障复盘', '可靠性'), ('sre', 'slo', 'reliability', 'fault tolerance')),
+    'telemetryengineer': (('可观测性', '链路追踪', '告警规则', '监控埋点'), ('observability', 'telemetry', 'tracing', 'otel', 'prometheus')),
+    'dataqualityengineer': (('数据质量', '指标口径', '质量校验', '异常样本'), ('data quality', 'metric definition', 'anomaly sample')),
+    'datascientist': (('统计建模', '假设检验', '因果分析', '实验统计'), ('statistics', 'causal analysis', 'hypothesis test')),
+}
+
+GROUP_DEFAULT_ROLES = {
+    'Planning & Orchestration': ('planner', 'orchestrator'),
+    'Product & Requirements': ('prodmanager', 'pricinganalyst'),
+    'User Research': ('uxresearcher', 'marketresearcher'),
+    'Architecture & Interfaces': ('architect', 'apidesigner'),
+    'Design & Experience': ('uxdesigner', 'designer'),
+    'Visual & Brand': ('designer', 'slidedesigner'),
+    'Frontend Experience': ('frontenddeveloper', 'accessibilitytester'),
+    'Backend Services': ('backenddeveloper', 'middlewareengineer'),
+    'Mobile & Desktop': ('mobiledeveloper', 'desktopdeveloper'),
+    'Implementation & Build': ('developer', 'fullstackdeveloper'),
+    'Data Engineering': ('dataengineer', 'dataqualityengineer'),
+    'Data Science': ('datascientist', 'analyst'),
+    'Machine Learning': ('mlengineer', 'aievalengineer'),
+    'Testing & Experiments': ('testengineer', 'automationtester'),
+    'Debugging & Fixes': ('debugger', 'reliabilityengineer'),
+    'Verification & Review': ('reviewer', 'evaluator'),
+    'Security & Privacy': ('securityengineer', 'identityengineer'),
+    'Infrastructure': ('platformengineer', 'devopsengineer'),
+    'Release & Operations': ('releaseengineer', 'incidentcommander'),
+    'Monitoring & Cost': ('telemetryengineer', 'analyst'),
+    'Networking & Communication': ('platformengineer', 'middlewareengineer'),
+    'Storage & Retrieval': ('databaseengineer', 'migrationengineer'),
+    'Research & Retrieval': ('researcher', 'factchecker'),
+    'Docs & Writing': ('docwriter', 'minuteswriter'),
+    'Localization & Translation': ('translator',),
+    'Compliance & Governance': ('auditor', 'contractreviewer'),
+    'Legal & Risk': ('contractreviewer', 'auditor'),
+    'Teaching & Explanation': ('coursedesigner', 'docwriter'),
+    'Support & Success': ('supportspecialist',),
+    'Sales & Marketing': ('campaignplanner', 'presalesconsultant'),
+    'Content & Social': ('copywriter', 'videoeditor'),
+    'Finance & Billing': ('financeanalyst', 'accountant'),
+    'HR & Recruiting': ('recruiter',),
+    'Project Management': ('projectmanager', 'execassistant'),
+    'Procurement & Supply Chain': ('supplyplanner', 'procurementanalyst'),
+    'Ecosystem & Partnerships': ('presalesconsultant', 'businessanalyst'),
+    'Strategy & Analysis': ('strategist', 'businessanalyst'),
+    'Creativity & Ideas': ('copywriter', 'designer'),
+    'Ethics & Safety': ('auditor', 'aievalengineer'),
+    'Domain Experts': ('domainarchitect', 'businessanalyst'),
+}
+
+def suggest_roles_for(task, names_group):
+    ranked = []
+    for role in ROLES:
+        score, matched = score_keywords(task, *ROLE_HINTS[role])
+        if score > 0:
+            ranked.append((score, role, matched))
+    ranked.sort(key=lambda row: -row[0])
+    if not ranked and names_group is not None:
+        ranked = [(0, role, ["domain:" + names_group])
+                  for role in GROUP_DEFAULT_ROLES[names_group]]
+    return [dict(role=role, **ROLES[role], matched_by=matched)
+            for _, role, matched in ranked[:3]]

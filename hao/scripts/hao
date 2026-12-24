@@ -3344,16 +3344,23 @@ def _load_module(name, filename):
 _LOAD_MODULE_SELF = _load_module.__code__.co_filename
 
 def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
-                custom=None):
+                custom=None, count=3, offset=0):
     nm = _load_module("names", "names.py")
     NAMES = nm.NAMES
+    if (isinstance(count, bool) or not isinstance(count, int)
+            or not 1 <= count <= 20):
+        _set_error("count must be an integer from 1 to 20")
+        return 2
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        _set_error("offset must be a non-negative integer")
+        return 2
     if custom is not None:
         if not validate_name(custom) or nm.is_blocked_name(custom, nm.RESERVED):
-            _set_error("invalid custom name; expected ^[a-z]{4,6}$ and not on reserved/cli-kind/sensitive denylist")
+            _set_error("invalid custom name; expected ^[a-z]{4,6}$ and not on "
+                       "reserved/cli-kind/sensitive denylist")
             return 2
-        cands = [custom]
         out = {"group": "custom", "reason": "custom name",
-               "candidates": cands}
+               "candidates": [custom]}
         if json_out:
             return out
         print(f"custom: {custom}")
@@ -3363,7 +3370,8 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
         if rc != 0:
             return fail(8, f"herdr agent list failed: {err.strip() or rc}")
         try:
-            live_names = [a.get("name") for a in json.loads(out)["result"]["agents"]] if out else []
+            live_names = ([a.get("name") for a in json.loads(out)["result"]["agents"]]
+                          if out else [])
         except Exception:
             return fail(8, "herdr returned invalid JSON for agent list")
     if label_roles is None:
@@ -3371,39 +3379,66 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
         if rc != 0:
             return fail(8, f"herdr pane list failed: {err.strip() or rc}")
         try:
-            label_roles = [p.get("label") for p in json.loads(out)["result"]["panes"] if p.get("label")]
+            label_roles = ([p.get("label") for p in json.loads(out)["result"]["panes"]
+                            if p.get("label")] if out else [])
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane list")
+
     def _role(lbl):
         parsed = _parse_label(lbl or "")
         return parsed["name"] if parsed["name"] else lbl
+
     live = set(live_names or []) | set(_role(r) for r in (label_roles or []))
 
-    def kw_score(info):
-        s = 0
-        for k in info.get("keywords_zh", []):
-            if k and k in task:
-                s += 1
-        for k in info.get("keywords_en", []):
-            if k and re.search(r"\b" + re.escape(k) + r"\b", task, re.IGNORECASE):
-                s += 1
-        return s
+    def _avail(g):
+        return [n for n in NAMES[g]["names"]
+                if n not in live and validate_name(n)
+                and not nm.is_blocked_name(n, nm.RESERVED)]
 
-    best, best_score = None, -1
+    scored = []
     for g, info in NAMES.items():
-        score = kw_score(info)
-        if score > best_score:
-            best, best_score = g, score
-    info = NAMES[best]
-    cands = [n for n in info["names"] if n not in live and not nm.is_blocked_name(n, nm.RESERVED)]
-    out = {
+        sc, m = nm.score_keywords(task, info["keywords_zh"], info["keywords_en"])
+        scored.append((g, sc, list(dict.fromkeys(m))))
+    ordered = sorted(scored, key=lambda row: -row[1])
+    best, best_score, best_m = ordered[0]
+    available = _avail(best)
+    available_count = len(available)
+    candidates = available[offset:offset + count]
+    has_more = offset + len(candidates) < available_count
+    exhausted = not candidates
+    matched = best_score > 0
+    alternatives = [
+        {"group": g, "score": sc, "matched_keywords": m,
+         "candidates": _avail(g)[:3]}
+        for g, sc, m in ordered if sc > 0 and g != best
+    ][:3]
+    roles = nm.suggest_roles_for(task, best if matched else None)
+    notes = []
+    if not matched:
+        notes.append("no domain keywords matched; showing general fallback candidates")
+    if exhausted:
+        notes.append("no available names remain in this group at the requested "
+                     "offset; pass --offset 0, try an alternative domain, or "
+                     "free occupied names")
+    out_dict = {
         "group": best,
         "reason": f"keywords matched {best_score}",
-        "candidates": cands[:3],
+        "candidates": candidates,
+        "matched": matched,
+        "matched_keywords": best_m,
+        "roles": roles,
+        "alternatives": alternatives,
+        "available_count": available_count,
+        "offset": offset,
+        "has_more": has_more,
+        "exhausted": exhausted,
+        "note": "\n".join(notes),
     }
     if json_out:
-        return out
-    print(f"{out['group']}: {', '.join(out['candidates'])}")
+        return out_dict
+    print(f"{out_dict['group']}: {', '.join(out_dict['candidates'])}")
+    for line in notes:
+        print(line)
     return 0
 
 TIER_MAX_LINES = {"top": 15, "mid": 40, "low": None}
@@ -8013,7 +8048,7 @@ def build_parser():
 
     sp = add("suggest", lambda a: cmd_suggest(a.task, a.json, a.live_names,
                                                a.live_labels, a.machine,
-                                               a.custom), ["s"],
+                                               a.custom, a.count, a.offset), ["s"],
              "Suggest short agent names from a keyword-matched pool.")
     sp.add_argument("task", help="task description used for keyword matching")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
@@ -8023,6 +8058,10 @@ def build_parser():
                     help="labels already in use; overrides automatic lookup")
     sp.add_argument("--custom", metavar="NAME", help="validate and return a custom name")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
+    sp.add_argument("--count", type=int, default=3, metavar="N",
+                    help="number of names to return (1-20, default 3)")
+    sp.add_argument("--offset", type=int, default=0, metavar="M",
+                    help="skip this many available names (default 0)")
 
     sp = add("list", lambda a: cmd_list(a.workspace or a.workspace_opt,
                                         a.machine, a.json, a.status,

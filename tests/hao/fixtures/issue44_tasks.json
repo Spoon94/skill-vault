@@ -1,0 +1,486 @@
+[
+ {
+  "category": "non_rd",
+  "task": "把会议纪要整理成行动清单",
+  "candidate_names": [
+   "notes",
+   "slate"
+  ],
+  "candidate_roles": [
+   "minuteswriter"
+  ],
+  "deliverable": "决策、责任人、期限和待确认项"
+ },
+ {
+  "category": "non_rd",
+  "task": "协调下周日程与差旅安排",
+  "candidate_names": [
+   "diary",
+   "chime"
+  ],
+  "candidate_roles": [
+   "execassistant"
+  ],
+  "deliverable": "日程冲突、行程和备选安排"
+ },
+ {
+  "category": "non_rd",
+  "task": "分析门店毛利下滑原因",
+  "candidate_names": [
+   "ratio",
+   "gain"
+  ],
+  "candidate_roles": [
+   "businessanalyst"
+  ],
+  "deliverable": "按销量、售价、成本拆分的归因表"
+ },
+ {
+  "category": "non_rd",
+  "task": "月末关账时核对费用报销",
+  "candidate_names": [
+   "books",
+   "debit"
+  ],
+  "candidate_roles": [
+   "accountant"
+  ],
+  "deliverable": "差异清单、待补凭证"
+ },
+ {
+  "category": "non_rd",
+  "task": "核对预算偏差并解释现金流变化",
+  "candidate_names": [
+   "fiscal",
+   "spend"
+  ],
+  "candidate_roles": [
+   "financeanalyst"
+  ],
+  "deliverable": "预算执行表、现金流变化说明"
+ },
+ {
+  "category": "non_rd",
+  "task": "整理候选人面试提纲",
+  "candidate_names": [
+   "folks",
+   "vitae"
+  ],
+  "candidate_roles": [
+   "recruiter"
+  ],
+  "deliverable": "岗位能力维度、结构化问题"
+ },
+ {
+  "category": "non_rd",
+  "task": "审阅采购合同的违约条款",
+  "candidate_names": [
+   "legal",
+   "court"
+  ],
+  "candidate_roles": [
+   "contractreviewer"
+  ],
+  "deliverable": "条款差异、风险点及待确认问题"
+ },
+ {
+  "category": "non_rd",
+  "task": "比较三家供应商的报价和交期",
+  "candidate_names": [
+   "bids",
+   "buyer"
+  ],
+  "candidate_roles": [
+   "procurementanalyst"
+  ],
+  "deliverable": "同口径比价表、交付风险"
+ },
+ {
+  "category": "non_rd",
+  "task": "制定门店补货与安全库存计划",
+  "candidate_names": [
+   "stock",
+   "aisle"
+  ],
+  "candidate_roles": [
+   "supplyplanner"
+  ],
+  "deliverable": "补货建议、缺货与积压预警"
+ },
+ {
+  "category": "non_rd",
+  "task": "准备客户拜访提纲和售前演示",
+  "candidate_names": [
+   "leads",
+   "client"
+  ],
+  "candidate_roles": [
+   "presalesconsultant"
+  ],
+  "deliverable": "需求问题清单、演示脚本"
+ },
+ {
+  "category": "non_rd",
+  "task": "整理客诉并拟一份回复",
+  "candidate_names": [
+   "hello",
+   "guest"
+  ],
+  "candidate_roles": [
+   "supportspecialist"
+  ],
+  "deliverable": "事件时间线、回复草稿和升级建议"
+ },
+ {
+  "category": "non_rd",
+  "task": "写一篇新品种草文案",
+  "candidate_names": [
+   "motto",
+   "slogan"
+  ],
+  "candidate_roles": [
+   "copywriter"
+  ],
+  "deliverable": "渠道文案、待核实卖点"
+ },
+ {
+  "category": "non_rd",
+  "task": "制定短视频分镜和剪辑方案",
+  "candidate_names": [
+   "clips",
+   "cine"
+  ],
+  "candidate_roles": [
+   "videoeditor"
+  ],
+  "deliverable": "分镜表、镜头时长、素材清单"
+ },
+ {
+  "category": "non_rd",
+  "task": "英译中并统一术语",
+  "candidate_names": [
+   "lingo",
+   "words"
+  ],
+  "candidate_roles": [
+   "translator"
+  ],
+  "deliverable": "译稿、术语表和歧义说明"
+ },
+ {
+  "category": "non_rd",
+  "task": "设计新员工入职课程",
+  "candidate_names": [
+   "pupil",
+   "sprout"
+  ],
+  "candidate_roles": [
+   "coursedesigner"
+  ],
+  "deliverable": "课程大纲、练习和考核标准"
+ },
+ {
+  "category": "non_rd",
+  "task": "梳理竞品定价与用户反馈",
+  "candidate_names": [
+   "crowd",
+   "polls"
+  ],
+  "candidate_roles": [
+   "marketresearcher",
+   "uxresearcher"
+  ],
+  "deliverable": "竞品矩阵、用户反馈主题及证据"
+ },
+ {
+  "category": "non_rd",
+  "task": "制定新品定价策略",
+  "candidate_names": [
+   "price",
+   "rates"
+  ],
+  "candidate_roles": [
+   "pricinganalyst"
+  ],
+  "deliverable": "价格区间、测算假设和敏感性分析"
+ },
+ {
+  "category": "non_rd",
+  "task": "编写品牌活动策划案",
+  "candidate_names": [
+   "advert",
+   "rally"
+  ],
+  "candidate_roles": [
+   "campaignplanner"
+  ],
+  "deliverable": "受众、渠道、排期与衡量指标"
+ },
+ {
+  "category": "non_rd",
+  "task": "整理学术论文并核对引文",
+  "candidate_names": [
+   "cites",
+   "facts"
+  ],
+  "candidate_roles": [
+   "factchecker"
+  ],
+  "deliverable": "论点与来源对照表、存疑项"
+ },
+ {
+  "category": "non_rd",
+  "task": "制作季度经营汇报演示文稿",
+  "candidate_names": [
+   "decks",
+   "chart"
+  ],
+  "candidate_roles": [
+   "slidedesigner"
+  ],
+  "deliverable": "汇报结构、图表与演示稿"
+ },
+ {
+  "category": "rd",
+  "task": "领域建模与微服务边界划分",
+  "candidate_names": [
+   "locus",
+   "roots"
+  ],
+  "candidate_roles": [
+   "domainarchitect"
+  ],
+  "deliverable": "领域边界、依赖和数据归属"
+ },
+ {
+  "category": "rd",
+  "task": "API 兼容性与版本演进",
+  "candidate_names": [
+   "specs",
+   "adapt"
+  ],
+  "candidate_roles": [
+   "apidesigner"
+  ],
+  "deliverable": "兼容性矩阵、契约与迁移计划"
+ },
+ {
+  "category": "rd",
+  "task": "React 无障碍走查与浏览器兼容性",
+  "candidate_names": [
+   "keytab",
+   "pixel"
+  ],
+  "candidate_roles": [
+   "accessibilitytester"
+  ],
+  "deliverable": "键盘、读屏和浏览器差异报告"
+ },
+ {
+  "category": "rd",
+  "task": "iOS 客户端适配",
+  "candidate_names": [
+   "phone",
+   "thumb"
+  ],
+  "candidate_roles": [
+   "mobiledeveloper"
+  ],
+  "deliverable": "iOS、Android 适配与设备验证"
+ },
+ {
+  "category": "rd",
+  "task": "桌面端内存泄漏定位",
+  "candidate_names": [
+   "alloc",
+   "leak"
+  ],
+  "candidate_roles": [
+   "desktopdeveloper"
+  ],
+  "deliverable": "生命周期分析、复现与修复"
+ },
+ {
+  "category": "rd",
+  "task": "Java 并发排障",
+  "candidate_names": [
+   "mutex",
+   "jstack"
+  ],
+  "candidate_roles": [
+   "jvmengineer"
+  ],
+  "deliverable": "线程竞争证据、死锁与 GC 分析"
+ },
+ {
+  "category": "rd",
+  "task": "分布式事务与消息幂等",
+  "candidate_names": [
+   "tandem",
+   "concur"
+  ],
+  "candidate_roles": [
+   "middlewareengineer"
+  ],
+  "deliverable": "一致性方案、补偿与重放验证"
+ },
+ {
+  "category": "rd",
+  "task": "SQL 慢查询优化与索引设计",
+  "candidate_names": [
+   "tuple",
+   "joins"
+  ],
+  "candidate_roles": [
+   "databaseengineer"
+  ],
+  "deliverable": "执行计划、索引建议和性能对照"
+ },
+ {
+  "category": "rd",
+  "task": "分库分表与不停机迁移",
+  "candidate_names": [
+   "rowset",
+   "mover"
+  ],
+  "candidate_roles": [
+   "migrationengineer"
+  ],
+  "deliverable": "迁移步骤、校验及回滚方案"
+ },
+ {
+  "category": "rd",
+  "task": "容量压测与性能调优",
+  "candidate_names": [
+   "flame",
+   "delay"
+  ],
+  "candidate_roles": [
+   "performanceengineer"
+  ],
+  "deliverable": "压测模型、瓶颈和容量基线"
+ },
+ {
+  "category": "rd",
+  "task": "自动化回归与端到端用例",
+  "candidate_names": [
+   "replay",
+   "suites"
+  ],
+  "candidate_roles": [
+   "automationtester"
+  ],
+  "deliverable": "可重复执行的端到端用例"
+ },
+ {
+  "category": "rd",
+  "task": "CI/CD 灰度发布与回滚演练",
+  "candidate_names": [
+   "runner",
+   "build"
+  ],
+  "candidate_roles": [
+   "releaseengineer"
+  ],
+  "deliverable": "发布检查、灰度指标及回滚条件"
+ },
+ {
+  "category": "rd",
+  "task": "Kubernetes 容器排障",
+  "candidate_names": [
+   "kube",
+   "node"
+  ],
+  "candidate_roles": [
+   "platformengineer"
+  ],
+  "deliverable": "调度、网络及资源问题定位"
+ },
+ {
+  "category": "rd",
+  "task": "线上故障止血与根因复盘",
+  "candidate_names": [
+   "fault",
+   "outage"
+  ],
+  "candidate_roles": [
+   "incidentcommander",
+   "reliabilityengineer"
+  ],
+  "deliverable": "处置分工、时间线、根因及改进项"
+ },
+ {
+  "category": "rd",
+  "task": "可观测性与链路追踪",
+  "candidate_names": [
+   "alarm",
+   "graph"
+  ],
+  "candidate_roles": [
+   "telemetryengineer"
+  ],
+  "deliverable": "指标、日志、追踪和告警规则"
+ },
+ {
+  "category": "rd",
+  "task": "多 Agent 会话鉴权",
+  "candidate_names": [
+   "keybox",
+   "claims"
+  ],
+  "candidate_roles": [
+   "identityengineer",
+   "agentengineer"
+  ],
+  "deliverable": "会话绑定、授权矩阵、工具调用边界"
+ },
+ {
+  "category": "rd",
+  "task": "支付对账与退款差异定位",
+  "candidate_names": [
+   "remit",
+   "refund"
+  ],
+  "candidate_roles": [
+   "paymentengineer",
+   "reconanalyst"
+  ],
+  "deliverable": "交易状态流转、差异明细和核验依据"
+ },
+ {
+  "category": "rd",
+  "task": "数据质量校验与指标口径",
+  "candidate_names": [
+   "datum",
+   "checks"
+  ],
+  "candidate_roles": [
+   "dataqualityengineer"
+  ],
+  "deliverable": "数据质量规则、指标定义与异常样本"
+ },
+ {
+  "category": "rd",
+  "task": "RAG 知识库召回优化",
+  "candidate_names": [
+   "vector",
+   "ranker"
+  ],
+  "candidate_roles": [
+   "retrievalengineer"
+  ],
+  "deliverable": "检索评测集、召回与排序效果对照"
+ },
+ {
+  "category": "rd",
+  "task": "大模型评测与工具调用回归",
+  "candidate_names": [
+   "judge",
+   "cases"
+  ],
+  "candidate_roles": [
+   "aievalengineer"
+  ],
+  "deliverable": "评测标准、失败样本与回归报告"
+ }
+]
