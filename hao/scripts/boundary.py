@@ -251,6 +251,12 @@ def decide_route(caller, target, cmd, classification=None, card=None,
     if target.get("trust_state") in ("unadopted", "stale", "invalid"):
         return _deny("E_TRUST_BINDING", "denied")
 
+    if ck in ("trusted_coordinator", "trusted_handler"):
+        if caller.get("binding") is not None and caller.get("binding") != "active":
+            return _deny("E_TRUST_AUTHORITY", "denied")
+        if caller.get("trust_state") in ("unadopted", "stale", "invalid"):
+            return _deny("E_TRUST_AUTHORITY", "denied")
+
     if ck == "trusted_inactive" and (target_trusted or cmd in ("ask", "say")):
         return _deny("E_TRUST_AUTHORITY", "denied")
 
@@ -322,7 +328,7 @@ def _decide_ask(ck, tk, target_trusted, classification, card, as_human,
                 wait, is_tty, enhanced=False):
     if ck == "human":
         if not target_trusted:
-            if classification == "sensitive":
+            if classification == "sensitive" or card is not None:
                 return _deny("E_ROUTE_DENIED", "denied")
             return _allow("human_to_untrusted")
         if classification is None:

@@ -156,6 +156,22 @@ class ControlledTransitionError(Exception):
         self.reason = reason
 
 
+def _controlled_expired_running(rec, now=None):
+    """True for an expired running default controlled record."""
+    if not isinstance(rec, dict):
+        return False
+    if rec.get("record_kind") not in ("trusted_peer", "cross_tier_downlink"):
+        return False
+    if rec.get("status") != "running":
+        return False
+    expires = rec.get("expires_at")
+    if (isinstance(expires, bool) or not isinstance(expires, (int, float))
+            or not math.isfinite(expires)):
+        return False
+    ts = time.time() if now is None else now
+    return ts >= expires
+
+
 def _record_occupies_seat(rec):
     """True while a record still owns its target seat.
 
@@ -165,6 +181,8 @@ def _record_occupies_seat(rec):
     rejecting the seat.
     """
     if not isinstance(rec, dict):
+        return False
+    if _controlled_expired_running(rec):
         return False
     return (rec.get("status") == "running"
             or rec.get("release_pending") is True
@@ -262,14 +280,19 @@ def _write_json_atomic(path, obj, sync=True):
 def _write_egress_state(base, state, sync=True):
     _write_json_atomic(os.path.join(base, EGRESS_STATE_NAME), state, sync=sync)
     if sync:
+        dfd = None
         try:
             dfd = os.open(base, os.O_RDONLY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
-        except OSError:
-            pass
+            os.fsync(dfd)
+        except OSError as exc:
+            raise EgressStateError(
+                f"egress state directory sync failed: {exc}") from exc
+        finally:
+            if dfd is not None:
+                try:
+                    os.close(dfd)
+                except OSError:
+                    pass
 
 
 TRUST_BINDINGS_NAME = ".trust-bindings"
@@ -1035,18 +1058,29 @@ class Ledger:
             os.fsync(fd)
             os.close(fd)
             fd = None
-            if os.path.lexists(p):
+            try:
+                os.link(tmp, p)
+            except FileExistsError:
                 raise ControlledTransitionError(
                     11, "E_ROUTE_DENIED", "duplicate_sid")
-            os.replace(tmp, p)
             try:
-                dfd = os.open(base, os.O_RDONLY)
-                try:
-                    os.fsync(dfd)
-                finally:
-                    os.close(dfd)
+                os.unlink(tmp)
+                tmp = None
             except OSError:
                 pass
+            dfd = None
+            try:
+                dfd = os.open(base, os.O_RDONLY)
+                os.fsync(dfd)
+            except OSError:
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "create_failed")
+            finally:
+                if dfd is not None:
+                    try:
+                        os.close(dfd)
+                    except OSError:
+                        pass
             return rec
         except ControlledTransitionError:
             raise
@@ -1059,10 +1093,11 @@ class Ledger:
                     os.close(fd)
                 except OSError:
                     pass
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def mark_controlled_failed(self, shortid, expected_token, delivery="failed"):
         """Mark one running controlled record failed after a prompt error."""
@@ -1165,7 +1200,8 @@ class Ledger:
                 if failures is not None:
                     failures.append(fn)
                 continue
-            if (_record_occupies_seat(rec)
+            if (not _controlled_expired_running(rec)
+                    and _record_occupies_seat(rec)
                     and rec.get("target") == target
                     and _same_machine(rec, machine, machine_match)):
                 rec = dict(rec)
@@ -1585,6 +1621,41 @@ class Ledger:
                         rec = json.load(f)
                 except Exception:
                     continue  # skip bad JSON
+                if rec.get("record_kind") in ("trusted_peer",
+                                              "cross_tier_downlink"):
+                    status = rec.get("status")
+                    aged = now - rec.get("updated", 0) > ttl_s
+                    expires_at = rec.get("expires_at")
+                    expired = (not isinstance(expires_at, bool)
+                               and isinstance(expires_at, (int, float))
+                               and math.isfinite(expires_at)
+                               and now >= expires_at)
+                    if status == "consumed":
+                        remove = all_ or aged
+                    elif status == "cancelled":
+                        remove = (all_ or aged
+                                  or now - _cancelled_ts(rec) > 3600)
+                    elif status in ("running", "done") and expired:
+                        remove = all_ or aged
+                    else:
+                        remove = False
+                    if not remove:
+                        stats["kept_protected"] = (
+                            stats.get("kept_protected", 0) + 1)
+                        stats["kept_running"] += 1
+                        continue
+                    sid = fn[:-5]
+                    if dry_run:
+                        stats["removed"] += 1
+                        removed_ids.add(sid)
+                    else:
+                        try:
+                            os.remove(path)
+                            stats["removed"] += 1
+                            removed_ids.add(sid)
+                        except OSError:
+                            pass
+                    continue
                 if _is_controlled_rec(rec) and rec.get("status") != "consumed":
                     stats["kept_protected"] = stats.get("kept_protected", 0) + 1
                     stats["kept_running"] += 1
