@@ -2,7 +2,7 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
-## 2026-12-25 · PR pending hao and hao-team catalog and communication expansion (pending merge)
+## 2026-12-25 · #45 hao and hao-team catalog and communication expansion (pending merge)
 
 - Expanded `hao`'s role catalog from 28 to 76 roles with duties, forbid lines, and concrete deliverables across R&D and non-R&D work; replaced the name list with a curated 2,000-name pool (40 groups × 50 with real glosses), removed 78 words including 3 CLI-kind collisions, added a two-layer sensitive/CLI-kind denylist with zero-echo interception across `name`/`formation --names`/`suggest --custom`, and preserved clean custom names and `restore`/`clear` compatibility.
 - Extended `suggest` with phrase-weighted scoring, name+role recommendations (cross-domain `roles` with `deliverable`/`matched_by`), `--count`/`--offset` pagination, and fixed no-match/exhausted hints while keeping the default 3 candidates and existing callers compatible.

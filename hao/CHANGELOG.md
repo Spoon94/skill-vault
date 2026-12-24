@@ -2,7 +2,7 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
-## 2026-12-25 · PR pending hao and hao-team catalog and communication expansion (pending merge)
+## 2026-12-25 · #45 hao and hao-team catalog and communication expansion (pending merge)
 
 - **Roles (`#44`)**: expanded the live role catalog from 28 to 76 roles across Decision, Coordination, Design Review, Implementation, and Support, adding non-R&D roles and a concrete `Deliverable` column alongside duty and forbid; `formation --json` now returns both `formations` and the live `roles` catalog; a role name or deliverable never grants `#trusted` or trust authority.
 - **Name pool and denylist (`#44`)**: replaced the word list with a curated pool of 2,000 English codenames (40 groups × 50, each with a real gloss), removed 78 words including 3 CLI-kind collisions, and added a two-layer sensitive denylist (exact words plus SHA-256 digests) with zero-echo exit 2 interception across `name`, `formation --names`, `suggest --custom`, and candidate filtering; clean custom names and `restore`/`clear` compatibility are preserved.
