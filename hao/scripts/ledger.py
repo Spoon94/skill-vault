@@ -1048,6 +1048,7 @@ class Ledger:
         rec["shortid"] = shortid
         tmp = f"{p}.tmp.{os.getpid()}.{os.urandom(4).hex()}"
         fd = None
+        linked = False
         try:
             data = json.dumps(rec, ensure_ascii=True, separators=(",", ":"))
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1063,6 +1064,7 @@ class Ledger:
             except FileExistsError:
                 raise ControlledTransitionError(
                     11, "E_ROUTE_DENIED", "duplicate_sid")
+            linked = True
             try:
                 os.unlink(tmp)
                 tmp = None
@@ -1083,8 +1085,18 @@ class Ledger:
                         pass
             return rec
         except ControlledTransitionError:
+            if linked:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
             raise
         except Exception:
+            if linked:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
             raise ControlledTransitionError(
                 8, "E_ROUTE_DENIED", "create_failed")
         finally:

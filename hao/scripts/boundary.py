@@ -257,6 +257,10 @@ def decide_route(caller, target, cmd, classification=None, card=None,
         if caller.get("trust_state") in ("unadopted", "stale", "invalid"):
             return _deny("E_TRUST_AUTHORITY", "denied")
 
+    if (target_trusted and target.get("binding") is not None
+            and target.get("binding") != "active"):
+        return _deny("E_TRUST_BINDING", "denied")
+
     if ck == "trusted_inactive" and (target_trusted or cmd in ("ask", "say")):
         return _deny("E_TRUST_AUTHORITY", "denied")
 

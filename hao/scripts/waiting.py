@@ -1668,6 +1668,39 @@ def _read_controlled_rec_strict(sid):
                 pass
 
 
+def _originator_anchor_ok(rec, target_side=False):
+    """True when the live initiator process still matches the stored anchor.
+
+    Records without a process anchor stay compatible; once an anchor is
+    stored, every present pid/start value and any pane id must still match.
+    ``target_side`` samples the caller pane from outside (``done`` runs in
+    the target pane process); otherwise the current process chain must own
+    the caller pane.
+    """
+    anchor = rec.get("caller_anchor")
+    anchor_proc = anchor.get("process") if isinstance(anchor, dict) else None
+    if not isinstance(anchor_proc, dict):
+        return True
+    kind = rec.get("caller_agent_kind") or "claude"
+    if target_side:
+        cur = _target_process_binding(rec.get("caller_pane"), kind)
+    else:
+        cur = _caller_process_binding(rec.get("caller_pane"), kind)
+    if not isinstance(cur, dict):
+        return False
+    for key in ("agent_pid", "shell_pid"):
+        if key in anchor_proc and cur.get(key) != anchor_proc.get(key):
+            return False
+    for key in ("agent_start", "shell_start"):
+        expected = anchor_proc.get(key)
+        if expected is not None and cur.get(key) != expected:
+            return False
+    if (not target_side and cur.get("pane_id") is not None
+            and cur.get("pane_id") != rec.get("caller_pane")):
+        return False
+    return True
+
+
 def _controlled_caller_check(rec, in_trust_lock=False):
     """Verify the current caller is the original initiator of ``rec``."""
     caller = _caller_actor(in_trust_lock=in_trust_lock)
@@ -1681,27 +1714,8 @@ def _controlled_caller_check(rec, in_trust_lock=False):
     if (caller.get("pane") != rec.get("caller_pane")
             or caller.get("grant_id") != rec.get("caller_grant_id")):
         return None, "E_TRUST_AUTHORITY"
-    ag, _rc, _err = _fetch_agent_dict(caller.get("pane"))
-    kind = "claude"
-    if (isinstance(ag, dict) and isinstance(ag.get("agent"), str)
-            and ag.get("agent").strip()):
-        kind = ag.get("agent")
-    binding = _caller_process_binding(caller.get("pane"), kind)
-    if not isinstance(binding, dict):
-        return None, "E_TRUST_AUTHORITY"
-    if binding.get("pane_id") not in (None, caller.get("pane")):
-        return None, "E_TRUST_AUTHORITY"
-    anchor = rec.get("caller_anchor")
-    anchor_proc = anchor.get("process") if isinstance(anchor, dict) else None
-    if isinstance(anchor_proc, dict):
-        for key in ("agent_pid", "shell_pid"):
-            if key in anchor_proc and binding.get(key) != anchor_proc.get(key):
-                return None, "E_TRUST_BINDING"
-        for key in ("agent_start", "shell_start"):
-            expected = anchor_proc.get(key)
-            if (isinstance(expected, str) and expected
-                    and binding.get(key) != expected):
-                return None, "E_TRUST_BINDING"
+    if not _originator_anchor_ok(rec):
+        return None, "E_TRUST_BINDING"
     return caller, None
 
 
@@ -1829,6 +1843,8 @@ def _done_controlled(rec, sid, raw_token, summary, final):
                         and binding2.get("agent_pid")
                         != anchor_proc.get("agent_pid"))):
                 return _policy_fail("E_ROUTE_DENIED")
+            if not _originator_anchor_ok(rec, target_side=True):
+                return _policy_fail("E_TRUST_BINDING")
             try:
                 l.complete_controlled_once(
                     sid, expected_kind=kind, expected_token=rec_token,
@@ -1879,6 +1895,8 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
         return fail(8, "task record could not be read")
     if rec0 is None:
         return fail(3, "task not found")
+    if rec0.get("status") == "consumed":
+        return fail(3, "task not found")
     kind = rec0.get("record_kind")
     if kind not in ("trusted_peer", "cross_tier_downlink"):
         return fail(3, "task not found")
@@ -1886,10 +1904,9 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
             and not hmac.compare_digest(
                 token_arg, str(rec0.get("token") or ""))):
         return _policy_fail("E_ROUTE_DENIED")
-    if machine is not None:
-        rec_machine = rec0.get("machine") or rec0.get("target_machine")
-        if rec_machine not in (None, machine):
-            return _policy_fail("E_ROUTE_DENIED")
+    rec_machine = rec0.get("machine") or rec0.get("target_machine") or None
+    if machine != rec_machine:
+        return _policy_fail("E_ROUTE_DENIED")
     pane, _label_hint, resolve_rc = _resolve_target_full(pane_arg, machine)
     if resolve_rc:
         return resolve_rc
@@ -2189,8 +2206,13 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                         exact = _boundary().is_public_guide_reply(
                             reply_text, token=token)
                         l.egress_note_reply(sid, exact)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _led_mod = _load_module("hao_ledger", "ledger.py")
+                        if isinstance(
+                                exc,
+                                getattr(_led_mod, "EgressStateError", ())):
+                            return fail(8,
+                                        "egress state persistence failed")
             if isinstance(result, dict):
                 consume_now = _reply_payload(result, sid)
                 guard = _output_payload_secret_rc(result)
@@ -2515,8 +2537,10 @@ def cmd_done(token, summary, final=False):
             exact = _boundary().is_public_guide_reply(
                 summary, token=rec.get("token") or token)
             l.egress_note_reply(sid, exact)
-        except Exception:
-            pass
+        except Exception as exc:
+            _led_mod = _load_module("hao_ledger", "ledger.py")
+            if isinstance(exc, getattr(_led_mod, "EgressStateError", ())):
+                return fail(8, "egress state persistence failed")
     # same-machine wake: fixed template, no peer summary injection;
     # wake caller missing -> exit3 (ledger done + sentinel still stand)
     wake = rec.get("wake") if rec else None

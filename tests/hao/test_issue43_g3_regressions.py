@@ -407,3 +407,254 @@ class TestR10R11NameAndFileSafety(G3RegressionCase):
             os.chmod(bad, 0o600)
             res_bad = hao._read_controlled_rec_strict("c88888888888")
             self.assertEqual(res_bad[1], 8, res_bad)
+
+
+class TestG3Round2WaitAndAnchors(G3RegressionCase):
+    def test_remote_machine_selector_cannot_claim_local_controlled_task(self):
+        w = self.seed_into_state()
+        rec = self._dispatch_one(w, "w1:p2", "local cross task", "w1:p1", "cross_tier_downlink")
+        rc_d, _, _ = self.run_env(w, ["done", rec["token"], "--summary", "local reply body", "--json"], "w1:p2")
+        self.assertEqual(rc_d, 0)
+        rc_m, out_m, err_m = self.run_env(
+            w, ["wait", "w1:p2", rec["token"], "--machine", "m-remote", "--timeout", "1", "--json"], "w1:p1")
+        self.assertNotEqual(rc_m, 0, (out_m, err_m))
+        self.assertNotIn("local reply body", out_m)
+        cur = json.load(open(self._sid_path(rec), encoding="utf-8"))
+        self.assertEqual(cur.get("status"), "done", cur)
+        rc_ok, out_ok, err_ok = self.run_env(
+            w, ["wait", "w1:p2", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc_ok, 0, (out_ok, err_ok))
+        self.assertIn("local reply body", out_ok)
+
+    def test_second_claim_with_full_token_returns_exit_3(self):
+        w = self.seed_into_state()
+        rec = self._dispatch_one(w, "w1:p2", "task for 2nd claim code", "w1:p1", "cross_tier_downlink")
+        tok = rec["token"]
+        self.run_env(w, ["done", tok, "--summary", "once only body", "--json"], "w1:p2")
+        rc1, out1, err1 = self.run_env(
+            w, ["wait", "w1:p2", tok, "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc1, 0, (out1, err1))
+        for flag in (True, False):
+            with self.subTest(json_flag=flag):
+                argv = ["wait", "w1:p2", tok, "--timeout", "1"]
+                if flag:
+                    argv.append("--json")
+                rc2, out2, err2 = self.run_env(w, argv, "w1:p1")
+                self.assertEqual(rc2, 3, (rc2, out2, err2))
+                self.assertNotIn("once only body", out2)
+        self.assertTrue(os.path.exists(self._sid_path(rec)))
+
+    def test_target_session_change_in_l2_window_blocks_dispatch(self):
+        w = self.seed_into_state()
+        real_tl = hao._trust_mutation_lock
+        fired = [False]
+
+        @contextlib.contextmanager
+        def swap_on_l2(*a, **kw):
+            with real_tl(*a, **kw):
+                if not fired[0]:
+                    fired[0] = True
+                    pobj = w.pane("w1:p2")
+                    if isinstance(pobj.get("agent_session"), dict):
+                        pobj["agent_session"]["value"] = "sess-swapped-inside-l2"
+                    ag = w.agent("w1:p2")
+                    if isinstance(ag.get("agent_session"), dict):
+                        ag["agent_session"]["value"] = "sess-swapped-inside-l2"
+                yield
+
+        with mock.patch.object(hao, "_trust_mutation_lock", swap_on_l2):
+            rc, out, err = self.run_env(
+                w, ["ask", "w1:p2", "session race task", "--json"], "w1:p1")
+        self.assertTrue(fired[0])
+        self.assertNotEqual(rc, 0, (out, err))
+        self.assertEqual(w.prompt_calls(), [])
+        running = [r for r in self.controlled_records() if r.get("status") == "running"]
+        self.assertEqual(running, [], running)
+
+    def test_originator_restart_blocks_done_and_wake(self):
+        w = self.seed_into_state()
+        rec = self._dispatch_one(w, "w1:p2", "task with self wake", "w1:p1",
+                                 "cross_tier_downlink", extra=["--wake", "w1:p1"])
+        base = self._proc_state["gen"]["w1:p1"]
+        base["a"] += 7777
+        base["s"] += 7777
+        base["start_a"] = "start-a-restarted-before-done"
+        base["start_s"] = "start-s-restarted-before-done"
+        rc_d, out_d, err_d = self.run_env(
+            w, ["done", rec["token"], "--summary", "late reply after restart", "--json"], "w1:p2")
+        self.assertNotEqual(rc_d, 0, (out_d, err_d))
+        cur = json.load(open(self._sid_path(rec), encoding="utf-8"))
+        self.assertEqual(cur.get("status"), "running", cur)
+        self.assertFalse(any("[HAO_WAKE]" in json.dumps(p) for p in w.prompt_calls()),
+                         w.prompt_calls())
+
+
+class TestG3Round2ModeAndFsync(G3RegressionCase):
+    def test_persisted_enhanced_in_0500_dir_without_env_not_default(self):
+        w = self.seed_into_state()
+        rc1, out1, err1 = self.run_env(
+            w, ["ask", "w1:p3", "--classification", "sensitive",
+                "--intent", "inspect_failure",
+                "--ref", "ref://local-readonly/demo-batch-07", "--json"],
+            "w1:p1", extra_env={"HAO_EGRESS_CONFIG": self.conf_path})
+        self.assertEqual(rc1, 0, (out1, err1))
+        self.assertTrue(os.path.exists(os.path.join(self.state, ".boundary-egress")))
+        os.chmod(self.state, 0o500)
+        try:
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
+                os.environ.pop("HAO_EGRESS_CONFIG", None)
+                mode, _ = hao._boundary_mode_state()
+            self.assertEqual(mode, "enhanced", mode)
+        finally:
+            os.chmod(self.state, 0o700)
+
+
+class TestG3Round2DoctorAndFsyncEdge(G3RegressionCase):
+    def test_doctor_config_status_uses_frozen_rules_not_just_revision(self):
+        b = hao._boundary()
+        import copy
+        live_cfg = b.load_egress_config(self.conf_path)
+        frozen_cfg = copy.deepcopy(live_cfg)
+        frozen = {"config": frozen_cfg}
+        # 1. Same revision but mutated frozen field -> fail
+        mutated_live = copy.deepcopy(live_cfg)
+        mutated_live["allowed_recipients"] = list(mutated_live["allowed_recipients"]) + ["extraone"]
+        with mock.patch.dict(os.environ, {"HAO_EGRESS_CONFIG": self.conf_path}), \
+                mock.patch.object(b, "load_egress_config", return_value=mutated_live):
+            st1 = hao._doctor_config_status(b, "enhanced", frozen)
+        self.assertEqual(st1, "fail", st1)
+        # 2. Advancing revision narrowing expiry only -> pass (same freeze rules as dispatch)
+        narrowed_live = copy.deepcopy(live_cfg)
+        narrowed_live["revision"] = int(live_cfg.get("revision", 1)) + 1
+        narrowed_live["expires_at"] = "2098-12-22T00:00:00Z"
+        with mock.patch.dict(os.environ, {"HAO_EGRESS_CONFIG": self.conf_path}), \
+                mock.patch.object(b, "load_egress_config", return_value=narrowed_live):
+            st2 = hao._doctor_config_status(b, "enhanced", frozen)
+        self.assertEqual(st2, "pass", st2)
+
+    def test_link_post_publish_dir_fsync_failure_leaves_no_ghost_seat(self):
+        w = self.seed_into_state()
+        real_fsync = os.fsync
+
+        def fail_dir_fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("simulated post-link dir fsync failure")
+            return real_fsync(fd)
+
+        with mock.patch("os.fsync", side_effect=fail_dir_fsync):
+            rc1, out1, err1 = self.run_env(
+                w, ["ask", "w1:p2", "first task link fsync", "--json"], "w1:p1")
+        self.assertNotEqual(rc1, 0, (out1, err1))
+        self.assertNotIn("Traceback", err1)
+        self.assertEqual(w.prompt_calls(), [])
+        # Retry after fsync recovers must NOT be blocked by a ghost sent record.
+        rc2, out2, err2 = self.run_env(
+            w, ["ask", "w1:p2", "second retry after fsync ok", "--json"], "w1:p1")
+        self.assertEqual(rc2, 0, (out2, err2))
+
+    def test_wait_guide_note_sync_error_not_swallowed(self):
+        w = self.seed_into_state()
+        rc_a, out_a, err_a = self.run_world(
+            w, ["ask", "w1:p2", "ordinary low to low task", "--json"],
+            env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        tok = json.loads(out_a.strip().splitlines()[-1])["token"]
+        rc_d, out_d, err_d = self.run_world(
+            w, ["done", tok, "--summary", "plain ordinary answer body", "--json"],
+            env={"HERDR_PANE_ID": "w1:p2", "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc_d, 0, (out_d, err_d))
+        with mock.patch.object(led_mod.Ledger, "egress_note_reply",
+                               side_effect=led_mod.EgressStateError("dir sync failed")):
+            rc_w, out_w, err_w = self.run_world(
+                w, ["wait", "w1:p2", tok, "--timeout", "2", "--json"],
+                env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+        self.assertNotEqual(rc_w, 0, (out_w, err_w))
+        files = [f for f in os.listdir(self.state) if f.endswith(".json")]
+        self.assertTrue(files, "record should not be consumed on failed guide persistence")
+
+
+class TestG3Round2StatusRouteAndResult(G3RegressionCase):
+    def test_status_persistent_listdir_error_no_traceback_and_hides(self):
+        w = self.seed_into_state()
+        rec = self._dispatch_one(w, "w1:p2", "controlled for status", "w1:p1", "cross_tier_downlink")
+        sid = rec.get("shortid") or rec.get("_shortid")
+        real_listdir = os.listdir
+        state_real = os.path.realpath(self.state)
+
+        def guarded(p):
+            if p and os.path.realpath(p) == state_real:
+                raise PermissionError("persistent listdir denial")
+            return real_listdir(p)
+
+        try:
+            with mock.patch("os.listdir", side_effect=guarded):
+                rc, out, err = self.run_env(w, ["status", "w1:p2", "--json"], "w1:p5")
+        except Exception as exc:
+            self.fail(f"status raised uncaught exception: {exc}")
+        self.assertNotIn("Traceback", out + err)
+        if rc == 0:
+            data = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(data.get("tasks", {}).get("running"), [], data)
+            self.assertEqual(data.get("processes", {}).get("items"), [], data)
+            self.assertNotIn(sid, out)
+        else:
+            self.assertNotIn(sid, out)
+
+    def test_invalid_boundary_mode_does_not_mask_forbidden_route(self):
+        w = self.seed_into_state()
+        bp = os.path.join(self.state, ".boundary-egress")
+        with open(bp, "w", encoding="utf-8") as fh:
+            fh.write("{corrupt boundary state")
+        os.chmod(bp, 0o600)
+        rc, out, err = self.run_env(
+            w, ["ask", "w1:p1", "forbidden low to high", "--json"], "w1:p2")
+        self.assertEqual(rc, 11, (rc, out, err))
+        self.assertEqual(self.policy(out)["error_code"], "E_ROUTE_DENIED", (out, err))
+        self.assertEqual(w.prompt_calls(), [])
+
+    def test_stale_target_binding_reports_binding_error_not_missing_contract(self):
+        w = self.seed_into_state()
+        with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
+            os.environ.pop("HAO_EGRESS_CONFIG", None)
+            hao._trust_binding_remove("local", "w1:p4")
+        rc, out, err = self.run_env(
+            w, ["ask", "w1:p4", "--classification", "sensitive",
+                "--intent", "inspect_failure",
+                "--ref", "ref://local-readonly/demo-batch-07", "--json"], "w1:p1")
+        self.assertNotEqual(rc, 0, (out, err))
+        self.assertEqual(self.policy(out).get("error_code"), "E_TRUST_BINDING", (out, err))
+        self.assertEqual(w.prompt_calls(), [])
+
+    def test_result_file_symlink_root_rejected_without_allow_any_path(self):
+        marker = "PUBLIC-DECOY-BODY-12345"
+        for is_link in (True, False):
+            with self.subTest(is_link=is_link):
+                w = self.seed_into_state()
+                sid = "bbbbbbbbbb11"
+                with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
+                    led_mod.Ledger().write_running(
+                        sid, token="hao-" + "b" * 16, target="w1:p5", machine=None)
+                results_root = os.path.join(os.path.dirname(os.path.realpath(self.state)), "results")
+                outside = os.path.join(os.path.dirname(os.path.realpath(self.state)), "outside-dir")
+                import shutil as _sh
+                _sh.rmtree(results_root, ignore_errors=True)
+                if os.path.lexists(results_root):
+                    os.unlink(results_root)
+                _sh.rmtree(outside, ignore_errors=True)
+                os.makedirs(outside, mode=0o700, exist_ok=True)
+                real_target_dir = outside if is_link else results_root
+                os.makedirs(real_target_dir, exist_ok=True)
+                fp = os.path.join(real_target_dir, "note.txt")
+                with open(fp, "w", encoding="utf-8") as fh:
+                    fh.write(marker)
+                if is_link:
+                    os.symlink(outside, results_root)
+                    rc, out, err = self.run_env(
+                        w, ["result", sid, "--file", fp, "--json"], "w1:p5")
+                    self.assertEqual(rc, 2, (rc, out, err))
+                    self.assertNotIn(marker, out + err)
+                else:
+                    rc, out, err = self.run_env(
+                        w, ["result", sid, "--file", fp, "--json"], "w1:p5")
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertIn(marker, out)

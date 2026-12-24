@@ -269,23 +269,12 @@ def _boundary_mode_state():
         return _miss()
     except OSError:
         return _invalid()
-    if stat.S_IMODE(st.st_mode) == 0:
-        return _miss()
-    if (stat.S_IMODE(st.st_mode) != 0o700
-            and (stat.S_IMODE(st.st_mode) & 0o077) == 0):
-        return _miss()
+    mode = stat.S_IMODE(st.st_mode)
     if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
-            or st.st_uid != os.getuid()
-            or stat.S_IMODE(st.st_mode) != 0o700):
+            or st.st_uid != os.getuid()):
         return _invalid()
-    try:
-        dir_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY
-                         | getattr(os, "O_NOFOLLOW", 0))
-    except FileNotFoundError:
-        return _miss()
-    except OSError:
-        return _invalid()
-    try:
+
+    def _read_and_validate_egress(dir_fd):
         try:
             dst = os.fstat(dir_fd)
         except OSError:
@@ -297,7 +286,7 @@ def _boundary_mode_state():
                           os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
                           dir_fd=dir_fd)
         except FileNotFoundError:
-            return _miss()
+            return None
         except OSError:
             return _invalid()
         try:
@@ -306,7 +295,7 @@ def _boundary_mode_state():
                     or fst.st_uid != os.getuid()
                     or stat.S_IMODE(fst.st_mode) != 0o600
                     or fst.st_size > 2 * 1024 * 1024):
-                return ("invalid", None)
+                return _invalid()
             chunks = []
             while True:
                 chunk = os.read(ffd, 65536)
@@ -315,44 +304,72 @@ def _boundary_mode_state():
                 chunks.append(chunk)
             raw = b"".join(chunks)
         except OSError:
-            return ("invalid", None)
+            return _invalid()
         finally:
             try:
                 os.close(ffd)
             except OSError:
                 pass
+        try:
+            data = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=_reject_dup_json_keys,
+                parse_constant=_reject_json_constant)
+        except (ValueError, UnicodeDecodeError):
+            return _invalid()
+        if not isinstance(data, dict) or not data:
+            return _invalid()
+        if "mode" in data and data.get("mode") != "enhanced":
+            return _invalid()
+        cfg = data.get("config")
+        if not isinstance(cfg, dict):
+            return _invalid()
+        for key in ("schema_version", "contract_id", "revision", "expires_at",
+                    "allowed_recipients", "release_tickets", "deny_terms"):
+            if key not in cfg:
+                return _invalid()
+        if not isinstance(cfg.get("contract_id"), str):
+            return _invalid()
+        if not isinstance(cfg.get("release_tickets"), list):
+            return _invalid()
+        for key in ("tickets", "slots", "groups", "threads", "scope_usage"):
+            if not isinstance(data.get(key), dict):
+                return _invalid()
+        return ("enhanced", data)
+
+    if mode == 0o700:
+        try:
+            dir_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY
+                             | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return _miss()
+        except OSError:
+            return _invalid()
+        try:
+            res = _read_and_validate_egress(dir_fd)
+        finally:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+        return res if res is not None else _miss()
+    if (mode & 0o077) != 0:
+        return _invalid()
+    try:
+        dir_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY
+                         | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        if mode == 0:
+            return _miss()
+        return _invalid()
+    try:
+        res = _read_and_validate_egress(dir_fd)
     finally:
         try:
             os.close(dir_fd)
         except OSError:
             pass
-
-    try:
-        data = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=_reject_dup_json_keys,
-            parse_constant=_reject_json_constant)
-    except (ValueError, UnicodeDecodeError):
-        return ("invalid", None)
-    if not isinstance(data, dict) or not data:
-        return ("invalid", None)
-    if "mode" in data and data.get("mode") != "enhanced":
-        return ("invalid", None)
-    cfg = data.get("config")
-    if not isinstance(cfg, dict):
-        return ("invalid", None)
-    for key in ("schema_version", "contract_id", "revision", "expires_at",
-                "allowed_recipients", "release_tickets", "deny_terms"):
-        if key not in cfg:
-            return ("invalid", None)
-    if not isinstance(cfg.get("contract_id"), str):
-        return ("invalid", None)
-    if not isinstance(cfg.get("release_tickets"), list):
-        return ("invalid", None)
-    for key in ("tickets", "slots", "groups", "threads", "scope_usage"):
-        if not isinstance(data.get(key), dict):
-            return ("invalid", None)
-    return ("enhanced", data)
+    return res if res is not None else _miss()
 
 
 def _boundary_enhanced_mode():
@@ -3714,6 +3731,15 @@ def _session_digest_of(session_obj):
     return None
 
 
+def _target_session_digest_from(pane_obj, agent_obj=None):
+    """Digest of the target native session: pane object first, then agent."""
+    sess = (pane_obj.get("agent_session")
+            if isinstance(pane_obj, dict) else None)
+    if not isinstance(sess, dict) and isinstance(agent_obj, dict):
+        sess = agent_obj.get("agent_session")
+    return _session_digest_of(sess)
+
+
 def _new_controlled_ids():
     hex16 = "c" + os.urandom(8).hex()[:15]
     return "hao-" + hex16, hex16[:12]
@@ -4671,11 +4697,8 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     target_agent_name = _controlled_agent_name(agent_obj, label, pane)
     target_pane_obj = (pane_box.get("pane")
                        if isinstance(pane_box, dict) else None)
-    target_session = (target_pane_obj.get("agent_session")
-                      if isinstance(target_pane_obj, dict) else None)
-    if not isinstance(target_session, dict) and isinstance(agent_obj, dict):
-        target_session = agent_obj.get("agent_session")
-    target_session_digest = _session_digest_of(target_session)
+    target_session_digest = _target_session_digest_from(
+        target_pane_obj, agent_obj)
 
     led_mod = _load_module("hao_ledger", "ledger.py")
     l = led_mod.Ledger()
@@ -4704,19 +4727,27 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     in_trust_lock=True)
                 if rc_chk is not None:
                     return rc_chk
+                l2_box = {}
                 if kind == "trusted_peer":
                     _t_agent, _t_rec, terr = _verify_trusted_pane(
                         pane, machine=machine,
                         expected_grant_id=target_grant_id,
                         expected_label=label, expected_workspace=workspace,
-                        require_trusted=True, in_trust_lock=True)
+                        require_trusted=True, in_trust_lock=True,
+                        pane_obj_out=l2_box)
                 else:
                     _t_agent, _t_rec, terr = _verify_trusted_pane(
                         pane, machine=machine, expected_label=label,
                         expected_workspace=workspace, require_trusted=False,
-                        in_trust_lock=True)
+                        in_trust_lock=True, pane_obj_out=l2_box)
                 if terr is not None:
                     return terr
+                cur_pane_obj = (l2_box.get("pane")
+                                if isinstance(l2_box.get("pane"), dict)
+                                else None)
+                cur_sess = _target_session_digest_from(cur_pane_obj, _t_agent)
+                if cur_sess != target_session_digest:
+                    return _policy_fail("E_TRUST_BINDING")
                 if not _controlled_process_matches(
                         proc_sample, pane, target_agent_kind):
                     return _policy_fail("E_TRUST_BINDING")
@@ -5836,8 +5867,6 @@ def cmd_release(ticket_id, choice=None):
         return _policy_fail("E_ROUTE_DENIED")
     bmode = _boundary_mode_state()[0]
     enhanced = bmode != "default"
-    if bmode == "invalid":
-        return _policy_fail("E_CONTRACT_INVALID")
     led = _load_module("hao_ledger", "ledger.py")
     perr = _egress_audit_precheck(b, led.state_dir())
     if perr:
@@ -5884,6 +5913,8 @@ def cmd_release(ticket_id, choice=None):
                            enhanced=enhanced)
     if not route.get("allowed"):
         return _policy_fail(_route_error_code(route, caller, target_actor))
+    if bmode == "invalid":
+        return _policy_fail("E_CONTRACT_INVALID")
     nm = _load_module("names", "names.py")
     role = label_role(label)
     tier = nm.tier_of(role)
@@ -5997,8 +6028,6 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return _policy_fail("E_CALLER_UNKNOWN")
         bmode = _boundary_mode_state()[0]
         enhanced = bmode != "default"
-        if bmode == "invalid":
-            return _policy_fail("E_CONTRACT_INVALID")
         target_actor, _target_presence = _target_actor_for(label, pane, machine)
         if card_mode:
             if wake:
@@ -6012,7 +6041,16 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 card=card, release=False, as_human=as_human, wait=wait,
                 is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=enhanced)
             if not route.get("allowed"):
+                if (route.get("error_code") == "E_CONTRACT_INVALID"
+                        and isinstance(label, str) and "#" in label):
+                    _ag, _rec, terr = _verify_trusted_pane(
+                        pane, machine=machine, expected_label=label,
+                        require_trusted=True, in_trust_lock=False)
+                    if terr is not None:
+                        return terr
                 return _policy_fail(_route_error_code(route, caller, target_actor))
+            if bmode == "invalid":
+                return _policy_fail("E_CONTRACT_INVALID")
             if caller.get("kind") == "trusted_coordinator":
                 if not _trusted_caller_allowed(
                         caller, ("trusted_coordinator",)):
@@ -6045,7 +6083,16 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             card=None, release=False, as_human=as_human, wait=wait,
             is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=enhanced)
         if not route.get("allowed"):
+            if (route.get("error_code") == "E_CONTRACT_INVALID"
+                    and isinstance(label, str) and "#" in label):
+                _ag, _rec, terr = _verify_trusted_pane(
+                    pane, machine=machine, expected_label=label,
+                    require_trusted=True, in_trust_lock=False)
+                if terr is not None:
+                    return terr
             return _policy_fail(_route_error_code(route, caller, target_actor))
+        if bmode == "invalid":
+            return _policy_fail("E_CONTRACT_INVALID")
         route_class = route.get("route_class")
         if route_class == "trusted_to_trusted_free":
             return _dispatch_trusted_peer_controlled(
@@ -6369,8 +6416,14 @@ def _controlled_records_for_pane(pane, machine=None, machine_match=None):
     led = _load_module("hao_ledger", "ledger.py")
     base = led.state_dir()
     out = []
-    if not os.path.isdir(base):
+    try:
+        st = os.stat(base)
+    except FileNotFoundError:
         return out
+    except OSError:
+        raise
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError("ledger path is not a directory")
     names = os.listdir(base)
     for fn in names:
         if not fn.endswith(".json"):
@@ -7462,8 +7515,15 @@ def _status_tasks(pane, agent_status=None, machine=None,
     tasks = {"running": [], "done": 0, "cancelled": 0}
     if not os.path.isdir(base):
         return tasks
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return tasks
+    viewer_ready = not callable(controlled_viewer)
+    viewer = None if callable(controlled_viewer) else controlled_viewer
+    lazy_hide_protected = False
     now = time.time()
-    for fn in os.listdir(base):
+    for fn in names:
         if not fn.endswith(".json"):
             continue
         try:
@@ -7471,17 +7531,21 @@ def _status_tasks(pane, agent_status=None, machine=None,
                 rec = json.load(f)
         except Exception:
             continue
+        if not viewer_ready and _is_new_controlled(rec):
+            viewer, lazy_hide_protected = controlled_viewer()
+            viewer_ready = True
         if _is_new_controlled(rec):
             if rec.get("status") == "consumed":
                 continue
             if not allow_controlled:
                 continue
-            if controlled_viewer is not None:
-                if (rec.get("caller_pane") != controlled_viewer[0]
+            if viewer is not None:
+                if (rec.get("caller_pane") != viewer[0]
                         or rec.get("caller_grant_id")
-                        != controlled_viewer[1]):
+                        != viewer[1]):
                     continue
-        elif hide_protected and led._is_controlled_rec(rec):
+        elif ((hide_protected or lazy_hide_protected)
+              and led._is_controlled_rec(rec)):
             continue
         if (rec.get("target") != pane
                 and rec.get("target_pane") != pane):
@@ -7615,33 +7679,59 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
             hide_untrusted = True
     allow_controlled = True
     controlled_viewer = None
-    try:
-        controlled_here = _controlled_records_for_pane(pane, machine,
-                                                       machine_match)
-    except OSError:
-        controlled_here = []
-        allow_controlled = False
-        hide_untrusted = True
-    if controlled_here and os.environ.get("HERDR_PANE_ID"):
+    viewer_box = {"resolved": False, "hide_untrusted": False}
+
+    def _lazy_controlled_viewer():
+        if not viewer_box["resolved"]:
+            probe = _caller_actor(read_only=True)
+            cpane = probe.get("pane")
+            cgrant = probe.get("grant_id")
+            active_binding = bool(
+                probe.get("binding") == "active"
+                and isinstance(cpane, str) and cpane
+                and isinstance(cgrant, str) and cgrant)
+            coordinator = bool(
+                active_binding
+                and probe.get("kind") == "trusted_coordinator")
+            viewer_box["resolved"] = True
+            if coordinator:
+                viewer_box["hide_untrusted"] = False
+                viewer = None
+            else:
+                viewer_box["hide_untrusted"] = True
+                viewer = ((cpane, cgrant) if active_binding
+                          else (None, None))
+            viewer_box["viewer"] = viewer
+        return viewer_box["viewer"], viewer_box["hide_untrusted"]
+
+    if os.environ.get("HERDR_PANE_ID"):
         if caller_probe is None:
-            caller_probe = _caller_actor(read_only=True)
-        cpane = caller_probe.get("pane")
-        cgrant = caller_probe.get("grant_id")
-        active_binding = bool(
-            caller_probe.get("binding") == "active"
-            and isinstance(cpane, str) and cpane
-            and isinstance(cgrant, str) and cgrant)
-        coordinator = bool(
-            active_binding
-            and caller_probe.get("kind") == "trusted_coordinator")
-        if coordinator:
-            controlled_viewer = None
-            allow_controlled = True
+            controlled_viewer = _lazy_controlled_viewer
         else:
-            allow_controlled = True
-            controlled_viewer = ((cpane, cgrant) if active_binding
-                                 else (None, None))
-            hide_untrusted = True
+            cpane = caller_probe.get("pane")
+            cgrant = caller_probe.get("grant_id")
+            active_binding = bool(
+                caller_probe.get("binding") == "active"
+                and isinstance(cpane, str) and cpane
+                and isinstance(cgrant, str) and cgrant)
+            coordinator = bool(
+                active_binding
+                and caller_probe.get("kind") == "trusted_coordinator")
+            if coordinator:
+                controlled_viewer = None
+                allow_controlled = True
+            else:
+                allow_controlled = True
+                controlled_viewer = ((cpane, cgrant) if active_binding
+                                     else (None, None))
+                hide_untrusted = True
+    tasks = _status_tasks(pane, agent_status, machine,
+                          hide_protected=hide_untrusted,
+                          machine_match=machine_match,
+                          allow_controlled=allow_controlled,
+                          controlled_viewer=controlled_viewer)
+    if viewer_box["hide_untrusted"]:
+        hide_untrusted = True
     procs = [] if (machine or hide_untrusted) else pane_processes(pane)
     classes = {} if hide_untrusted else classify_processes(
         procs, pane, (ag or {}).get("agent")
@@ -7675,11 +7765,7 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
         "role": role,
         "tier": tier,
         "group": group,
-        "tasks": _status_tasks(pane, agent_status, machine,
-                               hide_protected=hide_untrusted,
-                               machine_match=machine_match,
-                               allow_controlled=allow_controlled,
-                               controlled_viewer=controlled_viewer),
+        "tasks": tasks,
         "processes": {"count": len(proc_items), "items": proc_items},
         "waiters": waiters,
     }
@@ -7817,14 +7903,14 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
             return _policy_fail("E_CALLER_UNKNOWN")
         bmode = _boundary_mode_state()[0]
         enhanced = bmode != "default"
-        if bmode == "invalid":
-            return _policy_fail("E_CONTRACT_INVALID")
         target_actor, _presence = _target_actor_for(label, pane, machine)
         route = b.decide_route(caller, target_actor, "say",
                                classification=classification, as_human=False,
                                is_tty=False, enhanced=enhanced)
         if not route.get("allowed"):
             return _policy_fail(_route_error_code(route, caller, target_actor))
+        if bmode == "invalid":
+            return _policy_fail("E_CONTRACT_INVALID")
         peer_say = (route.get("route_class") == "trusted_to_trusted_say")
     if peer_say:
         if b.scan_root_secrets(text or ""):
@@ -7948,49 +8034,44 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
     if protected_result:
         return _policy_fail("E_ROUTE_DENIED")
     if file:
-        rp_file = os.path.realpath(os.path.abspath(file))
-        state_real = os.path.realpath(_led.state_dir())
-        if rp_file.startswith(state_real + os.sep):
-            rel_parts = os.path.relpath(rp_file, state_real).split(os.sep)
-            if not (len(rel_parts) == 2 and rel_parts[0] == sid
-                    and rel_parts[1] == "result.md"):
-                return fail(
-                    2,
-                    "result file is outside the task result root or unreadable")
         if allow_any_path:
+            rp_file = os.path.realpath(os.path.abspath(file))
+            state_real = os.path.realpath(_led.state_dir())
+            if rp_file.startswith(state_real + os.sep):
+                rel_parts = os.path.relpath(rp_file, state_real).split(os.sep)
+                if not (len(rel_parts) == 2 and rel_parts[0] == sid
+                        and rel_parts[1] == "result.md"):
+                    return fail(
+                        2,
+                        "result file is outside the task result root or unreadable")
             print(f"hao result: warning: reading arbitrary path {file!r}",
                   file=sys.stderr)
+            fd = None
+            try:
+                fd = os.open(rp_file,
+                             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise OSError("result path is not a regular file")
+                fh = os.fdopen(fd, "rb")
+                fd = None
+                with fh:
+                    content = fh.read().decode("utf-8", "replace")
+            except Exception:
+                _set_error("result file is unreadable")
+                return 2
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
         else:
-            task_root = os.path.join(state_real, sid)
-            results_root = os.path.realpath(
-                os.path.join(os.path.dirname(state_real), "results"))
-            if not (rp_file.startswith(task_root + os.sep)
-                    or rp_file.startswith(results_root + os.sep)):
+            content = safe_read(sid, file)
+            if content is None:
                 _set_error(
                     "result file is outside the task result root or unreadable")
                 return 2
-        fd = None
-        try:
-            fd = os.open(rp_file,
-                         os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise OSError("result path is not a regular file")
-            fh = os.fdopen(fd, "rb")
-            fd = None
-            with fh:
-                content = fh.read().decode("utf-8", "replace")
-        except Exception:
-            _set_error(
-                "result file is unreadable" if allow_any_path
-                else "result file is outside the task result root or unreadable")
-            return 2
-        finally:
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
         guard = _root_secret_output_block(content, "result")
         if guard is not None:
             return guard
@@ -8553,10 +8634,12 @@ def _doctor_config_status(b, mode, frozen=None):
         return "fail"
     if (isinstance(frozen, dict) and frozen
             and isinstance(frozen.get("config"), dict)):
-        frozen_rev = frozen["config"].get("revision")
-        live_rev = (live.get("revision") if isinstance(live, dict) else None)
-        if frozen_rev != live_rev:
-            return "fail"
+        frozen_cfg = frozen["config"]
+        if live != frozen_cfg:
+            try:
+                b.validate_egress_revision(frozen_cfg, live)
+            except Exception:
+                return "fail"
     return "pass"
 
 
