@@ -2043,6 +2043,15 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     return out
 
 
+def _attach_result_card(result, sid, card_id):
+    if (isinstance(result, dict) and result.get("status") == "done"
+            and card_id and "reply_to" not in result):
+        if result.get("matched_line"):
+            result.setdefault("via", "sentinel")
+        result.update(type="result", card_id="res-" + sid, reply_to=card_id,
+                      task_id=sid, created_at=_now_card_iso())
+
+
 def cmd_wait(target, token, timeout, mode=None, machine=None,
              no_agent=False, accept_unknown=False, as_human=False,
              _direct_human=False):
@@ -2089,6 +2098,19 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     except Exception:
         rec0 = None
     protected_wait = _is_protected_rec(rec0)
+    dispatch_id = None
+    if (not protected_wait and isinstance(rec0, dict)
+            and rec0.get("card_id") is not None):
+        if (not isinstance(rec0.get("card_id"), str)
+                or rec0.get("card_id") != "card-" + sid
+                or not (rec0.get("card_type") == "question"
+                        or rec0.get("egress_kind") in ("card", "release"))):
+            return _policy_fail("E_ROUTE_DENIED")
+        if rec0.get("target") != pane or not machine_match(rec0.get("machine")):
+            return _policy_fail("E_ROUTE_DENIED")
+        if token.startswith("hao-") and not (rec0.get("token") or "").startswith(token):
+            return _policy_fail("E_ROUTE_DENIED")
+        dispatch_id = rec0["card_id"]
     if protected_wait:
         if (pane == target and rec0.get("target_pane")
                 and rec0.get("target_label")):
@@ -2264,6 +2286,7 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
             _set_error(_WAIT_DIAG)
         elif not _ERROR_DETAIL:
             _set_error(f"timeout after {timeout}s")
+    _attach_result_card(result, sid, dispatch_id)
     return result
 
 def _verify_wake_target(wake):

@@ -2,6 +2,12 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
+## 2026-12-25 · #47 unified peer and egress standard cards (pending merge)
+
+- **Ordinary peer cards**: low↔low member `say` now renders a `message` card (`type`, `card_id: msg-<12hex>`, `created_at`, `from`, `to`, exact `body`) before the single `agent prompt`, and `say --json` adds `type`, `card_id`, `created_at` to `ok`/`pane_id` while staying silent in text mode; local low↔low `ask` wraps the verbatim question in a `question` card (`card_id: card-<shortid>`, `task_id: shortid`) inside the existing prompt template, stores `card_id`/`card_type`/`card_created_at` in the ledger without adding classification keys, and returns `type`/`card_id`/`task_id`/`created_at` alongside existing keys. Human/self, `--text-only`, remote, missing/invalid labels, trusted routes, and refusals keep legacy behavior; no extra herdr calls, task tokens, or ledger locks are introduced.
+- **Result and enhanced egress linkage**: successful `wait` and inline `ask --wait` on card-linked ordinary records (and enhanced `egress_kind` `card`/`release` records) return `type: "result"`, `card_id: res-<shortid>`, `reply_to`, `task_id`, and `created_at` after checking the record target/machine/token prefix; legacy cardless, timeout, cancelled, error, and default controlled results keep their old fields. Enhanced `ask --card`/`release` add only outer ledger fields and async JSON keys (`type: "task"`, `task_id`, `card_id`, `created_at`); wire text, contract validation, audit rows, quotas, and `.boundary-egress` state are byte-identical.
+- Synced `README.md`, `references/protocol.md`, `SKILL.md`, and changelogs; added `tests/hao/test_issue43_card_unification.py` and updated one legacy low-side `say` assertion. Cross-machine/remote paths remain `stub-verified only`.
+
 ## 2026-12-25 · #45 hao and hao-team catalog and communication expansion (pending merge)
 
 - **Roles (`#44`)**: expanded the live role catalog from 28 to 76 roles across Decision, Coordination, Design Review, Implementation, and Support, adding non-R&D roles and a concrete `Deliverable` column alongside duty and forbid; `formation --json` now returns both `formations` and the live `roles` catalog; a role name or deliverable never grants `#trusted` or trust authority.

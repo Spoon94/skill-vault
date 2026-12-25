@@ -3868,6 +3868,28 @@ def _card_business_text(card):
     return "\n".join(parts)
 
 
+def _ordinary_member_card(source_label, target_label, text, sid=None):
+    roles = _roles()
+    b = _boundary()
+    peers = [b.classify_actor(label, roles)
+             for label in (source_label, target_label)]
+    if not all(p["kind"] == "untrusted" and p.get("name")
+               and p["trust_state"] == "absent" for p in peers):
+        return None
+    card = {"from": peers[0]["name"], "to": peers[1]["name"],
+            "created_at": _now_card_iso()}
+    if sid is None:
+        card.update(type="message", card_id=_new_card_id("msg"), body=text)
+    else:
+        card.update(type="question", card_id="card-" + sid,
+                    task_id=sid, question=text)
+    return card
+
+
+def _dispatch_card_fields(card):
+    return {k: card[k] for k in ("type", "card_id", "created_at")}
+
+
 def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
                             card=None):
     if not isinstance(token, str) or not re.fullmatch(r"hao-[0-9a-f]{16}", token):
@@ -5858,6 +5880,8 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
         "target_label": label,
         "target_workspace": workspace or (
             pane.split(":", 1)[0] if ":" in pane else None),
+        "card_id": "card-" + shortid,
+        "card_created_at": _now_card_iso(),
         "egress_kind": "release",
     }
 
@@ -6001,6 +6025,8 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
     return {
         "token": token,
         "shortid": shortid,
+        "type": "task", "task_id": shortid,
+        "card_id": fields["card_id"], "created_at": fields["card_created_at"],
         "next": _wait_next_text(pane, shortid, 1800, "sentinel", machine),
         "role": role,
         "tier": tier,
@@ -6077,6 +6103,8 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
         "target_label": label,
         "target_workspace": workspace or (
             pane.split(":", 1)[0] if ":" in pane else None),
+        "card_id": "card-" + shortid,
+        "card_created_at": _now_card_iso(),
         "egress_kind": "card",
     }
 
@@ -6234,6 +6262,7 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
         result = cmd_wait(pane, token, timeout, "sentinel", machine)
         if isinstance(result, dict):
             result = dict(result)
+            _attach_result_card(result, shortid, fields["card_id"])
             result.update({"role": role, "tier": tier, "max_lines": cap,
                            "mode": "sentinel"})
             result.update(card_meta)
@@ -6241,6 +6270,8 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
     out = {
         "token": token,
         "shortid": shortid,
+        "type": "task", "task_id": shortid,
+        "card_id": fields["card_id"], "created_at": fields["card_created_at"],
         "next": _wait_next_text(pane, shortid, timeout, "sentinel", machine),
         "role": role,
         "tier": tier,
@@ -6410,6 +6441,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         or card_fields is not None or thread is not None
         or feedback is not None
         or "#" in (label or ""))
+    caller_label = caller_hint
     if not boundary_context and os.environ.get("HERDR_PANE_ID"):
         if caller_hint is not None:
             if "#" in caller_hint:
@@ -6560,6 +6592,17 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return _wake_rc
     if text is None:
         return _ask_usage_error()
+    peer_card = None
+    if (machine is None and not text_only and not as_human
+            and os.environ.get("HERDR_PANE_ID")
+            and (not boundary_context or route_class == "untrusted_to_untrusted")):
+        source_label = caller.get("label") if boundary_context else caller_label
+        peer_card = _ordinary_member_card(source_label, label, text, shortid)
+    if peer_card:
+        try:
+            text = _render_card_yaml(peer_card)
+        except ValueError:
+            return _ask_usage_error()
     explicit_mode = mode
     target_cols = None
     if explicit_mode is None:
@@ -6647,7 +6690,11 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                         wake=wake, mode=mode, result_path=result_path,
                         caller=os.environ.get("HERDR_PANE_ID"),
                         target_label=label,
-                        prompt=prompt, submit_seq=submit_seq, submit_state=st)
+                        prompt=prompt, submit_seq=submit_seq, submit_state=st,
+                        **({"card_id": peer_card["card_id"],
+                            "card_type": peer_card["type"],
+                            "card_created_at": peer_card["created_at"]}
+                           if peer_card else {}))
         wrote = True
     except Exception as e:
         if strict_ledger:
@@ -6676,6 +6723,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         result = cmd_wait(pane, token, timeout, mode, machine)
         if isinstance(result, dict):
             result = dict(result)
+            if peer_card:
+                _attach_result_card(result, shortid, peer_card["card_id"])
             result.update({"role": role, "tier": tier, "max_lines": cap,
                            "mode": mode})
             if target_cols is not None:
@@ -6686,6 +6735,9 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                     f"--mode {mode} --timeout {timeout} --json"
                     + (f" --machine {machine}" if machine else "")),
            "role": role, "tier": tier, "max_lines": cap, "mode": mode}
+    if peer_card:
+        out.update(_dispatch_card_fields(peer_card))
+        out["task_id"] = shortid
     if result_path:
         out["result_path"] = result_path  # r9#2: survives a lost ledger write
     if target_cols is not None:
@@ -8303,6 +8355,7 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                 label = ""
     label = label or ""
     boundary_needed = bool(classification is not None or "#" in label)
+    caller_label = caller_hint
     if not boundary_needed and os.environ.get("HERDR_PANE_ID"):
         if caller_hint is not None:
             if "#" in caller_hint:
@@ -8418,11 +8471,25 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         return _policy_fail("E_SECRET_REF_ONLY")
     if strict and current_state(pane, machine) == "working":
         return fail(6, f"agent {pane} is working; --strict refuses")
+    peer_card = None
+    if (target and PANE_ID_RE.fullmatch(pane) and os.environ.get("HERDR_PANE_ID")
+            and (not boundary_needed
+                 or route.get("route_class") == "untrusted_to_untrusted")):
+        source_label = caller.get("label") if boundary_needed else caller_label
+        peer_card = _ordinary_member_card(source_label, label, text)
+    if peer_card:
+        try:
+            text = _render_card_yaml(peer_card)
+        except ValueError:
+            return _ask_usage_error()
     rc, _, err = run_herdr(["agent", "prompt", pane, text], machine)
     if rc != 0:
         return herdr_error_rc(err, 8)
     if _JSON_OUTPUT:
-        _json_out({"ok": True, "pane_id": pane})
+        out = {"ok": True, "pane_id": pane}
+        if peer_card:
+            out.update(_dispatch_card_fields(peer_card))
+        _json_out(out)
     return 0
 
 def _mark_result_consumed(led, sid):
