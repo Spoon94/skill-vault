@@ -4995,12 +4995,548 @@ def _process_generation_matches(sample, current):
     return True
 
 
+def _policy_code_or(default="E_ROUTE_DENIED"):
+    pol = globals().get("_POLICY_ERROR")
+    code = pol.get("error_code") if isinstance(pol, dict) else None
+    if isinstance(code, str) and re.fullmatch(r"E_[A-Z0-9_]{1,60}", code):
+        return code
+    return default
+
+
+def _remote_target_binding_ok(led, rec):
+    key = rec.get("target_binding_key") if isinstance(rec, dict) else None
+    grant = rec.get("target_grant_id") if isinstance(rec, dict) else None
+    if (not isinstance(key, str) or not key
+            or not isinstance(grant, str) or not grant):
+        return False
+    try:
+        table = led.load_trust_bindings()
+        if not isinstance(table, dict):
+            return False
+        bindings = table.get("bindings")
+        if not isinstance(bindings, dict):
+            return False
+        entry = bindings.get(key)
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("grant_id") != grant:
+            return False
+        if grant in led.revoked_grant_ids():
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _remote_close_best_effort(rcpt, entry, sid, ref):
+    try:
+        rcpt.rpc_call(entry["command"],
+                      {"peer": entry["peer"], "op": "close",
+                       "sid": sid, "ref": ref},
+                      timeout_s=entry.get("timeout_s", 8.0))
+    except Exception:
+        pass
+
+
+def _origin_receive_remote_receipt(sid, ref, summary, expected_peer_machine=None,
+                                   caller_origin_peer=None,
+                                   expected_peer=None):
+    def refuse(code="E_ROUTE_DENIED", exit_code=11):
+        return False, {"error_code": code, "exit": exit_code}
+
+    if not isinstance(expected_peer_machine, str) or not expected_peer_machine:
+        return refuse("E_CHANNEL_DENIED")
+    if (not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{12}", sid)
+            or not isinstance(ref, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", ref)
+            or not isinstance(summary, str) or len(summary) > 4000):
+        return refuse("E_ROUTE_DENIED")
+    led = _load_module("hao_ledger", "ledger.py")
+    try:
+        rcpt = _load_module("hao_receipt", "receipt.py")
+        base = led.trust_dir()
+        cfg = rcpt.load_pairings(base)
+    except Exception:
+        return refuse("E_CHANNEL_DENIED")
+    remote_entry = (cfg.get("remotes") or {}).get(expected_peer_machine)
+    if not isinstance(remote_entry, dict) or not isinstance(
+            remote_entry.get("command"), list):
+        return refuse("E_CHANNEL_DENIED")
+    if expected_peer is not None and remote_entry.get("peer") != expected_peer:
+        return refuse("E_CHANNEL_DENIED")
+    b = _boundary()
+    clean = b.sanitize_untrusted_reply(summary)
+    try:
+        if b.scan_root_secrets(summary) or b.scan_root_secrets(clean):
+            return refuse("E_SECRET_REF_ONLY")
+    except Exception:
+        return refuse("E_SECRET_REF_ONLY")
+    if (not clean.strip() or "HAO_DONE" in summary or "HAO_DONE" in clean
+            or ref in summary or ref in clean):
+        return refuse("E_ROUTE_DENIED")
+    loc = _find_controlled_ledger_dir(sid, None)
+    if loc is None:
+        return refuse("E_ROUTE_DENIED", 3)
+    had = "HAO_STATE_DIR" in os.environ
+    old = os.environ.get("HAO_STATE_DIR")
+    os.environ["HAO_STATE_DIR"] = loc
+    try:
+        rec, rerr = _read_controlled_rec_strict(sid)
+        if rerr is not None:
+            return refuse("E_ROUTE_DENIED", 8)
+        if rec is None:
+            return refuse("E_ROUTE_DENIED", 3)
+        if (rec.get("receipt_version") != 1
+                or rec.get("record_kind") != "trusted_peer"
+                or rec.get("machine") != expected_peer_machine
+                or rec.get("target_machine") != expected_peer_machine):
+            return refuse("E_ROUTE_DENIED")
+        rec_ref = rec.get("receipt_ref")
+        if (not isinstance(rec_ref, str)
+                or not hmac.compare_digest(rec_ref, ref)):
+            return refuse("E_ROUTE_DENIED")
+        domain_id = rec.get("domain_id")
+        if domain_id is not None:
+            try:
+                current = led.trust_domain_id()
+            except Exception:
+                return refuse("E_ROUTE_DENIED")
+            if current != domain_id:
+                return refuse("E_ROUTE_DENIED")
+        if rec.get("delivery") != "sent":
+            return refuse("E_ROUTE_DENIED")
+        status = rec.get("status")
+        if status == "done":
+            stored = rec.get("summary")
+            if (isinstance(stored, str)
+                    and hmac.compare_digest(stored, clean)
+                    and hmac.compare_digest(str(rec.get("receipt_ref") or ""),
+                                            ref)):
+                return True, {"already": True}
+            return refuse("E_ROUTE_DENIED")
+        if status == "consumed" or status != "running":
+            return refuse("E_ROUTE_DENIED")
+        now = time.time()
+        exp = rec.get("expires_at")
+        if (isinstance(exp, bool) or not isinstance(exp, (int, float))
+                or exp != exp or abs(exp) >= 1e18 or now >= exp):
+            return refuse("E_ROUTE_DENIED")
+        if _boundary_mode_state()[0] != "default":
+            return refuse("E_CONTRACT_INVALID")
+        machine = expected_peer_machine
+        pane = rec.get("target_pane")
+        if not isinstance(pane, str) or not pane:
+            return refuse("E_TRUST_BINDING")
+        rc_p, out_p, _err_p = run_herdr(["pane", "get", pane], machine)
+        if rc_p != 0:
+            return refuse("E_TRUST_BINDING")
+        try:
+            pobj = json.loads(out_p)["result"]["pane"]
+            if not isinstance(pobj, dict) or pobj.get("pane_id") != pane:
+                raise ValueError
+            label = pobj.get("label")
+            if not isinstance(label, str):
+                raise ValueError
+        except Exception:
+            return refuse("E_TRUST_BINDING")
+        if label != rec.get("target_label"):
+            return refuse("E_TRUST_BINDING")
+        parsed = _parse_label(label, "online")
+        if (parsed.get("trusted") is not True
+                or parsed.get("trust_state") != "active"
+                or parsed.get("trust_marker") != "trusted"
+                or not isinstance(parsed.get("name"), str)
+                or not parsed.get("name")):
+            return refuse("E_TRUST_BINDING")
+        rc_a, out_a, _err_a = run_herdr(["agent", "get", pane], machine)
+        if rc_a != 0:
+            return refuse("E_TRUST_BINDING")
+        try:
+            ag = json.loads(out_a)["result"]["agent"]
+            if not isinstance(ag, dict):
+                raise ValueError
+        except Exception:
+            return refuse("E_TRUST_BINDING")
+        if _trust_identity_conflict(pobj, ag):
+            return refuse("E_TRUST_BINDING")
+        rec_name = rec.get("target_agent_name")
+        if isinstance(rec_name, str) and rec_name:
+            ag_name = ag.get("name")
+            if ag_name is not None and ag_name != rec_name:
+                return refuse("E_TRUST_BINDING")
+        if not isinstance(rec.get("target_session_digest"), str) or \
+                _target_session_digest_from(pobj, ag) != rec.get("target_session_digest"):
+            return refuse("E_TRUST_BINDING")
+        if _target_terminal_id_from(pobj, ag) != rec.get("target_terminal_id"):
+            return refuse("E_TRUST_BINDING")
+        if not _originator_anchor_ok(rec, target_side=True):
+            return refuse("E_TRUST_BINDING")
+        _ca, _cr, crc = _verify_trusted_pane(
+            rec.get("caller_pane"), machine=None,
+            expected_grant_id=rec.get("caller_grant_id"),
+            require_trusted=True, read_only=True)
+        if crc is not None:
+            return refuse(_policy_code_or("E_TRUST_AUTHORITY"))
+        try:
+            with _trust_mutation_lock():
+                if _boundary_mode_state()[0] != "default":
+                    return refuse("E_CONTRACT_INVALID")
+                _ca2, _cr2, crc2 = _verify_trusted_pane(
+                    rec.get("caller_pane"), machine=None,
+                    expected_grant_id=rec.get("caller_grant_id"),
+                    require_trusted=True, in_trust_lock=True)
+                if crc2 is not None:
+                    return refuse(_policy_code_or("E_TRUST_AUTHORITY"))
+                if not _originator_anchor_ok(rec, target_side=True):
+                    return refuse("E_TRUST_BINDING")
+                if not _remote_target_binding_ok(led, rec):
+                    return refuse("E_TRUST_BINDING")
+                try:
+                    led.Ledger().complete_controlled_once(
+                        sid, expected_kind="trusted_peer",
+                        expected_token=rec.get("token"),
+                        expected_caller_grant_id=rec.get("caller_grant_id"),
+                        expected_target_grant_id=rec.get("target_grant_id"),
+                        expected_snapshot={
+                            "caller_pane": rec.get("caller_pane"),
+                            "target_pane": rec.get("target_pane"),
+                            "machine": machine,
+                            "created": rec.get("created"),
+                            "expires_at": rec.get("expires_at"),
+                            "receipt_version": 1,
+                            "receipt_ref": ref,
+                        },
+                        summary=clean)
+                except led.ControlledTransitionError as exc:
+                    if exc.exit_code == 11:
+                        return refuse(exc.code or "E_ROUTE_DENIED", 11)
+                    if exc.exit_code == 3:
+                        return refuse("E_ROUTE_DENIED", 3)
+                    return refuse("E_ROUTE_DENIED", 8)
+        except (_TrustLockBusy, _TrustLockUnavailable):
+            return refuse("E_ROUTE_DENIED", 11)
+        return True, {"committed": True}
+    finally:
+        if had and old is not None:
+            os.environ["HAO_STATE_DIR"] = old
+        else:
+            os.environ.pop("HAO_STATE_DIR", None)
+
+
+def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
+                                  caller, wait, timeout, max_lines, mode=None,
+                                  wake=None, as_human=False,
+                                  classification=None, intent=None, ref=None,
+                                  card=None, text_only=False, workspace=None,
+                                  feedback=None):
+    if (intent is not None or ref is not None or as_human or card is not None
+            or classification not in (None, "ordinary") or text_only
+            or wake is not None or feedback is not None):
+        return _policy_fail("E_ROUTE_DENIED")
+    if not isinstance(text, str) or not text.strip():
+        return _ask_usage_error()
+    if mode not in (None, "ledger"):
+        return _policy_fail("E_ROUTE_DENIED")
+    if _boundary_mode_state()[0] != "default":
+        return _policy_fail("E_CONTRACT_INVALID")
+    canonical, mrc, _entries = _resolve_canonical_machine_context(
+        machine, strict=True)
+    if mrc:
+        return _policy_fail("E_CHANNEL_DENIED")
+    M = canonical
+    led = _load_module("hao_ledger", "ledger.py")
+    try:
+        rcpt = _load_module("hao_receipt", "receipt.py")
+        base = led.trust_dir()
+        cfg = rcpt.load_pairings(base)
+    except Exception:
+        return _policy_fail("E_CHANNEL_DENIED")
+    self_peer = cfg.get("self_peer")
+    entry = (cfg.get("remotes") or {}).get(M)
+    if (not isinstance(self_peer, str) or not self_peer
+            or not isinstance(entry, dict)
+            or not isinstance(entry.get("command"), list)):
+        return _policy_fail("E_CHANNEL_DENIED")
+    b = _boundary()
+    if b.scan_root_secrets(text):
+        return _policy_fail("E_SECRET_REF_ONLY")
+    caller_pane = caller.get("pane")
+    caller_label = caller.get("label") or ""
+    if caller.get("kind") not in ("trusted_coordinator", "trusted_handler"):
+        return _policy_fail("E_TRUST_AUTHORITY")
+    if not _trusted_caller_allowed(
+            caller, ("trusted_coordinator", "trusted_handler")):
+        return _policy_fail("E_TRUST_AUTHORITY")
+    caller_grant_id = caller.get("grant_id")
+    if not isinstance(caller_grant_id, str) or not caller_grant_id:
+        return _policy_fail("E_TRUST_AUTHORITY")
+    if not isinstance(caller_pane, str) or not caller_pane:
+        return _policy_fail("E_TRUST_AUTHORITY")
+    caller_agent_kind = _controlled_caller_kind(caller_pane)
+    caller_proc_sample = _caller_process_binding(caller_pane,
+                                                 caller_agent_kind)
+    if not isinstance(caller_proc_sample, dict):
+        return _policy_fail("E_TRUST_AUTHORITY")
+    caller_ag, _crc, _cerr = _fetch_agent_dict(caller_pane)
+    caller_agent_name = _controlled_agent_name(
+        caller_ag, caller_label, caller_pane)
+    caller_role = _parse_label(caller_label).get("role")
+    box = {}
+    agent_obj, t_record, terr = _verify_trusted_pane(
+        pane, machine=M, expected_label=label, require_trusted=True,
+        read_only=True, pane_obj_out=box)
+    if terr is not None:
+        return terr
+    pobj = box.get("pane") if isinstance(box, dict) else None
+    if _trust_identity_conflict(pobj, agent_obj):
+        return _policy_fail("E_TRUST_BINDING")
+    parsed = _parse_label(label)
+    target_name = parsed.get("name")
+    if (parsed.get("trust_marker") != "trusted"
+            or parsed.get("trusted") is not True
+            or not isinstance(target_name, str) or not target_name):
+        return _policy_fail("E_TRUST_BINDING")
+    ag_name = agent_obj.get("name") if isinstance(agent_obj, dict) else None
+    if isinstance(ag_name, str) and ag_name and ag_name != target_name:
+        return _policy_fail("E_TRUST_BINDING")
+    if not isinstance(t_record, dict):
+        return _policy_fail("E_TRUST_BINDING")
+    target_grant_id = t_record.get("grant_id")
+    if not isinstance(target_grant_id, str) or not target_grant_id:
+        return _policy_fail("E_TRUST_BINDING")
+    try:
+        if target_grant_id in led.revoked_grant_ids():
+            return _policy_fail("E_TRUST_BINDING")
+    except Exception:
+        return _policy_fail("E_TRUST_BINDING")
+    target_session_digest = _target_session_digest_from(pobj, agent_obj)
+    if not isinstance(target_session_digest, str) or not target_session_digest:
+        return _policy_fail("E_TRUST_BINDING")
+    target_terminal_id = _target_terminal_id_from(pobj, agent_obj)
+    target_agent_kind = "claude"
+    if isinstance(agent_obj, dict) and isinstance(agent_obj.get("agent"), str) \
+            and agent_obj.get("agent").strip():
+        target_agent_kind = agent_obj.get("agent")
+    record_machine = _trust_binding_record_machine(M)
+    target_binding_key = _trust_binding_key(record_machine, pane)
+    cols = pane_width(pane, M)
+    if cols is None or cols < 80:
+        return _policy_fail("E_CHANNEL_DENIED")
+    target_workspace = (pobj.get("workspace_id")
+                        if isinstance(pobj, dict) else None) or workspace
+    ctoken, csid = _new_controlled_ids()
+    receipt_ref = secrets.token_hex(16)
+    from_name = (caller.get("role") or caller.get("name") or "requester")
+    to_name = role or target_name or "worker"
+    card_info = {
+        "type": "question",
+        "card_id": _new_card_id("card"),
+        "created_at": _now_card_iso(),
+        "task_id": csid,
+        "from": from_name,
+        "to": to_name,
+    }
+    card_info.update(_card_text_fields(text, "question"))
+    try:
+        card_info = _validate_hao_card(card_info)
+    except ValueError:
+        return _ask_usage_error()
+    biz_text = _card_business_text(card_info)
+    if b.scan_root_secrets(biz_text):
+        return _policy_fail("E_SECRET_REF_ONLY")
+    try:
+        cprompt = build_controlled_prompt(
+            text, ctoken, tier=tier, max_lines=max_lines, role=role,
+            card=card_info)
+    except ValueError:
+        return _ask_usage_error()
+    expires_in = max(10, min(int(_controlled_expiry_window(timeout)), 1800))
+    prepare_req = {
+        "peer": entry["peer"], "origin_peer": self_peer, "op": "prepare",
+        "sid": csid, "ref": receipt_ref, "expires_in": expires_in,
+        "card_id": card_info["card_id"], "target_pane": pane,
+        "target_label": label, "target_name": target_name,
+        "expected_session_digest": target_session_digest,
+        "expected_terminal_id": target_terminal_id,
+    }
+    try:
+        prep = rcpt.rpc_call(entry["command"], prepare_req,
+                             timeout_s=entry.get("timeout_s", 8.0))
+    except Exception:
+        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        return _policy_fail("E_CHANNEL_DENIED")
+    if prep.get("ok") is not True:
+        code = prep.get("error_code")
+        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        return _policy_fail(code if code == "E_TRUST_BINDING"
+                            else "E_CHANNEL_DENIED")
+    proc_r = prep.get("target_process")
+    sess_r = prep.get("target_session_digest")
+    tid_r = prep.get("target_terminal_id")
+    if (not isinstance(proc_r, dict) or not proc_r.get("agent_pid")
+            or not proc_r.get("agent_start")
+            or not isinstance(sess_r, str) or sess_r != target_session_digest
+            or tid_r != target_terminal_id
+            or prep.get("target_label") != label
+            or prep.get("target_name") != target_name):
+        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        return _policy_fail("E_TRUST_BINDING")
+    try:
+        domain_id = led.trust_domain_id()
+    except Exception:
+        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        return _policy_fail("E_TRUST_BINDING")
+    now_ts = time.time()
+    fields = {
+        "record_kind": "trusted_peer",
+        "boundary_mode": "default",
+        "route_class": "trusted_to_trusted_free",
+        "card_type": card_info["type"],
+        "card_id": card_info["card_id"],
+        "token": ctoken,
+        "shortid": csid,
+        "caller": caller_pane,
+        "caller_pane": caller_pane,
+        "caller_machine": None,
+        "caller_workspace": None,
+        "caller_label": caller_label,
+        "caller_agent_name": caller_agent_name,
+        "caller_agent_kind": caller_agent_kind,
+        "caller_role": caller_role,
+        "caller_grant_id": caller_grant_id,
+        "caller_anchor": {"process": caller_proc_sample},
+        "target": pane,
+        "target_pane": pane,
+        "machine": M,
+        "target_machine": M,
+        "target_workspace": target_workspace,
+        "target_label": label,
+        "target_agent_name": target_name,
+        "target_agent_kind": target_agent_kind,
+        "target_role": role,
+        "role": role,
+        "tier": tier,
+        "max_lines": _effective_cap(tier, max_lines),
+        "target_grant_id": target_grant_id,
+        "target_binding_key": target_binding_key,
+        "target_anchor": {"process": proc_r},
+        "target_session_digest": sess_r,
+        "target_terminal_id": tid_r,
+        "wake_pane": None,
+        "status": "running",
+        "delivery": "sent",
+        "created": now_ts,
+        "updated": now_ts,
+        "expires_at": now_ts + expires_in,
+        "summary": None,
+        "done_at": None,
+        "reply_version": None,
+        "domain_id": domain_id,
+        "receipt_version": 1,
+        "receipt_ref": receipt_ref,
+    }
+    led_mod = led
+    l = led_mod.Ledger()
+    lf = None
+    try:
+        try:
+            lf = led_mod._boundary_lock(led_mod.state_dir())
+        except Exception:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return fail(8, "task ledger unavailable")
+        early = None
+        prompt_rc = 0
+        prompt_err = ""
+        try:
+            with _trust_mutation_lock():
+                if _boundary_mode_state()[0] != "default":
+                    early = _policy_fail("E_CONTRACT_INVALID")
+                if early is None:
+                    rc_chk = _recheck_caller_grant(
+                        ("trusted_coordinator", "trusted_handler"),
+                        caller_grant_id, expected_pane=caller_pane,
+                        in_trust_lock=True)
+                    if rc_chk is not None:
+                        early = rc_chk
+                if early is None and not _remote_target_binding_ok(
+                        led_mod, fields):
+                    early = _policy_fail("E_TRUST_BINDING")
+                if early is None:
+                    try:
+                        busy = l.seat_busy_controlled(
+                            pane, M,
+                            machine_match=_machine_record_matcher(
+                                M, None, conservative=True))
+                    except led_mod.ControlledTransitionError:
+                        busy = True
+                    if busy:
+                        early = fail(6, "target pane already has an active task")
+                if early is None:
+                    try:
+                        l.create_controlled_exclusive(csid, fields)
+                    except led_mod.ControlledTransitionError as exc:
+                        if exc.exit_code == 11:
+                            early = _policy_fail(exc.code or "E_ROUTE_DENIED")
+                        else:
+                            early = fail(exc.exit_code,
+                                         "task ledger unavailable")
+                if early is None:
+                    led_mod._unlock(lf)
+                    lf = None
+                    prompt_rc, _out_p, prompt_err = run_herdr(
+                        ["agent", "prompt", pane, cprompt], M)
+                    if prompt_rc != 0:
+                        try:
+                            l.mark_controlled_failed(csid, ctoken)
+                        except Exception:
+                            pass
+        except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+            early = _trust_lock_fail(exc)
+        finally:
+            if lf is not None:
+                led_mod._unlock(lf)
+                lf = None
+        if early is not None:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return early
+        if prompt_rc != 0:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return herdr_error_rc(prompt_err, 8)
+    finally:
+        if lf is not None:
+            led_mod._unlock(lf)
+    ask_res = {
+        "token": ctoken,
+        "shortid": csid,
+        "card_id": card_info["card_id"],
+        "role": role,
+        "tier": tier,
+        "max_lines": _effective_cap(tier, max_lines),
+        "mode": "ledger",
+        "machine": M,
+        "next": (f'{sys.executable or "python3"} "{_hao_script()}" '
+                 f'wait {pane} {csid} --timeout {timeout} '
+                 f'--machine {M} --json'),
+    }
+    if not wait:
+        return ask_res
+    return cmd_wait(pane, ctoken, timeout, None, M)
+
+
 def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                               tier, text, caller, wait, timeout, max_lines,
                               mode=None, wake=None, as_human=False,
                               classification=None, intent=None, ref=None,
                               card=None, text_only=False, workspace=None,
                               feedback=None):
+    if (machine is not None and kind == "trusted_peer"
+            and route_class == "trusted_to_trusted_free"):
+        return _dispatch_remote_trusted_peer(
+            pane, label, machine, role, tier, text, caller, wait, timeout,
+            max_lines, mode=mode, wake=wake, as_human=as_human,
+            classification=classification, intent=intent, ref=ref,
+            card=card, text_only=text_only, workspace=workspace,
+            feedback=feedback)
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only):
         return _policy_fail("E_ROUTE_DENIED")
