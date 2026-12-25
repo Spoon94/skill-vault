@@ -9,6 +9,8 @@ exists while tasks do, and is removed as soon as a waiter/result consumes it.
 The state directory is resolved per call (env changes take effect immediately).
 """
 import base64
+import contextlib
+import contextvars
 import errno
 import fcntl
 import hashlib
@@ -534,6 +536,26 @@ class TrustBindingWriteError(Exception):
 
 class TrustBindingWriteUncertain(TrustBindingWriteError):
     """The replacement happened, but directory sync failed."""
+
+
+_REVOCATION_ACTIVE = contextvars.ContextVar("hao_trust_revocation",
+                                            default=False)
+
+
+@contextlib.contextmanager
+def revocation_transaction():
+    """Mark the enclosed binding transaction as a grant revocation.
+
+    Revocation entry points wrap their table write/removal so removed grant
+    ids are tombstoned inside the same transaction before the journal is
+    unlinked.  Crash recovery derives the same tombstone set from the
+    validated journal tables regardless of this scope.
+    """
+    token = _REVOCATION_ACTIVE.set(True)
+    try:
+        yield
+    finally:
+        _REVOCATION_ACTIVE.reset(token)
 
 
 def domain_name():
@@ -1327,24 +1349,29 @@ def _read_binding_txn(base):
 
     old_table = _dec("old_table_b64", True)
     old_manifest = _dec("old_manifest_b64", False)
-    new_table = _dec("new_table_b64", False)
+    new_table = _dec("new_table_b64", True)
     new_manifest = _dec("new_manifest_b64", False)
-    if old_manifest is None or new_table is None or new_manifest is None:
+    if old_manifest is None or new_manifest is None:
         raise TrustBindingError("trust binding transaction field")
-    total = (len(old_manifest) + len(new_table) + len(new_manifest)
-             + (len(old_table) if old_table is not None else 0))
+    total = (len(old_manifest) + len(new_manifest)
+             + (len(old_table) if old_table is not None else 0)
+             + (len(new_table) if new_table is not None else 0))
     if total > _BINDINGS_TXN_MAX_BYTES:
         raise TrustBindingError("trust binding transaction too large")
     new_manifest_obj = _parse_manifest_raw(new_manifest, name)
     if new_manifest_obj.get("domain_id") != domain_id:
         raise TrustBindingError("trust binding transaction domain")
-    new_seal = new_manifest_obj.get("table_seal")
-    if (not isinstance(new_seal, str)
-            or not _TRUST_HEX64_RE.fullmatch(new_seal)
-            or not hmac.compare_digest(
-                _table_seal(domain_id, new_table), new_seal)):
+    new_table_obj = None
+    if new_table is not None:
+        new_seal = new_manifest_obj.get("table_seal")
+        if (not isinstance(new_seal, str)
+                or not _TRUST_HEX64_RE.fullmatch(new_seal)
+                or not hmac.compare_digest(
+                    _table_seal(domain_id, new_table), new_seal)):
+            raise TrustBindingError("trust binding transaction seal")
+        new_table_obj = _parse_table_raw(new_table)
+    elif "table_seal" in new_manifest_obj:
         raise TrustBindingError("trust binding transaction seal")
-    new_table_obj = _parse_table_raw(new_table)
     old_manifest_obj = _parse_manifest_raw(old_manifest, name)
     if old_manifest_obj.get("domain_id") != domain_id:
         raise TrustBindingError("trust binding transaction domain")
@@ -1361,7 +1388,8 @@ def _read_binding_txn(base):
         raise TrustBindingError("trust binding transaction seal")
     old_keys = (set(old_table_obj["bindings"].keys())
                 if old_table_obj is not None else set())
-    new_keys = set(new_table_obj["bindings"].keys())
+    new_keys = (set(new_table_obj["bindings"].keys())
+                if new_table_obj is not None else set())
     expected_kind = ("remove" if (old_table_obj is not None
                                   and new_keys < old_keys) else "write")
     if kind != expected_kind:
@@ -1370,6 +1398,7 @@ def _read_binding_txn(base):
         "version": 1, "kind": kind, "domain_id": domain_id,
         "old_table": old_table, "old_manifest": old_manifest,
         "new_table": new_table, "new_manifest": new_manifest,
+        "old_table_obj": old_table_obj, "new_table_obj": new_table_obj,
     }
 
 
@@ -1380,7 +1409,8 @@ def _write_binding_txn(base, kind, domain_id, old_table, old_manifest,
         "old_table_b64": (base64.b64encode(old_table).decode("ascii")
                           if old_table is not None else ""),
         "old_manifest_b64": base64.b64encode(old_manifest).decode("ascii"),
-        "new_table_b64": base64.b64encode(new_table).decode("ascii"),
+        "new_table_b64": (base64.b64encode(new_table).decode("ascii")
+                          if new_table is not None else ""),
         "new_manifest_b64": base64.b64encode(new_manifest).decode("ascii"),
     }
     raw = json.dumps(entry, ensure_ascii=True, sort_keys=True,
@@ -1389,6 +1419,86 @@ def _write_binding_txn(base, kind, domain_id, old_table, old_manifest,
         raise TrustBindingWriteError("trust binding transaction too large")
     _raw_atomic_write_file(base, TRUST_BINDINGS_TXN_NAME, raw)
     return entry
+
+
+def _removed_grant_ids(old_table_obj, new_table_obj):
+    """Derive removed or superseded grant ids from validated tables."""
+    old_bindings = (old_table_obj.get("bindings")
+                    if isinstance(old_table_obj, dict) else None)
+    if not isinstance(old_bindings, dict):
+        return set()
+    new_bindings = (new_table_obj.get("bindings")
+                    if isinstance(new_table_obj, dict) else None)
+    if not isinstance(new_bindings, dict):
+        new_bindings = {}
+    new_gids = set()
+    for rec in new_bindings.values():
+        gid = rec.get("grant_id") if isinstance(rec, dict) else None
+        if isinstance(gid, str) and _TRUST_GRANT_ID_RE.fullmatch(gid):
+            new_gids.add(gid)
+    removed = set()
+    for key, rec in old_bindings.items():
+        gid = rec.get("grant_id") if isinstance(rec, dict) else None
+        if (not isinstance(gid, str)
+                or not _TRUST_GRANT_ID_RE.fullmatch(gid)):
+            continue
+        if gid in new_gids:
+            continue
+        if key not in new_bindings:
+            removed.add(gid)
+            continue
+        nrec = new_bindings.get(key)
+        ngid = nrec.get("grant_id") if isinstance(nrec, dict) else None
+        if ngid != gid:
+            removed.add(gid)
+    return removed
+
+
+def _merge_revoked_grants_raw(base, grant_ids):
+    """Union ``grant_ids`` into the revoked table via raw atomic writes."""
+    ids = set()
+    for gid in grant_ids:
+        if (not isinstance(gid, str)
+                or not _TRUST_GRANT_ID_RE.fullmatch(gid)):
+            raise TrustBindingError("invalid revoked grant id")
+        ids.add(gid)
+    if not ids:
+        return
+    path = os.path.join(base, TRUST_REVOKED_NAME)
+    raw = _read_private_raw_file(path, "revoked table")
+    if raw is None:
+        revoked = set()
+    else:
+        try:
+            data = json.loads(raw.decode("utf-8"),
+                              object_pairs_hook=_trust_binding_pairs)
+        except TrustBindingError:
+            raise
+        except Exception as exc:
+            raise TrustBindingError("trust revoked table unreadable") from exc
+        revoked = _validate_revoked_table(data)
+    if ids <= revoked:
+        return
+    revoked |= ids
+    out = {"version": 1, "revoked": sorted(revoked)}
+    out_raw = json.dumps(out, ensure_ascii=True, sort_keys=True,
+                         separators=(",", ":")).encode("ascii")
+    _raw_atomic_write_file(base, TRUST_REVOKED_NAME, out_raw)
+
+
+def _restore_binding_snapshot_raw(base, table_raw, manifest_raw):
+    """Write one journaled binding table/manifest snapshot via raw helpers."""
+    if table_raw is None:
+        try:
+            os.remove(os.path.join(base, TRUST_BINDINGS_NAME))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise TrustBindingWriteError(
+                "trust binding table removal failed") from exc
+    else:
+        _raw_atomic_write_file(base, TRUST_BINDINGS_NAME, table_raw)
+    _raw_atomic_write_file(base, DOMAIN_MANIFEST_NAME, manifest_raw)
 
 
 def _recover_binding_txn_locked(base):
@@ -1406,12 +1516,14 @@ def _recover_binding_txn_locked(base):
         return False
     try:
         if entry["kind"] == "remove":
-            _raw_atomic_write_file(
-                base, TRUST_BINDINGS_NAME, entry["new_table"])
-            _raw_atomic_write_file(
-                base, DOMAIN_MANIFEST_NAME, entry["new_manifest"])
-        else:
-            if entry["old_table"] is None:
+            if entry["new_table"] is not None:
+                _raw_atomic_write_file(
+                    base, TRUST_BINDINGS_NAME, entry["new_table"])
+                _raw_atomic_write_file(
+                    base, DOMAIN_MANIFEST_NAME, entry["new_manifest"])
+            else:
+                _raw_atomic_write_file(
+                    base, DOMAIN_MANIFEST_NAME, entry["new_manifest"])
                 try:
                     os.remove(os.path.join(base, TRUST_BINDINGS_NAME))
                 except FileNotFoundError:
@@ -1419,11 +1531,15 @@ def _recover_binding_txn_locked(base):
                 except OSError as exc:
                     raise TrustBindingWriteError(
                         "trust binding transaction recovery failed") from exc
-            else:
-                _raw_atomic_write_file(
-                    base, TRUST_BINDINGS_NAME, entry["old_table"])
-            _raw_atomic_write_file(
-                base, DOMAIN_MANIFEST_NAME, entry["old_manifest"])
+            _raw_fsync_dir(base)
+            removed_grants = _removed_grant_ids(
+                entry["old_table_obj"], entry["new_table_obj"])
+            if removed_grants:
+                _merge_revoked_grants_raw(base, removed_grants)
+        else:
+            _restore_binding_snapshot_raw(
+                base, entry["old_table"], entry["old_manifest"])
+            _raw_fsync_dir(base)
     except (TrustBindingError, TrustBindingWriteError):
         raise
     except Exception as exc:
@@ -1492,6 +1608,8 @@ def load_trust_bindings():
                 os.path.join(base, DOMAIN_MANIFEST_NAME), "domain manifest")
             if (cur_table == entry["new_table"]
                     and cur_manifest == entry["new_manifest"]):
+                if entry["new_table"] is None:
+                    return None
                 return _parse_table_raw(entry["new_table"])
             if (cur_table == entry["old_table"]
                     and cur_manifest == entry["old_manifest"]):
@@ -1559,10 +1677,16 @@ def _trust_binding_write_dir():
     return _ensure_trust_dir()
 
 
-def write_trust_bindings(data):
-    """Transactionally replace the binding table and its domain seal."""
-    _validate_trust_bindings_table(data)
-    base = _trust_binding_write_dir()
+def _run_binding_txn_locked(base, new_raw):
+    """Run one shared binding transaction; caller MUST hold L2.
+
+    ``new_raw`` is the canonical table JSON bytes, or None to remove the
+    binding table file and clear the manifest table seal.  The journal is
+    staged before any live change; tombstones for removed or superseded
+    grants derived from the old/new table diff are persisted inside the
+    same transaction before the journal is unlinked when the caller marks a
+    revocation with ``revocation_transaction()``.
+    """
     name = domain_name()
     _recover_binding_txn_locked(base)
     table_path = os.path.join(base, TRUST_BINDINGS_NAME)
@@ -1571,6 +1695,8 @@ def write_trust_bindings(data):
     if manifest_raw is None:
         if os.path.lexists(table_path):
             raise TrustBindingError("trust domain manifest missing")
+        if new_raw is None:
+            return
         ensure_domain_manifest(base)
         manifest_raw = _read_private_raw_file(
             manifest_path, "domain manifest")
@@ -1605,19 +1731,26 @@ def write_trust_bindings(data):
         snapshot_manifest_raw = json.dumps(
             clean_manifest, ensure_ascii=True, sort_keys=True,
             separators=(",", ":")).encode("ascii")
-    new_raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
-                         separators=(",", ":")).encode("ascii")
+    new_table_obj = None
     new_manifest = dict(manifest)
-    new_manifest["table_seal"] = _table_seal(domain_id, new_raw)
+    if new_raw is not None:
+        new_table_obj = _parse_table_raw(new_raw)
+        new_manifest["table_seal"] = _table_seal(domain_id, new_raw)
+    else:
+        new_manifest.pop("table_seal", None)
     _validate_domain_manifest(new_manifest, name)
     new_manifest_raw = json.dumps(
         new_manifest, ensure_ascii=True, sort_keys=True,
         separators=(",", ":")).encode("ascii")
     old_keys = (set(old_table_parsed["bindings"].keys())
                 if old_table_parsed is not None else set())
-    new_keys = set(data["bindings"].keys())
+    new_keys = (set(new_table_obj["bindings"].keys())
+                if new_table_obj is not None else set())
     kind = ("remove" if (old_table_parsed is not None
                          and new_keys < old_keys) else "write")
+    removed_grants = set()
+    if kind == "remove":
+        removed_grants = _removed_grant_ids(old_table_parsed, new_table_obj)
     journal_path = os.path.join(base, TRUST_BINDINGS_TXN_NAME)
     try:
         _write_binding_txn(
@@ -1629,31 +1762,34 @@ def write_trust_bindings(data):
         raise TrustBindingWriteError(
             "trust binding transaction write failed") from exc
     try:
-        _raw_atomic_write_file(base, TRUST_BINDINGS_NAME, new_raw)
-        _write_domain_manifest(base, new_manifest, name, sync_dir=False)
+        if new_raw is not None:
+            _raw_atomic_write_file(base, TRUST_BINDINGS_NAME, new_raw)
+            _write_domain_manifest(base, new_manifest, name, sync_dir=False)
+        else:
+            _write_domain_manifest(base, new_manifest, name, sync_dir=False)
+            try:
+                os.remove(table_path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise TrustBindingWriteError(
+                    "trust binding table removal failed") from exc
+        if removed_grants and _REVOCATION_ACTIVE.get():
+            _merge_revoked_grants_raw(base, removed_grants)
+        _raw_fsync_dir(base)
     except Exception as exc:
         try:
-            if snapshot_table_raw is None:
-                try:
-                    os.remove(table_path)
-                except FileNotFoundError:
-                    pass
-            else:
-                _raw_atomic_write_file(
-                    base, TRUST_BINDINGS_NAME, snapshot_table_raw)
-            _raw_atomic_write_file(
-                base, DOMAIN_MANIFEST_NAME, snapshot_manifest_raw)
+            _restore_binding_snapshot_raw(
+                base, snapshot_table_raw, snapshot_manifest_raw)
             _raw_fsync_dir(base)
             try:
                 os.remove(journal_path)
             except FileNotFoundError:
                 pass
-            try:
-                _raw_fsync_dir(base)
-            except OSError:
-                pass
+            _raw_fsync_dir(base)
         except Exception:
-            pass
+            raise TrustBindingWriteError(
+                "trust binding transaction rollback failed") from exc
         raise TrustBindingWriteError(
             "trust binding transaction rolled back") from exc
     try:
@@ -1670,8 +1806,17 @@ def write_trust_bindings(data):
             "trust binding directory sync failed") from exc
 
 
+def write_trust_bindings(data):
+    """Transactionally replace the binding table and its domain seal."""
+    _validate_trust_bindings_table(data)
+    base = _trust_binding_write_dir()
+    new_raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
+                         separators=(",", ":")).encode("ascii")
+    _run_binding_txn_locked(base, new_raw)
+
+
 def remove_trust_bindings_file():
-    """Remove the binding table and clear its seal in the domain manifest."""
+    """Transactionally remove the binding table and clear its domain seal."""
     try:
         name = domain_name()
         base = os.path.join(trust_root_base(), name)
@@ -1682,22 +1827,7 @@ def remove_trust_bindings_file():
             "trust binding directory unreadable") from exc
     if _trust_dir_lstat(base) is None:
         return
-    _recover_binding_txn_locked(base)
-    manifest = _read_domain_manifest(base, name)
-    path = os.path.join(base, TRUST_BINDINGS_NAME)
-    removed = True
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        removed = False
-    except OSError as exc:
-        raise TrustBindingError("trust binding file unreadable") from exc
-    if manifest is not None and "table_seal" in manifest:
-        new_manifest = dict(manifest)
-        new_manifest.pop("table_seal", None)
-        _write_domain_manifest(base, new_manifest, name)
-    elif removed:
-        _fsync_dir(base)
+    _run_binding_txn_locked(base, None)
 
 
 def _origin_ledger_dir_safe(path):
