@@ -41,6 +41,117 @@ def state_dir():
     return default_state_dir_without_env()
 
 
+LOC_POINTER_PREFIX = ".loc-"
+
+
+def _is_safe_owned_private_dir(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        return False
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return False
+    return (st.st_mode & 0o077) == 0
+
+
+def _loc_pointer_path(shortid):
+    if not isinstance(shortid, str) or not SHORTID_RE.match(shortid):
+        return None
+    return os.path.join(default_state_dir_without_env(),
+                        LOC_POINTER_PREFIX + shortid)
+
+
+def write_locator_pointer(shortid, ledger_dir):
+    """Best-effort 0600 pointer in default dir when ledger_dir is non-default."""
+    ptr = _loc_pointer_path(shortid)
+    if ptr is None:
+        return False
+    src = os.path.realpath(ledger_dir)
+    if src == os.path.realpath(default_state_dir_without_env()):
+        return False
+    tmp = None
+    try:
+        d = os.path.dirname(ptr)
+        if not os.path.lexists(d):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        if not _is_safe_owned_private_dir(d):
+            return False
+        raw = json.dumps({"shortid": shortid, "dir": src}).encode("utf-8")
+        tmp = f"{ptr}.tmp.{os.getpid()}.{os.urandom(4).hex()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fd = None
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            if fd is not None:
+                os.close(fd)
+        os.link(tmp, ptr)
+        return True
+    except Exception:
+        return False
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def remove_locator_pointer(shortid):
+    ptr = _loc_pointer_path(shortid)
+    if ptr is None:
+        return
+    try:
+        os.unlink(ptr)
+    except OSError:
+        pass
+
+
+def read_locator_target(shortid):
+    """Read a verified pointer target dir (0600 owner file in 0700 owner dir)."""
+    ptr = _loc_pointer_path(shortid)
+    if ptr is None:
+        return None
+    fd = None
+    try:
+        d = os.path.dirname(ptr)
+        if not _is_safe_owned_private_dir(d):
+            return None
+        fd = os.open(ptr, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or (hasattr(os, "getuid") and st.st_uid != os.getuid())
+                or (st.st_mode & 0o077) != 0 or st.st_size > 4096):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(4097)
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("shortid") != shortid:
+            return None
+        target = data.get("dir")
+        if not isinstance(target, str) or not os.path.isabs(target):
+            return None
+        real_t = os.path.realpath(target)
+        if not _is_safe_owned_private_dir(real_t):
+            return None
+        return real_t
+    except Exception:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def pane_result_path(pane):
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", pane or "")
     base = os.path.join(os.path.dirname(state_dir()), "results")
@@ -776,6 +887,8 @@ class Ledger:
             except Exception:
                 raise ControlledTransitionError(
                     8, "E_ROUTE_DENIED", "write_failed")
+            if rec.get("status") != "running":
+                remove_locator_pointer(shortid)
             return result
         finally:
             if tmp is not None:
@@ -835,7 +948,7 @@ class Ledger:
             rec.update(status="done", summary=summary, done_at=ts,
                        updated=ts, reply_version=1)
             return ({"ok": True, "shortid": shortid, "status": "done",
-                     "reply_version": 1}, True)
+                     "reply_version": 1, "done_at": ts}, True)
         return self._controlled_txn(shortid, mutate, now=now)
 
     def claim_and_consume_controlled(self, shortid, *, expected_kind,
@@ -1100,6 +1213,10 @@ class Ledger:
                         os.close(dfd)
                     except OSError:
                         pass
+            try:
+                write_locator_pointer(shortid, base)
+            except Exception:
+                pass
             return rec
         except ControlledTransitionError:
             if linked:

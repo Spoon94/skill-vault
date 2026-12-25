@@ -4826,6 +4826,21 @@ def _controlled_process_matches(sample, pane, kind):
     return _compare_process_bindings(sample, current) == "ok"
 
 
+def _process_generation_matches(sample, current):
+    """Explicit generation equality against pinned anchor (no elapsed delta)."""
+    if not isinstance(sample, dict) or not isinstance(current, dict):
+        return False
+    if (not isinstance(sample.get("agent_pid"), int)
+            or isinstance(sample.get("agent_pid"), bool)
+            or not isinstance(sample.get("agent_start"), str)
+            or not sample.get("agent_start")):
+        return False
+    for key in ("agent_pid", "agent_start", "shell_pid", "shell_start"):
+        if key in sample and current.get(key) != sample.get(key):
+            return False
+    return True
+
+
 def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                               tier, text, caller, wait, timeout, max_lines,
                               mode=None, wake=None, as_human=False,
@@ -4866,12 +4881,26 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         if (fb_rec.get("target_pane") != pane
                 or fb_rec.get("caller_pane") != caller.get("pane")):
             return _policy_fail("E_ROUTE_DENIED")
+        fb_target_label = fb_rec.get("target_label")
+        fb_target_grant = (fb_rec.get("target_grant_id")
+                           if kind == "trusted_peer" else None)
+        fb_anchor = fb_rec.get("target_anchor")
+        fb_proc = (fb_anchor.get("process")
+                   if isinstance(fb_anchor, dict) else None)
+        fb_name = fb_rec.get("target_agent_name")
+        if ("target_terminal_id" not in fb_rec
+                or "target_session_digest" not in fb_rec
+                or not isinstance(fb_target_label, str) or not fb_target_label
+                or not isinstance(fb_name, str) or not fb_name):
+            return _policy_fail("E_ROUTE_DENIED")
+        if (kind == "trusted_peer"
+                and (not isinstance(fb_target_grant, str) or not fb_target_grant)):
+            return _policy_fail("E_ROUTE_DENIED")
         fb_box = {}
         fb_ag, _fb_trec, fb_err = _verify_trusted_pane(
             pane, machine=machine,
-            expected_grant_id=(fb_rec.get("target_grant_id")
-                               if kind == "trusted_peer" else None),
-            expected_label=fb_rec.get("target_label"),
+            expected_grant_id=fb_target_grant,
+            expected_label=fb_target_label,
             require_trusted=(kind == "trusted_peer"),
             read_only=True, pane_obj_out=fb_box)
         if fb_err is not None:
@@ -4879,37 +4908,20 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         fb_pobj = fb_box.get("pane") if isinstance(fb_box, dict) else None
         if _trust_identity_conflict(fb_pobj, fb_ag):
             return _policy_fail("E_ROUTE_DENIED")
-        if ("target_terminal_id" in fb_rec
-                and _target_terminal_id_from(fb_pobj, fb_ag)
+        if (_target_terminal_id_from(fb_pobj, fb_ag)
                 != fb_rec.get("target_terminal_id")):
             return _policy_fail("E_ROUTE_DENIED")
-        if ("target_session_digest" in fb_rec
-                and _target_session_digest_from(fb_pobj, fb_ag)
+        if (_target_session_digest_from(fb_pobj, fb_ag)
                 != fb_rec.get("target_session_digest")):
             return _policy_fail("E_ROUTE_DENIED")
-        fb_anchor = fb_rec.get("target_anchor")
-        fb_proc = (fb_anchor.get("process")
-                   if isinstance(fb_anchor, dict) else None)
-        if isinstance(fb_proc, dict) and fb_proc:
-            cur_proc = _target_process_binding(
-                pane, fb_rec.get("target_agent_kind") or "claude")
-            if not isinstance(cur_proc, dict):
-                return _policy_fail("E_ROUTE_DENIED")
-            for _pk in ("agent_pid", "shell_pid"):
-                if (_pk in fb_proc
-                        and cur_proc.get(_pk) != fb_proc.get(_pk)):
-                    return _policy_fail("E_ROUTE_DENIED")
-            for _sk in ("agent_start", "shell_start"):
-                _expected = fb_proc.get(_sk)
-                if (isinstance(_expected, str) and _expected
-                        and cur_proc.get(_sk) != _expected):
-                    return _policy_fail("E_ROUTE_DENIED")
-        fb_name = fb_rec.get("target_agent_name")
-        if isinstance(fb_name, str) and fb_name:
-            cur_name = (fb_ag.get("name")
-                        if isinstance(fb_ag, dict) else None)
-            if cur_name != fb_name:
-                return _policy_fail("E_ROUTE_DENIED")
+        cur_proc = _target_process_binding(
+            pane, fb_rec.get("target_agent_kind") or "claude")
+        if not _process_generation_matches(fb_proc, cur_proc):
+            return _policy_fail("E_ROUTE_DENIED")
+        cur_name = (fb_ag.get("name")
+                    if isinstance(fb_ag, dict) else None)
+        if cur_name != fb_name:
+            return _policy_fail("E_ROUTE_DENIED")
     b = _boundary()
     if kind == "trusted_peer":
         if b.scan_root_secrets(text):
@@ -4989,11 +5001,17 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     if feedback is not None:
         if fb_rec is None:
             return _policy_fail("E_ROUTE_DENIED")
-        if ("target_session_digest" in fb_rec
-                and target_session_digest != fb_rec.get("target_session_digest")):
+        if target_session_digest != fb_rec.get("target_session_digest"):
             return _policy_fail("E_ROUTE_DENIED")
-        if ("target_terminal_id" in fb_rec
-                and target_terminal_id != fb_rec.get("target_terminal_id")):
+        if target_terminal_id != fb_rec.get("target_terminal_id"):
+            return _policy_fail("E_ROUTE_DENIED")
+        if (kind == "trusted_peer" and target_grant_id != fb_target_grant):
+            return _policy_fail("E_ROUTE_DENIED")
+        if not _process_generation_matches(fb_proc, proc_sample):
+            return _policy_fail("E_ROUTE_DENIED")
+        fb_ag_name2 = (agent_obj.get("name")
+                       if isinstance(agent_obj, dict) else None)
+        if fb_ag_name2 != fb_name:
             return _policy_fail("E_ROUTE_DENIED")
 
     led_mod = _load_module("hao_ledger", "ledger.py")
@@ -5027,7 +5045,9 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 if kind == "trusted_peer":
                     _t_agent, _t_rec, terr = _verify_trusted_pane(
                         pane, machine=machine,
-                        expected_grant_id=target_grant_id,
+                        expected_grant_id=(fb_target_grant
+                                           if feedback is not None
+                                           else target_grant_id),
                         expected_label=label, expected_workspace=workspace,
                         require_trusted=True, in_trust_lock=True,
                         pane_obj_out=l2_box)
@@ -5052,6 +5072,24 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 if not _controlled_process_matches(
                         proc_sample, pane, target_agent_kind):
                     return _policy_fail("E_TRUST_BINDING")
+                if feedback is not None:
+                    if (_target_terminal_id_from(cur_pane_obj, _t_agent)
+                            != fb_rec.get("target_terminal_id")):
+                        return _policy_fail("E_ROUTE_DENIED")
+                    if (_target_session_digest_from(cur_pane_obj, _t_agent)
+                            != fb_rec.get("target_session_digest")):
+                        return _policy_fail("E_ROUTE_DENIED")
+                    l2_name = (_t_agent.get("name")
+                               if isinstance(_t_agent, dict) else None)
+                    if l2_name != fb_name:
+                        return _policy_fail("E_ROUTE_DENIED")
+                    l2_proc = _target_process_binding(pane, target_agent_kind)
+                    if not _process_generation_matches(fb_proc, l2_proc):
+                        return _policy_fail("E_ROUTE_DENIED")
+                    l2_grant = (_t_rec.get("grant_id")
+                                if isinstance(_t_rec, dict) else None)
+                    if kind == "trusted_peer" and l2_grant != fb_target_grant:
+                        return _policy_fail("E_ROUTE_DENIED")
                 ctoken, csid = _new_controlled_ids()
                 from_name = (caller.get("role") or caller.get("name")
                              or "requester")
@@ -9642,8 +9680,9 @@ def _machine_preflight(machine):
         return fail(8, f"herdr unavailable while checking machine {machine}: {detail}")
     return fail(7, f"machine {machine} unavailable: {detail}")
 
-def _post_state_change(cmd, args):
-    if cmd in _STATE_CHANGE_COMMANDS and not getattr(args, "dry_run", False):
+def _post_state_change(cmd, args, skip_tidy=False):
+    if (cmd in _STATE_CHANGE_COMMANDS
+            and not getattr(args, "dry_run", False) and not skip_tidy):
         _tidy_cancelled()
 
 def main(argv=None):
@@ -9688,6 +9727,7 @@ def main(argv=None):
     _JSON_HANDLED = False
     entry_token = None
     try:
+        globals()["_DONE_RELOCATED_SKIP_TIDY"] = False
         result = _explicit_name_local_precheck(cmd, args)
         if result is None:
             entry_token = _TRUST_CALLER_ENTRY.set(
@@ -9696,8 +9736,10 @@ def main(argv=None):
                 result = _machine_preflight(args.machine)
         if result is None:
             result = args.func(args)
+        _skip_post_tidy = bool(
+            globals().pop("_DONE_RELOCATED_SKIP_TIDY", False))
         if isinstance(result, dict):
-            _post_state_change(cmd, args)
+            _post_state_change(cmd, args, skip_tidy=_skip_post_tidy)
             print(json.dumps(result, ensure_ascii=False))
             _JSON_OUTPUT = False
             _JSON_HANDLED = False
@@ -9735,7 +9777,7 @@ def main(argv=None):
             _JSON_OUTPUT = False
             _JSON_HANDLED = False
             return result
-        _post_state_change(cmd, args)
+        _post_state_change(cmd, args, skip_tidy=_skip_post_tidy)
         _JSON_OUTPUT = False
         _JSON_HANDLED = False
         return 0

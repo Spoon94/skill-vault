@@ -1869,7 +1869,7 @@ def _done_controlled(rec, sid, raw_token, summary, final):
             if not _originator_anchor_ok(rec, target_side=True):
                 return _policy_fail("E_TRUST_BINDING")
             try:
-                l.complete_controlled_once(
+                comp = l.complete_controlled_once(
                     sid, expected_kind=kind, expected_token=rec_token,
                     expected_caller_grant_id=rec.get("caller_grant_id"),
                     expected_target_grant_id=rec.get("target_grant_id"),
@@ -1910,7 +1910,8 @@ def _done_controlled(rec, sid, raw_token, summary, final):
             "ok": True, "status": "done", "type": "result",
             "card_id": "res-" + str(sid), "reply_to": rec.get("card_id"),
             "created_at": _card_iso_from_ts(
-                rec.get("done_at") or rec.get("created")),
+                (comp.get("done_at") if isinstance(comp, dict) else None)
+                or time.time()),
         }))
         _JSON_HANDLED = True
     return 0
@@ -2027,7 +2028,7 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
         "card_id": "res-" + str(rec.get("shortid") or sid),
         "reply_to": rec.get("card_id"),
         "created_at": _card_iso_from_ts(
-            rec.get("done_at") or rec.get("created")),
+            rec.get("done_at") or time.time()),
         "summary": clean,
         "reply_trust": ("trusted" if kind == "trusted_peer" else "untrusted"),
         "via": "ledger",
@@ -2378,20 +2379,17 @@ def _find_controlled_ledger_dir(sid, token):
     cands = []
     seen = set()
     try:
-        cur_dir = _led.state_dir()
-        dirs = [cur_dir, _led.default_state_dir_without_env()]
-        try:
-            dirs.append(os.path.join(
-                os.path.dirname(os.path.realpath(cur_dir)), "tasks"))
-        except Exception:
-            pass
+        dirs = [_led.state_dir(), _led.default_state_dir_without_env()]
+        ptr_dir = _led.read_locator_target(sid)
+        if ptr_dir:
+            dirs.append(ptr_dir)
     except Exception:
         return None
     for base in dirs:
         try:
             key = os.path.realpath(base)
         except Exception:
-            key = base
+            continue
         if key in seen:
             continue
         seen.add(key)
@@ -2402,7 +2400,8 @@ def _find_controlled_ledger_dir(sid, token):
             path = os.path.join(base, sid + ".json")
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
+            if (not stat.S_ISREG(st.st_mode)
+                    or (hasattr(os, "getuid") and st.st_uid != os.getuid())):
                 continue
             with os.fdopen(fd, "rb") as fh:
                 fd = None
@@ -2470,19 +2469,21 @@ def cmd_done(token, summary, final=False, _ledger_pinned=False):
         if not _ledger_pinned:
             _loc_base = _find_controlled_ledger_dir(sid, token)
             if (_loc_base
-                    and os.path.abspath(_loc_base)
-                    != os.path.abspath(_led.state_dir())):
+                    and os.path.realpath(_loc_base)
+                    != os.path.realpath(_led.state_dir())):
                 _had_env = "HAO_STATE_DIR" in os.environ
                 _old_env = os.environ.get("HAO_STATE_DIR")
                 os.environ["HAO_STATE_DIR"] = _loc_base
                 try:
-                    return cmd_done(token, summary, final=final,
-                                    _ledger_pinned=True)
+                    _rc_rel = cmd_done(token, summary, final=final,
+                                       _ledger_pinned=True)
                 finally:
                     if _had_env and _old_env is not None:
                         os.environ["HAO_STATE_DIR"] = _old_env
                     else:
                         os.environ.pop("HAO_STATE_DIR", None)
+                    globals()["_DONE_RELOCATED_SKIP_TIDY"] = True
+                return _rc_rel
         rec_probe, probe_err = _read_controlled_rec_strict(sid)
         if probe_err is not None:
             if (sid.startswith("c") or _boundary_strict_context()
