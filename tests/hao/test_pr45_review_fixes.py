@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import time
 import unittest
 from unittest import mock
@@ -300,8 +301,10 @@ class TestP2StandardCards(PR45Case):
         self.assertNotIn(rec_t["token"], card_region)
         self.assertNotIn("HAO_STATE_DIR", p_t)
         self.assertNotIn(w2.state if hasattr(w2, "state") else self.state, p_t)
-        # completion credential stays available outside visible card body (done with full token)
-        self.assertIn(" done hao-", p_t)
+        # completion command outside visible card uses shortid and no credential hint
+        self.assertNotIn(rec_t["token"], p_t)
+        self.assertNotIn("hao-<16hex>", p_t)
+        self.assertRegex(p_t, r"(?m)^hao done [0-9a-f]{12} --summary=")
 
     def test_parallel_results_linked_by_reply_to_and_type_result(self):
         w = self.seed_into_state()
@@ -371,8 +374,8 @@ class TestP2StandardCards(PR45Case):
         self.assertEqual(card_fb.get("reply_to"), res_cid, card_fb)
         self.assertIn(feedback_txt, json.dumps(card_fb, ensure_ascii=False))
         self.assertNotEqual(card_fb.get("card_id"), res_cid)
-        # re-verifies permissions: feedback delivery itself is a controlled ask that can get a result
-        self.assertIn(" done hao-", p_fb)
+        # feedback delivery is a controlled ask with credential-free completion command
+        self.assertRegex(p_fb, r"(?m)^hao done [0-9a-f]{12} --summary=")
 
     def test_body_type_field_cannot_override_card_type_or_route(self):
         w = self.seed_into_state()
@@ -670,6 +673,25 @@ class TestPR45Round2Review(PR45Case):
                 self.assertEqual(rc_fb, 11, (rc_fb, out_fb, err_fb))
                 self.assertEqual(len(w.prompt_calls()), n_prompts)
 
+    def test_feedback_refuses_cleared_agent_name_with_same_label(self):
+        w = self.seed_into_state()
+        rc_a, out_a, err_a = self.run_env(w, ["ask", "w1:p2", "task before name clear", "--json"], "w1:p1")
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        rec = self._one_rec("cross_tier_downlink")
+        sid = rec.get("shortid") or rec.get("_shortid")
+        res_cid = "res-" + sid
+        self.run_env(w, ["done", rec["token"], "--summary", "reply before name clear", "--json"], "w1:p2")
+        for cleared in (None, ""):
+            with self.subTest(cleared=cleared):
+                w.agent("w1:p2")["name"] = cleared
+                n_prompts = len(w.prompt_calls())
+                n_recs = len(self.controlled_records())
+                rc_fb, out_fb, err_fb = self.run_env(
+                    w, ["ask", "w1:p2", "名称被清空后的反馈", "--feedback", res_cid, "--json"], "w1:p1")
+                self.assertEqual(rc_fb, 11, (rc_fb, out_fb, err_fb))
+                self.assertEqual(len(w.prompt_calls()), n_prompts)
+                self.assertEqual(len(self.controlled_records()), n_recs)
+
     def test_done_locates_task_across_different_ledger_dirs_both_ways(self):
         # Direction 1: requester has custom dir A (self.state); peer has custom env B != A
         w = self.seed_into_state()
@@ -684,8 +706,13 @@ class TestPR45Round2Review(PR45Case):
         self.assertNotIn("HAO_STATE_DIR", p)
         self.assertNotIn(os.path.realpath(self.state), p)
         self.assertNotIn("scripts/hao", p)
+        cmd_lines = [l for l in p.splitlines() if l.startswith("hao done ")]
+        self.assertEqual(len(cmd_lines), 1, p)
+        argv_line = shlex.split(cmd_lines[0])
+        self.assertEqual(argv_line[:2], ["hao", "done"], argv_line)
+        self.assertEqual(argv_line[2], sid, (argv_line, sid))
         rc_d, out_d, err_d = self.run_world(
-            w, ["done", sid, "--summary", "cross-dir reply works", "--json"],
+            w, ["done", argv_line[2], "--summary", "cross-dir reply works", "--json"],
             env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": peer_dir, "HAO_EGRESS_CONFIG": None})
         self.assertEqual(rc_d, 0, (out_d, err_d))
         self.assertFalse(os.path.exists(os.path.join(peer_dir, sid + ".json")),
@@ -732,9 +759,15 @@ class TestPR45Round2Review(PR45Case):
             rdef = json.load(open(os.path.join(default_dir, dfiles[0]), encoding="utf-8"))
             tok_def = rdef["token"]
             # Peer runs done with custom HAO_STATE_DIR=peer_dir (not default)
+            p_def = [x for x in w_def.prompt_calls() if x[1] == "w1:p2"][-1][2]
+            cl_def = [l for l in p_def.splitlines() if l.startswith("hao done ")]
+            self.assertEqual(len(cl_def), 1, p_def)
+            argv_def = shlex.split(cl_def[0])
+            self.assertEqual(argv_def[:2], ["hao", "done"], argv_def)
+            self.assertEqual(argv_def[2], os.path.basename(dfiles[0])[:-5], (argv_def, dfiles))
             with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
                 rc_p, out_p, err_p = self.run_world(
-                    w_def, ["done", tok_def, "--summary", "default dir located reply", "--json"],
+                    w_def, ["done", argv_def[2], "--summary", "default dir located reply", "--json"],
                     env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": peer_dir, "HAO_EGRESS_CONFIG": None})
             self.assertEqual(rc_p, 0, (out_p, err_p))
             self.assertFalse(os.path.exists(os.path.join(peer_dir, os.path.basename(dfiles[0]))))

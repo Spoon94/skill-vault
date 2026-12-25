@@ -2416,6 +2416,8 @@ def _find_controlled_ledger_dir(sid, token):
             continue
         if not isinstance(rec, dict) or not _is_new_controlled(rec):
             continue
+        if str(rec.get("shortid") or "") != str(sid):
+            continue
         if isinstance(token, str) and token.startswith("hao-"):
             if not hmac.compare_digest(str(rec.get("token") or ""), token):
                 continue

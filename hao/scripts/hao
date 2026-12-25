@@ -3911,8 +3911,6 @@ def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
         "Run the following command exactly once. Only exit 0 confirms completion.",
         "Do not echo the command in your reply body; on failure stop without "
         "retrying.",
-        "Use the short task id command below; the full credential form "
-        "`hao done hao-<16hex>` is also accepted but not required.",
         f"hao done {card.get('task_id')} --summary='<结论正文>'",
     ])
     return "\n".join(lines)
@@ -4910,8 +4908,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         if isinstance(fb_name, str) and fb_name:
             cur_name = (fb_ag.get("name")
                         if isinstance(fb_ag, dict) else None)
-            if (isinstance(cur_name, str) and cur_name
-                    and cur_name != fb_name):
+            if cur_name != fb_name:
                 return _policy_fail("E_ROUTE_DENIED")
     b = _boundary()
     if kind == "trusted_peer":
