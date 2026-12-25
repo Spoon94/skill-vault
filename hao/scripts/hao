@@ -2120,6 +2120,8 @@ def _trust_entry_command_applies(cmd, args):
                "done"):
         return True
     if cmd == "name":
+        if getattr(args, "dry_run", False):
+            return False
         return bool(getattr(args, "trusted", False))
     if cmd in ("ask", "say"):
         return True
@@ -2677,10 +2679,11 @@ def _trust_lock_root():
 
 @contextlib.contextmanager
 def _trust_flock_lock(timeout=None, timeout_s=None):
+    entry_pid = os.getpid()
     if timeout is None and timeout_s is not None:
         timeout = timeout_s
     owner = _TRUST_LOCK_OWNER
-    pid = os.getpid()
+    pid = entry_pid
     tid = threading.get_ident()
     if (owner["depth"] > 0 and owner["pid"] == pid
             and owner["tid"] == tid):
@@ -2688,7 +2691,8 @@ def _trust_flock_lock(timeout=None, timeout_s=None):
         try:
             yield
         finally:
-            owner["depth"] -= 1
+            if os.getpid() == entry_pid:
+                owner["depth"] -= 1
         return
     fd = None
     locked = False
@@ -2738,12 +2742,13 @@ def _trust_flock_lock(timeout=None, timeout_s=None):
         try:
             yield
         finally:
-            owner["depth"] = 0
-            owner["pid"] = None
-            owner["tid"] = None
+            if os.getpid() == entry_pid:
+                owner["depth"] = 0
+                owner["pid"] = None
+                owner["tid"] = None
     finally:
         if fd is not None:
-            if locked:
+            if locked and os.getpid() == entry_pid:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_UN)
                 except OSError:
