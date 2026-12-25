@@ -30,6 +30,8 @@ import secrets
 
 import stat
 
+import threading
+
 import time
 
 HAO_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
@@ -1844,8 +1846,9 @@ def _recover_trust_journal_if_present(in_trust_lock=False):
     """Recover a leftover binding journal under L2 before table reads.
 
     When no journal file exists this only performs one lstat and takes no
-    lock.  Callers already holding L2 pass ``in_trust_lock=True`` so the lock
-    is never re-entered.
+    lock, reads and writes.  Callers lexically inside an L2 block pass
+    ``in_trust_lock=True``; all other callers acquire the real flock through
+    ``_trust_flock_lock`` and never recover without it.
     """
     led = _load_module("hao_ledger", "ledger.py")
     try:
@@ -1859,10 +1862,10 @@ def _recover_trust_journal_if_present(in_trust_lock=False):
         exists = False
     if not exists:
         return True
-    if in_trust_lock or _TRUST_LOCK_DEPTH.get() > 0:
+    if in_trust_lock:
         led._recover_binding_txn_locked(base)
         return True
-    with _trust_mutation_lock():
+    with _trust_flock_lock():
         led._recover_binding_txn_locked(base)
     return True
 
@@ -1870,11 +1873,11 @@ def _recover_trust_journal_if_present(in_trust_lock=False):
 def _trust_binding_remove(record_machine, pane, in_trust_lock=False):
     """Delete one binding record; return True when the record is gone.
 
-    Runs inside L2: when the caller already holds it (``in_trust_lock=True``
-    or the current thread already holds the mutation lock) ``_apply`` runs
-    directly, otherwise the mutation lock is acquired here.  A leftover
-    binding journal is recovered under L2 first, then the removal is computed
-    from the freshly reloaded table.
+    Callers that lexically hold L2 pass ``in_trust_lock=True`` and
+    ``_apply`` runs directly.  The default ``in_trust_lock=False`` always
+    enters ``_trust_flock_lock()``; a leftover binding journal is recovered
+    under that lock first, then the removal is computed from the freshly
+    reloaded table.
     """
     led = _load_module("hao_ledger", "ledger.py")
     key = _trust_binding_key(record_machine, pane)
@@ -1909,7 +1912,7 @@ def _trust_binding_remove(record_machine, pane, in_trust_lock=False):
             try:
                 led.record_revoked_grant(grant_id)
             except Exception:
-                return False
+                pass
         if (grant_id is not None
                 and not led.remove_trust_pending_marker(grant_id)):
             return False
@@ -1920,10 +1923,10 @@ def _trust_binding_remove(record_machine, pane, in_trust_lock=False):
                 pass
         return True
 
-    if in_trust_lock or _TRUST_LOCK_DEPTH.get() > 0:
+    if in_trust_lock:
         return _apply()
     try:
-        with _trust_mutation_guard():
+        with _trust_flock_lock():
             return _apply()
     except Exception:
         return False
@@ -2281,7 +2284,10 @@ def _invalidate_terminal_grant(record_machine, pane, grant_id, led,
                     led.Ledger()._tidy()
                 except Exception:
                     pass
-            led.record_revoked_grant(grant_id)
+            try:
+                led.record_revoked_grant(grant_id)
+            except Exception:
+                pass
             return True
         except Exception:
             return False
@@ -2650,7 +2656,7 @@ def _trust_revoke_hint(machine, pane, name, role):
 
 
 _TRUST_LOCK_TIMEOUT = 5.0
-_TRUST_LOCK_DEPTH = contextvars.ContextVar("hao_trust_lock_depth", default=0)
+_TRUST_LOCK_OWNER = {"pid": None, "tid": None, "depth": 0}
 
 
 class _TrustLockBusy(Exception):
@@ -2670,7 +2676,20 @@ def _trust_lock_root():
 
 
 @contextlib.contextmanager
-def _trust_mutation_guard(timeout=None):
+def _trust_flock_lock(timeout=None, timeout_s=None):
+    if timeout is None and timeout_s is not None:
+        timeout = timeout_s
+    owner = _TRUST_LOCK_OWNER
+    pid = os.getpid()
+    tid = threading.get_ident()
+    if (owner["depth"] > 0 and owner["pid"] == pid
+            and owner["tid"] == tid):
+        owner["depth"] += 1
+        try:
+            yield
+        finally:
+            owner["depth"] -= 1
+        return
     fd = None
     locked = False
     try:
@@ -2713,11 +2732,15 @@ def _trust_mutation_guard(timeout=None):
             raise
         except Exception as exc:
             raise _TrustLockUnavailable() from exc
-        depth_token = _TRUST_LOCK_DEPTH.set(_TRUST_LOCK_DEPTH.get() + 1)
+        owner["pid"] = pid
+        owner["tid"] = tid
+        owner["depth"] = 1
         try:
             yield
         finally:
-            _TRUST_LOCK_DEPTH.reset(depth_token)
+            owner["depth"] = 0
+            owner["pid"] = None
+            owner["tid"] = None
     finally:
         if fd is not None:
             if locked:
@@ -2733,7 +2756,7 @@ def _trust_mutation_guard(timeout=None):
 
 @contextlib.contextmanager
 def _trust_mutation_lock(timeout=None):
-    with _trust_mutation_guard(timeout=timeout):
+    with _trust_flock_lock(timeout=timeout):
         yield
 
 
@@ -3106,13 +3129,6 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
     display_machine = machine
     record_machine = None
     if untrusted:
-        try:
-            if not _recover_trust_journal_if_present():
-                return _policy_fail("E_TRUST_BINDING")
-        except (_TrustLockBusy, _TrustLockUnavailable) as exc:
-            return _trust_lock_fail(exc)
-        except Exception:
-            return _policy_fail("E_TRUST_BINDING")
         record_machine, scope_rc = _trust_binding_scope(machine)
         if scope_rc:
             return scope_rc
@@ -3231,6 +3247,14 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
             suffix = f" (role={role} (kept))" if kept else ""
             print(f"would set label {label} and agent name {name} on {pane}{suffix}")
         return 0
+    if untrusted:
+        try:
+            if not _recover_trust_journal_if_present():
+                return _policy_fail("E_TRUST_BINDING")
+        except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+            return _trust_lock_fail(exc)
+        except Exception:
+            return _policy_fail("E_TRUST_BINDING")
     if cur and not _is_hao_label(cur) and not force:
         return fail(6, f"pane {pane} has non-hao label {cur!r}; use --force")
     initial_marker = parsed_cur.get("trust_marker") == "trusted"

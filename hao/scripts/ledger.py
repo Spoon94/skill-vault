@@ -1774,9 +1774,6 @@ def _run_binding_txn_locked(base, new_raw):
             except OSError as exc:
                 raise TrustBindingWriteError(
                     "trust binding table removal failed") from exc
-        if removed_grants and _REVOCATION_ACTIVE.get():
-            _merge_revoked_grants_raw(base, removed_grants)
-        _raw_fsync_dir(base)
     except Exception as exc:
         try:
             _restore_binding_snapshot_raw(
@@ -1792,13 +1789,28 @@ def _run_binding_txn_locked(base, new_raw):
                 "trust binding transaction rollback failed") from exc
         raise TrustBindingWriteError(
             "trust binding transaction rolled back") from exc
+    if removed_grants and _REVOCATION_ACTIVE.get():
+        try:
+            _merge_revoked_grants_raw(base, removed_grants)
+        except Exception as exc:
+            try:
+                _raw_fsync_dir(base)
+            except OSError:
+                pass
+            raise TrustBindingWriteError(
+                "tombstone persistence pending recovery") from exc
+    try:
+        _raw_fsync_dir(base)
+    except OSError as exc:
+        raise TrustBindingWriteError(
+            "trust binding transaction directory sync failed") from exc
     try:
         os.remove(journal_path)
     except FileNotFoundError:
         pass
     except OSError as exc:
         raise TrustBindingWriteError(
-            "trust binding transaction commit failed") from exc
+            "trust binding transaction commit pending recovery") from exc
     try:
         _fsync_dir(base)
     except Exception as exc:
