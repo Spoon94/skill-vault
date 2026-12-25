@@ -2,6 +2,13 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-25 · PR pending trust-domain credential reuse and cross-machine peer tasks (pending merge)
+
+- Moved trust bindings, `.trust-revoked` grant tombstones, `.boundary-egress` frozen config/quota, `boundary-audit.jsonl`, `.boundary.lock`, `.enhanced-required`, `receipt-pairings.json`, and the private receipt registry into the domain trust store D (`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`, strict 0700/0600 ownership/no-symlink, never `HAO_STATE_DIR`/`TMPDIR`/cwd fallback) so credentials and quota are reused across task directories T while task records stay in T; switching T never resets quota and a missing state/latch/legacy-T egress file fails closed instead of silently downgrading enhanced mode.
+- Added human-gated repair for already-`#trusted` labeled panes unbound in D with a fresh `grant_id`, and added read-only `status --show-trust` diagnostics (`caller_binding`, `communication`, informational `legacy_review`, fixed enums only) plus `doctor --boundary` sibling fields (`trust_domain`, `remote_receipt`) without changing existing checks or `state` rules.
+- Added paired default-mode high-trust cross-machine `ask`/`done`/`wait` using daemonless on-demand stdio JSON-RPC from local `receipt-pairings.json` (single-use ref, R local OS process checks, O L3 atomic completion, single O wait claim, idempotent lost-ACK retry, fail-closed `E_CHANNEL_DENIED` exit 11); all real cross-machine links are `stub-verified only` and low→high remote/cross-tier routes remain refused.
+- Synced `hao` SKILL/README/references, bilingual root README rows, and both changelogs. A few existing test fixtures' storage paths and env plumbing were updated to match the domain store while security assertions, expected values, and goldens were preserved unchanged.
+
 ## 2026-12-25 · #45 hao and hao-team catalog and communication expansion (pending merge)
 
 - Expanded `hao`'s role catalog from 28 to 76 roles with duties, forbid lines, and concrete deliverables across R&D and non-R&D work; replaced the name list with a curated 2,000-name pool (40 groups × 50 with real glosses), removed 78 words including 3 CLI-kind collisions, added a two-layer sensitive/CLI-kind denylist with zero-echo interception across `name`/`formation --names`/`suggest --custom`, and preserved clean custom names and `restore`/`clear` compatibility.

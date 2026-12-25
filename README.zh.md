@@ -110,7 +110,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 |------|------|
 | [tmux](./tmux) | 脚本化驱动 tmux：后台会话/send-keys/capture-pane |
 | [herdr](./herdr) | Herdr CLI 控制终端多路复用器，协调 agent |
-| [hao](./hao) | 分档多 agent 编队协作——门禁流程与 `formation` 编队、文件/哨兵/台账三通道任务等待、跨机 `say`、命名与恢复、`#trusted` 敏感信息边界（首次人工授信、活跃高可信 Agent 经本机进程校验逐级授信、仅人工撤销；`release` / `ask --card`、会话审计、`doctor --boundary`）；角色目录扩至 76 个（含非研发岗位与交付物）、2,000 词名池与禁表清理、`suggest` 名称与角色同推、信任通信默认/增强双模式 |
+| [hao](./hao) | 分档多 agent 编队协作——门禁流程与 `formation` 编队、文件/哨兵/台账三通道任务等待、跨机 `say`、命名与恢复、`#trusted` 敏感信息边界（首次人工授信、活跃高可信 Agent 经本机进程校验逐级授信、仅人工撤销；`release` / `ask --card`、会话审计、`doctor --boundary`）；角色目录扩至 76 个（含非研发岗位与交付物）、2,000 词名池与禁表清理、`suggest` 名称与角色同推、信任通信默认/增强双模式、按域隔离的信任存储（`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`，含吊销墓碑与人工门禁修复）、只读 `status --show-trust`/`doctor --boundary` 诊断，以及基于本地 stdio 凭据配对的跨机高可信 `ask`/`done`/`wait`（`stub-verified only`） |
 | [hao-team](./hao-team) | 在 herdr 上编排 agent 团队：4 问向导、读取 hao 实时编队数据、现场探测 CLI/模型、用户确认后才创建资源、单代理/子代理/编队选型、敏感团队的边界门禁、tab 与预设布局、解散与 worktree 清理 |
 | [opencli](./opencli) | 把网站/Electron 应用/外部 CLI 变成统一操作面 |
 | [mcp2cli](./mcp2cli) | 把 MCP/OpenAPI/GraphQL 变成 CLI |

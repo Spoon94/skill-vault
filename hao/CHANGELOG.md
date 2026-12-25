@@ -2,6 +2,13 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
+## 2026-12-25 · PR pending trust-domain credential reuse and cross-machine peer tasks (pending merge)
+
+- **Domain store (issue #48)**: trust bindings, `.trust-revoked`, `.domain`, enhanced egress/audit/quota state, `.enhanced-required`, L1 `.boundary.lock`, pairing config, and private receipt registry now live in D (`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`, 0700/0600, euid/no-symlink, never `HAO_STATE_DIR`/`TMPDIR`/cwd fallback); task records and default controlled dispatch locks remain in T, with L2 trust mutation lock on the home directory fd and L3 per-task locks.
+- **Diagnostics and safety**: human-gated repair of already-`#trusted` unbound panes (fresh grant ids, revoked tombstones never reused), `domain_id` rejection across domains, and read-only `status --show-trust` (`caller_binding`, `communication`, informational `legacy_review`) and `doctor --boundary` (`trust_domain`, `remote_receipt`) reports with fixed reason enums and no paths/session values/grant ids/argv; existing checks and `state` rules are unchanged.
+- **Paired cross-machine receipts**: default-mode high↔high remote `ask`/`done`/`wait` through local-only `receipt-pairings.json` argv and on-demand stdio JSON-RPC; R local `done` checks OS pane/process/session/terminal identity and submits idempotently; O submit/wait recheck callers and target bindings, atomically complete under L2/L3, never leak summaries on failure, and never consume on timeout/drift; `E_CHANNEL_DENIED` exit 11 on unpaired/invalid channels. All real cross-machine links are `stub-verified only`.
+- **Docs and tests**: synchronized `hao` SKILL/README/references, root README rows, and changelogs; new domain diagnostics tests and earlier-wave domain/egress/receipt tests; a few existing test fixtures' storage paths/env plumbing were updated transparently for D while security assertions and goldens were preserved unchanged.
+
 ## 2026-12-25 · #45 hao and hao-team catalog and communication expansion (pending merge)
 
 - **Roles (`#44`)**: expanded the live role catalog from 28 to 76 roles across Decision, Coordination, Design Review, Implementation, and Support, adding non-R&D roles and a concrete `Deliverable` column alongside duty and forbid; `formation --json` now returns both `formations` and the live `roles` catalog; a role name or deliverable never grants `#trusted` or trust authority.
