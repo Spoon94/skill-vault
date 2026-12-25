@@ -1842,7 +1842,9 @@ def _maybe_done_remote_receipt(sid, raw_token, summary, final):
     herdr_pane = os.environ.get("HERDR_PANE_ID")
     if not herdr_pane or herdr_pane != reg.get("target_pane"):
         return _policy_fail("E_ROUTE_DENIED")
-    ag, _arc, _aerr = _fetch_agent_dict(herdr_pane)
+    pobj, ag = _receipt_fetch_target_live(run_herdr, herdr_pane)
+    if pobj is None or ag is None:
+        return _policy_fail("E_TRUST_BINDING")
     kind_str = "claude"
     if (isinstance(ag, dict) and isinstance(ag.get("agent"), str)
             and ag.get("agent").strip()):
@@ -1857,34 +1859,11 @@ def _maybe_done_remote_receipt(sid, raw_token, summary, final):
             or not _process_generation_matches(reg.get("target_process"),
                                                tproc)):
         return _policy_fail("E_ROUTE_DENIED")
-    rc_p, out_p, _err_p = run_herdr(["pane", "get", herdr_pane])
-    if rc_p != 0:
-        return _policy_fail("E_TRUST_BINDING")
-    try:
-        pobj = json.loads(out_p)["result"]["pane"]
-        if not isinstance(pobj, dict) or pobj.get("pane_id") != herdr_pane:
-            raise ValueError
-        label = pobj.get("label")
-        if not isinstance(label, str):
-            raise ValueError
-    except Exception:
-        return _policy_fail("E_TRUST_BINDING")
-    if label != reg.get("target_label"):
-        return _policy_fail("E_TRUST_BINDING")
-    parsed = _parse_label(label, "online")
-    if (parsed.get("trust_marker") != "trusted"
-            or parsed.get("trusted") is not True
-            or parsed.get("name") != reg.get("target_name")):
-        return _policy_fail("E_TRUST_BINDING")
-    if _trust_identity_conflict(pobj, ag):
-        return _policy_fail("E_TRUST_BINDING")
-    if (reg.get("target_session_digest") is not None
-            and _target_session_digest_from(pobj, ag)
-            != reg.get("target_session_digest")):
-        return _policy_fail("E_TRUST_BINDING")
-    if (reg.get("target_terminal_id") is not None
-            and _target_terminal_id_from(pobj, ag)
-            != reg.get("target_terminal_id")):
+    if not _receipt_target_live_check(
+            pobj, ag, expected_label=reg.get("target_label"),
+            expected_agent_name=reg.get("target_agent_name"),
+            expected_session_digest=reg.get("target_session_digest"),
+            expected_terminal_id=reg.get("target_terminal_id")):
         return _policy_fail("E_TRUST_BINDING")
     if final:
         st = current_state(herdr_pane)
@@ -2105,6 +2084,27 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     if rerr is not None:
         return fail(8, "task record could not be read")
     if rec0 is None:
+        tok_hint = (token_arg if isinstance(token_arg, str)
+                    and token_arg.startswith("hao-") else None)
+        loc = _find_controlled_ledger_dir(sid, tok_hint)
+        if loc is not None:
+            try:
+                _led0 = _load_module("hao_ledger", "ledger.py")
+                cur_real = os.path.realpath(_led0.state_dir())
+            except Exception:
+                cur_real = None
+            if os.path.realpath(loc) != cur_real:
+                had = "HAO_STATE_DIR" in os.environ
+                old = os.environ.get("HAO_STATE_DIR")
+                os.environ["HAO_STATE_DIR"] = loc
+                try:
+                    return _wait_controlled_task(
+                        pane_arg, sid, token_arg, timeout, machine)
+                finally:
+                    if had and old is not None:
+                        os.environ["HAO_STATE_DIR"] = old
+                    else:
+                        os.environ.pop("HAO_STATE_DIR", None)
         return fail(3, "task not found")
     if rec0.get("status") == "consumed":
         return fail(3, "task not found")
@@ -2386,6 +2386,10 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
                 return fail(exc.exit_code, "task ledger unavailable")
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
         return _trust_lock_fail(exc)
+    try:
+        _led.remove_origin_locator(sid)
+    except Exception:
+        pass
     out = {
         "ok": True,
         "shortid": sid,
@@ -2427,6 +2431,21 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     rec_probe, probe_err = _read_controlled_rec_strict(sid_probe)
     if probe_err is not None and sid_probe.startswith("c"):
         return fail(8, "task record could not be read")
+    if rec_probe is None and probe_err is None and sid_probe.startswith("c"):
+        tok_hint = (token if isinstance(token, str)
+                    and token.startswith("hao-") else None)
+        loc_probe = _find_controlled_ledger_dir(sid_probe, tok_hint)
+        if loc_probe is not None:
+            had = "HAO_STATE_DIR" in os.environ
+            old = os.environ.get("HAO_STATE_DIR")
+            os.environ["HAO_STATE_DIR"] = loc_probe
+            try:
+                rec_probe, probe_err = _read_controlled_rec_strict(sid_probe)
+            finally:
+                if had and old is not None:
+                    os.environ["HAO_STATE_DIR"] = old
+                else:
+                    os.environ.pop("HAO_STATE_DIR", None)
     if rec_probe is not None and _is_new_controlled(rec_probe):
         if (mode == "file" or no_agent or accept_unknown or as_human
                 or _direct_human):
@@ -2750,7 +2769,28 @@ def _find_controlled_ledger_dir(sid, token):
     cands = []
     seen = set()
     try:
-        dirs = [_led.state_dir(), _led.default_state_dir_without_env()]
+        origin_dir = None
+        try:
+            ent = _led.read_origin_locator(sid)
+        except Exception:
+            ent = None
+        if isinstance(ent, dict):
+            cand = ent.get("ledger_dir")
+            if isinstance(cand, str) and os.path.isabs(cand):
+                rd = os.path.realpath(cand)
+                try:
+                    ost = os.lstat(rd)
+                except OSError:
+                    ost = None
+                if (ost is not None and stat.S_ISDIR(ost.st_mode)
+                        and not stat.S_ISLNK(ost.st_mode)
+                        and ost.st_uid == os.geteuid()
+                        and (stat.S_IMODE(ost.st_mode) & 0o077) == 0):
+                    origin_dir = rd
+        dirs = []
+        if origin_dir:
+            dirs.append(origin_dir)
+        dirs.extend([_led.state_dir(), _led.default_state_dir_without_env()])
         ptr_dir = _led.read_locator_target(sid)
         if ptr_dir:
             dirs.append(ptr_dir)

@@ -16,6 +16,7 @@ import math
 import os
 import re
 import secrets
+import selectors
 import signal
 import stat
 import subprocess
@@ -30,9 +31,14 @@ LABEL_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 CARD_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 ERROR_CODES = frozenset({
-    "E_CHANNEL_DENIED", "E_TRUST_BINDING", "E_TRUST_AUTHORITY",
-    "E_ROUTE_DENIED", "E_SECRET_REF_ONLY", "E_CONTRACT_INVALID",
-    "E_AUDIT_UNAVAILABLE", "E_CARD_REQUIRED", "E_CLASSIFICATION_REQUIRED",
+    "E_ROUTE_DENIED", "E_CALLER_UNKNOWN", "E_TRUST_AUTHORITY",
+    "E_TRUST_BINDING", "E_CLASSIFICATION_REQUIRED", "E_CHANNEL_DENIED",
+    "E_REMOTE_FRAME", "E_SECRET_REF_ONLY", "E_OUTPUT_LEAK",
+    "E_AUDIT_UNAVAILABLE", "E_RELEASE_POLICY", "E_RELEASE_CHOICE",
+    "E_RELEASE_SCAN", "E_RELEASE_STATE", "E_CARD_REQUIRED",
+    "E_CONTRACT_INVALID", "E_CARD_SCHEMA", "E_CONTRACT_SCOPE",
+    "E_CARD_LIMIT", "E_BAD_CHARS", "E_CONTRACT_DENY_TERM",
+    "E_RAW_VALUE_DENIED", "E_BUDGET_EXHAUSTED",
 })
 DEFAULT_TIMEOUT = 8.0
 PAIRINGS_NAME = "receipt-pairings.json"
@@ -41,7 +47,7 @@ RECEIPTS_DIR = "receipts"
 _OP_KEYS = {
     "prepare": frozenset({
         "origin_peer", "sid", "ref", "expires_in", "card_id",
-        "target_pane", "target_label", "target_name",
+        "target_pane", "target_label", "target_name", "target_agent_name",
         "expected_session_digest", "expected_terminal_id"}),
     "submit": frozenset({"origin_peer", "sid", "ref", "summary"}),
     "verify_target": frozenset({"sid", "ref"}),
@@ -50,8 +56,9 @@ _OP_KEYS = {
 _COMMON_KEYS = frozenset({"version", "type", "req_id", "peer", "op"})
 _ENTRY_KEYS = frozenset({
     "version", "sid", "ref", "origin_peer", "card_id", "target_pane",
-    "target_label", "target_name", "target_process", "target_session_digest",
-    "target_terminal_id", "created", "expires_at", "status", "updated"})
+    "target_label", "target_name", "target_agent_name", "target_process",
+    "target_session_digest", "target_terminal_id", "created", "expires_at",
+    "status", "updated"})
 _PROCESS_KEYS = ("agent_pid", "agent_start")
 _HAO_CACHE = None
 
@@ -226,7 +233,10 @@ def _validate_request(req):
     if op not in _OP_KEYS:
         raise ReceiptError("bad_frame")
     allowed = _COMMON_KEYS | _OP_KEYS[op]
-    if set(req) != allowed:
+    required = allowed
+    if op == "prepare":
+        required = allowed - {"target_agent_name"}
+    if not required <= set(req) <= allowed:
         raise ReceiptError("bad_frame")
     if "sid" in req and (not isinstance(req["sid"], str)
                          or not SID_RE.fullmatch(req["sid"])):
@@ -245,6 +255,10 @@ def _validate_request(req):
                 raise ReceiptError("bad_frame")
         if not _bounded_str(req.get("target_name"), 64):
             raise ReceiptError("bad_frame")
+        if "target_agent_name" in req:
+            tan = req.get("target_agent_name")
+            if tan is not None and not _bounded_str(tan, 64):
+                raise ReceiptError("bad_frame")
         exp = req.get("expires_in")
         if (isinstance(exp, bool) or not isinstance(exp, (int, float))
                 or not math.isfinite(exp) or not 10 <= exp <= 3600):
@@ -282,8 +296,132 @@ def _fixed_response(req_id, ok, fields):
     return out
 
 
+_ALLOWED_RESPONSE_EXITS = (3, 4, 7, 8, 11)
+_PREPARE_OK_KEYS = frozenset({
+    "version", "type", "req_id", "ok", "target_process",
+    "target_session_digest", "target_terminal_id", "target_label",
+    "target_name", "target_agent_name"})
+_SUBMIT_COMMITTED_KEYS = frozenset({
+    "version", "type", "req_id", "ok", "committed"})
+_SUBMIT_ALREADY_KEYS = frozenset({
+    "version", "type", "req_id", "ok", "already"})
+_VERIFY_OK_KEYS = frozenset({
+    "version", "type", "req_id", "ok", "still_same"})
+_CLOSE_OK_KEYS = frozenset({"version", "type", "req_id", "ok"})
+_ERROR_KEYS = frozenset({
+    "version", "type", "req_id", "ok", "error_code", "exit"})
+
+
+def _validate_response(data, req_id, op):
+    """Strict per-operation receipt response schema validation."""
+    def bad():
+        raise ReceiptError("bad_response")
+
+    if not isinstance(data, dict):
+        bad()
+    version = data.get("version")
+    if type(version) is not int or version != 1:
+        bad()
+    if data.get("type") != "receipt_response":
+        bad()
+    rid = data.get("req_id")
+    if not isinstance(rid, str) or not rid.isascii():
+        bad()
+    try:
+        if not hmac.compare_digest(rid.encode("ascii"),
+                                   req_id.encode("ascii")):
+            bad()
+    except Exception:
+        bad()
+    ok = data.get("ok")
+    if type(ok) is not bool:
+        bad()
+    keys = set(data)
+    if ok:
+        if op == "prepare":
+            if keys != _PREPARE_OK_KEYS:
+                bad()
+            proc = data.get("target_process")
+            if not isinstance(proc, dict):
+                bad()
+            if (type(proc.get("agent_pid")) is not int
+                    or not isinstance(proc.get("agent_start"), str)
+                    or not proc.get("agent_start")):
+                bad()
+            dig = data.get("target_session_digest")
+            if dig is not None and (not isinstance(dig, str)
+                                    or not HEX64_RE.fullmatch(dig)):
+                bad()
+            tid = data.get("target_terminal_id")
+            if tid is not None and not _bounded_str(tid, 256):
+                bad()
+            if (not isinstance(data.get("target_label"), str)
+                    or not isinstance(data.get("target_name"), str)):
+                bad()
+            tan = data.get("target_agent_name")
+            if tan is not None and not _bounded_str(tan, 64):
+                bad()
+        elif op == "submit":
+            if keys == _SUBMIT_COMMITTED_KEYS:
+                if data.get("committed") is not True:
+                    bad()
+            elif keys == _SUBMIT_ALREADY_KEYS:
+                if data.get("already") is not True:
+                    bad()
+            else:
+                bad()
+        elif op == "verify_target":
+            if keys != _VERIFY_OK_KEYS:
+                bad()
+            if type(data.get("still_same")) is not bool:
+                bad()
+        elif op == "close":
+            if keys != _CLOSE_OK_KEYS:
+                bad()
+        else:
+            bad()
+    else:
+        if keys != _ERROR_KEYS:
+            bad()
+        code = data.get("error_code")
+        if not isinstance(code, str) or code not in ERROR_CODES:
+            bad()
+        exit_code = data.get("exit")
+        if (type(exit_code) is not int
+                or exit_code not in _ALLOWED_RESPONSE_EXITS):
+            bad()
+    return data
+
+
+def _kill_group_and_reap(proc):
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=1.0)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+
 def rpc_call(command, payload, timeout_s=DEFAULT_TIMEOUT):
-    """Run one request/response exchange over a fresh local command's pipes."""
+    """Run one request/response exchange with bounded streaming pipes."""
     argv = _safe_command(command)
     if argv is None:
         raise ReceiptError("config")
@@ -304,66 +442,143 @@ def rpc_call(command, payload, timeout_s=DEFAULT_TIMEOUT):
     except (TypeError, ValueError):
         timeout = DEFAULT_TIMEOUT
     proc = None
+    sel = None
     try:
         proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, start_new_session=True)
-        try:
-            out, _err = proc.communicate(input=raw, timeout=timeout)
-        except subprocess.TimeoutExpired:
+            stderr=subprocess.PIPE, start_new_session=True, bufsize=0)
+        sel = selectors.DefaultSelector()
+        stdin_fd = proc.stdin.fileno()
+        stdout_fd = proc.stdout.fileno()
+        stderr_fd = proc.stderr.fileno()
+        for fd in (stdin_fd, stdout_fd, stderr_fd):
+            os.set_blocking(fd, False)
+        sel.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+        sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+        sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+        in_pos = 0
+        out_buf = bytearray()
+        err_buf = bytearray()
+        err_total = 0
+        stdin_open = True
+        stdout_eof = False
+        stderr_eof = False
+        deadline = time.monotonic() + timeout
+
+        def _close_stdin():
+            nonlocal stdin_open
+            if not stdin_open:
+                return
+            stdin_open = False
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except OSError:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            try:
-                proc.communicate(timeout=1.0)
+                sel.unregister(proc.stdin)
             except Exception:
                 pass
-            raise ReceiptError("timeout")
-        except Exception as exc:
             try:
-                proc.kill()
+                proc.stdin.close()
             except Exception:
                 pass
-            try:
-                proc.wait(timeout=1.0)
-            except Exception:
-                pass
-            raise ReceiptError("io_error") from exc
-        if proc.returncode != 0:
+
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                raise ReceiptError("timeout")
+            if in_pos >= len(raw):
+                _close_stdin()
+            if proc.poll() is not None and stdout_eof and stderr_eof:
+                break
+            events = sel.select(
+                timeout=max(0.0, min(0.05, deadline - now)))
+            for key, mask in events:
+                tag = key.data
+                if tag == "stdin":
+                    if not stdin_open:
+                        continue
+                    if mask & selectors.EVENT_WRITE:
+                        try:
+                            n = os.write(
+                                stdin_fd, raw[in_pos:in_pos + 16384])
+                            in_pos += n
+                        except BlockingIOError:
+                            continue
+                        except (BrokenPipeError, OSError):
+                            in_pos = len(raw)
+                    if in_pos >= len(raw):
+                        _close_stdin()
+                elif tag == "stdout":
+                    try:
+                        chunk = os.read(stdout_fd, 16384)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        stdout_eof = True
+                        try:
+                            sel.unregister(proc.stdout)
+                        except Exception:
+                            pass
+                        try:
+                            proc.stdout.close()
+                        except Exception:
+                            pass
+                    else:
+                        out_buf.extend(chunk)
+                        if len(out_buf) > MAX_FRAME:
+                            raise ReceiptError("too_large")
+                else:
+                    try:
+                        chunk = os.read(stderr_fd, 16384)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        stderr_eof = True
+                        try:
+                            sel.unregister(proc.stderr)
+                        except Exception:
+                            pass
+                        try:
+                            proc.stderr.close()
+                        except Exception:
+                            pass
+                    else:
+                        err_total += len(chunk)
+                        if len(err_buf) < MAX_FRAME:
+                            err_buf.extend(chunk[:MAX_FRAME - len(err_buf)])
+                        if err_total > 4 * MAX_FRAME:
+                            raise ReceiptError("too_large")
+        _close_stdin()
+        rc = proc.returncode if proc.returncode is not None \
+            else proc.wait(timeout=1.0)
+        if rc != 0:
             raise ReceiptError("bad_rc")
-        if out is None or len(out) > MAX_FRAME:
-            raise ReceiptError("too_large" if out else "bad_frame")
-        data = _strict_json_loads(out)
-        if (data.get("version") != 1 or isinstance(data.get("version"), bool)
-                or data.get("type") != "receipt_response"):
+        if len(out_buf) > MAX_FRAME:
+            raise ReceiptError("too_large")
+        if not out_buf:
             raise ReceiptError("bad_frame")
-        rid = data.get("req_id")
-        if not isinstance(rid, str) or not hmac.compare_digest(rid, req_id):
-            raise ReceiptError("bad_frame")
-        if not isinstance(data.get("ok"), bool):
-            raise ReceiptError("bad_frame")
+        data = _strict_json_loads(bytes(out_buf))
+        _validate_response(data, req_id, req["op"])
         return data
     except ReceiptError:
         raise
     except OSError as exc:
         raise ReceiptError("io_error") from exc
     finally:
-        if proc is not None and proc.poll() is None:
+        if sel is not None:
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except OSError:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            try:
-                proc.wait(timeout=1.0)
+                sel.close()
             except Exception:
                 pass
+        if proc is not None:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    if stream is not None and not stream.closed:
+                        stream.close()
+                except Exception:
+                    pass
+            _kill_group_and_reap(proc)
 
 
 def _receipts_dir(domain_base):
@@ -433,6 +648,9 @@ def _validate_registry_entry(entry, sid):
     for key in ("target_pane", "target_label", "target_name"):
         if not _bounded_str(entry.get(key), 256):
             raise ReceiptError("registry")
+    tan = entry.get("target_agent_name")
+    if tan is not None and not _bounded_str(tan, 64):
+        raise ReceiptError("registry")
     proc = entry.get("target_process")
     if not isinstance(proc, dict):
         raise ReceiptError("registry")
@@ -751,31 +969,13 @@ def _op_prepare(h, req):
     if os.path.lexists(os.path.join(tdir, sid + ".json")):
         raise ReceiptError("policy", "E_ROUTE_DENIED", 11)
     pane = req["target_pane"]
-    rc, out, _err = h.run_herdr(["pane", "get", pane])
-    if rc != 0:
+    pobj, ag = h._receipt_fetch_target_live(h.run_herdr, pane)
+    if pobj is None or ag is None:
         raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    try:
-        pobj = json.loads(out)["result"]["pane"]
-        if not isinstance(pobj, dict) or pobj.get("pane_id") != pane:
-            raise ValueError
-        label = pobj.get("label")
-        workspace_id = pobj.get("workspace_id")
-        if (not isinstance(label, str) or not label
-                or not isinstance(workspace_id, str) or not workspace_id):
-            raise ValueError
-    except Exception as exc:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11) from exc
-    if label != req["target_label"]:
+    label = pobj.get("label")
+    if not isinstance(label, str) or not label \
+            or label != req["target_label"]:
         raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    rc, out, _err = h.run_herdr(["agent", "get", pane])
-    if rc != 0:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    try:
-        ag = json.loads(out)["result"]["agent"]
-        if not isinstance(ag, dict):
-            raise ValueError
-    except Exception as exc:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11) from exc
     b = h._boundary()
     parsed = b.parse_label(label, h._roles(), "online")
     if (parsed.get("trusted") is not True
@@ -784,19 +984,20 @@ def _op_prepare(h, req):
             or parsed.get("name") != req["target_name"]
             or not isinstance(parsed.get("name"), str)):
         raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    if h._trust_identity_conflict(pobj, ag):
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    if ag.get("agent_status") not in h._active_agent_statuses():
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    digest = h._target_session_digest_from(pobj, ag)
+    if "target_agent_name" in req:
+        expected_agent_name = req.get("target_agent_name")
+    else:
+        expected_agent_name = ag.get("name")
+    digest = req.get("expected_session_digest")
     if not isinstance(digest, str) or not digest:
         raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    if (req.get("expected_session_digest") is not None
-            and req["expected_session_digest"] != digest):
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    tid = h._target_terminal_id_from(pobj, ag)
-    if (req.get("expected_terminal_id") is not None
-            and req["expected_terminal_id"] != tid):
+    tid = req.get("expected_terminal_id")
+    if not h._receipt_target_live_check(
+            pobj, ag, expected_label=req["target_label"],
+            expected_agent_name=expected_agent_name,
+            expected_session_digest=digest,
+            expected_terminal_id=tid,
+            expected_label_name=req["target_name"]):
         raise ReceiptError("policy", "E_TRUST_BINDING", 11)
     kind = (ag.get("agent") if isinstance(ag.get("agent"), str)
             and ag.get("agent").strip() else "claude")
@@ -810,7 +1011,9 @@ def _op_prepare(h, req):
         "version": 1, "sid": sid, "ref": req["ref"],
         "origin_peer": origin_peer, "card_id": req["card_id"],
         "target_pane": pane, "target_label": label,
-        "target_name": parsed["name"], "target_process": proc,
+        "target_name": parsed["name"],
+        "target_agent_name": expected_agent_name,
+        "target_process": proc,
         "target_session_digest": digest, "target_terminal_id": tid,
         "created": now, "expires_at": now + expires_in,
         "status": "registered", "updated": now,
@@ -818,7 +1021,8 @@ def _op_prepare(h, req):
     create_registry(base, entry)
     return {"target_process": proc, "target_session_digest": digest,
             "target_terminal_id": tid, "target_label": label,
-            "target_name": parsed["name"]}
+            "target_name": parsed["name"],
+            "target_agent_name": expected_agent_name}
 
 
 def _op_submit(h, req, expected_machine, expected_peer):
@@ -830,9 +1034,11 @@ def _op_submit(h, req, expected_machine, expected_peer):
         caller_origin_peer=req.get("origin_peer"),
         expected_peer=expected_peer)
     if ok:
-        return {"committed": bool(info.get("committed")),
-                "already": bool(info.get("already"))} if info.get("already") \
-            else {"committed": True}
+        if info.get("already") is True:
+            return {"already": True}
+        if info.get("committed") is True:
+            return {"committed": True}
+        raise ReceiptError("policy", "E_ROUTE_DENIED", 11)
     raise ReceiptError("policy", info.get("error_code", "E_ROUTE_DENIED"),
                        info.get("exit", 11))
 
@@ -852,45 +1058,27 @@ def _op_verify_target(h, req):
     if now >= reg.get("expires_at", 0):
         raise ReceiptError("policy", "E_ROUTE_DENIED", 11)
     pane = reg["target_pane"]
-    rc, out, _err = h.run_herdr(["pane", "get", pane])
-    if rc != 0:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
     try:
-        pobj = json.loads(out)["result"]["pane"]
-        if not isinstance(pobj, dict) or pobj.get("pane_id") != pane:
-            raise ValueError
-    except Exception as exc:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11) from exc
-    rc, out, _err = h.run_herdr(["agent", "get", pane])
-    if rc != 0:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    try:
-        ag = json.loads(out)["result"]["agent"]
-        if not isinstance(ag, dict):
-            raise ValueError
-    except Exception as exc:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11) from exc
-    label = pobj.get("label")
-    if label != reg["target_label"]:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    parsed = h._boundary().parse_label(label, h._roles(), "online")
-    if (parsed.get("trust_marker") != "trusted"
-            or parsed.get("trusted") is not True
-            or parsed.get("name") != reg["target_name"]):
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    if h._trust_identity_conflict(pobj, ag):
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    if h._target_session_digest_from(pobj, ag) != reg["target_session_digest"]:
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
-    if reg["target_terminal_id"] is not None:
-        if h._target_terminal_id_from(pobj, ag) != reg["target_terminal_id"]:
-            raise ReceiptError("policy", "E_TRUST_BINDING", 11)
+        pobj, ag = h._receipt_fetch_target_live(h.run_herdr, pane)
+    except Exception:
+        return {"still_same": False}
+    if pobj is None or ag is None:
+        return {"still_same": False}
+    if not h._receipt_target_live_check(
+            pobj, ag, expected_label=reg["target_label"],
+            expected_agent_name=reg.get("target_agent_name"),
+            expected_session_digest=reg["target_session_digest"],
+            expected_terminal_id=reg["target_terminal_id"]):
+        return {"still_same": False}
     kind = (ag.get("agent") if isinstance(ag.get("agent"), str)
             and ag.get("agent").strip() else "claude")
-    proc = h._target_process_binding(pane, kind)
+    try:
+        proc = h._target_process_binding(pane, kind)
+    except Exception:
+        return {"still_same": False}
     if not isinstance(proc, dict) or not h._process_generation_matches(
             reg["target_process"], proc):
-        raise ReceiptError("policy", "E_TRUST_BINDING", 11)
+        return {"still_same": False}
     return {"still_same": True}
 
 

@@ -273,16 +273,49 @@ def _boundary_mode_state():
         if state_base is None:
             state_base = os.environ.get("HAO_STATE_DIR") or None
 
+        def _default_state_base():
+            fn = getattr(led, "default_state_dir_without_env", None)
+            if callable(fn):
+                try:
+                    val = fn()
+                    if isinstance(val, str) and val:
+                        return val
+                except Exception:
+                    return None
+            return None
+
         def _legacy_task_egress():
-            if not state_base:
-                return False
+            roots = []
+            if state_base:
+                roots.append(state_base)
+            dft = _default_state_base()
+            if dft and dft not in roots:
+                roots.append(dft)
+            for root in roots:
+                try:
+                    if os.path.lexists(
+                            os.path.join(root, ".boundary-egress")):
+                        return True
+                except Exception:
+                    return True
+            return False
+
+        def _legacy_review_latch():
             try:
-                return os.path.lexists(
-                    os.path.join(state_base, ".boundary-egress"))
+                st = os.lstat(os.path.join(base, ".legacy-freeze-review"))
+            except FileNotFoundError:
+                return False
             except Exception:
                 return True
+            if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                    or st.st_uid != os.getuid()
+                    or stat.S_IMODE(st.st_mode) != 0o600):
+                return True
+            return True
 
         def _absent_state():
+            if _legacy_review_latch():
+                return _invalid()
             try:
                 latch = latch_fn()
             except Exception:
@@ -418,6 +451,84 @@ def _boundary_mode_state():
 
 def _boundary_enhanced_mode():
     return _boundary_mode_state()[0] != "default"
+
+
+def _latch_legacy_freeze_if_present():
+    """Persist the domain legacy-freeze latch on write attempts (read-only
+    probes never call this helper)."""
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+    except Exception:
+        return
+    try:
+        base = led.trust_dir()
+    except Exception:
+        return
+    try:
+        if os.path.lexists(os.path.join(base, ".boundary-egress")):
+            return
+    except Exception:
+        return
+    roots = []
+    sd = getattr(led, "state_dir", None)
+    if callable(sd):
+        try:
+            val = sd()
+            if isinstance(val, str) and val:
+                roots.append(val)
+        except Exception:
+            pass
+    dft = getattr(led, "default_state_dir_without_env", None)
+    if callable(dft):
+        try:
+            val = dft()
+            if isinstance(val, str) and val and val not in roots:
+                roots.append(val)
+        except Exception:
+            pass
+    found = False
+    for root in roots:
+        try:
+            if os.path.lexists(os.path.join(root, ".boundary-egress")):
+                found = True
+                break
+        except Exception:
+            found = True
+            break
+    if not found:
+        return
+    try:
+        d = led._ensure_trust_dir()
+    except Exception:
+        return
+    path = os.path.join(d, ".legacy-freeze-review")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    except OSError:
+        return
+    try:
+        raw = b'{"review":"legacy_freeze"}\n'
+        written = 0
+        while written < len(raw):
+            written += os.write(fd, raw[written:])
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    try:
+        dfd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 
 def _boundary_strict_context():
@@ -687,18 +798,28 @@ def resolve_target(target, machine=None):
     """Normalize w:t:p -> w:p; resolve label / agent name -> pane id."""
     return _resolve_target_ex(target, machine)[0]
 
+def _pane_layout_width(out, pane):
+    """Pure parser for `pane layout` output; returns the pane column width."""
+    if not out:
+        return None
+    try:
+        for p in json.loads(out)["result"]["layout"]["panes"]:
+            if isinstance(p, dict) and p.get("pane_id") == pane:
+                width = p["rect"]["width"]
+                if isinstance(width, bool):
+                    return None
+                return int(width)
+    except Exception:
+        return None
+    return None
+
+
 def pane_width(pane, machine=None):
     """Return a pane's column width from `pane layout`, or None if unknown."""
     rc, out, _ = run_herdr(["pane", "layout", "--pane", pane], machine)
     if rc != 0 or not out:
         return None
-    try:
-        for p in json.loads(out)["result"]["layout"]["panes"]:
-            if p.get("pane_id") == pane:
-                return int(p["rect"]["width"])
-    except Exception:
-        return None
-    return None
+    return _pane_layout_width(out, pane)
 
 def warn_narrow_pane(cmd, pane, cols):
     if cols is not None and cols < 40:
@@ -5003,6 +5124,93 @@ def _policy_code_or(default="E_ROUTE_DENIED"):
     return default
 
 
+def _receipt_fetch_target_live(run_fn, pane, machine=None):
+    """Fetch one read-only pane/agent pair for strict receipt checks."""
+    if not isinstance(pane, str) or not pane or not callable(run_fn):
+        return None, None
+    try:
+        rc, out, _err = run_fn(["pane", "get", pane], machine)
+    except Exception:
+        return None, None
+    if rc != 0 or not out:
+        return None, None
+    try:
+        pobj = json.loads(out)["result"]["pane"]
+        if not isinstance(pobj, dict) or pobj.get("pane_id") != pane:
+            return None, None
+    except Exception:
+        return None, None
+    try:
+        rc2, out2, _err2 = run_fn(["agent", "get", pane], machine)
+    except Exception:
+        return None, None
+    if rc2 != 0 or not out2:
+        return None, None
+    try:
+        ag = json.loads(out2)["result"]["agent"]
+        if not isinstance(ag, dict):
+            return None, None
+    except Exception:
+        return None, None
+    return pobj, ag
+
+
+def _receipt_target_live_check(pobj, ag, *, expected_label,
+                               expected_agent_name,
+                               expected_session_digest,
+                               expected_terminal_id,
+                               expected_label_name=None):
+    """Shared strict read-only target identity predicate for receipts.
+
+    Checks pane/agent coordinates, trusted label, identity conflict, live
+    presence/status, real agent name, session digest and terminal id with
+    exact equality (None semantics included, never skipped).
+    """
+    if not isinstance(pobj, dict) or not isinstance(ag, dict):
+        return False
+    pane = pobj.get("pane_id")
+    if not isinstance(pane, str) or not pane:
+        return False
+    if "pane_id" in ag and ag.get("pane_id") is not None:
+        if ag.get("pane_id") != pane:
+            return False
+    label = pobj.get("label")
+    if not isinstance(label, str) or not label:
+        return False
+    if expected_label is not None and label != expected_label:
+        return False
+    parsed = _boundary().parse_label(label, _roles(), "online")
+    if (parsed.get("trusted") is not True
+            or parsed.get("trust_state") != "active"
+            or parsed.get("trust_marker") != "trusted"
+            or not isinstance(parsed.get("name"), str)
+            or not parsed.get("name")):
+        return False
+    if (expected_label_name is not None
+            and parsed.get("name") != expected_label_name):
+        return False
+    if _trust_identity_conflict(pobj, ag):
+        return False
+    status = ag.get("agent_status")
+    if not isinstance(status, str) or status not in _active_agent_statuses():
+        return False
+    if _presence_for_boundary(label, ag) != "online":
+        return False
+    if not _trust_agent_coords_match(ag, pane, pobj.get("workspace_id")):
+        return False
+    if ag.get("name") != expected_agent_name:
+        return False
+    sdig = _target_session_digest_from(pobj, ag)
+    if (not isinstance(sdig, str) or not sdig
+            or not isinstance(expected_session_digest, str)
+            or sdig != expected_session_digest):
+        return False
+    tid = _target_terminal_id_from(pobj, ag)
+    if tid != expected_terminal_id:
+        return False
+    return True
+
+
 def _remote_target_binding_ok(led, rec):
     key = rec.get("target_binding_key") if isinstance(rec, dict) else None
     grant = rec.get("target_grant_id") if isinstance(rec, dict) else None
@@ -5074,7 +5282,32 @@ def _origin_receive_remote_receipt(sid, ref, summary, expected_peer_machine=None
     if (not clean.strip() or "HAO_DONE" in summary or "HAO_DONE" in clean
             or ref in summary or ref in clean):
         return refuse("E_ROUTE_DENIED")
-    loc = _find_controlled_ledger_dir(sid, None)
+    loc = None
+    try:
+        origin = led.read_origin_locator(sid)
+    except Exception:
+        origin = None
+    if isinstance(origin, dict):
+        cand = origin.get("ledger_dir")
+        if isinstance(cand, str) and os.path.isabs(cand):
+            real = os.path.realpath(cand)
+            try:
+                ost = os.lstat(real)
+            except OSError:
+                ost = None
+            if (ost is not None and stat.S_ISDIR(ost.st_mode)
+                    and not stat.S_ISLNK(ost.st_mode)
+                    and ost.st_uid == os.geteuid()
+                    and (stat.S_IMODE(ost.st_mode) & 0o077) == 0):
+                try:
+                    rst = os.lstat(os.path.join(real, sid + ".json"))
+                except OSError:
+                    rst = None
+                if (rst is not None and stat.S_ISREG(rst.st_mode)
+                        and not stat.S_ISLNK(rst.st_mode)):
+                    loc = real
+    if loc is None:
+        loc = _find_controlled_ledger_dir(sid, None)
     if loc is None:
         return refuse("E_ROUTE_DENIED", 3)
     had = "HAO_STATE_DIR" in os.environ
@@ -5108,18 +5341,40 @@ def _origin_receive_remote_receipt(sid, ref, summary, expected_peer_machine=None
         status = rec.get("status")
         if status == "done":
             stored = rec.get("summary")
-            if (isinstance(stored, str)
-                    and hmac.compare_digest(stored, clean)
+            same_summary = False
+            if isinstance(stored, str) and isinstance(clean, str):
+                try:
+                    same_summary = hmac.compare_digest(
+                        stored.encode("utf-8"), clean.encode("utf-8"))
+                except Exception:
+                    same_summary = False
+            if (same_summary
                     and hmac.compare_digest(str(rec.get("receipt_ref") or ""),
                                             ref)):
                 return True, {"already": True}
             return refuse("E_ROUTE_DENIED")
-        if status == "consumed" or status != "running":
+        if status == "consumed":
+            try:
+                led.remove_origin_locator(sid)
+            except Exception:
+                pass
+            return refuse("E_ROUTE_DENIED")
+        if status == "cancelled":
+            try:
+                led.remove_origin_locator(sid)
+            except Exception:
+                pass
+            return refuse("E_ROUTE_DENIED")
+        if status != "running":
             return refuse("E_ROUTE_DENIED")
         now = time.time()
         exp = rec.get("expires_at")
         if (isinstance(exp, bool) or not isinstance(exp, (int, float))
                 or exp != exp or abs(exp) >= 1e18 or now >= exp):
+            try:
+                led.remove_origin_locator(sid)
+            except Exception:
+                pass
             return refuse("E_ROUTE_DENIED")
         if _boundary_mode_state()[0] != "default":
             return refuse("E_CONTRACT_INVALID")
@@ -5127,47 +5382,18 @@ def _origin_receive_remote_receipt(sid, ref, summary, expected_peer_machine=None
         pane = rec.get("target_pane")
         if not isinstance(pane, str) or not pane:
             return refuse("E_TRUST_BINDING")
-        rc_p, out_p, _err_p = run_herdr(["pane", "get", pane], machine)
-        if rc_p != 0:
+        pobj, ag = _receipt_fetch_target_live(run_herdr, pane, machine)
+        if pobj is None or ag is None:
             return refuse("E_TRUST_BINDING")
         try:
-            pobj = json.loads(out_p)["result"]["pane"]
-            if not isinstance(pobj, dict) or pobj.get("pane_id") != pane:
-                raise ValueError
-            label = pobj.get("label")
-            if not isinstance(label, str):
-                raise ValueError
+            live_ok = _receipt_target_live_check(
+                pobj, ag, expected_label=rec.get("target_label"),
+                expected_agent_name=rec.get("target_agent_name"),
+                expected_session_digest=rec.get("target_session_digest"),
+                expected_terminal_id=rec.get("target_terminal_id"))
         except Exception:
-            return refuse("E_TRUST_BINDING")
-        if label != rec.get("target_label"):
-            return refuse("E_TRUST_BINDING")
-        parsed = _parse_label(label, "online")
-        if (parsed.get("trusted") is not True
-                or parsed.get("trust_state") != "active"
-                or parsed.get("trust_marker") != "trusted"
-                or not isinstance(parsed.get("name"), str)
-                or not parsed.get("name")):
-            return refuse("E_TRUST_BINDING")
-        rc_a, out_a, _err_a = run_herdr(["agent", "get", pane], machine)
-        if rc_a != 0:
-            return refuse("E_TRUST_BINDING")
-        try:
-            ag = json.loads(out_a)["result"]["agent"]
-            if not isinstance(ag, dict):
-                raise ValueError
-        except Exception:
-            return refuse("E_TRUST_BINDING")
-        if _trust_identity_conflict(pobj, ag):
-            return refuse("E_TRUST_BINDING")
-        rec_name = rec.get("target_agent_name")
-        if isinstance(rec_name, str) and rec_name:
-            ag_name = ag.get("name")
-            if ag_name is not None and ag_name != rec_name:
-                return refuse("E_TRUST_BINDING")
-        if not isinstance(rec.get("target_session_digest"), str) or \
-                _target_session_digest_from(pobj, ag) != rec.get("target_session_digest"):
-            return refuse("E_TRUST_BINDING")
-        if _target_terminal_id_from(pobj, ag) != rec.get("target_terminal_id"):
+            live_ok = False
+        if not live_ok:
             return refuse("E_TRUST_BINDING")
         if not _originator_anchor_ok(rec, target_side=True):
             return refuse("E_TRUST_BINDING")
@@ -5297,8 +5523,10 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
             or not isinstance(target_name, str) or not target_name):
         return _policy_fail("E_TRUST_BINDING")
     ag_name = agent_obj.get("name") if isinstance(agent_obj, dict) else None
-    if isinstance(ag_name, str) and ag_name and ag_name != target_name:
+    if (not isinstance(ag_name, str) or not ag_name
+            or ag_name != target_name):
         return _policy_fail("E_TRUST_BINDING")
+    target_agent_name = ag_name
     if not isinstance(t_record, dict):
         return _policy_fail("E_TRUST_BINDING")
     target_grant_id = t_record.get("grant_id")
@@ -5356,9 +5584,14 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         "sid": csid, "ref": receipt_ref, "expires_in": expires_in,
         "card_id": card_info["card_id"], "target_pane": pane,
         "target_label": label, "target_name": target_name,
+        "target_agent_name": target_agent_name,
         "expected_session_digest": target_session_digest,
         "expected_terminal_id": target_terminal_id,
     }
+    try:
+        led.ensure_task_dir()
+    except Exception:
+        return fail(8, "task ledger unavailable")
     try:
         prep = rcpt.rpc_call(entry["command"], prepare_req,
                              timeout_s=entry.get("timeout_s", 8.0))
@@ -5378,12 +5611,35 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
             or not isinstance(sess_r, str) or sess_r != target_session_digest
             or tid_r != target_terminal_id
             or prep.get("target_label") != label
-            or prep.get("target_name") != target_name):
+            or prep.get("target_name") != target_name
+            or prep.get("target_agent_name") != target_agent_name):
         _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
         return _policy_fail("E_TRUST_BINDING")
     try:
         domain_id = led.trust_domain_id()
     except Exception:
+        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        return _policy_fail("E_TRUST_BINDING")
+    if (not isinstance(domain_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", domain_id)):
+        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        return _policy_fail("E_TRUST_BINDING")
+    try:
+        pobj_re, ag_re = _receipt_fetch_target_live(run_herdr, pane, M)
+    except Exception:
+        pobj_re, ag_re = None, None
+    recheck_ok = (
+        pobj_re is not None and ag_re is not None
+        and _receipt_target_live_check(
+            pobj_re, ag_re, expected_label=label,
+            expected_agent_name=target_agent_name,
+            expected_session_digest=sess_r,
+            expected_terminal_id=tid_r,
+            expected_label_name=target_name)
+        and _remote_target_binding_ok(
+            led, {"target_binding_key": target_binding_key,
+                  "target_grant_id": target_grant_id}))
+    if not recheck_ok:
         _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
         return _policy_fail("E_TRUST_BINDING")
     now_ts = time.time()
@@ -5411,7 +5667,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         "target_machine": M,
         "target_workspace": target_workspace,
         "target_label": label,
-        "target_agent_name": target_name,
+        "target_agent_name": target_agent_name,
         "target_agent_kind": target_agent_kind,
         "target_role": role,
         "role": role,
@@ -5476,10 +5732,22 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                         l.create_controlled_exclusive(csid, fields)
                     except led_mod.ControlledTransitionError as exc:
                         if exc.exit_code == 11:
-                            early = _policy_fail(exc.code or "E_ROUTE_DENIED")
+                            early = _policy_fail(
+                                exc.code or "E_ROUTE_DENIED")
                         else:
                             early = fail(exc.exit_code,
                                          "task ledger unavailable")
+                if early is None:
+                    try:
+                        led_mod.write_origin_locator(
+                            csid, os.path.realpath(led_mod.state_dir()),
+                            fields["expires_at"])
+                    except Exception:
+                        try:
+                            l.mark_controlled_failed(csid, ctoken)
+                        except Exception:
+                            pass
+                        early = fail(8, "task ledger unavailable")
                 if early is None:
                     led_mod._unlock(lf)
                     lf = None
@@ -5506,7 +5774,6 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         if lf is not None:
             led_mod._unlock(lf)
     ask_res = {
-        "token": ctoken,
         "shortid": csid,
         "card_id": card_info["card_id"],
         "role": role,
@@ -5709,6 +5976,12 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     lf = None
     ask_res = None
     try:
+        if _boundary_mode_state()[0] != "default":
+            return _policy_fail("E_CONTRACT_INVALID")
+        try:
+            led_mod.ensure_task_dir()
+        except Exception:
+            return fail(8, "task ledger unavailable")
         try:
             lf = led_mod._boundary_lock(led_mod.state_dir())
         except Exception:
@@ -5830,6 +6103,9 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 try:
                     _domain_id = led_mod.trust_domain_id()
                 except led_mod.TrustBindingError:
+                    return _policy_fail("E_TRUST_BINDING")
+                if (not isinstance(_domain_id, str)
+                        or not re.fullmatch(r"[0-9a-f]{32}", _domain_id)):
                     return _policy_fail("E_TRUST_BINDING")
                 now_ts = time.time()
                 fields = {
@@ -7044,6 +7320,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     if (text is None and classification is None
             and intent is None and ref is None and not card_mode):
         return _ask_usage_error()
+    _latch_legacy_freeze_if_present()
     _led = _load_module("hao_ledger", "ledger.py")
     hexpart = os.urandom(8).hex()          # exactly 16 hex
     for _ in range(16):
@@ -8965,6 +9242,27 @@ def _status_communication(pane, label, machine, caller_probe, info_binding,
         "transport": "local" if machine is None else "unavailable",
         "evidence": "checked",
     }
+    domain_broken = False
+    try:
+        _led_d = _load_module("hao_ledger", "ledger.py")
+        _base_d = _led_d.trust_dir()
+        if _led_d._trust_dir_lstat(_base_d) is not None:
+            try:
+                _led_d.load_trust_bindings()
+                _led_d.revoked_grant_ids()
+            except Exception:
+                domain_broken = True
+            else:
+                try:
+                    _led_d.trust_domain_id()
+                except Exception:
+                    domain_broken = True
+    except Exception:
+        domain_broken = True
+    if domain_broken:
+        mode = "invalid"
+        comm["mode"] = "invalid"
+        comm["evidence"] = "unverified"
     pid = os.environ.get("HERDR_PANE_ID")
     caller = caller_probe if isinstance(caller_probe, dict) else None
     if pid and caller is None:
@@ -9002,6 +9300,13 @@ def _status_communication(pane, label, machine, caller_probe, info_binding,
     else:
         route = "unknown"
     comm["route"] = route
+    if domain_broken:
+        comm.update({
+            "mode": "invalid", "can_say": False, "can_ask": False,
+            "say_reason": "mode_invalid", "ask_reason": "mode_invalid",
+            "repair_side": "domain", "evidence": "unverified",
+        })
+        return comm
 
     base_reason = None
     base_side = "none"
@@ -9091,6 +9396,22 @@ def _status_communication(pane, label, machine, caller_probe, info_binding,
         can_ask = pairing_ok
         if not pairing_ok:
             ask_reason, ask_side = "receipt_not_paired", "channel"
+        else:
+            width = None
+            try:
+                wrc, wout, _werr = run_herdr(
+                    ["pane", "layout", "--pane", pane], machine)
+                if wrc == 0 and wout:
+                    width = _pane_layout_width(wout, pane)
+            except Exception:
+                width = None
+            if width is None:
+                can_ask = False
+                ask_reason, ask_side = "unverified", "channel"
+                comm["evidence"] = "unverified"
+            elif width < 80:
+                can_ask = False
+                ask_reason, ask_side = "width_too_narrow", "channel"
     elif route == "remote_peer":
         say_reason, say_side = "route_denied", "none"
         ask_reason, ask_side = "route_denied", "none"
@@ -9246,6 +9567,45 @@ def _status_binding_fields(pane, pane_obj, agent_obj, machine,
         out["binding_hint"] = _TRUST_BINDING_MESSAGES.get(
             status, _TRUST_BINDING_MESSAGES["invalid"])
     return out
+
+
+_STATUS_TRUST_DROP_KEYS = frozenset({
+    "command", "cmd", "argv", "command_line", "next", "prompt",
+    "summary", "result_path", "stderr", "stdout", "error", "detail",
+    "tab_label", "agent_err", "pane_err", "error_message",
+})
+_STATUS_TRUST_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+
+
+def _sanitize_status_trust_value(value, key=None):
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                continue
+            if k in _STATUS_TRUST_DROP_KEYS:
+                continue
+            if k in ("name", "comm"):
+                if isinstance(v, str):
+                    out[k] = (v if _STATUS_TRUST_TOKEN_RE.fullmatch(v)
+                              else "-")
+                else:
+                    out[k] = _sanitize_status_trust_value(v, k)
+                continue
+            out[k] = _sanitize_status_trust_value(v, k)
+        return out
+    if isinstance(value, list):
+        return [_sanitize_status_trust_value(x) for x in value]
+    if isinstance(value, str):
+        if "/" in value:
+            return "-"
+        return value
+    return value
+
+
+def _sanitize_status_trust_info(info):
+    """Drop free-text/path-bearing fields for --show-trust output copies."""
+    return _sanitize_status_trust_value(info)
 
 
 def cmd_status(target, text_mode=False, machine=None, show_trust=False):
@@ -9462,6 +9822,8 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                 info["communication"] = _status_communication(
                     pane, label, machine, diag_probe, None,
                     pane_obj=pane_obj, agent_obj=ag)
+    if show_trust:
+        info = _sanitize_status_trust_info(info)
     if _JSON_OUTPUT and not text_mode:
         info["ok"] = True
     if text_mode:
@@ -9499,9 +9861,17 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                 print(f"peer has finished but task {t['shortid']} is still running: "
                       f"it may have missed the completion signal; run {read_cmd} first")
         if proc_items:
-            print(f"pane still has {len(proc_items)} process(es): " +
-                  ", ".join(f"{p['pid']} {p['command'][:40]}"
-                            for p in proc_items))
+            proc_items = info.get("processes", {}).get("items") or []
+        if proc_items:
+            if show_trust:
+                print(f"pane still has {len(proc_items)} process(es): " +
+                      ", ".join(
+                          f"{p.get('pid')} {p.get('kind', 'process')}"
+                          for p in proc_items))
+            else:
+                print(f"pane still has {len(proc_items)} process(es): " +
+                      ", ".join(f"{p['pid']} {p['command'][:40]}"
+                                for p in proc_items))
     else:
         print(json.dumps(info, ensure_ascii=False))
     return 0
@@ -9524,6 +9894,7 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         pane = os.environ.get("HERDR_PANE_ID")
     if not pane:
         return fail(3, "target required (or HERDR_PANE_ID)")
+    _latch_legacy_freeze_if_present()
     b = _boundary()
     label = label_hint
     if (label is None and not boundary_session
@@ -9629,6 +10000,10 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         except ValueError:
             return _ask_usage_error()
         _led = _load_module("hao_ledger", "ledger.py")
+        try:
+            _led.ensure_task_dir()
+        except Exception:
+            return fail(8, "task ledger unavailable")
         lf = None
         rc_p = 0
         err_p = ""
@@ -10936,20 +11311,28 @@ def _explicit_name_local_precheck(cmd, args):
 
 def _machine_preflight(machine):
     """Return an error code or None before a --machine command touches state."""
+    safe_name = (isinstance(machine, str)
+                 and bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", machine)))
     try:
         rc, out, err = run_herdr(["machine", "status", machine])
-    except Exception as e:
-        return fail(8, f"herdr unavailable while checking machine {machine}: {e}")
+    except Exception:
+        if safe_name:
+            return fail(8, f"herdr unavailable while checking machine {machine}")
+        return fail(8, "herdr unavailable while checking machine profile")
     if rc == 0:
         return None
     code = _herdr_err_code(err)
-    detail = ((err or out or "").strip().splitlines()[-1]
-              if (err or out or "").strip() else "machine status failed")
-    if code == "unknown_machine":
-        return fail(7, f"machine {machine} unavailable: {detail}")
     if code is None:
-        return fail(8, f"herdr unavailable while checking machine {machine}: {detail}")
-    return fail(7, f"machine {machine} unavailable: {detail}")
+        if safe_name:
+            return fail(8, f"herdr unavailable while checking machine {machine}")
+        return fail(8, "herdr unavailable while checking machine profile")
+    if code == "unknown_machine":
+        if safe_name:
+            return fail(7, f"machine {machine} unavailable")
+        return fail(7, "machine profile unavailable")
+    if safe_name:
+        return fail(7, f"machine {machine} unavailable")
+    return fail(7, "machine profile unavailable")
 
 def _post_state_change(cmd, args, skip_tidy=False):
     if (cmd in _STATE_CHANGE_COMMANDS

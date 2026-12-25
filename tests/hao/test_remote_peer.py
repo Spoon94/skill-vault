@@ -363,10 +363,18 @@ class RemotePeerCase(unittest.TestCase):
                 },
             },
         }
-        path = os.path.join(self.o_domain, ".trust-bindings")
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(table, fh)
-        os.chmod(path, 0o600)
+        led = hao._load_module("hao_ledger", "ledger.py")
+        saved = {k: os.environ.get(k) for k in ENV_KEYS}
+        try:
+            os.environ["HAO_TRUST_DIR"] = self.o_root
+            os.environ["HAO_TRUST_DOMAIN"] = "local"
+            led.write_trust_bindings(table)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def _o_world(self):
         return {
@@ -762,9 +770,9 @@ class RemotePeerCase(unittest.TestCase):
     def test_happy_path_explicit_ask_r_done_o_wait_end_to_end(self):
         data = self.dispatch()
         sid = data["shortid"]
-        self.assertIn("token", data)
+        self.assertNotIn("token", data)
         self.assertIn("receipt_ref", data) if False else None
-        ctoken = data["token"]
+        ctoken = self.o_record(sid).get("token")
         self.assertEqual(data.get("machine"), M)
         self.assertIn("card_id", data)
         self.assertIn("next", data)

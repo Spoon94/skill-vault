@@ -10,6 +10,7 @@ The state directory is resolved per call (env changes take effect immediately).
 """
 import errno
 import fcntl
+import hashlib
 import hmac
 import json
 import math
@@ -183,6 +184,72 @@ def _ensure_dir():
             os.chmod(path, 0o700)
         except OSError:
             pass
+    return base
+
+
+def ensure_task_dir():
+    """Create or verify the task directory before a write reservation lock.
+
+    Missing directories (including missing parents) are created at 0700
+    without chmodding pre-existing ancestors or directories.  An existing
+    task directory must be a real directory owned by euid and not group or
+    world writable; it is never chmodded in place.
+    """
+    base = state_dir()
+    if not isinstance(base, str) or not os.path.isabs(base):
+        raise OSError("task ledger dir invalid")
+    try:
+        st = os.lstat(base)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        raise OSError("task ledger dir unreadable") from exc
+    if st is not None:
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+                or st.st_uid != os.geteuid()
+                or (stat.S_IMODE(st.st_mode) & 0o022) != 0):
+            raise OSError("task ledger dir unsafe")
+        return base
+    missing = []
+    cur = base
+    while True:
+        try:
+            os.lstat(cur)
+        except FileNotFoundError:
+            missing.append(cur)
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+            continue
+        except OSError as exc:
+            raise OSError("task ledger dir unreadable") from exc
+        break
+    try:
+        for d in reversed(missing):
+            created = False
+            try:
+                os.mkdir(d, 0o700)
+                created = True
+            except FileExistsError:
+                pass
+            dst = os.lstat(d)
+            if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+                    or dst.st_uid != os.geteuid()):
+                raise OSError("task ledger dir unsafe")
+            if created:
+                os.chmod(d, 0o700)
+            elif (stat.S_IMODE(dst.st_mode) & 0o022) != 0:
+                raise OSError("task ledger dir unsafe")
+    except OSError:
+        raise
+    except Exception as exc:
+        raise OSError("task ledger dir create failed") from exc
+    st = os.lstat(base)
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or (stat.S_IMODE(st.st_mode) & 0o022) != 0):
+        raise OSError("task ledger dir unsafe")
     return base
 
 
@@ -427,8 +494,10 @@ TRUST_BINDINGS_NAME = ".trust-bindings"
 TRUST_PENDING_PREFIX = ".trust-pending."
 TRUST_REVOKED_NAME = ".trust-revoked"
 DOMAIN_MANIFEST_NAME = ".domain"
+TRUST_ORIGINS_DIR = "receipt-origins"
 _TRUST_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TRUST_GRANT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_ORIGIN_SID_RE = re.compile(r"^[0-9a-f]{12}$")
 _TRUST_DOMAIN_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
@@ -525,6 +594,8 @@ def _read_trust_private_json(path, label):
 def _validate_domain_manifest(data, name):
     if not isinstance(data, dict):
         raise TrustBindingError("trust domain manifest type")
+    if not set(data) <= {"version", "domain_id", "name", "table_seal"}:
+        raise TrustBindingError("trust domain manifest fields")
     if (data.get("version") != 1
             or isinstance(data.get("version"), bool)):
         raise TrustBindingError("trust domain manifest version")
@@ -534,7 +605,65 @@ def _validate_domain_manifest(data, name):
         raise TrustBindingError("trust domain manifest id")
     if data.get("name") != name:
         raise TrustBindingError("trust domain manifest name")
+    if "table_seal" in data:
+        seal = data.get("table_seal")
+        if not isinstance(seal, str) or not _TRUST_HEX64_RE.fullmatch(seal):
+            raise TrustBindingError("trust domain manifest seal")
     return domain_id
+
+
+def _read_domain_manifest(base, name):
+    data = _read_trust_private_json(
+        os.path.join(base, DOMAIN_MANIFEST_NAME), "domain manifest")
+    if data is None:
+        return None
+    _validate_domain_manifest(data, name)
+    return data
+
+
+def _table_seal(domain_id, raw):
+    return hashlib.sha256(
+        domain_id.encode("ascii") + b"\n" + raw).hexdigest()
+
+
+def _write_domain_manifest(base, manifest, name, sync_dir=True):
+    _validate_domain_manifest(manifest, name)
+    path = os.path.join(base, DOMAIN_MANIFEST_NAME)
+    raw = json.dumps(manifest, ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    tmp = None
+    fd = None
+    replaced = False
+    try:
+        tmp, fd = _trust_json_tmp(base, DOMAIN_MANIFEST_NAME)
+        _trust_write_all(fd, raw)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, path)
+        replaced = True
+        tmp = None
+    except Exception as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if isinstance(exc, TrustBindingError):
+            raise
+        raise TrustBindingWriteError(
+            "trust domain manifest write failed") from exc
+    if sync_dir:
+        try:
+            _fsync_dir(base)
+        except Exception as exc:
+            raise TrustBindingWriteUncertain(
+                "trust domain manifest directory sync failed") from exc
 
 
 def trust_domain_id():
@@ -542,8 +671,7 @@ def trust_domain_id():
     base = os.path.join(trust_root_base(), name)
     if _trust_dir_lstat(base) is None:
         return None
-    data = _read_trust_private_json(
-        os.path.join(base, DOMAIN_MANIFEST_NAME), "domain manifest")
+    data = _read_domain_manifest(base, name)
     if data is None:
         return None
     return _validate_domain_manifest(data, name)
@@ -947,10 +1075,13 @@ def load_trust_bindings():
 
     Returns None when the table does not exist.  Only ENOENT counts as
     absence; unreadable, untraversable, non-directory or unsafe paths raise
-    TrustBindingError so callers fail closed.
+    TrustBindingError so callers fail closed.  When the table exists the
+    domain manifest must be valid and its table seal must match the raw
+    table bytes.
     """
     try:
-        base = trust_dir()
+        name = domain_name()
+        base = os.path.join(trust_root_base(), name)
     except TrustBindingError:
         raise
     except Exception as exc:
@@ -958,6 +1089,7 @@ def load_trust_bindings():
             "trust binding directory unreadable") from exc
     if _trust_dir_lstat(base) is None:
         return None
+    manifest = _read_domain_manifest(base, name)
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     try:
         st = os.lstat(path)
@@ -969,9 +1101,42 @@ def load_trust_bindings():
             or st.st_uid != os.geteuid()
             or stat.S_IMODE(st.st_mode) != 0o600):
         raise TrustBindingError("trust binding file permissions")
+    fd = None
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle, object_pairs_hook=_trust_binding_pairs)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600
+                or fst.st_size > 8 * 1024 * 1024):
+            raise TrustBindingError("trust binding file permissions")
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(8 * 1024 * 1024 + 1)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError("trust binding table unreadable") from exc
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > 8 * 1024 * 1024:
+        raise TrustBindingError("trust binding table unreadable")
+    if manifest is None:
+        raise TrustBindingError("trust domain manifest missing")
+    domain_id = _validate_domain_manifest(manifest, name)
+    seal = manifest.get("table_seal")
+    if not isinstance(seal, str) or not _TRUST_HEX64_RE.fullmatch(seal):
+        raise TrustBindingError("trust domain binding seal missing")
+    expected = _table_seal(domain_id, raw)
+    if not hmac.compare_digest(expected, seal):
+        raise TrustBindingError("trust domain binding mismatch")
+    try:
+        data = json.loads(raw.decode("utf-8"),
+                          object_pairs_hook=_trust_binding_pairs)
     except TrustBindingError:
         raise
     except Exception as exc:
@@ -985,13 +1150,23 @@ def _trust_binding_write_dir():
 
 
 def write_trust_bindings(data):
-    """Atomically replace the binding table; caller holds the write lock."""
+    """Atomically replace the binding table and update the domain seal."""
     _validate_trust_bindings_table(data)
     base = _trust_binding_write_dir()
-    ensure_domain_manifest(base)
+    name = domain_name()
+    manifest = _read_domain_manifest(base, name)
     path = os.path.join(base, TRUST_BINDINGS_NAME)
+    if manifest is None:
+        if os.path.lexists(path):
+            raise TrustBindingError("trust domain manifest missing")
+        ensure_domain_manifest(base)
+        manifest = _read_domain_manifest(base, name)
+        if manifest is None:
+            raise TrustBindingError("trust domain manifest missing")
+    domain_id = _validate_domain_manifest(manifest, name)
     raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
                      separators=(",", ":")).encode("ascii")
+    seal = _table_seal(domain_id, raw)
     tmp = None
     fd = None
     replaced = False
@@ -1031,6 +1206,9 @@ def write_trust_bindings(data):
         if isinstance(exc, TrustBindingWriteError):
             raise
         raise TrustBindingWriteError("trust binding write failed") from exc
+    new_manifest = dict(manifest)
+    new_manifest["table_seal"] = seal
+    _write_domain_manifest(base, new_manifest, name, sync_dir=False)
     try:
         _fsync_dir(base)
     except Exception as exc:
@@ -1039,9 +1217,10 @@ def write_trust_bindings(data):
 
 
 def remove_trust_bindings_file():
-    """Remove the binding table and sync its directory."""
+    """Remove the binding table and clear its seal in the domain manifest."""
     try:
-        base = trust_dir()
+        name = domain_name()
+        base = os.path.join(trust_root_base(), name)
     except TrustBindingError:
         raise
     except Exception as exc:
@@ -1049,12 +1228,231 @@ def remove_trust_bindings_file():
             "trust binding directory unreadable") from exc
     if _trust_dir_lstat(base) is None:
         return
+    manifest = _read_domain_manifest(base, name)
     path = os.path.join(base, TRUST_BINDINGS_NAME)
+    removed = True
     try:
         os.remove(path)
     except FileNotFoundError:
+        removed = False
+    except OSError as exc:
+        raise TrustBindingError("trust binding file unreadable") from exc
+    if manifest is not None and "table_seal" in manifest:
+        new_manifest = dict(manifest)
+        new_manifest.pop("table_seal", None)
+        _write_domain_manifest(base, new_manifest, name)
+    elif removed:
+        _fsync_dir(base)
+
+
+def _origin_ledger_dir_safe(path):
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    try:
+        real = os.path.realpath(path)
+        st = os.lstat(real)
+    except OSError:
+        return None
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or (stat.S_IMODE(st.st_mode) & 0o077) != 0):
+        return None
+    return real
+
+
+def _origin_dir_read():
+    name = domain_name()
+    base = os.path.join(trust_root_base(), name)
+    if _trust_dir_lstat(base) is None:
+        return None
+    odir = os.path.join(base, TRUST_ORIGINS_DIR)
+    try:
+        st = os.lstat(odir)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise TrustBindingError("trust origin directory unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        raise TrustBindingError("trust origin directory permissions")
+    return odir
+
+
+def _origin_dir_write():
+    base = _ensure_trust_dir()
+    odir = os.path.join(base, TRUST_ORIGINS_DIR)
+    try:
+        st = os.lstat(odir)
+    except FileNotFoundError:
+        try:
+            os.mkdir(odir, 0o700)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise TrustBindingError(
+                "trust origin directory create failed") from exc
+        try:
+            st = os.lstat(odir)
+        except OSError as exc:
+            raise TrustBindingError(
+                "trust origin directory unreadable") from exc
+    except OSError as exc:
+        raise TrustBindingError("trust origin directory unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        raise TrustBindingError("trust origin directory permissions")
+    return odir
+
+
+def write_origin_locator(sid, ledger_dir, expires_at):
+    """Persist a durable origin task-dir locator for one receipt task."""
+    if not isinstance(sid, str) or not _ORIGIN_SID_RE.fullmatch(sid):
+        raise TrustBindingError("invalid origin sid")
+    if not isinstance(ledger_dir, str) or not os.path.isabs(ledger_dir):
+        raise TrustBindingError("invalid origin ledger dir")
+    if (isinstance(expires_at, bool)
+            or not isinstance(expires_at, (int, float))
+            or not math.isfinite(expires_at)):
+        raise TrustBindingError("invalid origin expiry")
+    real_dir = _origin_ledger_dir_safe(ledger_dir)
+    if real_dir is None:
+        raise TrustBindingError("origin ledger dir permissions")
+    odir = _origin_dir_write()
+    path = os.path.join(odir, sid + ".json")
+    entry = {"version": 1, "sid": sid, "ledger_dir": real_dir,
+             "expires_at": expires_at}
+    raw = json.dumps(entry, ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    tmp = None
+    fd = None
+    try:
+        for _ in range(16):
+            cand = os.path.join(
+                odir, f".{sid}.tmp.{secrets.token_hex(8)}")
+            try:
+                fd = os.open(cand, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                tmp = cand
+                break
+            except FileExistsError:
+                continue
+        if tmp is None or fd is None:
+            raise TrustBindingError("origin locator temp allocation")
+        _trust_write_all(fd, raw)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, path)
+        tmp = None
+        _fsync_dir(odir)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError("origin locator write failed") from exc
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return entry
+
+
+def read_origin_locator(sid):
+    """Read one origin locator; None when absent, expired, or unsafe."""
+    if not isinstance(sid, str) or not _ORIGIN_SID_RE.fullmatch(sid):
+        return None
+    try:
+        odir = _origin_dir_read()
+    except Exception:
+        return None
+    if odir is None:
+        return None
+    path = os.path.join(odir, sid + ".json")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+            or st.st_size > 4096):
+        return None
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(4097)
+        if len(raw) > 4096:
+            return None
+        data = json.loads(raw.decode("utf-8"),
+                          object_pairs_hook=_trust_binding_pairs)
+    except Exception:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if (not isinstance(data, dict)
+            or set(data) != {"version", "sid", "ledger_dir", "expires_at"}):
+        return None
+    if data.get("version") != 1 or isinstance(data.get("version"), bool):
+        return None
+    if data.get("sid") != sid:
+        return None
+    ledger_dir = data.get("ledger_dir")
+    if not isinstance(ledger_dir, str) or not os.path.isabs(ledger_dir):
+        return None
+    exp = data.get("expires_at")
+    if (isinstance(exp, bool) or not isinstance(exp, (int, float))
+            or not math.isfinite(exp)):
+        return None
+    if time.time() >= exp:
+        try:
+            os.remove(path)
+            _fsync_dir(odir)
+        except OSError:
+            pass
+        return None
+    return data
+
+
+def remove_origin_locator(sid):
+    """Remove one origin locator; idempotent and best-effort."""
+    if not isinstance(sid, str) or not _ORIGIN_SID_RE.fullmatch(sid):
         return
-    _fsync_dir(base)
+    try:
+        odir = _origin_dir_read()
+    except Exception:
+        return
+    if odir is None:
+        return
+    path = os.path.join(odir, sid + ".json")
+    try:
+        os.remove(path)
+    except OSError:
+        return
+    try:
+        _fsync_dir(odir)
+    except OSError:
+        pass
 
 
 def trust_pending_marker_name(grant_id):
@@ -1417,7 +1815,13 @@ class Ledger:
             rec["updated"] = ts
             rec.pop("summary", None)
             return ({"changed": True, "status": "cancelled"}, True)
-        return self._controlled_txn(shortid, mutate, now=now)
+        result = self._controlled_txn(shortid, mutate, now=now)
+        if isinstance(result, dict) and result.get("changed") is True:
+            try:
+                remove_origin_locator(shortid)
+            except Exception:
+                pass
+        return result
 
     def write_running(self, shortid, **fields):
         def go(rec):
@@ -1631,7 +2035,12 @@ class Ledger:
             rec["delivery"] = delivery
             rec["updated"] = ts
             return ({"changed": True, "status": "cancelled"}, True)
-        return self._controlled_txn(shortid, mutate)
+        result = self._controlled_txn(shortid, mutate)
+        try:
+            remove_origin_locator(shortid)
+        except Exception:
+            pass
+        return result
 
     def mark_protected_delivery(self, shortid, delivery):
         if delivery not in ("pending", "sent", "uncertain", "failed"):

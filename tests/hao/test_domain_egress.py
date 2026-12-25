@@ -609,7 +609,7 @@ else:
         os.remove(legacy_path)
         with self.mode_env(self.state):
             mode_clean, data_clean = hao._boundary_mode_state()
-        self.assertEqual(mode_clean, "default", (mode_clean, data_clean))
+        self.assertEqual(mode_clean, "invalid", (mode_clean, data_clean))
         sample = {
             "agent_pid": 4321, "agent_start": "start-a",
             "shell_pid": 4200, "shell_start": "start-s",
@@ -624,8 +624,8 @@ else:
             rc2, out2, err2 = self.run_world(
                 world, ["ask", "birch", "plain task after removal", "--json"],
                 env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p1"})
-        self.assertEqual(rc2, 0, (out2, err2))
-        self.assertEqual(len(world.prompt_calls()), prompts_before + 1)
+        self.assertEqual(rc2, 11, (out2, err2))
+        self.assertEqual(len(world.prompt_calls()), prompts_before)
 
     def test_read_only_probes_create_no_files(self):
         fresh_root = os.path.join(self.tmp.name, "fresh-trust")
