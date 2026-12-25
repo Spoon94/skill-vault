@@ -871,7 +871,9 @@ class Ledger:
                    "reply_version": rec.get("reply_version")}
             saved = {key: rec.get(key) for key in (
                 "record_kind", "target", "target_pane", "machine",
-                "target_machine", "caller_pane")}
+                "target_machine", "caller_pane", "caller_grant_id",
+                "target_grant_id", "target_label", "target_terminal_id",
+                "target_session_digest")}
             rec.clear()
             rec.update({
                 "record_kind": saved["record_kind"],
@@ -882,6 +884,11 @@ class Ledger:
                 "machine": saved["machine"],
                 "target_machine": saved["target_machine"],
                 "caller_pane": saved["caller_pane"],
+                "caller_grant_id": saved["caller_grant_id"],
+                "target_grant_id": saved["target_grant_id"],
+                "target_label": saved["target_label"],
+                "target_terminal_id": saved["target_terminal_id"],
+                "target_session_digest": saved["target_session_digest"],
                 "consumed_at": ts,
                 "updated": ts,
             })

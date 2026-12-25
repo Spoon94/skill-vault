@@ -1766,14 +1766,10 @@ def _controlled_target_recheck(rec, in_trust_lock=False):
     if (isinstance(ag, dict) and rec.get("target_agent_name")
             and ag.get("name") != rec.get("target_agent_name")):
         return _policy_fail("E_TRUST_BINDING")
-    session_digest = rec.get("target_session_digest")
-    if session_digest is not None:
-        sess = pobj.get("agent_session") if isinstance(pobj, dict) else None
-        if not isinstance(sess, dict) and isinstance(ag, dict):
-            sess = ag.get("agent_session")
-        if (not isinstance(session_digest, str)
-                or _session_digest_of(sess) != session_digest):
-            return _policy_fail("E_TRUST_BINDING")
+    cur_sess_digest = _target_session_digest_from(pobj, ag)
+    if ("target_session_digest" in rec
+            and cur_sess_digest != rec.get("target_session_digest")):
+        return _policy_fail("E_TRUST_BINDING")
     if "target_terminal_id" in rec:
         if _target_terminal_id_from(pobj, ag) != rec.get("target_terminal_id"):
             return _policy_fail("E_TRUST_BINDING")

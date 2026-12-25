@@ -401,3 +401,149 @@ class TestP2StandardCards(PR45Case):
         self.assertIn("--feedback", help_txt)
         readme = open(os.path.join(os.path.dirname(hao.__file__), "..", "README.md"), encoding="utf-8").read()
         self.assertIn("--feedback", readme)
+
+
+class TestG3ReviewDeltaClosure(PR45Case):
+    def test_pure_untrust_rejects_clear_role_and_occupied_blocked_name(self):
+        # 1) --role "" explicit clear must NOT qualify for legacy blocked-name exemption
+        w = self._seed_muse_trusted_pane()
+        with mock.patch.object(hao, "_trust_gate", return_value=None):
+            rc, out, err = self.run_world(
+                w, ["name", "w1:p8", "muse", "--untrusted", "--role", "", "--json"],
+                env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc, 2, (rc, out, err))
+        self.assertNotIn("muse", (out + err).lower())
+        self.assertEqual(w.pane("w1:p8")["label"], "hao-muse-developer-#trusted")
+        self.assertIn("local|w1:p8", self._binding_keys())
+
+        # 2) Blocked name requested for --untrusted that belongs to ANOTHER pane/agent
+        # must still return fixed exit 2 without echo (not conflict exit 6 with name).
+        w2 = self._seed_muse_trusted_pane()
+        w2.panes[None].append({"pane_id": "w1:p9", "label": "hao-cursor-developer",
+                               "agent": "claude", "cwd": "repo"})
+        w2.agents[None].append({"pane_id": "w1:p9", "name": "cursor", "agent_status": "idle"})
+        w2.widths["w1:p9"] = 120
+        rc2, out2, err2 = self.run_world(
+            w2, ["name", "w1:p8", "cursor", "--untrusted", "--json"],
+            env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc2, 2, (rc2, out2, err2))
+        self.assertNotIn("cursor", (out2 + err2).lower())
+        self.assertEqual(w2.pane("w1:p8")["label"], "hao-muse-developer-#trusted")
+        self.assertIn("local|w1:p8", self._binding_keys())
+        renames = [c for c in w2.calls if tuple(c[1][:2]) in (("pane", "rename"), ("agent", "rename"))]
+        self.assertEqual(renames, [], renames)
+
+    def test_empty_pane_session_falls_back_to_agent_session(self):
+        w = self.seed_into_state()
+        w.pane("w1:p2")["agent_session"] = {}
+        w.agent("w1:p2")["agent_session"]["value"] = "sess-real-agent-1"
+        rc_a, out_a, err_a = self.run_env(w, ["ask", "w1:p2", "task pane empty session", "--json"], "w1:p1")
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        rec = self._one_rec("cross_tier_downlink")
+        # Only agent session changes; pane session stays empty dict
+        w.agent("w1:p2")["agent_session"]["value"] = "sess-real-agent-2"
+        rc_d, out_d, err_d = self.run_env(
+            w, ["done", rec["token"], "--summary", "reply after agent-only session change", "--json"], "w1:p2")
+        self.assertNotEqual(rc_d, 0, (out_d, err_d))
+        self.assertNotIn("reply after agent-only session change", out_d)
+
+    def test_session_appearing_after_dispatch_blocks_done_and_wait(self):
+        # done stage
+        w = self.seed_into_state()
+        for h in (w.pane("w1:p2"), w.agent("w1:p2")):
+            h["agent_session"] = {}
+        rc_a, _, _ = self.run_env(w, ["ask", "w1:p2", "task initially no session", "--json"], "w1:p1")
+        self.assertEqual(rc_a, 0)
+        rec = self._one_rec("cross_tier_downlink")
+        for h in (w.pane("w1:p2"), w.agent("w1:p2")):
+            h["agent_session"] = {"agent": "claude", "kind": "id", "source": "herdr:claude", "value": "sess-late-1"}
+        rc_d, out_d, err_d = self.run_env(
+            w, ["done", rec["token"], "--summary", "late session reply", "--json"], "w1:p2")
+        self.assertNotEqual(rc_d, 0, (out_d, err_d))
+
+        # wait stage (session appears consistently after done)
+        w2 = self.seed_into_state()
+        for h in (w2.pane("w1:p2"), w2.agent("w1:p2")):
+            h["agent_session"] = {}
+        rc_a2, _, _ = self.run_env(w2, ["ask", "w1:p2", "task initially no session 2", "--json"], "w1:p1")
+        self.assertEqual(rc_a2, 0)
+        rec2 = self._one_rec("cross_tier_downlink")
+        rc_d2, _, _ = self.run_env(
+            w2, ["done", rec2["token"], "--summary", "done under no session", "--json"], "w1:p2")
+        self.assertEqual(rc_d2, 0)
+        for h in (w2.pane("w1:p2"), w2.agent("w1:p2")):
+            h["agent_session"] = {"agent": "claude", "kind": "id", "source": "herdr:claude", "value": "sess-late-2"}
+        rc_w, out_w, err_w = self.run_env(
+            w2, ["wait", "w1:p2", rec2["token"], "--timeout", "1", "--json"], "w1:p1")
+        self.assertNotEqual(rc_w, 0, (out_w, err_w))
+        self.assertNotIn("done under no session", out_w)
+
+    def test_feedback_after_consume_rejects_regrant_and_target_session_change(self):
+        # A: after consume tombstone, requester re-granted with new grant_id
+        w = self.seed_into_state()
+        rc1, out1, err1 = self.run_env(w, ["ask", "w1:p2", "first feedback subject", "--json"], "w1:p1")
+        self.assertEqual(rc1, 0, (out1, err1))
+        res_cid = None
+        rec = self._one_rec("cross_tier_downlink")
+        self.run_env(w, ["done", rec["token"], "--summary", "reply for feedback check", "--json"], "w1:p2")
+        rc_w, out_w, err_w = self.run_env(w, ["wait", "w1:p2", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc_w, 0, (out_w, err_w))
+        res_cid = json.loads(out_w.strip().splitlines()[-1]).get("card_id")
+        self.assertTrue(res_cid)
+
+        with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
+            old_tbl = led_mod.load_trust_bindings()
+            old_rec = dict(old_tbl["bindings"]["local|w1:p1"])
+            hao._trust_binding_remove("local", "w1:p1")
+            fresh = led_mod.load_trust_bindings() or {
+                "schema_version": 1, "salt": old_tbl["salt"], "bindings": {}}
+            fresh["bindings"]["local|w1:p1"] = dict(old_rec, grant_id="9" * 32)
+            led_mod.write_trust_bindings(fresh)
+        n_before = len(w.prompt_calls())
+        rc_fb, out_fb, err_fb = self.run_env(
+            w, ["ask", "w1:p2", "重授信后引用旧结果", "--feedback", res_cid, "--json"], "w1:p1")
+        self.assertEqual(rc_fb, 11, (rc_fb, out_fb, err_fb))
+        self.assertEqual(len(w.prompt_calls()), n_before)
+
+        # B: after consume tombstone, original target pane gets a new native session (same pane)
+        w2 = self.seed_into_state()
+        rc1b, _, _ = self.run_env(w2, ["ask", "w1:p2", "second feedback subject", "--json"], "w1:p1")
+        self.assertEqual(rc1b, 0)
+        rec_b = self._one_rec("cross_tier_downlink")
+        self.run_env(w2, ["done", rec_b["token"], "--summary", "result B", "--json"], "w1:p2")
+        rc_wb, out_wb, _ = self.run_env(w2, ["wait", "w1:p2", rec_b["token"], "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc_wb, 0)
+        res_cid_b = json.loads(out_wb.strip().splitlines()[-1]).get("card_id")
+        for h in (w2.pane("w1:p2"), w2.agent("w1:p2")):
+            h["agent_session"]["value"] = "sess-target-replaced-after-result"
+        n_before_b = len(w2.prompt_calls())
+        rc_fbb, out_fbb, err_fbb = self.run_env(
+            w2, ["ask", "w1:p2", "发给已被替换会话的接收方", "--feedback", res_cid_b, "--json"], "w1:p1")
+        self.assertEqual(rc_fbb, 11, (rc_fbb, out_fbb, err_fbb))
+        self.assertEqual(len(w2.prompt_calls()), n_before_b)
+
+    def test_structured_card_decoded_fields_are_content_scanned(self):
+        b = hao._boundary()
+        marker = "秘密标记词"
+        # Escaped in raw JSON text (\u79d8...), decoded inside card fields
+        # Peer question case
+        w = self.seed_into_state()
+        raw_q = json.dumps({"question": marker}, ensure_ascii=True)
+        self.assertNotIn(marker, raw_q)
+        with mock.patch.object(b, "scan_root_secrets", side_effect=lambda s: marker in s):
+            rc_q, out_q, err_q = self.run_env(w, ["ask", "w1:p4", raw_q, "--json"], "w1:p1")
+        self.assertNotEqual(rc_q, 0, (out_q, err_q))
+        self.assertEqual(w.prompt_calls(), [])
+
+        # Cross-tier task list field case
+        w2 = self.seed_into_state()
+        raw_t = json.dumps({"objective": "普通公开目标", "constraints": [marker]}, ensure_ascii=True)
+        self.assertNotIn(marker, raw_t)
+        def fake_final_guard(s, deny, **kw):
+            if marker in s:
+                raise b.PolicyError("E_SECRET_REF_ONLY", None, "payload_scan")
+            return True
+        with mock.patch.object(b, "check_final_egress_payload", side_effect=fake_final_guard):
+            rc_t, out_t, err_t = self.run_env(w2, ["ask", "w1:p2", raw_t, "--json"], "w1:p1")
+        self.assertNotEqual(rc_t, 0, (out_t, err_t))
+        self.assertEqual(w2.prompt_calls(), [])

@@ -2775,6 +2775,22 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
         pane, resolve_rc = _resolve_target_ex(target, machine)
     if resolve_rc:
         return resolve_rc
+    if untrusted and not trusted and nm.is_blocked_name(name, nm.RESERVED):
+        rcg0, outg0, errg0 = run_herdr(["pane", "get", pane], machine)
+        if rcg0 != 0:
+            return _trust_read_error_rc(errg0)
+        try:
+            p0 = json.loads(outg0)["result"]["pane"]
+            cur0 = p0.get("label") if isinstance(p0, dict) else None
+            parsed0 = b.parse_label(cur0 or "", roles)
+        except Exception:
+            p0, cur0, parsed0 = None, None, {}
+        role_ok0 = (not clear_role
+                    and (role is None or role == parsed0.get("role")))
+        if not (isinstance(cur0, str)
+                and parsed0.get("name") == name and role_ok0):
+            _set_error("name is reserved or not allowed")
+            return 2
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
         return (_trust_read_error_rc(err) if untrusted
@@ -2842,9 +2858,10 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
             role = existing
             kept = True
     pure_untrust_existing = bool(
-        untrusted and not trusted and isinstance(cur, str)
+        untrusted and not trusted and not clear_role
+        and isinstance(cur, str)
         and parsed_cur.get("name") == name
-        and (role is None or role == parsed_cur.get("role")))
+        and role == parsed_cur.get("role"))
     if nm.is_blocked_name(name, nm.RESERVED) and not pure_untrust_existing:
         _set_error("name is reserved or not allowed")
         return 2
@@ -3830,6 +3847,25 @@ def _feedback_card_fields(text):
     return {"verdict": text}
 
 
+def _card_business_text(card):
+    """Join only the user business content fields of one standard card."""
+    if not isinstance(card, dict):
+        return ""
+    parts = []
+    for key in ("body", "question", "objective", "verdict", "summary",
+                "context", "scope"):
+        value = card.get(key)
+        if isinstance(value, str):
+            parts.append(value)
+    for key in ("constraints", "acceptance", "deliverables", "changes"):
+        value = card.get(key)
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    parts.append(item)
+    return "\n".join(parts)
+
+
 def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
                             card=None):
     if not isinstance(token, str) or not re.fullmatch(r"hao-[0-9a-f]{16}", token):
@@ -3907,11 +3943,11 @@ def _session_digest_of(session_obj):
 
 def _target_session_digest_from(pane_obj, agent_obj=None):
     """Digest of the target native session: pane object first, then agent."""
-    sess = (pane_obj.get("agent_session")
-            if isinstance(pane_obj, dict) else None)
-    if not isinstance(sess, dict) and isinstance(agent_obj, dict):
-        sess = agent_obj.get("agent_session")
-    return _session_digest_of(sess)
+    digest = _session_digest_of(
+        pane_obj.get("agent_session") if isinstance(pane_obj, dict) else None)
+    if digest is None and isinstance(agent_obj, dict):
+        digest = _session_digest_of(agent_obj.get("agent_session"))
+    return digest
 
 
 def _target_terminal_id_from(pane_obj, agent_obj=None):
@@ -4826,11 +4862,30 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
             return _policy_fail("E_ROUTE_DENIED")
         if fb_rec.get("status") not in ("done", "consumed"):
             return _policy_fail("E_ROUTE_DENIED")
+        fb_grant = fb_rec.get("caller_grant_id")
+        if (not isinstance(fb_grant, str) or not fb_grant
+                or fb_grant != caller.get("grant_id")):
+            return _policy_fail("E_ROUTE_DENIED")
         if (fb_rec.get("target_pane") != pane
                 or fb_rec.get("caller_pane") != caller.get("pane")):
             return _policy_fail("E_ROUTE_DENIED")
-        fb_grant = fb_rec.get("caller_grant_id")
-        if fb_grant is not None and fb_grant != caller.get("grant_id"):
+        fb_box = {}
+        fb_ag, _fb_trec, fb_err = _verify_trusted_pane(
+            pane, machine=machine,
+            require_trusted=(kind == "trusted_peer"),
+            read_only=True, pane_obj_out=fb_box)
+        if fb_err is not None:
+            return _policy_fail("E_ROUTE_DENIED")
+        fb_pobj = fb_box.get("pane") if isinstance(fb_box, dict) else None
+        if _trust_identity_conflict(fb_pobj, fb_ag):
+            return _policy_fail("E_ROUTE_DENIED")
+        if ("target_terminal_id" in fb_rec
+                and _target_terminal_id_from(fb_pobj, fb_ag)
+                != fb_rec.get("target_terminal_id")):
+            return _policy_fail("E_ROUTE_DENIED")
+        if ("target_session_digest" in fb_rec
+                and _target_session_digest_from(fb_pobj, fb_ag)
+                != fb_rec.get("target_session_digest")):
             return _policy_fail("E_ROUTE_DENIED")
     b = _boundary()
     if kind == "trusted_peer":
@@ -5003,6 +5058,15 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     card_info = _validate_hao_card(card_info)
                 except ValueError:
                     return _ask_usage_error()
+                biz_text = _card_business_text(card_info)
+                if kind == "trusted_peer":
+                    if b.scan_root_secrets(biz_text):
+                        return _policy_fail("E_SECRET_REF_ONLY")
+                else:
+                    try:
+                        b.check_final_egress_payload(biz_text, ())
+                    except b.PolicyError as exc:
+                        return _policy_from(exc)
                 now_ts = time.time()
                 fields = {
                     "record_kind": kind,
