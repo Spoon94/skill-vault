@@ -636,16 +636,21 @@ class TestOrdinaryAndRemoteRoutes(RoutesCase):
             widths={"w1:p2": 112})
         routing._ensure_fixture_identities(world)
         led = ledger_module()
+        # Human callers (no HERDR_PANE_ID) never read or write the binding table
         with mock.patch.object(led, "load_trust_bindings",
                                side_effect=AssertionError("no read")), \
                 mock.patch.object(led, "write_trust_bindings",
                                   side_effect=AssertionError("no write")):
             rc, out, err = self.run_world(
                 world, ["ask", "w1:p2", "hello", "--mode", "sentinel",
-                        "--json"], env={"HERDR_PANE_ID": "w1:p1"})
+                        "--json"], env={"HERDR_PANE_ID": None})
             self.assertEqual(rc, 0, (out, err))
             rc, out, err = self.run_world(
                 world, ["say", "w1:p2", "hello", "--json"],
+                env={"HERDR_PANE_ID": None})
+            self.assertEqual(rc, 0, (out, err))
+            rc, out, err = self.run_world(
+                world, ["name", "w1:p2", "cedar", "--json"],
                 env={"HERDR_PANE_ID": "w1:p1"})
             self.assertEqual(rc, 0, (out, err))
 
@@ -3934,47 +3939,78 @@ class TestCommandStartCallerGeneration(RoutesCase):
             [a[:3] for _m, a in world.calls],
             [("agent", "get", "w2:p1"), ("pane", "get", "w2:p1")])
 
-    def test_ordinary_commands_with_table_present_never_read_bindings(self):
-        self.reset_state()
+    def test_ordinary_commands_binding_table_read_rules(self):
         world = World(
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
                 {"pane_id": "w1:p2", "label": "hao-alder-developer",
-                 "agent": "agent", "cwd": "repo"}],
+                 "agent": "agent", "cwd": "repo"},
+            ],
             local_agents=[
-                {"pane_id": "w1:p1", "name": "birch",
-                 "agent_status": "idle"},
-                {"pane_id": "w1:p2", "name": "alder",
-                 "agent_status": "idle"}],
+                {"pane_id": "w1:p1", "name": "birch", "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "alder", "agent_status": "idle"},
+            ],
             widths={"w1:p2": 112})
         world.seed_fixture = False
-        os.makedirs(self.state, mode=0o700, exist_ok=True)
-        os.chmod(self.state, 0o700)
         led = ledger_module()
-        led.write_trust_bindings(
-            {"schema_version": 1, "salt": "0" * 64, "bindings": {}})
+
+        def _fresh_state(with_table):
+            shutil.rmtree(self.state, ignore_errors=True)
+            os.makedirs(self.state, mode=0o700, exist_ok=True)
+            os.chmod(self.state, 0o700)
+            if with_table:
+                led.write_trust_bindings(
+                    {"schema_version": 1, "salt": "0" * 64, "bindings": {}})
+
+        _fresh_state(True)
         with mock.patch.object(led, "load_trust_bindings",
                                side_effect=AssertionError("no read")), \
                 mock.patch.object(led, "write_trust_bindings",
                                   side_effect=AssertionError("no write")):
             for argv, extra in (
-                    (["ask", "w1:p2", "hello", "--mode", "sentinel",
-                      "--json"], {}),
-                    (["say", "w1:p2", "hello", "--json"], {}),
                     (["name", "w1:p2", "cedar", "--json"], {}),
                     (["list", "--json"], {}),
                     (["doctor", "--json"], {"HERDR_ENV": "1"})):
                 with self.subTest(argv=argv[0]):
-                    env = {"HERDR_PANE_ID": "w1:p1"}
-                    env.update(extra)
-                    rc, out, err = self.run_world(
-                        world, argv, env=env)
+                    env = {"HERDR_PANE_ID": "w1:p1", **extra}
+                    rc, out, err = self.run_world(world, argv, env=env)
                     if argv[0] == "doctor":
                         self.assertIn(rc, (0, 8), (out, err))
                         self.assertIn("checks", json.loads(out.strip()))
                     else:
                         self.assertEqual(rc, 0, (out, err))
+
+        for cmd_argv in (["ask", "w1:p2", "hello", "--mode", "sentinel", "--json"],
+                         ["say", "w1:p2", "hello", "--json"]):
+            with self.subTest(bare=cmd_argv[0]):
+                _fresh_state(True)
+                with mock.patch.object(led, "write_trust_bindings",
+                                       side_effect=AssertionError("no write")):
+                    with mock.patch.object(led, "load_trust_bindings",
+                                           wraps=led.load_trust_bindings) as loader:
+                        rc, out, err = self.run_world(
+                            world, cmd_argv, env={"HERDR_PANE_ID": "w1:p1"})
+                        self.assertEqual(rc, 0, (out, err))
+                        self.assertEqual(loader.call_count, 1,
+                                         (cmd_argv[0], loader.call_count))
+            def _seq(calls):
+                return [(c[1][:3] if c[1][:2] == ("agent", "prompt") else c[1])
+                        for c in calls]
+            _fresh_state(True)
+            world.reset_calls()
+            rc1, out1, err1 = self.run_world(
+                world, cmd_argv, env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc1, 0, (out1, err1))
+            with_table_seq = _seq(world.calls)
+            _fresh_state(False)
+            world.reset_calls()
+            rc2, out2, err2 = self.run_world(
+                world, cmd_argv, env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc2, 0, (out2, err2))
+            no_table_seq = _seq(world.calls)
+            self.assertGreater(len(with_table_seq), 0)
+            self.assertEqual(with_table_seq, no_table_seq)
 
 
 if __name__ == "__main__":

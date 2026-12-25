@@ -11,8 +11,61 @@ names = types.ModuleType("hao_names"); _n.exec_module(names)
 
 class TestRoles(unittest.TestCase):
     def test_catalog_has_28_roles_in_three_tiers(self):
-        self.assertEqual(len(names.ROLES), 28)
+        self.assertEqual(len(names.ROLES), 76)
         self.assertEqual({r["tier"] for r in names.ROLES.values()}, {"top", "mid", "low"})
+
+    def test_five_and_six_column_role_tables_load(self):
+        six = ("| Role | Tier | Group | Duty | Forbid | Deliverable |\n"
+               "|---|---|---|---|---|---|\n"
+               "| `rolealpha` | mid | Design Review | Review designs | Never edit code | Review notes |\n")
+        five = ("| Role | Tier | Group | Duty | Forbid |\n"
+                "|---|---|---|---|---|\n"
+                "| `rolegamma` | top | Decision | Decide scope | Never widen scope |\n")
+        for content, expected in (
+                (six, {"tier": "mid", "group": "Design Review",
+                       "duty": "Review designs", "forbid": "Never edit code",
+                       "deliverable": "Review notes"}),
+                (five, {"tier": "top", "group": "Decision",
+                        "duty": "Decide scope", "forbid": "Never widen scope",
+                        "deliverable": ""})):
+            with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False,
+                                             encoding="utf-8") as f:
+                f.write(content)
+                path = f.name
+            try:
+                roles = names._load_roles(path)
+            finally:
+                os.unlink(path)
+            self.assertEqual(roles.get("rolealpha") or roles.get("rolegamma"),
+                             expected)
+
+    def test_catalog_has_76_roles_with_nonempty_deliverables(self):
+        self.assertEqual(len(names.ROLES), 76)
+        for role, meta in names.ROLES.items():
+            with self.subTest(role=role):
+                self.assertTrue(meta.get("deliverable"))
+                self.assertTrue(meta["deliverable"].isascii())
+                self.assertLessEqual(len(meta["deliverable"]), 120)
+                self.assertEqual(meta["group"] in
+                                 ("Decision", "Coordination", "Design Review",
+                                  "Implementation", "Support"), True)
+        checks = {
+            "domainarchitect": ("top", "Decision"),
+            "execassistant": ("mid", "Coordination"),
+            "contractreviewer": ("mid", "Design Review"),
+            "fullstackdeveloper": ("low", "Implementation"),
+            "accountant": ("low", "Support"),
+            "recruiter": ("low", "Support"),
+            "translator": ("low", "Support"),
+            "paymentengineer": ("low", "Implementation"),
+        }
+        for role, (tier, group) in checks.items():
+            self.assertEqual((names.ROLES[role]["tier"],
+                              names.ROLES[role]["group"]), (tier, group))
+
+    def test_formations_and_coordinator_boundaries_unchanged(self):
+        self.assertEqual(names.formation_of("standard")["worker"], "developer")
+        self.assertEqual(set(names.FORMATIONS), {"standard", "compact"})
 
     def test_every_role_is_well_formed_and_not_a_lexicon_name(self):
         lex = {n for g in names.NAMES.values() for n in g["names"]}
@@ -24,7 +77,7 @@ class TestRoles(unittest.TestCase):
             self.assertTrue(meta["duty"])
 
     def test_every_role_states_a_forbid_rule(self):
-        self.assertEqual(len(names.ROLES), 28)
+        self.assertEqual(len(names.ROLES), 76)
         for role, meta in names.ROLES.items():
             with self.subTest(role=role):
                 self.assertTrue(meta["forbid"])
@@ -43,7 +96,8 @@ class TestRoles(unittest.TestCase):
             os.unlink(path)
         self.assertEqual(roles["developer"],
                          {"tier": "low", "group": "Implementation",
-                          "duty": "Implement features", "forbid": ""})
+                          "duty": "Implement features", "forbid": "",
+                          "deliverable": ""})
 
     def test_tier_of_known_and_unknown(self):
         self.assertEqual(names.tier_of("arbiter"), "top")

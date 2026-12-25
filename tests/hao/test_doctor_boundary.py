@@ -328,30 +328,41 @@ class TestDoctorBoundary(DoctorBoundaryCase):
             self.state, "boundary-audit.jsonl")))
 
     def test_missing_and_invalid_config_blocks_when_trusted(self):
-        cases = [
-            ("missing", None),
-            ("expired", {"expires_at": "2020-01-01T00:00:00Z"}),
-            ("bad_key", {"unexpected": True}),
-        ]
-        for name, patch in cases:
+        # Default mode: missing approval config alone does not block
+        shutil.rmtree(self.state, ignore_errors=True)
+        world = trusted_world()
+        rc, data, _err = self.json_doctor(world, env={"HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc, 0, _err)
+        b = data["boundary"]
+        self.assertEqual(b["state"], "valid", b)
+        self.assertEqual(b.get("mode"), "default")
+        self.assertEqual(self.status_by_name(b)["egress_config_valid"], "pass")
+        self.assertEqual(world.prompts, [])
+        self.assertFalse(os.path.exists(os.path.join(self.state, ".boundary-egress")))
+
+        # Enhanced mode: expired or malformed live config blocks (env present)
+        for name, patch in (
+                ("expired", {"expires_at": "2020-01-01T00:00:00Z"}),
+                ("bad_key", {"unexpected": True})):
             with self.subTest(name=name):
                 world = trusted_world()
-                env = {}
-                if name == "missing":
-                    env["HAO_EGRESS_CONFIG"] = None
-                    self.write_config(base_config())
-                else:
-                    cfg = base_config()
-                    cfg.update(patch)
-                    self.write_config(cfg)
-                rc, data, _err = self.json_doctor(world, env=env)
-                self.assertEqual(rc, 0)
+                cfg = base_config()
+                cfg.update(patch)
+                self.write_config(cfg)
+                rc, data, _err = self.json_doctor(world, env={})
+                self.assertEqual(rc, 0, _err)
                 b = data["boundary"]
                 self.assertEqual(b["state"], "blocked")
                 self.assertEqual(
                     self.status_by_name(b)["egress_config_valid"], "fail")
                 self.assertEqual(world.prompts, [])
-                self.write_config(base_config())
+        # Empty-string HAO_EGRESS_CONFIG key also activates enhanced fail-closed
+        self.write_config(base_config())
+        world = trusted_world()
+        rc, data, _err = self.json_doctor(world, env={"HAO_EGRESS_CONFIG": ""})
+        self.assertEqual(rc, 0)
+        self.assertEqual(data["boundary"]["state"], "blocked")
+        self.write_config(base_config())
 
     def test_config_permissions_are_checked(self):
         world = trusted_world()

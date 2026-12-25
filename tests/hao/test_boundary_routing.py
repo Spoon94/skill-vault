@@ -908,7 +908,7 @@ class TestSensitiveDispatch(BoundaryCase):
 
     def test_audit_post_send_failure_keeps_intent_and_no_resend(self):
         world = self.remote_world()
-        with mock.patch("os.fsync", side_effect=[None,
+        with mock.patch("os.fsync", side_effect=[None, None, None,
                                                   OSError("disk full")]):
             rc, out, err = self.run_world(
                 world,
@@ -1397,8 +1397,8 @@ class TestRouteGuards(BoundaryCase):
                                  "E_ROUTE_DENIED")
                 self.assertEqual(world.prompt_calls(), [])
 
-    def test_low_side_ask_to_coordinator_ordinary_allowed(self):
-        world = World(seed_fixture=True, 
+    def test_low_side_ask_to_coordinator_ordinary_denied(self):
+        world = World(seed_fixture=True,
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1412,15 +1412,15 @@ class TestRouteGuards(BoundaryCase):
                 {"pane_id": "w2:p5", "name": "cedar",
                  "agent_status": "idle"},
             ])
-        rc, out, err = self.run_world(
-            world,
-            ["ask", "w2:p5", "ordinary request", "--classification",
-             "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(len(world.prompt_calls()), 1)
-        data = json.loads(out.strip())
-        self.assertRegex(data["token"], r"^hao-[0-9a-f]{16}$")
+        for cls in ("ordinary", None):
+            argv = ["ask", "w2:p5", "ordinary request", "--json"]
+            if cls is not None:
+                argv += ["--classification", cls]
+            rc, out, err = self.run_world(
+                world, argv, env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(self.policy(out)["error_code"], "E_ROUTE_DENIED")
+            self.assertEqual(len(world.prompt_calls()), 0)
 
     def test_extra_positional_text_not_echoed_for_sensitive_mode(self):
         world = self.low_world()
@@ -1973,8 +1973,8 @@ class TestRouteGuards(BoundaryCase):
                         if broken == "unreadable":
                             os.chmod(bad, 0o600)
 
-    def test_low_side_say_to_coordinator_ordinary_allowed(self):
-        world = World(seed_fixture=True, 
+    def test_low_side_say_to_coordinator_ordinary_denied(self):
+        world = World(seed_fixture=True,
             local_panes=[
                 {"pane_id": "w1:p1", "label": "hao-birch-developer",
                  "agent": "agent", "cwd": "repo"},
@@ -1988,13 +1988,14 @@ class TestRouteGuards(BoundaryCase):
                 {"pane_id": "w2:p1", "name": "cedar",
                  "agent_status": "idle"},
             ])
-        rc, out, err = self.run_world(
-            world,
-            ["say", "w2:p1", "ordinary request", "--classification",
-             "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(len(world.prompt_calls()), 1)
+        for cls in ("ordinary", None):
+            argv = ["say", "w2:p1", "ordinary request", "--json"]
+            if cls is not None:
+                argv += ["--classification", cls]
+            rc, out, err = self.run_world(
+                world, argv, env={"HERDR_PANE_ID": "w1:p1"})
+            self.assertEqual(rc, 11, (out, err))
+            self.assertEqual(len(world.prompt_calls()), 0)
 
         # Ordinary commands called from a labeled low-side pane keep their
         # baseline behavior and never probe the caller pane.
@@ -3170,7 +3171,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "first request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 0, (out, err))
         data = json.loads(out.strip())
         token, sid = data["token"], data["shortid"]
@@ -3184,7 +3185,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["wait", "w2:p5", "--token", token,
              "--timeout", "1", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 11, (out, err))
         self.assertEqual(self.policy(out)["error_code"], "E_ROUTE_DENIED")
         self.assertEqual(world.read_calls(), [])
@@ -3209,7 +3210,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "second request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 0, (out, err))
         data2 = json.loads(out.strip())
         self.assertEqual(data2["delivery"], "one_way")
@@ -4012,7 +4013,7 @@ class TestReviewRegressions(BoundaryCase):
                     ["ask", "w2:p5", f"text-only request {idx}",
                      "--classification", "ordinary", "--text-only",
                      "--json"],
-                    env={"HERDR_PANE_ID": "w1:p1"})
+                    env={"HERDR_PANE_ID": None})
                 self.assertEqual(rc, 0, (out, err))
                 data = json.loads(out.strip())
                 self.assertNotIn("next", data)
@@ -4047,7 +4048,7 @@ class TestReviewRegressions(BoundaryCase):
                     ["ask", "w2:p1", f"remote request {idx}",
                      "--machine", "lab",
                      "--classification", "ordinary", "--json"],
-                    env={"HERDR_PANE_ID": "w1:p1"})
+                    env={"HERDR_PANE_ID": None})
                 self.assertEqual(rc, 0, (out, err))
                 data = json.loads(out.strip())
                 self.assertNotIn("next", data)
@@ -4065,7 +4066,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "first request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 0, (out, err))
         first = json.loads(out.strip())
         first_sid = first["shortid"]
@@ -4078,7 +4079,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "second request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 11, (out, err))
         self.assertEqual(self.policy(out)["error_code"], "E_ROUTE_DENIED")
         self.assertEqual(world.prompt_calls(), [])
@@ -4097,7 +4098,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "second request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 0, (out, err))
         second = json.loads(out.strip())
         self.assertEqual(len(world.prompt_calls()), 1)
@@ -4126,7 +4127,7 @@ class TestReviewRegressions(BoundaryCase):
                     world,
                     ["ask", "w2:p5", "first request",
                      "--classification", "ordinary", "--json"],
-                    env={"HERDR_PANE_ID": "w1:p1",
+                    env={"HERDR_PANE_ID": None,
                          "HAO_STATE_DIR": state})
                 self.assertEqual(rc, 0, (out, err))
                 token = json.loads(out.strip())["token"]
@@ -4161,7 +4162,7 @@ class TestReviewRegressions(BoundaryCase):
                     world,
                     ["ask", "w2:p5", "second request",
                      "--classification", "ordinary", "--json"],
-                    env={"HERDR_PANE_ID": "w1:p1",
+                    env={"HERDR_PANE_ID": None,
                          "HAO_STATE_DIR": state})
                 self.assertEqual(rc, 11, (out, err))
                 self.assertEqual(self.policy(out)["error_code"],
@@ -4178,7 +4179,7 @@ class TestReviewRegressions(BoundaryCase):
                     world,
                     ["ask", "w2:p5", "first request",
                      "--classification", "ordinary", "--json"],
-                    env={"HERDR_PANE_ID": "w1:p1",
+                    env={"HERDR_PANE_ID": None,
                          "HAO_STATE_DIR": state})
                 self.assertEqual(rc, 0, (out, err))
                 token = json.loads(out.strip())["token"]
@@ -4215,7 +4216,7 @@ class TestReviewRegressions(BoundaryCase):
                     world,
                     ["ask", "w2:p5", "second request",
                      "--classification", "ordinary", "--json"],
-                    env={"HERDR_PANE_ID": "w1:p1",
+                    env={"HERDR_PANE_ID": None,
                          "HAO_STATE_DIR": state})
                 self.assertEqual(rc, 11, (out, err))
                 self.assertEqual(self.policy(out)["error_code"],
@@ -4229,7 +4230,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "first request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": state})
+            env={"HERDR_PANE_ID": None, "HAO_STATE_DIR": state})
         self.assertEqual(rc, 0, (out, err))
         token = json.loads(out.strip())["token"]
         sid = token[4:16]
@@ -4251,7 +4252,7 @@ class TestReviewRegressions(BoundaryCase):
                 rc2, out2, err2 = run_cli(
                     ["ask", "w2:p5", "second request",
                      "--classification", "ordinary", "--json"],
-                    {"HAO_STATE_DIR": state, "HERDR_PANE_ID": "w1:p1",
+                    {"HAO_STATE_DIR": state, "HERDR_PANE_ID": None,
                      "HAO_EGRESS_CONFIG": None, "HERDR_ENV": None,
                      "HERDR_WORKSPACE_ID": None, "HAO_ABORT_ALLOW": None})
                 attempt.update(rc=rc2, out=out2, err=err2)
@@ -4294,7 +4295,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "first request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 0, (out, err))
         first = json.loads(out.strip())
         rc, out, err = self.run_world(
@@ -4307,7 +4308,7 @@ class TestReviewRegressions(BoundaryCase):
             world,
             ["ask", "w2:p5", "second request",
              "--classification", "ordinary", "--json"],
-            env={"HERDR_PANE_ID": "w1:p1"})
+            env={"HERDR_PANE_ID": None})
         self.assertEqual(rc, 0, (out, err))
         second = json.loads(out.strip())
         self.assertIsNotNone(self.led.get(second["shortid"]))
@@ -4392,7 +4393,7 @@ class TestReviewRegressions(BoundaryCase):
                 seed(state, sid, **fields)
                 rc, out, err = self.run_world(
                     world, argv,
-                    env={"HERDR_PANE_ID": "w1:p1",
+                    env={"HERDR_PANE_ID": None,
                          "HAO_STATE_DIR": state})
                 self.assertEqual(rc, 11, (out, err))
                 self.assertEqual(self.policy(out)["error_code"],
@@ -4413,7 +4414,7 @@ class TestReviewRegressions(BoundaryCase):
                     ["ask", "w2:p5", "ledger-less request",
                      "--classification", "ordinary", "--text-only",
                      "--json"],
-                    env={"HERDR_PANE_ID": "w1:p1",
+                    env={"HERDR_PANE_ID": None,
                          "HAO_STATE_DIR": state})
             self.assertEqual(rc, 8, (out, err))
             self.assertEqual(world.prompt_calls(), [])
