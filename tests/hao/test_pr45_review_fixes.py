@@ -1,0 +1,388 @@
+"""Regression tests for PR #45 review comments (P1 identity/precheck, P2 cards/ops, P3 boundaries)."""
+import copy
+import json
+import os
+import re
+import time
+import unittest
+from unittest import mock
+
+import test_boundary_routing as R
+import test_issue43_default_and_cross_tier as T43
+
+hao = T43.hao
+led_mod = hao._load_module("hao_ledger", "ledger.py")
+
+
+def _parse_card_block(text):
+    if "--- HAO CARD START ---" not in text or "--- HAO CARD END ---" not in text:
+        raise AssertionError("no HAO CARD block found in: " + text[:160])
+    body = text.split("--- HAO CARD START ---", 1)[1].split("--- HAO CARD END ---", 1)[0]
+    out = {}
+    for line in body.strip().splitlines():
+        line = line.strip()
+        if not line or ": " not in line:
+            continue
+        k, v = line.split(": ", 1)
+        v = v.strip()
+        if v.startswith('"') and v.endswith('"'):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                pass
+        out[k.strip()] = v
+    return out, body
+
+
+class PR45Case(T43.Issue43Case):
+    def _one_rec(self, kind, status=None):
+        rows = [r for r in self.controlled_records()
+                if r.get("record_kind") == kind
+                and (status is None or r.get("status") == status)]
+        self.assertEqual(len(rows), 1, rows)
+        return rows[0]
+
+    def _seed_muse_trusted_pane(self):
+        w = self.seed_into_state()
+        w.panes[None].append({"pane_id": "w1:p8", "label": "hao-muse-developer-#trusted",
+                              "agent": "claude", "cwd": "repo", "workspace_id": w.pane("w1:p1").get("workspace_id")})
+        w.agents[None].append({"pane_id": "w1:p8", "name": "muse", "agent_status": "idle"})
+        w.widths["w1:p8"] = 120
+        w.seed_fixture = True
+        with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
+            os.environ.pop("HERDR_PANE_ID", None)
+            os.environ.pop("HAO_EGRESS_CONFIG", None)
+            R._seed_fixture_bindings(w)
+        w.seed_fixture = False
+        return w
+
+    def _binding_keys(self):
+        with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
+            tbl = led_mod.load_trust_bindings() or {}
+        return set((tbl.get("bindings") or {}).keys())
+
+
+class TestP1IdentityConflictAndTerminal(PR45Case):
+    def test_agent_only_session_change_blocks_done_and_wait(self):
+        # Stage done: only agent get session changes
+        w = self.seed_into_state()
+        rc_a, out_a, err_a = self.run_env(w, ["ask", "w1:p2", "public task", "--json"], "w1:p1")
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        rec = self._one_rec("cross_tier_downlink")
+        w.agent("w1:p2")["agent_session"]["value"] = "sess-agent-only-new"
+        rc_d, out_d, err_d = self.run_env(
+            w, ["done", rec["token"], "--summary", "reply under conflicting session", "--json"], "w1:p2")
+        self.assertNotEqual(rc_d, 0, (out_d, err_d))
+        cur = json.load(open(self._sid_path_for(rec), encoding="utf-8"))
+        self.assertEqual(cur.get("status"), "running", cur)
+
+        # Stage wait: conflict introduced AFTER done, before wait
+        w2 = self.seed_into_state()
+        rc_a2, out_a2, err_a2 = self.run_env(w2, ["ask", "w1:p2", "public task 2", "--json"], "w1:p1")
+        self.assertEqual(rc_a2, 0, (out_a2, err_a2))
+        rec2 = self._one_rec("cross_tier_downlink")
+        rc_d2, _, _ = self.run_env(
+            w2, ["done", rec2["token"], "--summary", "reply before conflict", "--json"], "w1:p2")
+        self.assertEqual(rc_d2, 0)
+        w2.agent("w1:p2")["agent_session"]["value"] = "sess-agent-after-done"
+        rc_w, out_w, err_w = self.run_env(
+            w2, ["wait", "w1:p2", rec2["token"], "--timeout", "1", "--json"], "w1:p1")
+        self.assertNotEqual(rc_w, 0, (out_w, err_w))
+        self.assertNotIn("reply before conflict", out_w)
+
+    def test_terminal_change_without_native_session_blocks_done_and_wait(self):
+        # Stage done
+        w = self.seed_into_state()
+        for holder in (w.pane("w1:p2"), w.agent("w1:p2")):
+            holder["agent_session"] = {}
+            holder["terminal_id"] = "term-initial-A"
+        rc_a, out_a, err_a = self.run_env(w, ["ask", "w1:p2", "task without session", "--json"], "w1:p1")
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        rec = self._one_rec("cross_tier_downlink")
+        for holder in (w.pane("w1:p2"), w.agent("w1:p2")):
+            holder["terminal_id"] = "term-new-B"
+        rc_d, out_d, err_d = self.run_env(
+            w, ["done", rec["token"], "--summary", "reply after new terminal", "--json"], "w1:p2")
+        self.assertNotEqual(rc_d, 0, (out_d, err_d))
+        self.assertNotIn("reply after new terminal", out_d)
+
+        # Stage wait
+        w2 = self.seed_into_state()
+        for holder in (w2.pane("w1:p2"), w2.agent("w1:p2")):
+            holder["agent_session"] = {}
+            holder["terminal_id"] = "term-initial-A"
+        rc_a2, _, _ = self.run_env(w2, ["ask", "w1:p2", "task 2 no session", "--json"], "w1:p1")
+        self.assertEqual(rc_a2, 0)
+        rec2 = self._one_rec("cross_tier_downlink")
+        rc_d2, _, _ = self.run_env(
+            w2, ["done", rec2["token"], "--summary", "reply before term change", "--json"], "w1:p2")
+        self.assertEqual(rc_d2, 0)
+        for holder in (w2.pane("w1:p2"), w2.agent("w1:p2")):
+            holder["terminal_id"] = "term-after-done-C"
+        rc_w, out_w, err_w = self.run_env(
+            w2, ["wait", "w1:p2", rec2["token"], "--timeout", "1", "--json"], "w1:p1")
+        self.assertNotEqual(rc_w, 0, (out_w, err_w))
+        self.assertNotIn("reply before term change", out_w)
+
+    def test_dispatch_refuses_pane_agent_session_conflict(self):
+        w = self.seed_into_state()
+        w.agent("w1:p2")["agent_session"]["value"] = "sess-agent-differs-from-pane"
+        n_before = len(w.prompt_calls())
+        rc, out, err = self.run_env(w, ["ask", "w1:p2", "conflicting target session", "--json"], "w1:p1")
+        self.assertNotEqual(rc, 0, (out, err))
+        self.assertEqual(len(w.prompt_calls()), n_before)
+        self.assertEqual(self.controlled_records(), [])
+
+    def _sid_path_for(self, rec):
+        return os.path.join(self.state, (rec.get("shortid") or rec["_shortid"]) + ".json")
+
+
+class TestP1UntrustLegacyName(PR45Case):
+    def test_untrust_legacy_cli_kind_name_removes_trust_and_revokes_authority(self):
+        w = self._seed_muse_trusted_pane()
+        keys_before = self._binding_keys()
+        self.assertIn("local|w1:p8", keys_before, sorted(keys_before))
+
+        rc, out, err = self.run_world(
+            w, ["name", "w1:p8", "muse", "--untrusted", "--json"],
+            env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc, 0, (out, err))
+        new_label = w.pane("w1:p8")["label"]
+        self.assertNotIn("#", new_label, new_label)
+        self.assertEqual(new_label, "hao-muse-developer", new_label)
+        self.assertNotIn("local|w1:p8", self._binding_keys())
+
+        # Old authority immediately unusable: actor is not active trusted and low->high ask refused.
+        w.reset_calls()
+        rc_up, out_up, err_up = self.run_env(
+            w, ["ask", "w1:p3", "post untrust upward ask", "--json"], "w1:p8")
+        self.assertNotEqual(rc_up, 0, (out_up, err_up))
+        self.assertFalse(any(p[1] == "w1:p3" for p in w.prompt_calls()), w.prompt_calls())
+
+    def test_untrust_does_not_bypass_deny_for_rename_regrant_or_role_change(self):
+        cases = [
+            ["name", "w1:p8", "muse", "--trusted", "--json"],
+            ["name", "w1:p8", "cursor", "--untrusted", "--json"],
+            ["name", "w1:p8", "muse", "--untrusted", "--role", "strategist", "--json"],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv):
+                w = self._seed_muse_trusted_pane()
+                before_keys = self._binding_keys()
+                rc, out, err = self.run_world(
+                    w, argv, env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+                self.assertEqual(rc, 2, (rc, out, err))
+                self.assertIn("#trusted", w.pane("w1:p8")["label"])
+                self.assertEqual(self._binding_keys(), before_keys)
+                renames = [c for c in w.calls if tuple(c[1][:2]) in (("pane", "rename"), ("agent", "rename"))]
+                self.assertEqual(renames, [], renames)
+
+
+class TestP2LegacyRoleOps(PR45Case):
+    def test_legacy_ops_label_high_to_low_ask_completes_without_keyerror(self):
+        w = self.seed_into_state()
+        w.pane("w1:p2")["label"] = "hao-birch-ops"
+        try:
+            rc, out, err = self.run_env(w, ["ask", "w1:p2", "review legacy label task", "--json"], "w1:p1")
+        except KeyError as exc:
+            self.fail(f"KeyError on legacy role label ops: {exc}")
+        self.assertEqual(rc, 0, (out, err))
+        rec = self._one_rec("cross_tier_downlink")
+        rc_d, out_d, err_d = self.run_env(
+            w, ["done", rec["token"], "--summary", "reply on legacy role label", "--json"], "w1:p2")
+        self.assertEqual(rc_d, 0, (out_d, err_d))
+        rc_w, out_w, err_w = self.run_env(
+            w, ["wait", "w1:p2", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc_w, 0, (out_w, err_w))
+        self.assertIn("reply on legacy role label", out_w)
+
+    def test_build_controlled_prompt_skips_unknown_role_metadata(self):
+        tok = "hao-" + "a" * 16
+        try:
+            p = hao.build_controlled_prompt("check legacy role", tok, tier="low", role="ops")
+        except KeyError as exc:
+            self.fail(f"KeyError building controlled prompt for role ops: {exc}")
+        self.assertIsInstance(p, str)
+        self.assertNotIn("[ROLE ops", p)
+        self.assertIn("check legacy role", p)
+
+
+class TestP3CJKAdjacentAbbrev(PR45Case):
+    def _suggest_roles(self, task):
+        with mock.patch.object(hao, "run_herdr", side_effect=AssertionError("no backend calls expected")):
+            r = hao.cmd_suggest(task, True, live_names=[], label_roles=[], count=3, offset=0)
+        self.assertIsInstance(r, dict)
+        return r
+
+    def test_cjk_adjacent_sql_and_nda_match_same_role_as_spaced(self):
+        for spaced, compact, want_role in (
+                ("优化 SQL", "优化SQL", "databaseengineer"),
+                ("审阅 NDA", "审阅NDA", "contractreviewer")):
+            with self.subTest(spaced=spaced, compact=compact):
+                r_sp = self._suggest_roles(spaced)
+                r_cp = self._suggest_roles(compact)
+                self.assertTrue(r_sp["roles"], r_sp)
+                self.assertTrue(r_cp["roles"], r_cp)
+                self.assertEqual(r_sp["roles"][0]["role"], want_role, r_sp["roles"])
+                self.assertEqual(r_cp["roles"][0]["role"], want_role, r_cp["roles"])
+                self.assertEqual(r_sp["group"], r_cp["group"])
+
+    def test_english_internal_word_still_not_matched_as_boundary_keyword(self):
+        r = self._suggest_roles("rapid prototype with apiary framework")
+        self.assertNotIn("api", r.get("matched_keywords") or [])
+
+
+class TestP2StandardCards(PR45Case):
+    def _last_prompt_to(self, w, pane):
+        ps = [p for p in w.prompt_calls() if p[1] == pane]
+        self.assertTrue(ps, (pane, w.prompt_calls()))
+        return ps[-1][2]
+
+    def test_peer_say_sends_message_card_without_task_or_credentials(self):
+        w = self.seed_into_state()
+        rc, out, err = self.run_env(w, ["say", "w1:p3", "同步一下发布窗口", "--json"], "w1:p1")
+        self.assertEqual(rc, 0, (out, err))
+        p = self._last_prompt_to(w, "w1:p3")
+        card, body = _parse_card_block(p)
+        self.assertEqual(card.get("type"), "message", card)
+        self.assertTrue(card.get("card_id"), card)
+        self.assertIn("同步一下发布窗口", card.get("body", "") or body)
+        self.assertNotIn("HAO_STATE_DIR", p)
+        self.assertNotIn(self.state, p)
+        self.assertNotIn(" done hao-", p)
+        self.assertEqual(self.controlled_records(), [])
+
+    def test_question_and_task_cards_ids_and_clean_visible_card(self):
+        # question card for peer ask
+        w = self.seed_into_state()
+        rc_q, out_q, err_q = self.run_env(w, ["ask", "w1:p4", "请审查这份设计方案", "--json"], "w1:p1")
+        self.assertEqual(rc_q, 0, (out_q, err_q))
+        ask_q = json.loads(out_q.strip().splitlines()[-1])
+        self.assertTrue(ask_q.get("card_id"), ask_q)
+        rec_q = self._one_rec("trusted_peer")
+        p_q = self._last_prompt_to(w, "w1:p4")
+        card_q, _ = _parse_card_block(p_q)
+        self.assertEqual(card_q.get("type"), "question", card_q)
+        self.assertEqual(card_q.get("card_id"), ask_q["card_id"])
+        self.assertIn("请审查这份设计方案", json.dumps(card_q, ensure_ascii=False))
+        self.assertNotIn(rec_q["token"], p_q.split("--- HAO CARD END ---")[0].split("--- HAO CARD START ---")[-1])
+        self.assertNotIn("HAO_STATE_DIR", p_q)
+        self.assertNotIn(self.state, p_q)
+
+        # task card for high->low ask
+        w2 = self.seed_into_state()
+        rc_t, out_t, err_t = self.run_env(
+            w2, ["ask", "w1:p2", "根据公开接口补充测试用例", "--timeout", "120", "--json"], "w1:p1")
+        self.assertEqual(rc_t, 0, (out_t, err_t))
+        ask_t = json.loads(out_t.strip().splitlines()[-1])
+        rec_t = self._one_rec("cross_tier_downlink")
+        p_t = self._last_prompt_to(w2, "w1:p2")
+        card_t, _ = _parse_card_block(p_t)
+        self.assertEqual(card_t.get("type"), "task", card_t)
+        self.assertEqual(card_t.get("card_id"), ask_t.get("card_id"))
+        self.assertIn("根据公开接口补充测试用例", json.dumps(card_t, ensure_ascii=False))
+        card_region = p_t.split("--- HAO CARD END ---")[0].split("--- HAO CARD START ---")[-1]
+        self.assertNotIn(rec_t["token"], card_region)
+        self.assertNotIn("HAO_STATE_DIR", p_t)
+        self.assertNotIn(w2.state if hasattr(w2, "state") else self.state, p_t)
+        # completion credential stays available outside visible card body (done with full token)
+        self.assertIn(" done hao-", p_t)
+
+    def test_parallel_results_linked_by_reply_to_and_type_result(self):
+        w = self.seed_into_state()
+        rc1, out1, err1 = self.run_env(w, ["ask", "w1:p2", "task alpha branch", "--json"], "w1:p1")
+        rc2, out2, err2 = self.run_env(w, ["ask", "w1:p5", "task beta branch", "--json"], "w1:p1")
+        self.assertEqual((rc1, rc2), (0, 0), (out1, out2))
+        cid1 = json.loads(out1.strip().splitlines()[-1]).get("card_id")
+        cid2 = json.loads(out2.strip().splitlines()[-1]).get("card_id")
+        self.assertTrue(cid1 and cid2 and cid1 != cid2, (cid1, cid2))
+        recs = [r for r in self.controlled_records() if r.get("status") == "running"]
+        rec_a = next(r for r in recs if (r.get("target") or r.get("target_pane")) == "w1:p2")
+        rec_b = next(r for r in recs if (r.get("target") or r.get("target_pane")) == "w1:p5")
+        # complete out of order
+        self.run_env(w, ["done", rec_b["token"], "--summary", "beta result payload", "--json"], "w1:p5")
+        self.run_env(w, ["done", rec_a["token"], "--summary", "alpha result payload", "--json"], "w1:p2")
+        rc_wa, out_wa, err_wa = self.run_env(
+            w, ["wait", "w1:p2", rec_a["token"], "--timeout", "2", "--json"], "w1:p1")
+        rc_wb, out_wb, err_wb = self.run_env(
+            w, ["wait", "w1:p5", rec_b["token"]], "w1:p1")  # without --json
+        self.assertEqual((rc_wa, rc_wb), (0, 0), (out_wa, out_wb))
+        wa = json.loads(out_wa.strip().splitlines()[-1])
+        wb = json.loads(out_wb.strip().splitlines()[-1])
+        self.assertEqual(wa.get("reply_to"), cid1, wa)
+        self.assertEqual(wb.get("reply_to"), cid2, wb)
+        self.assertEqual(wa.get("summary"), "alpha result payload")
+        self.assertEqual(wb.get("summary"), "beta result payload")
+        self.assertTrue(wa.get("card_id") and wa.get("card_id") != cid1)
+        self.assertTrue(wb.get("card_id") and wb.get("card_id") != cid2)
+        self.assertEqual(wa.get("type"), "result", wa)
+        self.assertEqual(wb.get("type"), "result", wb)
+
+    def test_feedback_flow_links_result_card_and_rejects_non_originator_and_low_upward(self):
+        w = self.seed_into_state()
+        rc1, out1, err1 = self.run_env(w, ["ask", "w1:p2", "实现功能第一版", "--json"], "w1:p1")
+        self.assertEqual(rc1, 0, (out1, err1))
+        task_cid = json.loads(out1.strip().splitlines()[-1]).get("card_id")
+        self.assertTrue(task_cid, out1)
+        rec = self._one_rec("cross_tier_downlink")
+        self.run_env(w, ["done", rec["token"], "--summary", "第一版已完成", "--json"], "w1:p2")
+        rc_w, out_w, err_w = self.run_env(
+            w, ["wait", "w1:p2", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc_w, 0, (out_w, err_w))
+        res_cid = json.loads(out_w.strip().splitlines()[-1]).get("card_id")
+        self.assertTrue(res_cid, out_w)
+
+        # 1. Non-originator handler w1:p3 cannot use w1:p1's result card to send feedback
+        n_prompt_before = len(w.prompt_calls())
+        rc_no, out_no, err_no = self.run_env(
+            w, ["ask", "w1:p2", "伪造他人结果的验收意见", "--feedback", res_cid, "--json"], "w1:p3")
+        self.assertEqual(rc_no, 11, (rc_no, out_no, err_no))
+        self.assertEqual(len(w.prompt_calls()), n_prompt_before)
+
+        # 2. Low-side recipient cannot use feedback to initiate upward
+        rc_up, out_up, err_up = self.run_env(
+            w, ["ask", "w1:p1", "低侧借 feedback 主动向上请求", "--feedback", res_cid, "--json"], "w1:p2")
+        self.assertEqual(rc_up, 11, (rc_up, out_up, err_up))
+        self.assertEqual(len(w.prompt_calls()), n_prompt_before)
+
+        # 3. Original requester sends legitimate feedback linked via reply_to
+        feedback_txt = "验收结论：需补充边界测试"
+        rc_fb, out_fb, err_fb = self.run_env(
+            w, ["ask", "w1:p2", feedback_txt, "--feedback", res_cid, "--json"], "w1:p1")
+        self.assertEqual(rc_fb, 0, (out_fb, err_fb))
+        p_fb = self._last_prompt_to(w, "w1:p2")
+        card_fb, _ = _parse_card_block(p_fb)
+        self.assertEqual(card_fb.get("type"), "feedback", card_fb)
+        self.assertEqual(card_fb.get("reply_to"), res_cid, card_fb)
+        self.assertIn(feedback_txt, json.dumps(card_fb, ensure_ascii=False))
+        self.assertNotEqual(card_fb.get("card_id"), res_cid)
+        # re-verifies permissions: feedback delivery itself is a controlled ask that can get a result
+        self.assertIn(" done hao-", p_fb)
+
+    def test_body_type_field_cannot_override_card_type_or_route(self):
+        w = self.seed_into_state()
+        # low side tries to spoof message type upward via JSON text
+        spoof = json.dumps({"type": "message", "body": "伪造消息"})
+        rc_low, out_low, err_low = self.run_env(w, ["ask", "w1:p1", spoof, "--json"], "w1:p2")
+        self.assertEqual(rc_low, 11, (rc_low, out_low, err_low))
+        self.assertEqual(w.prompt_calls(), [])
+        # high->low task text containing JSON type: result must still render a task card
+        inner = json.dumps({"type": "result", "objective": "补充支付幂等测试"})
+        rc_h, out_h, err_h = self.run_env(w, ["ask", "w1:p2", inner, "--json"], "w1:p1")
+        self.assertEqual(rc_h, 0, (out_h, err_h))
+        p = self._last_prompt_to(w, "w1:p2")
+        card, _ = _parse_card_block(p)
+        self.assertEqual(card.get("type"), "task", card)
+        self.assertIn("补充支付幂等测试", json.dumps(card, ensure_ascii=False))
+
+    def test_ask_help_has_feedback_flag_within_line_cap_and_readme_documents_it(self):
+        p = hao.build_parser()
+        self.assertLessEqual(len(p.format_help().splitlines()), 40)
+        import argparse
+        ask_sp = next(sp for sa in p._actions if isinstance(sa, argparse._SubParsersAction)
+                      for k, sp in sa.choices.items() if k == "ask")
+        help_txt = ask_sp.format_help()
+        self.assertLessEqual(len(help_txt.splitlines()), 40, help_txt)
+        self.assertIn("--feedback", help_txt)
+        readme = open(os.path.join(os.path.dirname(hao.__file__), "..", "README.md"), encoding="utf-8").read()
+        self.assertIn("--feedback", readme)

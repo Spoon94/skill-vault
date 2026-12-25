@@ -1753,6 +1753,9 @@ def _controlled_target_recheck(rec, in_trust_lock=False):
         pane_obj_out=pane_box)
     if terr is not None:
         return terr
+    pobj = pane_box.get("pane") if isinstance(pane_box, dict) else None
+    if _trust_identity_conflict(pobj, ag):
+        return _policy_fail("E_TRUST_BINDING")
     anchor = rec.get("target_anchor")
     sample = anchor.get("process") if isinstance(anchor, dict) else None
     if not isinstance(sample, dict):
@@ -1765,12 +1768,14 @@ def _controlled_target_recheck(rec, in_trust_lock=False):
         return _policy_fail("E_TRUST_BINDING")
     session_digest = rec.get("target_session_digest")
     if session_digest is not None:
-        pobj = pane_box.get("pane") if isinstance(pane_box, dict) else None
         sess = pobj.get("agent_session") if isinstance(pobj, dict) else None
         if not isinstance(sess, dict) and isinstance(ag, dict):
             sess = ag.get("agent_session")
         if (not isinstance(session_digest, str)
                 or _session_digest_of(sess) != session_digest):
+            return _policy_fail("E_TRUST_BINDING")
+    if "target_terminal_id" in rec:
+        if _target_terminal_id_from(pobj, ag) != rec.get("target_terminal_id"):
             return _policy_fail("E_TRUST_BINDING")
     return None
 
@@ -1902,7 +1907,10 @@ def _done_controlled(rec, sid, raw_token, summary, final):
         return _trust_lock_fail(exc)
     global _JSON_HANDLED
     if _JSON_OUTPUT:
-        print(json.dumps({"ok": True, "status": "done"}))
+        print(json.dumps({
+            "ok": True, "status": "done", "type": "result",
+            "card_id": "res-" + str(sid), "reply_to": rec.get("card_id"),
+        }))
         _JSON_HANDLED = True
     return 0
 
@@ -2014,6 +2022,9 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
         "ok": True,
         "shortid": sid,
         "status": "done",
+        "type": "result",
+        "card_id": "res-" + str(rec.get("shortid") or sid),
+        "reply_to": rec.get("card_id"),
         "summary": clean,
         "reply_trust": ("trusted" if kind == "trusted_peer" else "untrusted"),
         "via": "ledger",

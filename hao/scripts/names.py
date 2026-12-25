@@ -470,8 +470,9 @@ def score_keywords(task, kw_zh, kw_en):
     """Score ``task`` against zh/en keyword sequences.
 
     - Deduplicates each list separately preserving first order.
-    - Pure-ASCII keywords in EITHER list match on case-insensitive word boundaries
-      (weight: len(k.replace(" ", "")) * 2 for multi-word phrases, else len(k)).
+    - Pure-ASCII keywords in EITHER list match on case-insensitive ASCII word
+      boundaries (weight: len(k.replace(" ", "")) * 2 for multi-word phrases,
+      else len(k)).
     - CJK-containing keywords match by substring (weight: len(k)**2 if len>=3 else len(k)).
     """
     score = 0
@@ -482,11 +483,13 @@ def score_keywords(task, kw_zh, kw_en):
                 score += (len(k) * len(k) if len(k) >= 3 else len(k))
                 matched.append(k)
         else:
-            if re.search(r"\b" + re.escape(k) + r"\b", task, re.IGNORECASE):
+            if re.search(r"(?<![A-Za-z0-9_])" + re.escape(k)
+                         + r"(?![A-Za-z0-9_])", task, re.IGNORECASE):
                 score += (len(k.replace(" ", "")) * 2 if " " in k else len(k))
                 matched.append(k)
     for k in dedup_keywords(kw_en):
-        if re.search(r"\b" + re.escape(k) + r"\b", task, re.IGNORECASE):
+        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(k)
+                     + r"(?![A-Za-z0-9_])", task, re.IGNORECASE):
             score += (len(k.replace(" ", "")) * 2 if " " in k else len(k))
             matched.append(k)
     return score, matched

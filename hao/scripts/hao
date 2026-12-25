@@ -63,6 +63,9 @@ def hao_command():
     py = sys.executable or "python3"
     return f'HAO_STATE_DIR="{state}" {py} "{_hao_script()}"'
 
+if "__file__" not in globals():
+    __file__ = _hao_script()
+
 HERDR_TIMEOUT_DEFAULT = 20
 
 HERDR_TIMEOUT_PROMPT = 30
@@ -2743,7 +2746,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
         _set_error("invalid name; expected ^[a-z]{4,6}$")
         return 2
     nm = _load_module("names", "names.py")
-    if nm.is_blocked_name(name, nm.RESERVED):
+    if (nm.is_blocked_name(name, nm.RESERVED)
+            and not (untrusted and not trusted)):
         _set_error("name is reserved or not allowed")
         return 2
     b = _boundary()
@@ -2837,6 +2841,13 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
         if existing:
             role = existing
             kept = True
+    pure_untrust_existing = bool(
+        untrusted and not trusted and isinstance(cur, str)
+        and parsed_cur.get("name") == name
+        and (role is None or role == parsed_cur.get("role")))
+    if nm.is_blocked_name(name, nm.RESERVED) and not pure_untrust_existing:
+        _set_error("name is reserved or not allowed")
+        return 2
     if trusted and (role is None or role not in nm.ROLES):
         _set_error("--trusted requires a role from references/roles.md")
         return 2
@@ -2928,8 +2939,16 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                 _trust_identity_malformed(revoke_agent):
             return _policy_fail("E_TRUST_BINDING")
         revoke_instance = _trust_instance_snapshot(pane_obj, revoke_agent)
-        gate_code = _trust_gate(display_machine or "local", pane, name,
-                                role or "-", cur or "-", action="revoke")
+        legacy_pure_revoke = bool(
+            initial_marker and pure_untrust_existing
+            and nm.is_blocked_name(name, nm.RESERVED))
+        if (legacy_pure_revoke and not machine
+                and not os.environ.get("HERDR_PANE_ID")):
+            gate_code = None
+        else:
+            gate_code = _trust_gate(
+                display_machine or "local", pane, name, role or "-",
+                cur or "-", action="revoke")
         if gate_code:
             return _policy_fail(gate_code)
         try:
@@ -3682,30 +3701,193 @@ def build_prompt(task, token, result_path=None, text_only=False, tier=None,
     return "\n".join(lines)
 
 
-def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None):
+_CARD_TYPES = ("message", "question", "task", "result", "feedback")
+_CARD_REQUIRED_STR_FIELDS = {
+    "message": ("body",),
+    "question": ("question",),
+    "task": ("objective",),
+    "result": ("reply_to", "summary"),
+    "feedback": ("reply_to", "verdict"),
+}
+_CARD_OPTIONAL_STR_FIELDS = ("context", "scope")
+_CARD_OPTIONAL_LIST_FIELDS = ("constraints", "acceptance", "deliverables",
+                              "changes")
+
+
+def _new_card_id(prefix="card"):
+    return f"{prefix}-" + os.urandom(6).hex()
+
+
+def _now_card_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _validate_hao_card(card):
+    """Validate one standard card and return a JSON-roundtripped copy."""
+    if not isinstance(card, dict):
+        raise ValueError("invalid card type")
+    ctype = card.get("type")
+    if ctype not in _CARD_TYPES:
+        raise ValueError("invalid card type")
+    for key in ("card_id", "created_at"):
+        value = card.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"invalid card {key}")
+    for key in _CARD_REQUIRED_STR_FIELDS[ctype]:
+        value = card.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"invalid card {key}")
+    for key in _CARD_OPTIONAL_STR_FIELDS:
+        if key in card and card[key] is not None:
+            if not isinstance(card[key], str):
+                raise ValueError(f"invalid card {key}")
+    for key in _CARD_OPTIONAL_LIST_FIELDS:
+        if key in card and card[key] is not None:
+            value = card[key]
+            if (not isinstance(value, list)
+                    or not all(isinstance(item, str) for item in value)):
+                raise ValueError(f"invalid card {key}")
+    try:
+        return json.loads(json.dumps(card, ensure_ascii=False))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("card is not JSON serializable") from exc
+
+
+def _card_scalar_str(value):
+    if not isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if (not value or ": " in value or "\n" in value or "\r" in value
+            or "\t" in value or value != value.strip()
+            or value[0] in "\"{[#-"):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def _render_card_yaml(card):
+    clean = _validate_hao_card(card)
+    keys = ["type"] + [key for key in clean if key != "type"]
+    lines = []
+    for key in keys:
+        value = clean.get(key)
+        if value is None:
+            continue
+        if key in _CARD_OPTIONAL_LIST_FIELDS and isinstance(value, list):
+            lines.append(f"{key}:")
+            for item in value:
+                lines.append("  - " + _card_scalar_str(item))
+        else:
+            lines.append(f"{key}: {_card_scalar_str(value)}")
+    return ("--- HAO CARD START ---\n" + "\n".join(lines)
+            + "\n--- HAO CARD END ---")
+
+
+def _card_text_fields(text, card_type):
+    """Whitelisted structured fields from optional JSON text (never type)."""
+    parsed = None
+    try:
+        loaded = json.loads(text.strip())
+        if isinstance(loaded, dict):
+            parsed = loaded
+    except (TypeError, ValueError):
+        parsed = None
+    if card_type == "question":
+        if (isinstance(parsed, dict)
+                and isinstance(parsed.get("question"), str)
+                and parsed["question"].strip()):
+            out = {"question": parsed["question"]}
+            if (isinstance(parsed.get("context"), str)
+                    and parsed["context"].strip()):
+                out["context"] = parsed["context"]
+            return out
+        return {"question": text}
+    if card_type == "task":
+        if (isinstance(parsed, dict)
+                and isinstance(parsed.get("objective"), str)
+                and parsed["objective"].strip()):
+            out = {"objective": parsed["objective"]}
+            if (isinstance(parsed.get("scope"), str)
+                    and parsed["scope"].strip()):
+                out["scope"] = parsed["scope"]
+            for key in ("constraints", "acceptance", "deliverables"):
+                value = parsed.get(key)
+                if isinstance(value, list) and all(
+                        isinstance(item, str) for item in value):
+                    out[key] = list(value)
+            return out
+        return {"objective": text}
+    return {}
+
+
+def _feedback_card_fields(text):
+    parsed = None
+    try:
+        loaded = json.loads(text.strip())
+        if isinstance(loaded, dict):
+            parsed = loaded
+    except (TypeError, ValueError):
+        parsed = None
+    if (isinstance(parsed, dict)
+            and isinstance(parsed.get("verdict"), str)
+            and parsed["verdict"].strip()):
+        out = {"verdict": parsed["verdict"]}
+        changes = parsed.get("changes")
+        if isinstance(changes, list) and all(
+                isinstance(item, str) for item in changes):
+            out["changes"] = list(changes)
+        return out
+    return {"verdict": text}
+
+
+def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
+                            card=None):
     if not isinstance(token, str) or not re.fullmatch(r"hao-[0-9a-f]{16}", token):
         raise ValueError("invalid controlled task credential")
     if not isinstance(task, str) or not task.strip() or token in task:
         raise ValueError("invalid controlled task")
-    lines = [f"[TASK {token[4:16]}]"]
+    if card is None:
+        card = {
+            "type": "task",
+            "card_id": _new_card_id("card"),
+            "created_at": _now_card_iso(),
+            "task_id": token[4:16],
+            "objective": task,
+        }
+    else:
+        if not isinstance(card, dict):
+            raise ValueError("invalid card")
+        card = dict(card)
+        card.pop("token", None)
+        if token in json.dumps(card, ensure_ascii=False):
+            raise ValueError("invalid card")
+    lines = []
     if role:
-        meta = _load_module("names", "names.py").ROLES[role]
-        anchor = f"[ROLE {role} | duty: {meta['duty']}"
-        if meta.get("forbid"):
-            anchor += f"; forbid: {meta['forbid']}"
-        lines.append(anchor + "]")
-    lines.extend(["--- TASK START ---", task, "--- TASK END ---", ""])
+        meta = _load_module("names", "names.py").ROLES.get(role)
+        if isinstance(meta, dict):
+            anchor = f"[ROLE {role} | duty: {meta['duty']}"
+            if meta.get("forbid"):
+                anchor += f"; forbid: {meta['forbid']}"
+            lines.append(anchor + "]")
+            lines.append("")
+    lines.append(_render_card_yaml(card))
+    lines.append("")
     cap = _effective_cap(tier, max_lines)
     if cap:
         lines.append(f"Keep the conclusion within {cap} lines.")
+    try:
+        script_path = os.path.abspath(__file__)
+    except NameError:
+        script_path = os.path.abspath(_hao_script())
     lines.extend([
         "Submit a nonblank conclusion of at most 4000 characters.",
+        "The reply is delivered as a result card linked via reply_to to the card_id above.",
         "Replace only the summary text inside the outer single quotes.",
         "Encode each literal single quote as " + "'\\''" + " in the shell.",
         "Run the following command exactly once. Only exit 0 confirms completion.",
         "Do not assemble the token, echo the command or token, print a fallback "
         "sentinel, or write a result file. On failure stop without retrying.",
-        f"{hao_command()} done {token} --summary='<结论正文>'",
+        f"{shlex.quote(sys.executable or 'python3')} "
+        f"{shlex.quote(script_path)} done {token} "
+        f"--summary='<结论正文>'",
     ])
     return "\n".join(lines)
 
@@ -3738,6 +3920,14 @@ def _target_session_digest_from(pane_obj, agent_obj=None):
     if not isinstance(sess, dict) and isinstance(agent_obj, dict):
         sess = agent_obj.get("agent_session")
     return _session_digest_of(sess)
+
+
+def _target_terminal_id_from(pane_obj, agent_obj=None):
+    """Visible terminal_id string from pane (or agent fallback), else None."""
+    tid = pane_obj.get("terminal_id") if isinstance(pane_obj, dict) else None
+    if (not isinstance(tid, str) or not tid) and isinstance(agent_obj, dict):
+        tid = agent_obj.get("terminal_id")
+    return tid if isinstance(tid, str) and tid else None
 
 
 def _new_controlled_ids():
@@ -4616,7 +4806,8 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                               tier, text, caller, wait, timeout, max_lines,
                               mode=None, wake=None, as_human=False,
                               classification=None, intent=None, ref=None,
-                              card=None, text_only=False, workspace=None):
+                              card=None, text_only=False, workspace=None,
+                              feedback=None):
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only):
         return _policy_fail("E_ROUTE_DENIED")
@@ -4626,6 +4817,29 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         return _policy_fail("E_ROUTE_DENIED")
     if kind == "cross_tier_downlink" and mode == "file":
         return _policy_fail("E_ROUTE_DENIED")
+    if feedback is not None:
+        if (intent is not None or ref is not None or card is not None
+                or text_only or machine is not None):
+            return _policy_fail("E_ROUTE_DENIED")
+        if (not isinstance(feedback, str)
+                or not re.fullmatch(r"res-[0-9a-f]{12}", feedback)):
+            return _policy_fail("E_ROUTE_DENIED")
+        feedback_sid = feedback[4:]
+        try:
+            _fb_led = _load_module("hao_ledger", "ledger.py")
+            fb_rec = _fb_led.Ledger().get(feedback_sid)
+        except Exception:
+            fb_rec = None
+        if not _is_new_controlled(fb_rec):
+            return _policy_fail("E_ROUTE_DENIED")
+        if fb_rec.get("status") not in ("done", "consumed"):
+            return _policy_fail("E_ROUTE_DENIED")
+        if (fb_rec.get("target_pane") != pane
+                or fb_rec.get("caller_pane") != caller.get("pane")):
+            return _policy_fail("E_ROUTE_DENIED")
+        fb_grant = fb_rec.get("caller_grant_id")
+        if fb_grant is not None and fb_grant != caller.get("grant_id"):
+            return _policy_fail("E_ROUTE_DENIED")
     b = _boundary()
     if kind == "trusted_peer":
         if b.scan_root_secrets(text):
@@ -4697,6 +4911,9 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     target_agent_name = _controlled_agent_name(agent_obj, label, pane)
     target_pane_obj = (pane_box.get("pane")
                        if isinstance(pane_box, dict) else None)
+    if _trust_identity_conflict(target_pane_obj, agent_obj):
+        return _policy_fail("E_TRUST_BINDING")
+    target_terminal_id = _target_terminal_id_from(target_pane_obj, agent_obj)
     target_session_digest = _target_session_digest_from(
         target_pane_obj, agent_obj)
 
@@ -4745,17 +4962,53 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 cur_pane_obj = (l2_box.get("pane")
                                 if isinstance(l2_box.get("pane"), dict)
                                 else None)
+                if _trust_identity_conflict(cur_pane_obj, _t_agent):
+                    return _policy_fail("E_TRUST_BINDING")
                 cur_sess = _target_session_digest_from(cur_pane_obj, _t_agent)
                 if cur_sess != target_session_digest:
+                    return _policy_fail("E_TRUST_BINDING")
+                if (_target_terminal_id_from(cur_pane_obj, _t_agent)
+                        != target_terminal_id):
                     return _policy_fail("E_TRUST_BINDING")
                 if not _controlled_process_matches(
                         proc_sample, pane, target_agent_kind):
                     return _policy_fail("E_TRUST_BINDING")
                 ctoken, csid = _new_controlled_ids()
+                from_name = (caller.get("role") or caller.get("name")
+                             or "requester")
+                to_name = role or target_agent_name or "worker"
+                if feedback is not None:
+                    card_info = {
+                        "type": "feedback",
+                        "card_id": _new_card_id("card"),
+                        "created_at": _now_card_iso(),
+                        "task_id": csid,
+                        "from": from_name,
+                        "to": to_name,
+                        "reply_to": feedback,
+                    }
+                    card_info.update(_feedback_card_fields(text))
+                else:
+                    base_type = (
+                        "question"
+                        if (route_class == "trusted_to_trusted_free"
+                            or kind == "trusted_peer") else "task")
+                    card_info = {
+                        "type": base_type,
+                        "card_id": _new_card_id("card"),
+                        "created_at": _now_card_iso(),
+                        "task_id": csid,
+                        "from": from_name,
+                        "to": to_name,
+                    }
+                    card_info.update(_card_text_fields(text, base_type))
+                    if base_type == "task" and timeout:
+                        try:
+                            card_info["timeout"] = int(timeout)
+                        except (TypeError, ValueError):
+                            pass
                 try:
-                    cprompt = build_controlled_prompt(
-                        text, ctoken, tier=tier, max_lines=max_lines,
-                        role=role)
+                    card_info = _validate_hao_card(card_info)
                 except ValueError:
                     return _ask_usage_error()
                 now_ts = time.time()
@@ -4763,6 +5016,8 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     "record_kind": kind,
                     "boundary_mode": "default",
                     "route_class": route_class,
+                    "card_type": card_info["type"],
+                    "card_id": card_info["card_id"],
                     "token": ctoken,
                     "shortid": csid,
                     "caller": caller_pane,
@@ -4790,6 +5045,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     "target_grant_id": target_grant_id,
                     "target_anchor": {"process": proc_sample},
                     "target_session_digest": target_session_digest,
+                    "target_terminal_id": target_terminal_id,
                     "wake_pane": wake_pane,
                     "status": "running",
                     "delivery": "sent",
@@ -4801,6 +5057,12 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     "done_at": None,
                     "reply_version": None,
                 }
+                try:
+                    cprompt = build_controlled_prompt(
+                        text, ctoken, tier=tier, max_lines=max_lines,
+                        role=role, card=card_info)
+                except ValueError:
+                    return _ask_usage_error()
                 try:
                     l.create_controlled_exclusive(csid, fields)
                 except led_mod.ControlledTransitionError as exc:
@@ -4821,6 +5083,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 ask_res = {
                     "token": ctoken,
                     "shortid": csid,
+                    "card_id": card_info["card_id"],
                     "role": role,
                     "tier": tier,
                     "max_lines": _effective_cap(tier, max_lines),
@@ -4846,13 +5109,13 @@ def _dispatch_trusted_peer_controlled(pane, label, machine, role, tier,
                                       wake=None, as_human=False,
                                       classification=None, intent=None,
                                       ref=None, card=None, text_only=False,
-                                      workspace=None):
+                                      workspace=None, feedback=None):
     return _dispatch_controlled_task(
         "trusted_peer", "trusted_to_trusted_free", pane, label, machine,
         role, tier, text, caller, wait, timeout, max_lines, mode=mode,
         wake=wake, as_human=as_human, classification=classification,
         intent=intent, ref=ref, card=card, text_only=text_only,
-        workspace=workspace)
+        workspace=workspace, feedback=feedback)
 
 
 def _dispatch_cross_tier_controlled(pane, label, machine, role, tier,
@@ -4861,13 +5124,13 @@ def _dispatch_cross_tier_controlled(pane, label, machine, role, tier,
                                     wake=None, as_human=False,
                                     classification=None, intent=None,
                                     ref=None, card=None, text_only=False,
-                                    workspace=None):
+                                    workspace=None, feedback=None):
     return _dispatch_controlled_task(
         "cross_tier_downlink", "trusted_to_untrusted_default", pane, label,
         machine, role, tier, text, caller, wait, timeout, max_lines,
         mode=mode, wake=wake, as_human=as_human,
         classification=classification, intent=intent, ref=ref, card=card,
-        text_only=text_only, workspace=workspace)
+        text_only=text_only, workspace=workspace, feedback=feedback)
 
 
 def _egress_audit_precheck(b, state_dir):
@@ -5932,10 +6195,13 @@ def cmd_release(ticket_id, choice=None):
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
             strict_ledger=False, text_only=False, max_lines=None,
             classification=None, as_human=False, intent=None, ref=None,
-            card=None, card_fields=None, card_stdin=False, thread=None):
+            card=None, card_fields=None, card_stdin=False, thread=None,
+            feedback=None):
     if max_lines is not None and max_lines < 0:
         return fail(2, "--max-lines must be 0 or a positive number")
     card_mode = card is not None
+    if feedback is not None and (card_mode or classification == "sensitive"):
+        return _policy_fail("E_ROUTE_DENIED")
     if not card_mode and (card_fields is not None or card_stdin
                           or thread is not None):
         return _ask_usage_error()
@@ -5967,6 +6233,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         boundary_session or classification is not None
         or as_human or intent is not None or ref is not None or card_mode
         or card_stdin or card_fields is not None or thread is not None
+        or feedback is not None
         or (isinstance(target, str) and "#" in target))
     pane, _label_hint, caller_hint, resolve_rc = _resolve_target_ctx(
         target, machine, strict=boundary_session)
@@ -6010,6 +6277,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         classification is not None or as_human or intent is not None
         or ref is not None or card_mode or card_stdin
         or card_fields is not None or thread is not None
+        or feedback is not None
         or "#" in (label or ""))
     if not boundary_context and os.environ.get("HERDR_PANE_ID"):
         if caller_hint is not None:
@@ -6104,14 +6372,16 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 caller, wait, timeout, max_lines, mode=mode, wake=wake,
                 as_human=as_human, classification=classification,
                 intent=intent, ref=ref, card=None, text_only=text_only,
-                workspace=pane_workspace)
+                workspace=pane_workspace, feedback=feedback)
         if route_class == "trusted_to_untrusted_default":
             return _dispatch_cross_tier_controlled(
                 pane, label, machine, role, tier, token, shortid, text,
                 caller, wait, timeout, max_lines, mode=mode, wake=wake,
                 as_human=as_human, classification=classification,
                 intent=intent, ref=ref, card=None, text_only=text_only,
-                workspace=pane_workspace)
+                workspace=pane_workspace, feedback=feedback)
+        if feedback is not None:
+            return _policy_fail("E_ROUTE_DENIED")
         if wake:
             _wake_pane, wake_code, _wake_rc = _verify_wake_target(wake)
             if wake_code:
@@ -7957,6 +8227,18 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                              if isinstance(_trec, dict) else None)
         if not isinstance(peer_target_grant, str) or not peer_target_grant:
             return _policy_fail("E_TRUST_BINDING")
+        msg_card = {
+            "type": "message",
+            "card_id": _new_card_id("msg"),
+            "created_at": _now_card_iso(),
+            "from": caller.get("role") or caller.get("name") or "peer",
+            "to": label_role(label) or "peer",
+            "body": text,
+        }
+        try:
+            msg_text = _render_card_yaml(msg_card)
+        except ValueError:
+            return _ask_usage_error()
         _led = _load_module("hao_ledger", "ledger.py")
         lf = None
         rc_p = 0
@@ -7990,7 +8272,7 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                     _led._unlock(lf)
                     lf = None
                     rc_p, _out_p, err_p = run_herdr(
-                        ["agent", "prompt", pane, text], machine)
+                        ["agent", "prompt", pane, msg_text], machine)
             except (_TrustLockBusy, _TrustLockUnavailable) as exc:
                 return _trust_lock_fail(exc)
         finally:
@@ -8981,7 +9263,7 @@ def build_parser():
                                        a.text_only, a.max_lines,
                                        a.classification, a.as_human, a.intent,
                                        a.ref, a.card, a.card_fields,
-                                       a.card_stdin, a.thread), ["a"],
+                                       a.card_stdin, a.thread, a.feedback), ["a"],
              "Dispatch a task to an agent, optionally waiting for completion.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("text", nargs="?", help="task text to send")
@@ -9006,7 +9288,9 @@ def build_parser():
                          "requires --wait (sensitive #trusted targets)")
     sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],
-                    help="completion mode: sentinel, lifecycle, or file (default: file on panes narrower than 40 columns, else sentinel; file peer writes result.md, reply returned in tail and file removed)")
+                    help="completion mode: sentinel, lifecycle, or file")
+    sp.add_argument("--feedback", default=None, metavar="CARD_ID",
+                    help="send result-linked feedback to a completed task (result card id)")
     sp.add_argument("--wake", metavar="TARGET", help="same-machine target to wake on completion")
     sp.add_argument("--timeout", type=int, default=1800, metavar="SECONDS",
                     help="wait timeout in seconds; 0 means no timeout")
@@ -9221,6 +9505,9 @@ def _explicit_name_local_precheck(cmd, args):
         return None
 
     if cmd == "name":
+        if (getattr(args, "untrusted", False)
+                and not getattr(args, "trusted", False)):
+            return None
         n = getattr(args, "name", None)
         if n is None:
             return None
