@@ -2,7 +2,7 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
-## 2026-12-25 · PR pending unified peer and egress standard cards (pending merge)
+## 2026-12-25 · #47 unified peer and egress standard cards (pending merge)
 
 - Unified ordinary low-side peer messages and questions: member-to-member `say` sends a visible `message` card (`card_id: msg-<12hex>`) with `say --json` adding `type`, `card_id`, and `created_at`, and local low↔low `ask` wraps the verbatim question in a visible `question` card (`card_id: card-<shortid>`) inside the existing prompt template while returning `type`, `card_id`, `task_id`, and `created_at` alongside all existing keys; no new task record, token, ledger lock, or backend call is added, and `--text-only`, remote, human/self, missing/invalid-label, trusted, and refused routes stay unchanged.
 - Added `result` card correlation for ordinary and enhanced completions: successful `wait`/`ask --wait` on card-linked records returns `type: "result"`, `card_id: res-<shortid>`, `reply_to`, `task_id`, and `created_at` while preserving legacy payload semantics, existing record/token/target checks, and unchanged results for cardless, error, timeout, cancelled, or default controlled records; enhanced `ask --card`/`release` gain only local ledger and JSON linkage (`type: "task"`, `task_id`, `card_id`, `created_at`) with wire prompts, approval contract, audit rows, quotas, and `.boundary-egress` bytes untouched.
