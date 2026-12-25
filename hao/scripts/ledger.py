@@ -359,7 +359,7 @@ def _unlock(lf):
 
 
 def _egress_path():
-    return os.path.join(state_dir(), EGRESS_STATE_NAME)
+    return os.path.join(trust_dir(), EGRESS_STATE_NAME)
 
 
 def _read_egress_state(base):
@@ -415,6 +415,12 @@ def _write_egress_state(base, state, sync=True):
                     os.close(dfd)
                 except OSError:
                     pass
+    if isinstance(state, dict) and isinstance(state.get("config"), dict):
+        try:
+            mark_enhanced_required()
+        except Exception as exc:
+            raise EgressStateError(
+                f"egress enhanced latch failed: {exc}") from exc
 
 
 TRUST_BINDINGS_NAME = ".trust-bindings"
@@ -462,6 +468,21 @@ def trust_root_base():
 
 def trust_dir():
     return os.path.join(trust_root_base(), domain_name())
+
+
+ENHANCED_REQUIRED_NAME = ".enhanced-required"
+
+
+def control_dir():
+    """Return the domain-scoped control state directory (pure path)."""
+    return trust_dir()
+
+
+def _control_write_dir():
+    """Create and return the verified domain control directory."""
+    base = _ensure_trust_dir()
+    ensure_domain_manifest(base)
+    return base
 
 
 def _trust_dir_lstat(base=None):
@@ -753,6 +774,76 @@ def _fsync_dir(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def mark_enhanced_required():
+    """Write the single-purpose enhanced activation latch in D."""
+    base = _control_write_dir()
+    path = os.path.join(base, ENHANCED_REQUIRED_NAME)
+    raw = json.dumps({"mode": "enhanced"}, ensure_ascii=True,
+                     sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    tmp = None
+    fd = None
+    replaced = False
+    try:
+        tmp, fd = _trust_json_tmp(base, ENHANCED_REQUIRED_NAME)
+        _trust_write_all(fd, raw)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, path)
+        replaced = True
+        tmp = None
+    except Exception as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if isinstance(exc, TrustBindingError):
+            raise
+        raise TrustBindingWriteError(
+            "enhanced required latch write failed") from exc
+    try:
+        _fsync_dir(base)
+    except Exception as exc:
+        raise TrustBindingWriteUncertain(
+            "enhanced required latch directory sync failed") from exc
+
+
+def enhanced_required():
+    """Return True iff the enhanced latch exists and is strictly valid."""
+    try:
+        base = trust_dir()
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError(
+            "trust binding directory unreadable") from exc
+    if _trust_dir_lstat(base) is None:
+        return False
+    path = os.path.join(base, ENHANCED_REQUIRED_NAME)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except Exception as exc:
+        raise TrustBindingError(
+            "enhanced required latch unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600):
+        raise TrustBindingError("enhanced required latch permissions")
+    data = _read_trust_private_json(path, "enhanced required latch")
+    if data != {"mode": "enhanced"}:
+        raise TrustBindingError("enhanced required latch shape")
+    return True
 
 
 def _trust_binding_pairs(pairs):
@@ -1352,14 +1443,15 @@ class Ledger:
         state is written atomically with the record and rolled back together.
         """
         p = _path(shortid)
-        base = _ensure_dir()
-        lf = _boundary_lock(base)
+        task_base = _ensure_dir()
+        ctrl_base = _control_write_dir()
+        lf = _boundary_lock(ctrl_base)
         try:
-            for fn in os.listdir(base):
+            for fn in os.listdir(task_base):
                 if not fn.endswith(".json") or fn == shortid + ".json":
                     continue
                 try:
-                    with open(os.path.join(base, fn)) as f:
+                    with open(os.path.join(task_base, fn)) as f:
                         old = json.load(f)
                 except Exception:
                     continue
@@ -1370,7 +1462,7 @@ class Ledger:
                     raise ProtectedConflict(fn[:-5])
             new_egress = None
             if egress_prepare is not None:
-                old_state = _read_egress_state(base)
+                old_state = _read_egress_state(ctrl_base)
                 new_state = copy.deepcopy(old_state)
                 egress_prepare(new_state)
                 new_egress = new_state
@@ -1399,7 +1491,7 @@ class Ledger:
             os.replace(tmp, p)
             if new_egress is not None:
                 try:
-                    _write_egress_state(base, new_egress, sync=True)
+                    _write_egress_state(ctrl_base, new_egress, sync=True)
                 except Exception:
                     _remove(p)
                     raise
@@ -1832,7 +1924,10 @@ class Ledger:
 
     def egress_peek_config(self):
         """Read the active frozen config snapshot without creating state."""
-        base = state_dir()
+        try:
+            base = trust_dir()
+        except TrustBindingError as exc:
+            raise EgressStateError("egress state permissions") from exc
         path = os.path.join(base, EGRESS_STATE_NAME)
         if not os.path.lexists(path):
             return None
@@ -1852,17 +1947,19 @@ class Ledger:
         callback; any exception leaves the stored state untouched.
         """
         p = _path(shortid)
-        base = _ensure_dir()
-        lf = _boundary_lock(base)
+        task_base = _ensure_dir()
+        ctrl_base = _control_write_dir()
+        lf = _boundary_lock(ctrl_base)
         try:
-            old_state = _read_egress_state(base)
+            old_state = _read_egress_state(ctrl_base)
             new_state = copy.deepcopy(old_state)
             ctx = prepare(new_state)
-            for fn in os.listdir(base):
+            for fn in os.listdir(task_base):
                 if not fn.endswith(".json") or fn == shortid + ".json":
                     continue
                 try:
-                    with open(os.path.join(base, fn), encoding="utf-8") as fh:
+                    with open(os.path.join(task_base, fn),
+                              encoding="utf-8") as fh:
                         old = json.load(fh)
                 except Exception:
                     continue
@@ -1889,7 +1986,7 @@ class Ledger:
                     old_rec = None
             _write_json_atomic(p, rec)
             try:
-                _write_egress_state(base, new_state)
+                _write_egress_state(ctrl_base, new_state)
             except Exception:
                 try:
                     if old_rec is None:
@@ -1908,10 +2005,10 @@ class Ledger:
     def egress_mark(self, shortid, status, delivery=None, ticket_id=None,
                     block_session=False):
         """Update reservation delivery state and the task record atomically."""
-        base = _ensure_dir()
-        lf = _boundary_lock(base)
+        ctrl_base = _control_write_dir()
+        lf = _boundary_lock(ctrl_base)
         try:
-            state = _read_egress_state(base)
+            state = _read_egress_state(ctrl_base)
             now = time.time()
             delivery = delivery or status
             if ticket_id:
@@ -1941,7 +2038,7 @@ class Ledger:
                         entry["updated"] = now
             if block_session:
                 state["blocked"] = "audit_pending"
-            _write_egress_state(base, state)
+            _write_egress_state(ctrl_base, state)
             p = _path(shortid)
             if os.path.exists(p):
                 try:
@@ -1959,13 +2056,16 @@ class Ledger:
 
     def egress_note_reply(self, shortid, requested):
         """Record a completed release reply's public-guide request or skip."""
-        base = state_dir()
-        path = os.path.join(base, EGRESS_STATE_NAME)
+        try:
+            ctrl_base = trust_dir()
+        except TrustBindingError as exc:
+            raise EgressStateError("egress state permissions") from exc
+        path = os.path.join(ctrl_base, EGRESS_STATE_NAME)
         if not os.path.exists(path):
             return False
-        lf = _boundary_lock(base)
+        lf = _boundary_lock(ctrl_base)
         try:
-            state = _read_egress_state(base)
+            state = _read_egress_state(ctrl_base)
             p = _path(shortid)
             if not os.path.exists(p):
                 return False
@@ -2020,7 +2120,7 @@ class Ledger:
                                 entry["status"] = "skipped"
                                 entry["delivery"] = "skipped"
                                 entry["updated"] = now
-            _write_egress_state(base, state)
+            _write_egress_state(ctrl_base, state)
             return True
         finally:
             _unlock(lf)

@@ -473,6 +473,11 @@ class EgressCase(unittest.TestCase):
         shutil.rmtree(results, ignore_errors=True)
         shutil.rmtree(self.trust_root, ignore_errors=True)
 
+    def control_dir(self):
+        return os.path.join(
+            self.trust_root,
+            self.base_env.get("HAO_TRUST_DOMAIN", "local"))
+
     def run_world(self, world, argv, env=None, stdin_obj=None):
         e = dict(self.base_env)
         if env:
@@ -537,7 +542,7 @@ class EgressCase(unittest.TestCase):
         return json.loads(lines[-1])
 
     def audit_records(self):
-        path = os.path.join(self.state, "boundary-audit.jsonl")
+        path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         if not os.path.exists(path):
             return []
         with open(path, encoding="utf-8") as fh:
@@ -557,7 +562,7 @@ class EgressCase(unittest.TestCase):
         return out
 
     def egress_state(self):
-        path = os.path.join(self.state, ".boundary-egress")
+        path = os.path.join(self.control_dir(), ".boundary-egress")
         if not os.path.exists(path):
             return {}
         with open(path, encoding="utf-8") as fh:
@@ -1201,14 +1206,18 @@ class TestRelease(EgressCase):
             with self.subTest(label=label):
                 self.reset_state()
                 os.makedirs(self.state, mode=0o700)
+                world = structured_local_world()
+                world.seed_fixture = False
+                control = self.control_dir()
+                os.makedirs(control, mode=0o700, exist_ok=True)
+                os.chmod(control, 0o700)
                 if prep == "dir":
-                    os.chmod(self.state, 0o500)
+                    os.chmod(control, 0o500)
                 else:
-                    audit = os.path.join(self.state, "boundary-audit.jsonl")
+                    audit = os.path.join(control, "boundary-audit.jsonl")
                     with open(audit, "w", encoding="utf-8") as fh:
                         fh.write("")
                     os.chmod(audit, 0o644)
-                world = structured_local_world()
                 rc, out, err = self.run_world(
                     world, ["release", "formatcheck", "ready"],
                     env=self.coord_env())
@@ -1217,8 +1226,8 @@ class TestRelease(EgressCase):
                                  "E_AUDIT_UNAVAILABLE")
                 self.assertEqual(world.prompt_calls(), [])
                 self.assertEqual(self.all_records(), [])
-                os.chmod(self.state, 0o700)
-                audit = os.path.join(self.state, "boundary-audit.jsonl")
+                os.chmod(control, 0o700)
+                audit = os.path.join(control, "boundary-audit.jsonl")
                 if os.path.exists(audit):
                     os.chmod(audit, 0o600)
         # audit write failure inside fsync leaves no send and no consumed card
@@ -1319,10 +1328,10 @@ class TestCard(EgressCase):
         self.assertEqual([r["action"] for r in audit], ["card", "card"])
         for rec in audit:
             self.assertEqual(tuple(rec.keys()), boundary.AUDIT_FIELDS)
-        audit_path = os.path.join(self.state, "boundary-audit.jsonl")
+        audit_path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(audit_path).st_mode), 0o600)
-        est = os.path.join(self.state, ".boundary-egress")
+        est = os.path.join(self.control_dir(), ".boundary-egress")
         self.assertEqual(stat.S_IMODE(os.stat(est).st_mode), 0o600)
         with open(audit_path, encoding="utf-8") as fh:
             raw = fh.read()
@@ -1796,8 +1805,9 @@ class TestCard(EgressCase):
         self.assertEqual(self.audit_records(), [])
 
     def test_card_audit_failure_zero_prompt(self):
-        os.makedirs(self.state, mode=0o700)
-        audit = os.path.join(self.state, "boundary-audit.jsonl")
+        os.makedirs(self.control_dir(), mode=0o700, exist_ok=True)
+        os.chmod(self.control_dir(), 0o700)
+        audit = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         with open(audit, "w", encoding="utf-8") as fh:
             fh.write("")
         os.chmod(audit, 0o644)
@@ -2530,7 +2540,7 @@ class TestReviewRegressions(EgressCase):
             prompts_before = len(world.prompt_calls())
             records_before = len(self.all_records())
             audit_before = len(self.audit_records())
-            state_path = os.path.join(self.state, ".boundary-egress")
+            state_path = os.path.join(self.control_dir(), ".boundary-egress")
             with open(state_path, encoding="utf-8") as fh:
                 state = json.load(fh)
             state["blocked"] = "audit_pending"

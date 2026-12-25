@@ -535,6 +535,9 @@ class BoundaryCase(unittest.TestCase):
         self.led = Ledger()
         self.config = base_config()
 
+    def control_dir(self):
+        return os.path.join(self.trust_root, "local")
+
     def tearDown(self):
         _restore_env(self._saved_env)
         self.tmp.cleanup()
@@ -620,7 +623,7 @@ class BoundaryCase(unittest.TestCase):
         raise AssertionError("no policy json")
 
     def audit_records(self):
-        path = os.path.join(self.state, "boundary-audit.jsonl")
+        path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         if not os.path.exists(path):
             return []
         with open(path, encoding="utf-8") as fh:
@@ -715,7 +718,7 @@ class TestSensitiveDispatch(BoundaryCase):
         for forbidden in ("prompt", "summary", "result_path", "screen",
                           "tail", "crc32hex8", "lines", "bytes"):
             self.assertNotIn(forbidden, rec)
-        audit_path = os.path.join(self.state, "boundary-audit.jsonl")
+        audit_path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(audit_path).st_mode), 0o600)
         recs = self.audit_records()
@@ -935,8 +938,15 @@ class TestSensitiveDispatch(BoundaryCase):
 
     def test_audit_post_send_failure_keeps_intent_and_no_resend(self):
         world = self.remote_world()
-        with mock.patch("os.fsync", side_effect=[None, None, None,
-                                                  OSError("disk full")]):
+        fsync_calls = {"n": 0}
+
+        def fsync_fail_post_send(fd):
+            fsync_calls["n"] += 1
+            if fsync_calls["n"] == 6:
+                raise OSError("disk full")
+            return None
+
+        with mock.patch("os.fsync", side_effect=fsync_fail_post_send):
             rc, out, err = self.run_world(
                 world,
                 ["ask", "raven", "--machine", "lab",
@@ -1212,8 +1222,13 @@ class TestHumanDirectDispatch(BoundaryCase):
                          "E_CHANNEL_DENIED")
         self.assertEqual(world.prompt_calls(), [])
         world = self.make_world()
-        os.makedirs(self.state, mode=0o700, exist_ok=True)
-        os.chmod(self.state, 0o500)
+        world.seed_fixture = False
+        os.makedirs(self.control_dir(), mode=0o700, exist_ok=True)
+        os.chmod(self.control_dir(), 0o700)
+        audit = os.path.join(self.control_dir(), "boundary-audit.jsonl")
+        with open(audit, "w", encoding="utf-8") as fh:
+            fh.write("")
+        os.chmod(audit, 0o644)
         try:
             rc, out, err = self.run_world(
                 world,
@@ -1222,7 +1237,7 @@ class TestHumanDirectDispatch(BoundaryCase):
                  "--ref", "ref://local-readonly/demo-batch-07", "--json"],
                 env={"HERDR_PANE_ID": None}, stdin_tty=True)
         finally:
-            os.chmod(self.state, 0o700)
+            os.chmod(audit, 0o600)
         self.assertEqual(rc, 11)
         self.assertEqual(self.policy(out)["error_code"],
                          "E_AUDIT_UNAVAILABLE")
@@ -2561,7 +2576,7 @@ class TestRemoteFrame(BoundaryCase):
         self.assertIn("--lines", reads[0])
         self.assertEqual(reads[0][reads[0].index("--lines") + 1], "200")
         self.assertIsNone(self.led.get(sid))
-        with open(os.path.join(self.state, "boundary-audit.jsonl"),
+        with open(os.path.join(self.control_dir(), "boundary-audit.jsonl"),
                   encoding="utf-8") as fh:
             raw_audit = fh.read()
         for needle in ("f659b546", "alpha", "beta", "gamma",
@@ -3382,9 +3397,15 @@ class TestReviewRegressions(BoundaryCase):
                 state = os.path.join(
                     tempfile.mkdtemp(dir=self.tmp.name), "tasks")
                 os.makedirs(state, mode=0o700)
-                with open(os.path.join(state, marker), "w",
-                          encoding="utf-8") as fh:
+                root = tempfile.mkdtemp(dir=self.tmp.name)
+                os.chmod(root, 0o700)
+                domain = os.path.join(root, "local")
+                os.makedirs(domain, mode=0o700)
+                os.chmod(domain, 0o700)
+                marker_path = os.path.join(domain, marker)
+                with open(marker_path, "w", encoding="utf-8") as fh:
                     fh.write("{}")
+                os.chmod(marker_path, 0o600)
                 token = "hao-" + "a" * 16
                 world = make_world("revision_only")
                 rc, out, err = self.run_world(
@@ -3392,6 +3413,7 @@ class TestReviewRegressions(BoundaryCase):
                     ["wait", "w2:p5", "--token", token,
                      "--timeout", "1", "--json"],
                     env={"HAO_STATE_DIR": state,
+                         "HAO_TRUST_DIR": root,
                          "HAO_EGRESS_CONFIG": None,
                          "HERDR_PANE_ID": None})
                 self.assertEqual(rc, 11, (out, err))

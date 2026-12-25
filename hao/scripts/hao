@@ -254,22 +254,63 @@ def _boundary_mode_state():
     try:
         led = _load_module("hao_ledger", "ledger.py")
     except Exception:
-        led = None
-    sd_fn = getattr(led, "state_dir", None)
-    if callable(sd_fn):
+        return _invalid()
+    trust_fn = getattr(led, "trust_dir", None)
+    latch_fn = getattr(led, "enhanced_required", None)
+    if callable(trust_fn) and callable(latch_fn):
         try:
-            base = sd_fn()
+            base = trust_fn()
         except Exception:
             return _invalid()
+
+        state_base = None
+        sd_fn = getattr(led, "state_dir", None)
+        if callable(sd_fn):
+            try:
+                state_base = sd_fn()
+            except Exception:
+                state_base = None
+        if state_base is None:
+            state_base = os.environ.get("HAO_STATE_DIR") or None
+
+        def _legacy_task_egress():
+            if not state_base:
+                return False
+            try:
+                return os.path.lexists(
+                    os.path.join(state_base, ".boundary-egress"))
+            except Exception:
+                return True
+
+        def _absent_state():
+            try:
+                latch = latch_fn()
+            except Exception:
+                return _invalid()
+            if latch:
+                return _invalid()
+            if _legacy_task_egress():
+                return _invalid()
+            return _miss()
     else:
-        base = os.environ.get("HAO_STATE_DIR")
-        if not base:
+        sd_fn = getattr(led, "state_dir", None)
+        if callable(sd_fn):
+            try:
+                base = sd_fn()
+            except Exception:
+                return _invalid()
+        else:
+            base = os.environ.get("HAO_STATE_DIR")
+            if not base:
+                return _miss()
+
+        def _absent_state():
             return _miss()
 
     try:
         st = os.lstat(base)
     except FileNotFoundError:
-        return _miss()
+        return _absent_state()
     except OSError:
         return _invalid()
     mode = stat.S_IMODE(st.st_mode)
@@ -345,7 +386,7 @@ def _boundary_mode_state():
             dir_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY
                              | getattr(os, "O_NOFOLLOW", 0))
         except FileNotFoundError:
-            return _miss()
+            return _absent_state()
         except OSError:
             return _invalid()
         try:
@@ -355,7 +396,7 @@ def _boundary_mode_state():
                 os.close(dir_fd)
             except OSError:
                 pass
-        return res if res is not None else _miss()
+        return res if res is not None else _absent_state()
     if (mode & 0o077) != 0:
         return _invalid()
     try:
@@ -363,7 +404,7 @@ def _boundary_mode_state():
                          | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
         if mode == 0:
-            return _miss()
+            return _absent_state()
         return _invalid()
     try:
         res = _read_and_validate_egress(dir_fd)
@@ -372,7 +413,7 @@ def _boundary_mode_state():
             os.close(dir_fd)
         except OSError:
             pass
-    return res if res is not None else _miss()
+    return res if res is not None else _absent_state()
 
 
 def _boundary_enhanced_mode():
@@ -4572,7 +4613,10 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
         return _policy_from(exc)
     led = _load_module("hao_ledger", "ledger.py")
     try:
-        state_dir = led.state_dir()
+        state_dir = led.trust_dir()
+    except Exception:
+        return _policy_fail("E_AUDIT_UNAVAILABLE")
+    try:
         import stat as _stat
         if os.path.exists(state_dir):
             try:
@@ -6067,7 +6111,10 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
         fields["submit_seq"] = agent_obj.get("state_change_seq") or 0
         fields["submit_state"] = st
 
-    state_dir = led.state_dir()
+    try:
+        state_dir = led.trust_dir()
+    except led.TrustBindingError:
+        return _policy_fail("E_AUDIT_UNAVAILABLE")
     perr = _egress_audit_precheck(b, state_dir)
     if perr:
         return _policy_fail(perr)
@@ -6294,7 +6341,10 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
         fields["submit_seq"] = agent_obj.get("state_change_seq") or 0
         fields["submit_state"] = st
 
-    state_dir = led.state_dir()
+    try:
+        state_dir = led.trust_dir()
+    except led.TrustBindingError:
+        return _policy_fail("E_AUDIT_UNAVAILABLE")
     perr = _egress_audit_precheck(b, state_dir)
     if perr:
         return _policy_fail(perr)
@@ -6372,7 +6422,11 @@ def cmd_release(ticket_id, choice=None):
     bmode = _boundary_mode_state()[0]
     enhanced = bmode != "default"
     led = _load_module("hao_ledger", "ledger.py")
-    perr = _egress_audit_precheck(b, led.state_dir())
+    try:
+        trust_state_dir = led.trust_dir()
+    except led.TrustBindingError:
+        return _policy_fail("E_AUDIT_UNAVAILABLE")
+    perr = _egress_audit_precheck(b, trust_state_dir)
     if perr:
         return _policy_fail(perr)
     if not _trusted_caller_allowed(caller, ("trusted_coordinator",)):
@@ -6876,6 +6930,21 @@ def _tidy_cancelled(force=False):
 
 def _any_active_protected_records(active_only=True):
     led = _load_module("hao_ledger", "ledger.py")
+    trust_fn = getattr(led, "trust_dir", None)
+    if callable(trust_fn):
+        try:
+            control = trust_fn()
+        except Exception:
+            return True
+        try:
+            control_names = os.listdir(control)
+        except FileNotFoundError:
+            control_names = []
+        except Exception:
+            return True
+        if (".boundary-egress" in control_names
+                or "boundary-audit.jsonl" in control_names):
+            return True
     base = led.state_dir()
     try:
         names = os.listdir(base)
@@ -6886,8 +6955,6 @@ def _any_active_protected_records(active_only=True):
         # degradation; it does not prove that protected records exist.
         # Actual unreadable or corrupt records are handled below.
         return False
-    if ".boundary-egress" in names or "boundary-audit.jsonl" in names:
-        return True
     for fn in names:
         if not fn.endswith(".json"):
             continue
@@ -9113,7 +9180,11 @@ BOUNDARY_DOCTOR_SCOPE = "hao_only_remote_disk_isolated_not_pane_acl"
 def _doctor_audit_check(b):
     """Read-only check that the session audit target is writable."""
     import stat
-    path = b.default_audit_path()
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        path = b.default_audit_path(state_dir=led.trust_dir())
+    except Exception:
+        return "fail"
     parent = os.path.dirname(path)
     try:
         if os.path.lexists(path):

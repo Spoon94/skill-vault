@@ -55,7 +55,7 @@ class RoutesCase(BoundaryCase):
         return env
 
     def egress_state(self):
-        path = os.path.join(self.state, ".boundary-egress")
+        path = os.path.join(self.trust_dir(), ".boundary-egress")
         if not os.path.exists(path):
             return {}
         with open(path, encoding="utf-8") as fh:
@@ -157,8 +157,9 @@ class RoutesCase(BoundaryCase):
     @contextlib.contextmanager
     def held_boundary_lock(self, world, trigger, mutate):
         """Hold the ledger lock while mutate() runs at a chosen call point."""
-        os.makedirs(self.state, mode=0o700, exist_ok=True)
-        lock_path = os.path.join(self.state, ".boundary.lock")
+        os.makedirs(self.trust_dir(), mode=0o700, exist_ok=True)
+        os.chmod(self.trust_dir(), 0o700)
+        lock_path = os.path.join(self.trust_dir(), ".boundary.lock")
         lf = open(lock_path, "a+")
         os.chmod(lock_path, 0o600)
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
