@@ -393,20 +393,16 @@ def _validate_response(data, req_id, op):
     return data
 
 
-def _kill_group_and_reap(proc):
+def _kill_group_and_reap(proc, pgid=None):
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+        except Exception:
+            pass
     if proc is None:
         return
-    try:
-        if proc.poll() is None:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except OSError:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-    except Exception:
-        pass
     try:
         proc.wait(timeout=1.0)
     except Exception:
@@ -442,11 +438,13 @@ def rpc_call(command, payload, timeout_s=DEFAULT_TIMEOUT):
     except (TypeError, ValueError):
         timeout = DEFAULT_TIMEOUT
     proc = None
+    pgid = None
     sel = None
     try:
         proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, start_new_session=True, bufsize=0)
+        pgid = proc.pid
         sel = selectors.DefaultSelector()
         stdin_fd = proc.stdin.fileno()
         stdout_fd = proc.stdout.fileno()
@@ -578,7 +576,7 @@ def rpc_call(command, payload, timeout_s=DEFAULT_TIMEOUT):
                         stream.close()
                 except Exception:
                     pass
-            _kill_group_and_reap(proc)
+            _kill_group_and_reap(proc, pgid)
 
 
 def _receipts_dir(domain_base):

@@ -2078,6 +2078,86 @@ def _done_controlled(rec, sid, raw_token, summary, final):
     return 0
 
 
+def _locate_receipt_ledger_dir(sid, token):
+    """Locate a paired receipt task (receipt_version == 1) across task dirs.
+
+    Only records with ``receipt_version == 1`` are eligible; local
+    controlled wait stays scoped to the current task directory.
+    """
+    try:
+        _led = _load_module("hao_ledger", "ledger.py")
+    except Exception:
+        return None
+    dirs = []
+    try:
+        ent = _led.read_origin_locator(sid)
+    except Exception:
+        ent = None
+    if isinstance(ent, dict):
+        cand = ent.get("ledger_dir")
+        if isinstance(cand, str) and os.path.isabs(cand):
+            rd = os.path.realpath(cand)
+            try:
+                ost = os.lstat(rd)
+            except OSError:
+                ost = None
+            safe_fn = getattr(_led, "_is_private_0700_dir", None)
+            if callable(safe_fn):
+                safe = safe_fn(ost)
+            else:
+                safe = (ost is not None and stat.S_ISDIR(ost.st_mode)
+                        and not stat.S_ISLNK(ost.st_mode)
+                        and ost.st_uid == os.geteuid()
+                        and stat.S_IMODE(ost.st_mode) == 0o700)
+            if safe:
+                dirs.append(rd)
+    try:
+        ptr_dir = _led.read_locator_target(sid)
+    except Exception:
+        ptr_dir = None
+    if ptr_dir:
+        dirs.append(ptr_dir)
+    seen = set()
+    for base in dirs:
+        try:
+            key = os.path.realpath(base)
+        except Exception:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        fd = None
+        rec = None
+        try:
+            path = os.path.join(base, sid + ".json")
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode)
+                    or (hasattr(os, "getuid") and st.st_uid != os.getuid())):
+                continue
+            with os.fdopen(fd, "rb") as fh:
+                fd = None
+                rec = json.loads(fh.read())
+        except Exception:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
+            continue
+        if not isinstance(rec, dict) or not _is_new_controlled(rec):
+            continue
+        if rec.get("receipt_version") != 1:
+            continue
+        if str(rec.get("shortid") or "") != str(sid):
+            continue
+        if isinstance(token, str) and token.startswith("hao-"):
+            if not hmac.compare_digest(str(rec.get("token") or ""), token):
+                continue
+        return base
+    return None
+
+
 def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     b = _boundary()
     rec0, rerr = _read_controlled_rec_strict(sid)
@@ -2086,7 +2166,7 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     if rec0 is None:
         tok_hint = (token_arg if isinstance(token_arg, str)
                     and token_arg.startswith("hao-") else None)
-        loc = _find_controlled_ledger_dir(sid, tok_hint)
+        loc = _locate_receipt_ledger_dir(sid, tok_hint)
         if loc is not None:
             try:
                 _led0 = _load_module("hao_ledger", "ledger.py")
@@ -2434,7 +2514,7 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     if rec_probe is None and probe_err is None and sid_probe.startswith("c"):
         tok_hint = (token if isinstance(token, str)
                     and token.startswith("hao-") else None)
-        loc_probe = _find_controlled_ledger_dir(sid_probe, tok_hint)
+        loc_probe = _locate_receipt_ledger_dir(sid_probe, tok_hint)
         if loc_probe is not None:
             had = "HAO_STATE_DIR" in os.environ
             old = os.environ.get("HAO_STATE_DIR")
@@ -2446,6 +2526,10 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
                     os.environ["HAO_STATE_DIR"] = old
                 else:
                     os.environ.pop("HAO_STATE_DIR", None)
+            if not (isinstance(rec_probe, dict)
+                    and rec_probe.get("receipt_version") == 1):
+                rec_probe = None
+                probe_err = None
     if rec_probe is not None and _is_new_controlled(rec_probe):
         if (mode == "file" or no_agent or accept_unknown or as_human
                 or _direct_human):

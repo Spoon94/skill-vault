@@ -5589,7 +5589,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         "expected_terminal_id": target_terminal_id,
     }
     try:
-        led.ensure_task_dir()
+        led.ensure_task_dir(private=True)
     except Exception:
         return fail(8, "task ledger unavailable")
     try:
@@ -5727,6 +5727,23 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                         busy = True
                     if busy:
                         early = fail(6, "target pane already has an active task")
+                if early is None:
+                    try:
+                        pobj_f, ag_f = _receipt_fetch_target_live(
+                            run_herdr, pane, M)
+                    except Exception:
+                        pobj_f, ag_f = None, None
+                    final_ok = (
+                        pobj_f is not None and ag_f is not None
+                        and _receipt_target_live_check(
+                            pobj_f, ag_f, expected_label=label,
+                            expected_agent_name=target_agent_name,
+                            expected_session_digest=sess_r,
+                            expected_terminal_id=tid_r,
+                            expected_label_name=target_name)
+                        and _remote_target_binding_ok(led_mod, fields))
+                    if not final_ok:
+                        early = _policy_fail("E_TRUST_BINDING")
                 if early is None:
                     try:
                         l.create_controlled_exclusive(csid, fields)
@@ -9585,10 +9602,9 @@ def _sanitize_status_trust_value(value, key=None):
                 continue
             if k in _STATUS_TRUST_DROP_KEYS:
                 continue
-            if k in ("name", "comm"):
+            if k in ("name", "label", "agent"):
                 if isinstance(v, str):
-                    out[k] = (v if _STATUS_TRUST_TOKEN_RE.fullmatch(v)
-                              else "-")
+                    out[k] = ("-" if ("/" in v or len(v) > 120) else v)
                 else:
                     out[k] = _sanitize_status_trust_value(v, k)
                 continue
@@ -9822,58 +9838,97 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                 info["communication"] = _status_communication(
                     pane, label, machine, diag_probe, None,
                     pane_obj=pane_obj, agent_obj=ag)
+    s_info = info
     if show_trust:
-        info = _sanitize_status_trust_info(info)
+        s_info = _sanitize_status_trust_info(info)
     if _JSON_OUTPUT and not text_mode:
-        info["ok"] = True
+        s_info["ok"] = True
     if text_mode:
-        print(f"pane: {pane}")
-        print(f"label: {label or '-'}")
-        print(f"agent: {agent or '-'} status: {agent_status or '-'} name: {name or '-'} presence: {info['presence']}")
-        print(f"role: {role or '-'} tier: {tier or '-'} group: {group or '-'}")
         if show_trust:
-            print(f"trust: {info['effective_trust']} {info['trust_state']}")
-            if "binding" in info:
-                hint = info.get("binding_hint")
+            def _disp(key, default="-"):
+                value = s_info.get(key)
+                return default if value is None else value
+
+            print(f"pane: {_disp('pane_id')}")
+            print(f"label: {_disp('label') or '-'}")
+            print(
+                f"agent: {_disp('agent') or '-'} "
+                f"status: {_disp('agent_status') or '-'} "
+                f"name: {_disp('name') or '-'} "
+                f"presence: {_disp('presence')}")
+            print(
+                f"role: {_disp('role') or '-'} "
+                f"tier: {_disp('tier') or '-'} "
+                f"group: {_disp('group') or '-'}")
+            print(
+                f"trust: {_disp('effective_trust')} "
+                f"{_disp('trust_state')}")
+            if "binding" in s_info:
+                hint = s_info.get("binding_hint")
                 if hint:
-                    print(f"binding: {info['binding']} ({hint})")
+                    print(f"binding: {s_info['binding']} ({hint})")
                 else:
-                    print(f"binding: {info['binding']}")
-            if "caller_binding" in info:
-                print(f"caller_binding: {info['caller_binding']}")
-            if "communication" in info:
-                c = info["communication"]
+                    print(f"binding: {s_info['binding']}")
+            if "caller_binding" in s_info:
+                print(f"caller_binding: {s_info['caller_binding']}")
+            if "communication" in s_info:
+                c = s_info["communication"]
                 print(
                     "communication: "
                     f"say={str(c['can_say']).lower()} ({c['say_reason']}) "
                     f"ask={str(c['can_ask']).lower()} ({c['ask_reason']}) "
                     f"repair_side={c['repair_side']} "
                     f"mode={c['mode']} route={c['route']}")
-            if "legacy_review" in info:
-                print(f"legacy_review: {info['legacy_review']}")
-        tasks = info["tasks"]
-        print(f"tasks: running={len(tasks['running'])} done={tasks['done']} "
-              f"cancelled={tasks['cancelled']}")
-        for t in tasks["running"]:
-            orphan = " orphan" if t.get("orphan") else ""
-            print(f"  {t['shortid']} age={t['age_s']}s{orphan}")
-            if t.get("suspected_missing_done"):
-                print(f"peer has finished but task {t['shortid']} is still running: "
-                      f"it may have missed the completion signal; run {read_cmd} first")
-        if proc_items:
-            proc_items = info.get("processes", {}).get("items") or []
-        if proc_items:
-            if show_trust:
-                print(f"pane still has {len(proc_items)} process(es): " +
-                      ", ".join(
-                          f"{p.get('pid')} {p.get('kind', 'process')}"
-                          for p in proc_items))
+            if "legacy_review" in s_info:
+                print(f"legacy_review: {s_info['legacy_review']}")
+            tasks = s_info.get("tasks") or {
+                "running": [], "done": 0, "cancelled": 0}
+            print(f"tasks: running={len(tasks.get('running') or [])} "
+                  f"done={tasks.get('done', 0)} "
+                  f"cancelled={tasks.get('cancelled', 0)}")
+            disp_pane = _disp("pane_id")
+            disp_machine = _disp("machine")
+            if disp_machine and disp_machine != "local":
+                safe_read_cmd = (
+                    f"herdr --machine {disp_machine} pane read {disp_pane}")
             else:
+                safe_read_cmd = f"herdr pane read {disp_pane}"
+            for t in tasks.get("running") or []:
+                orphan = " orphan" if t.get("orphan") else ""
+                print(f"  {t.get('shortid', '-')} "
+                      f"age={t.get('age_s', 0)}s{orphan}")
+                if t.get("suspected_missing_done"):
+                    print(
+                        f"peer has finished but task {t.get('shortid', '-')} "
+                        f"is still running: it may have missed the completion "
+                        f"signal; run {safe_read_cmd} first")
+            proc_items_s = (s_info.get("processes") or {}).get("items") or []
+            if proc_items_s:
+                print(
+                    f"pane still has {len(proc_items_s)} process(es): " +
+                    ", ".join(
+                        f"{p.get('pid')} {p.get('kind', 'process')}"
+                        for p in proc_items_s))
+        else:
+            print(f"pane: {pane}")
+            print(f"label: {label or '-'}")
+            print(f"agent: {agent or '-'} status: {agent_status or '-'} name: {name or '-'} presence: {info['presence']}")
+            print(f"role: {role or '-'} tier: {tier or '-'} group: {group or '-'}")
+            tasks = info["tasks"]
+            print(f"tasks: running={len(tasks['running'])} done={tasks['done']} "
+                  f"cancelled={tasks['cancelled']}")
+            for t in tasks["running"]:
+                orphan = " orphan" if t.get("orphan") else ""
+                print(f"  {t['shortid']} age={t['age_s']}s{orphan}")
+                if t.get("suspected_missing_done"):
+                    print(f"peer has finished but task {t['shortid']} is still running: "
+                          f"it may have missed the completion signal; run {read_cmd} first")
+            if proc_items:
                 print(f"pane still has {len(proc_items)} process(es): " +
                       ", ".join(f"{p['pid']} {p['command'][:40]}"
                                 for p in proc_items))
     else:
-        print(json.dumps(info, ensure_ascii=False))
+        print(json.dumps(s_info, ensure_ascii=False))
     return 0
 
 def cmd_say(target, text, strict=False, machine=None, classification=None):

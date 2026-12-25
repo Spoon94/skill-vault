@@ -8,6 +8,7 @@ The ledger is runtime-only: it lives in a system temporary directory, only
 exists while tasks do, and is removed as soon as a waiter/result consumes it.
 The state directory is resolved per call (env changes take effect immediately).
 """
+import base64
 import errno
 import fcntl
 import hashlib
@@ -187,13 +188,34 @@ def _ensure_dir():
     return base
 
 
-def ensure_task_dir():
+def _is_private_0700_dir(st):
+    """Shared private directory predicate: non-symlink dir, euid, exact 0700."""
+    return (st is not None
+            and stat.S_ISDIR(st.st_mode)
+            and not stat.S_ISLNK(st.st_mode)
+            and st.st_uid == os.geteuid()
+            and stat.S_IMODE(st.st_mode) == 0o700)
+
+
+def _task_dir_mode_ok(st, private_required):
+    if st is None:
+        return False
+    if private_required:
+        return _is_private_0700_dir(st)
+    return (stat.S_ISDIR(st.st_mode)
+            and not stat.S_ISLNK(st.st_mode)
+            and st.st_uid == os.geteuid()
+            and (stat.S_IMODE(st.st_mode) & 0o022) == 0)
+
+
+def ensure_task_dir(private=False):
     """Create or verify the task directory before a write reservation lock.
 
     Missing directories (including missing parents) are created at 0700
-    without chmodding pre-existing ancestors or directories.  An existing
-    task directory must be a real directory owned by euid and not group or
-    world writable; it is never chmodded in place.
+    without chmodding pre-existing ancestors or directories.  By default an
+    existing task directory must be a real directory owned by euid and not
+    group or world writable; paired remote paths require exact private 0700
+    via ``private=True``.  Pre-existing directories are never chmodded.
     """
     base = state_dir()
     if not isinstance(base, str) or not os.path.isabs(base):
@@ -205,10 +227,9 @@ def ensure_task_dir():
     except OSError as exc:
         raise OSError("task ledger dir unreadable") from exc
     if st is not None:
-        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
-                or st.st_uid != os.geteuid()
-                or (stat.S_IMODE(st.st_mode) & 0o022) != 0):
-            raise OSError("task ledger dir unsafe")
+        if not _task_dir_mode_ok(st, private):
+            raise OSError("task ledger dir permissions"
+                          if private else "task ledger dir unsafe")
         return base
     missing = []
     cur = base
@@ -239,17 +260,17 @@ def ensure_task_dir():
                 raise OSError("task ledger dir unsafe")
             if created:
                 os.chmod(d, 0o700)
-            elif (stat.S_IMODE(dst.st_mode) & 0o022) != 0:
-                raise OSError("task ledger dir unsafe")
+            elif not _task_dir_mode_ok(dst, private):
+                raise OSError("task ledger dir permissions"
+                              if private else "task ledger dir unsafe")
     except OSError:
         raise
     except Exception as exc:
         raise OSError("task ledger dir create failed") from exc
     st = os.lstat(base)
-    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.geteuid()
-            or (stat.S_IMODE(st.st_mode) & 0o022) != 0):
-        raise OSError("task ledger dir unsafe")
+    if not _task_dir_mode_ok(st, private):
+        raise OSError("task ledger dir permissions"
+                      if private else "task ledger dir unsafe")
     return base
 
 
@@ -495,6 +516,8 @@ TRUST_PENDING_PREFIX = ".trust-pending."
 TRUST_REVOKED_NAME = ".trust-revoked"
 DOMAIN_MANIFEST_NAME = ".domain"
 TRUST_ORIGINS_DIR = "receipt-origins"
+TRUST_BINDINGS_TXN_NAME = ".bindings-txn.json"
+_BINDINGS_TXN_MAX_BYTES = 8 * 1024 * 1024
 _TRUST_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TRUST_GRANT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _ORIGIN_SID_RE = re.compile(r"^[0-9a-f]{12}$")
@@ -658,6 +681,18 @@ def _write_domain_manifest(base, manifest, name, sync_dir=True):
             raise
         raise TrustBindingWriteError(
             "trust domain manifest write failed") from exc
+    except BaseException:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
     if sync_dir:
         try:
             _fsync_dir(base)
@@ -1070,6 +1105,355 @@ def _validate_trust_bindings_table(data):
     return data
 
 
+def _raw_fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _raw_atomic_write_file(dir_path, filename, raw_bytes):
+    """Low-level atomic replace helper used by journal and rollback paths."""
+    if not isinstance(raw_bytes, (bytes, bytearray)):
+        raise TrustBindingWriteError("trust binding raw write type")
+    raw = bytes(raw_bytes)
+    path = os.path.join(dir_path, filename)
+    tmp = None
+    fd = None
+    replaced = False
+    try:
+        for _ in range(16):
+            cand = os.path.join(
+                dir_path, f".{filename}.tmp.{secrets.token_hex(8)}")
+            try:
+                fd = os.open(
+                    cand, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                    | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                tmp = cand
+                break
+            except FileExistsError:
+                continue
+        if tmp is None or fd is None:
+            raise TrustBindingWriteError("trust binding temp allocation")
+        _trust_write_all(fd, raw)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, path)
+        replaced = True
+        tmp = None
+    except Exception as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if isinstance(exc, TrustBindingWriteError):
+            raise
+        raise TrustBindingWriteError("trust binding raw write failed") from exc
+    except BaseException:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
+    try:
+        _raw_fsync_dir(dir_path)
+    except OSError as exc:
+        raise TrustBindingWriteError(
+            "trust binding raw directory sync failed") from exc
+
+
+def _read_private_raw_file(path, label, max_bytes=8 * 1024 * 1024):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        raise TrustBindingError(f"trust {label} unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600):
+        raise TrustBindingError(f"trust {label} permissions")
+    if st.st_size > max_bytes:
+        raise TrustBindingError(f"trust {label} unreadable")
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600):
+            raise TrustBindingError(f"trust {label} permissions")
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(max_bytes + 1)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError(f"trust {label} unreadable") from exc
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > max_bytes:
+        raise TrustBindingError(f"trust {label} unreadable")
+    return raw
+
+
+def _parse_manifest_raw(raw, name):
+    try:
+        data = json.loads(raw.decode("utf-8"),
+                          object_pairs_hook=_trust_binding_pairs)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError("trust domain manifest unreadable") from exc
+    _validate_domain_manifest(data, name)
+    return data
+
+
+def _parse_table_raw(raw):
+    try:
+        data = json.loads(raw.decode("utf-8"),
+                          object_pairs_hook=_trust_binding_pairs)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError("trust binding table unreadable") from exc
+    return _validate_trust_bindings_table(data)
+
+
+_TXN_KEYS = frozenset({
+    "version", "kind", "domain_id", "old_table_b64", "old_manifest_b64",
+    "new_table_b64", "new_manifest_b64"})
+
+
+def _read_binding_txn(base):
+    """Strictly read and validate the binding transaction journal."""
+    name = domain_name()
+    path = os.path.join(base, TRUST_BINDINGS_TXN_NAME)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        raise TrustBindingError(
+            "trust binding transaction unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600):
+        raise TrustBindingError("trust binding transaction permissions")
+    if st.st_size > _BINDINGS_TXN_MAX_BYTES:
+        raise TrustBindingError("trust binding transaction unreadable")
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600):
+            raise TrustBindingError(
+                "trust binding transaction permissions")
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(_BINDINGS_TXN_MAX_BYTES + 1)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError(
+            "trust binding transaction unreadable") from exc
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > _BINDINGS_TXN_MAX_BYTES:
+        raise TrustBindingError("trust binding transaction unreadable")
+    try:
+        data = json.loads(raw.decode("utf-8"),
+                          object_pairs_hook=_trust_binding_pairs)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError(
+            "trust binding transaction unreadable") from exc
+    if not isinstance(data, dict) or set(data) != _TXN_KEYS:
+        raise TrustBindingError("trust binding transaction schema")
+    if (data.get("version") != 1
+            or isinstance(data.get("version"), bool)):
+        raise TrustBindingError("trust binding transaction version")
+    kind = data.get("kind")
+    if kind not in ("write", "remove"):
+        raise TrustBindingError("trust binding transaction kind")
+    domain_id = data.get("domain_id")
+    if (not isinstance(domain_id, str)
+            or not _TRUST_GRANT_ID_RE.fullmatch(domain_id)):
+        raise TrustBindingError("trust binding transaction domain")
+
+    def _dec(key, allow_empty):
+        val = data.get(key)
+        if not isinstance(val, str):
+            raise TrustBindingError("trust binding transaction field")
+        if val == "":
+            if allow_empty:
+                return None
+            raise TrustBindingError("trust binding transaction field")
+        if len(val) > _BINDINGS_TXN_MAX_BYTES:
+            raise TrustBindingError("trust binding transaction too large")
+        try:
+            decoded = base64.b64decode(val.encode("ascii"), validate=True)
+        except Exception as exc:
+            raise TrustBindingError(
+                "trust binding transaction encoding") from exc
+        if len(decoded) > _BINDINGS_TXN_MAX_BYTES:
+            raise TrustBindingError("trust binding transaction too large")
+        return decoded
+
+    old_table = _dec("old_table_b64", True)
+    old_manifest = _dec("old_manifest_b64", False)
+    new_table = _dec("new_table_b64", False)
+    new_manifest = _dec("new_manifest_b64", False)
+    if old_manifest is None or new_table is None or new_manifest is None:
+        raise TrustBindingError("trust binding transaction field")
+    total = (len(old_manifest) + len(new_table) + len(new_manifest)
+             + (len(old_table) if old_table is not None else 0))
+    if total > _BINDINGS_TXN_MAX_BYTES:
+        raise TrustBindingError("trust binding transaction too large")
+    new_manifest_obj = _parse_manifest_raw(new_manifest, name)
+    if new_manifest_obj.get("domain_id") != domain_id:
+        raise TrustBindingError("trust binding transaction domain")
+    new_seal = new_manifest_obj.get("table_seal")
+    if (not isinstance(new_seal, str)
+            or not _TRUST_HEX64_RE.fullmatch(new_seal)
+            or not hmac.compare_digest(
+                _table_seal(domain_id, new_table), new_seal)):
+        raise TrustBindingError("trust binding transaction seal")
+    new_table_obj = _parse_table_raw(new_table)
+    old_manifest_obj = _parse_manifest_raw(old_manifest, name)
+    if old_manifest_obj.get("domain_id") != domain_id:
+        raise TrustBindingError("trust binding transaction domain")
+    old_table_obj = None
+    if old_table is not None:
+        old_seal = old_manifest_obj.get("table_seal")
+        if (not isinstance(old_seal, str)
+                or not _TRUST_HEX64_RE.fullmatch(old_seal)
+                or not hmac.compare_digest(
+                    _table_seal(domain_id, old_table), old_seal)):
+            raise TrustBindingError("trust binding transaction seal")
+        old_table_obj = _parse_table_raw(old_table)
+    elif "table_seal" in old_manifest_obj:
+        raise TrustBindingError("trust binding transaction seal")
+    old_keys = (set(old_table_obj["bindings"].keys())
+                if old_table_obj is not None else set())
+    new_keys = set(new_table_obj["bindings"].keys())
+    expected_kind = ("remove" if (old_table_obj is not None
+                                  and new_keys < old_keys) else "write")
+    if kind != expected_kind:
+        raise TrustBindingError("trust binding transaction kind")
+    return {
+        "version": 1, "kind": kind, "domain_id": domain_id,
+        "old_table": old_table, "old_manifest": old_manifest,
+        "new_table": new_table, "new_manifest": new_manifest,
+    }
+
+
+def _write_binding_txn(base, kind, domain_id, old_table, old_manifest,
+                       new_table, new_manifest):
+    entry = {
+        "version": 1, "kind": kind, "domain_id": domain_id,
+        "old_table_b64": (base64.b64encode(old_table).decode("ascii")
+                          if old_table is not None else ""),
+        "old_manifest_b64": base64.b64encode(old_manifest).decode("ascii"),
+        "new_table_b64": base64.b64encode(new_table).decode("ascii"),
+        "new_manifest_b64": base64.b64encode(new_manifest).decode("ascii"),
+    }
+    raw = json.dumps(entry, ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    if len(raw) > _BINDINGS_TXN_MAX_BYTES:
+        raise TrustBindingWriteError("trust binding transaction too large")
+    _raw_atomic_write_file(base, TRUST_BINDINGS_TXN_NAME, raw)
+    return entry
+
+
+def _recover_binding_txn_locked(base):
+    """Recover one leftover binding transaction; caller MUST hold L2."""
+    journal = os.path.join(base, TRUST_BINDINGS_TXN_NAME)
+    try:
+        os.lstat(journal)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise TrustBindingError(
+            "trust binding transaction unreadable") from exc
+    entry = _read_binding_txn(base)
+    if entry is None:
+        return False
+    try:
+        if entry["kind"] == "remove":
+            _raw_atomic_write_file(
+                base, TRUST_BINDINGS_NAME, entry["new_table"])
+            _raw_atomic_write_file(
+                base, DOMAIN_MANIFEST_NAME, entry["new_manifest"])
+        else:
+            if entry["old_table"] is None:
+                try:
+                    os.remove(os.path.join(base, TRUST_BINDINGS_NAME))
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise TrustBindingWriteError(
+                        "trust binding transaction recovery failed") from exc
+            else:
+                _raw_atomic_write_file(
+                    base, TRUST_BINDINGS_NAME, entry["old_table"])
+            _raw_atomic_write_file(
+                base, DOMAIN_MANIFEST_NAME, entry["old_manifest"])
+    except (TrustBindingError, TrustBindingWriteError):
+        raise
+    except Exception as exc:
+        raise TrustBindingWriteError(
+            "trust binding transaction recovery failed") from exc
+    try:
+        _raw_fsync_dir(base)
+    except OSError as exc:
+        raise TrustBindingWriteError(
+            "trust binding transaction recovery sync failed") from exc
+    try:
+        os.remove(journal)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise TrustBindingWriteError(
+            "trust binding transaction recovery unlink failed") from exc
+    try:
+        _raw_fsync_dir(base)
+    except OSError:
+        pass
+    return True
+
+
+def recover_trust_txn_locked(base=None):
+    """Public alias: recover a leftover transaction; caller holds L2."""
+    base = trust_dir() if base is None else base
+    return _recover_binding_txn_locked(base)
+
+
 def load_trust_bindings():
     """Read the binding table without taking a lock.
 
@@ -1089,6 +1473,32 @@ def load_trust_bindings():
             "trust binding directory unreadable") from exc
     if _trust_dir_lstat(base) is None:
         return None
+    journal_path = os.path.join(base, TRUST_BINDINGS_TXN_NAME)
+    try:
+        os.lstat(journal_path)
+        journal_present = True
+    except FileNotFoundError:
+        journal_present = False
+    except Exception as exc:
+        raise TrustBindingError(
+            "trust binding transaction unreadable") from exc
+    if journal_present:
+        entry = _read_binding_txn(base)
+        if entry is not None:
+            cur_table = _read_private_raw_file(
+                os.path.join(base, TRUST_BINDINGS_NAME),
+                "trust binding table")
+            cur_manifest = _read_private_raw_file(
+                os.path.join(base, DOMAIN_MANIFEST_NAME), "domain manifest")
+            if (cur_table == entry["new_table"]
+                    and cur_manifest == entry["new_manifest"]):
+                return _parse_table_raw(entry["new_table"])
+            if (cur_table == entry["old_table"]
+                    and cur_manifest == entry["old_manifest"]):
+                if entry["old_table"] is None:
+                    return None
+                return _parse_table_raw(entry["old_table"])
+            raise TrustBindingError("binding transaction in progress")
     manifest = _read_domain_manifest(base, name)
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     try:
@@ -1150,65 +1560,109 @@ def _trust_binding_write_dir():
 
 
 def write_trust_bindings(data):
-    """Atomically replace the binding table and update the domain seal."""
+    """Transactionally replace the binding table and its domain seal."""
     _validate_trust_bindings_table(data)
     base = _trust_binding_write_dir()
     name = domain_name()
-    manifest = _read_domain_manifest(base, name)
-    path = os.path.join(base, TRUST_BINDINGS_NAME)
-    if manifest is None:
-        if os.path.lexists(path):
+    _recover_binding_txn_locked(base)
+    table_path = os.path.join(base, TRUST_BINDINGS_NAME)
+    manifest_path = os.path.join(base, DOMAIN_MANIFEST_NAME)
+    manifest_raw = _read_private_raw_file(manifest_path, "domain manifest")
+    if manifest_raw is None:
+        if os.path.lexists(table_path):
             raise TrustBindingError("trust domain manifest missing")
         ensure_domain_manifest(base)
-        manifest = _read_domain_manifest(base, name)
-        if manifest is None:
+        manifest_raw = _read_private_raw_file(
+            manifest_path, "domain manifest")
+        if manifest_raw is None:
             raise TrustBindingError("trust domain manifest missing")
+    manifest = _parse_manifest_raw(manifest_raw, name)
     domain_id = _validate_domain_manifest(manifest, name)
-    raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
-                     separators=(",", ":")).encode("ascii")
-    seal = _table_seal(domain_id, raw)
-    tmp = None
-    fd = None
-    replaced = False
+    old_table_raw = _read_private_raw_file(table_path, "trust binding table")
+    old_table_parsed = None
+    snapshot_table_raw = old_table_raw
+    snapshot_manifest_raw = manifest_raw
+    consistent_old = True
+    if old_table_raw is not None:
+        seal = manifest.get("table_seal")
+        if (not isinstance(seal, str)
+                or not _TRUST_HEX64_RE.fullmatch(seal)
+                or not hmac.compare_digest(
+                    _table_seal(domain_id, old_table_raw), seal)):
+            consistent_old = False
+        else:
+            try:
+                old_table_parsed = _parse_table_raw(old_table_raw)
+            except TrustBindingError:
+                consistent_old = False
+    elif "table_seal" in manifest:
+        consistent_old = False
+    if not consistent_old:
+        old_table_parsed = None
+        snapshot_table_raw = None
+        clean_manifest = dict(manifest)
+        clean_manifest.pop("table_seal", None)
+        snapshot_manifest_raw = json.dumps(
+            clean_manifest, ensure_ascii=True, sort_keys=True,
+            separators=(",", ":")).encode("ascii")
+    new_raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
+                         separators=(",", ":")).encode("ascii")
+    new_manifest = dict(manifest)
+    new_manifest["table_seal"] = _table_seal(domain_id, new_raw)
+    _validate_domain_manifest(new_manifest, name)
+    new_manifest_raw = json.dumps(
+        new_manifest, ensure_ascii=True, sort_keys=True,
+        separators=(",", ":")).encode("ascii")
+    old_keys = (set(old_table_parsed["bindings"].keys())
+                if old_table_parsed is not None else set())
+    new_keys = set(data["bindings"].keys())
+    kind = ("remove" if (old_table_parsed is not None
+                         and new_keys < old_keys) else "write")
+    journal_path = os.path.join(base, TRUST_BINDINGS_TXN_NAME)
     try:
-        for _ in range(16):
-            candidate = os.path.join(
-                base, f"{TRUST_BINDINGS_NAME}.tmp.{secrets.token_hex(8)}")
-            try:
-                fd = os.open(candidate,
-                             os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                tmp = candidate
-                break
-            except FileExistsError:
-                continue
-        if tmp is None or fd is None:
-            raise TrustBindingWriteError("trust binding temp allocation")
-        written = 0
-        while written < len(raw):
-            written += os.write(fd, raw[written:])
-        os.fsync(fd)
-        os.close(fd)
-        fd = None
-        os.replace(tmp, path)
-        replaced = True
-        tmp = None
+        _write_binding_txn(
+            base, kind, domain_id, snapshot_table_raw,
+            snapshot_manifest_raw, new_raw, new_manifest_raw)
     except Exception as exc:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp is not None and not replaced:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
         if isinstance(exc, TrustBindingWriteError):
             raise
-        raise TrustBindingWriteError("trust binding write failed") from exc
-    new_manifest = dict(manifest)
-    new_manifest["table_seal"] = seal
-    _write_domain_manifest(base, new_manifest, name, sync_dir=False)
+        raise TrustBindingWriteError(
+            "trust binding transaction write failed") from exc
+    try:
+        _raw_atomic_write_file(base, TRUST_BINDINGS_NAME, new_raw)
+        _write_domain_manifest(base, new_manifest, name, sync_dir=False)
+    except Exception as exc:
+        try:
+            if snapshot_table_raw is None:
+                try:
+                    os.remove(table_path)
+                except FileNotFoundError:
+                    pass
+            else:
+                _raw_atomic_write_file(
+                    base, TRUST_BINDINGS_NAME, snapshot_table_raw)
+            _raw_atomic_write_file(
+                base, DOMAIN_MANIFEST_NAME, snapshot_manifest_raw)
+            _raw_fsync_dir(base)
+            try:
+                os.remove(journal_path)
+            except FileNotFoundError:
+                pass
+            try:
+                _raw_fsync_dir(base)
+            except OSError:
+                pass
+        except Exception:
+            pass
+        raise TrustBindingWriteError(
+            "trust binding transaction rolled back") from exc
+    try:
+        os.remove(journal_path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise TrustBindingWriteError(
+            "trust binding transaction commit failed") from exc
     try:
         _fsync_dir(base)
     except Exception as exc:
@@ -1228,6 +1682,7 @@ def remove_trust_bindings_file():
             "trust binding directory unreadable") from exc
     if _trust_dir_lstat(base) is None:
         return
+    _recover_binding_txn_locked(base)
     manifest = _read_domain_manifest(base, name)
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     removed = True
@@ -1253,9 +1708,7 @@ def _origin_ledger_dir_safe(path):
         st = os.lstat(real)
     except OSError:
         return None
-    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.geteuid()
-            or (stat.S_IMODE(st.st_mode) & 0o077) != 0):
+    if not _is_private_0700_dir(st):
         return None
     return real
 
@@ -2644,6 +3097,12 @@ class Ledger:
                             removed_ids.add(sid)
                         except OSError:
                             pass
+            if not dry_run:
+                for _removed_sid in removed_ids:
+                    try:
+                        remove_origin_locator(_removed_sid)
+                    except Exception:
+                        pass
             # orphan locks and result directories
             for fn in os.listdir(base):
                 path = os.path.join(base, fn)
