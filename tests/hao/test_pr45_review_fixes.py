@@ -547,3 +547,52 @@ class TestG3ReviewDeltaClosure(PR45Case):
             rc_t, out_t, err_t = self.run_env(w2, ["ask", "w1:p2", raw_t, "--json"], "w1:p1")
         self.assertNotEqual(rc_t, 0, (out_t, err_t))
         self.assertEqual(w2.prompt_calls(), [])
+
+
+class TestFeedbackAnchorTOCTOU(PR45Case):
+    def test_feedback_target_identity_window_never_follows_new_session(self):
+        for old_state in ("done", "consumed"):
+            for change in ("none", "session", "terminal"):
+                with self.subTest(old_state=old_state, change=change):
+                    w = self.seed_into_state()
+                    rc1, out1, err1 = self.run_env(
+                        w, ["ask", "w1:p2", "subject for feedback toctou", "--json"], "w1:p1")
+                    self.assertEqual(rc1, 0, (out1, err1))
+                    rec = self._one_rec("cross_tier_downlink")
+                    sid = rec.get("shortid") or rec.get("_shortid")
+                    res_cid = "res-" + sid
+                    rc_d, out_d, err_d = self.run_env(
+                        w, ["done", rec["token"], "--summary", "body for toctou feedback", "--json"], "w1:p2")
+                    self.assertEqual(rc_d, 0, (out_d, err_d))
+                    if old_state == "consumed":
+                        rc_w, _, _ = self.run_env(
+                            w, ["wait", "w1:p2", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+                        self.assertEqual(rc_w, 0)
+                    n_tasks_before = len(self.controlled_records())
+                    n_prompts_before = len(w.prompt_calls())
+
+                    orig_ck = hao._controlled_caller_kind
+                    fired = [False]
+
+                    def hooked_ck(p, _orig=orig_ck, _chg=change, _f=fired, _w=w):
+                        if not _f[0]:
+                            _f[0] = True
+                            if _chg != "none":
+                                for h in (_w.pane("w1:p2"), _w.agent("w1:p2")):
+                                    if _chg == "session":
+                                        h["agent_session"]["value"] = "sess-switched-between-samples"
+                                    else:
+                                        h["terminal_id"] = "term-switched-between-samples"
+                        return _orig(p)
+
+                    with mock.patch.object(hao, "_controlled_caller_kind", side_effect=hooked_ck):
+                        rc_fb, out_fb, err_fb = self.run_env(
+                            w, ["ask", "w1:p2", "验收反馈窗口测试", "--feedback", res_cid, "--json"], "w1:p1")
+                    self.assertTrue(fired[0])
+                    if change == "none":
+                        self.assertEqual(rc_fb, 0, (out_fb, err_fb))
+                        self.assertEqual(len(self.controlled_records()), n_tasks_before + 1)
+                    else:
+                        self.assertEqual(rc_fb, 11, (rc_fb, out_fb, err_fb))
+                        self.assertEqual(len(self.controlled_records()), n_tasks_before)
+                        self.assertEqual(len(w.prompt_calls()), n_prompts_before)

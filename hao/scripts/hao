@@ -4845,6 +4845,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         return _policy_fail("E_ROUTE_DENIED")
     if kind == "cross_tier_downlink" and mode == "file":
         return _policy_fail("E_ROUTE_DENIED")
+    fb_rec = None
     if feedback is not None:
         if (intent is not None or ref is not None or card is not None
                 or text_only or machine is not None):
@@ -4963,6 +4964,15 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     target_terminal_id = _target_terminal_id_from(target_pane_obj, agent_obj)
     target_session_digest = _target_session_digest_from(
         target_pane_obj, agent_obj)
+    if feedback is not None:
+        if fb_rec is None:
+            return _policy_fail("E_ROUTE_DENIED")
+        if ("target_session_digest" in fb_rec
+                and target_session_digest != fb_rec.get("target_session_digest")):
+            return _policy_fail("E_ROUTE_DENIED")
+        if ("target_terminal_id" in fb_rec
+                and target_terminal_id != fb_rec.get("target_terminal_id")):
+            return _policy_fail("E_ROUTE_DENIED")
 
     led_mod = _load_module("hao_ledger", "ledger.py")
     l = led_mod.Ledger()
