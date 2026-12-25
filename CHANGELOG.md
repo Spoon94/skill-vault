@@ -2,7 +2,7 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
-## 2026-12-25 · PR pending trust-domain credential reuse and cross-machine peer tasks (pending merge)
+## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
 - Moved trust bindings, `.trust-revoked` grant tombstones, `.boundary-egress` frozen config/quota, `boundary-audit.jsonl`, `.boundary.lock`, `.enhanced-required`, `receipt-pairings.json`, and the private receipt registry into the domain trust store D (`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`, strict 0700/0600 ownership/no-symlink, never `HAO_STATE_DIR`/`TMPDIR`/cwd fallback) so credentials and quota are reused across task directories T while task records stay in T; switching T never resets quota and a missing state/latch/legacy-T egress file fails closed instead of silently downgrading enhanced mode.
 - Added human-gated repair for already-`#trusted` labeled panes unbound in D with a fresh `grant_id`, and added read-only `status --show-trust` diagnostics (`caller_binding`, `communication`, informational `legacy_review`, fixed enums only) plus `doctor --boundary` sibling fields (`trust_domain`, `remote_receipt`) without changing existing checks or `state` rules.

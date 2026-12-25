@@ -2,7 +2,7 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
-## 2026-12-25 · PR pending trust-domain credential reuse and cross-machine peer tasks (pending merge)
+## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
 - **Domain store (issue #48)**: trust bindings, `.trust-revoked`, `.domain`, enhanced egress/audit/quota state, `.enhanced-required`, L1 `.boundary.lock`, pairing config, and private receipt registry now live in D (`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`, 0700/0600, euid/no-symlink, never `HAO_STATE_DIR`/`TMPDIR`/cwd fallback); task records and default controlled dispatch locks remain in T, with L2 trust mutation lock on the home directory fd and L3 per-task locks.
 - **Diagnostics and safety**: human-gated repair of already-`#trusted` unbound panes (fresh grant ids, revoked tombstones never reused), `domain_id` rejection across domains, and read-only `status --show-trust` (`caller_binding`, `communication`, informational `legacy_review`) and `doctor --boundary` (`trust_domain`, `remote_receipt`) reports with fixed reason enums and no paths/session values/grant ids/argv; existing checks and `state` rules are unchanged.
