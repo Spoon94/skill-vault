@@ -41,6 +41,13 @@ class RoutesCase(BoundaryCase):
         parent = os.path.dirname(self.state)
         if os.path.isdir(parent) and not os.listdir(parent):
             os.rmdir(parent)
+        shutil.rmtree(self.trust_root, ignore_errors=True)
+
+    def trust_dir(self):
+        return os.path.join(self.trust_root, "local")
+
+    def binding_path(self):
+        return os.path.join(self.trust_dir(), ".trust-bindings")
 
     def coord_env(self, **extra):
         env = {"HERDR_PANE_ID": "w1:p1"}
@@ -289,7 +296,7 @@ class TestCallerAuthorityRoutes(RoutesCase):
                     routing._ensure_fixture_identities(world)
                 else:
                     world = self.trusted_pair()
-                    path = os.path.join(self.state, ".trust-bindings")
+                    path = self.binding_path()
                     with open(path, "w", encoding="utf-8") as fh:
                         fh.write("{corrupt")
                     os.chmod(path, 0o600)
@@ -3028,10 +3035,10 @@ class TestStatusBindingFields(RoutesCase):
                    "kind": "id", "value": "sess-LEAK-late"}
         world.pane("w1:p1")["agent_session"] = dict(session)
         world.agent("w1:p1")["agent_session"] = dict(session)
-        binding_path = os.path.join(self.state, ".trust-bindings")
+        binding_path = self.binding_path()
         with open(binding_path, "rb") as fh:
             before_table = fh.read()
-        before_listing = sorted(os.listdir(self.state))
+        before_listing = sorted(os.listdir(self.trust_dir()))
         lock = mock.Mock(
             side_effect=AssertionError("status must not take the lock"))
         with mock.patch.object(hao, "_trust_mutation_lock", lock):
@@ -3046,10 +3053,10 @@ class TestStatusBindingFields(RoutesCase):
         lock.assert_not_called()
         with open(binding_path, "rb") as fh:
             self.assertEqual(fh.read(), before_table)
-        self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+        self.assertEqual(sorted(os.listdir(self.trust_dir())), before_listing)
         self.assertFalse(any(
             fn.startswith(".trust-pending.")
-            for fn in os.listdir(self.state)))
+            for fn in os.listdir(self.trust_dir())))
 
     def test_caller_probe_terminal_anchor_is_read_only(self):
         world = self._terminal_world()
@@ -3057,10 +3064,10 @@ class TestStatusBindingFields(RoutesCase):
                    "kind": "id", "value": "sess-LEAK-late"}
         world.pane("w1:p1")["agent_session"] = dict(session)
         world.agent("w1:p1")["agent_session"] = dict(session)
-        binding_path = os.path.join(self.state, ".trust-bindings")
+        binding_path = self.binding_path()
         with open(binding_path, "rb") as fh:
             before_table = fh.read()
-        before_listing = sorted(os.listdir(self.state))
+        before_listing = sorted(os.listdir(self.trust_dir()))
         lock = mock.Mock(
             side_effect=AssertionError("status must not take the lock"))
         with mock.patch.object(hao, "_trust_mutation_lock", lock):
@@ -3075,10 +3082,10 @@ class TestStatusBindingFields(RoutesCase):
         lock.assert_not_called()
         with open(binding_path, "rb") as fh:
             self.assertEqual(fh.read(), before_table)
-        self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+        self.assertEqual(sorted(os.listdir(self.trust_dir())), before_listing)
         self.assertFalse(any(
             fn.startswith(".trust-pending.")
-            for fn in os.listdir(self.state)))
+            for fn in os.listdir(self.trust_dir())))
 
     def test_pending_cleanup_states_are_read_only(self):
         with self.subTest(case="pending_marker"):
@@ -3088,10 +3095,10 @@ class TestStatusBindingFields(RoutesCase):
             grant_id = rec["grant_id"]
             marker = ledger_module().write_trust_pending_marker(grant_id)
             self.assertTrue(marker)
-            binding_path = os.path.join(self.state, ".trust-bindings")
+            binding_path = self.binding_path()
             with open(binding_path, "rb") as fh:
                 before_table = fh.read()
-            before_listing = sorted(os.listdir(self.state))
+            before_listing = sorted(os.listdir(self.trust_dir()))
             lock = mock.Mock(
                 side_effect=AssertionError("status must not take the lock"))
             with mock.patch.object(hao, "_trust_mutation_lock", lock):
@@ -3105,7 +3112,7 @@ class TestStatusBindingFields(RoutesCase):
             lock.assert_not_called()
             with open(binding_path, "rb") as fh:
                 self.assertEqual(fh.read(), before_table)
-            self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+            self.assertEqual(sorted(os.listdir(self.trust_dir())), before_listing)
         with self.subTest(case="in_table_pending"):
             self.reset_state()
             world = self._terminal_world()
@@ -3114,10 +3121,10 @@ class TestStatusBindingFields(RoutesCase):
                 table["bindings"]["local|w1:p1"]["pending_cleanup"] = True
 
             self.edit_bindings(mark)
-            binding_path = os.path.join(self.state, ".trust-bindings")
+            binding_path = self.binding_path()
             with open(binding_path, "rb") as fh:
                 before_table = fh.read()
-            before_listing = sorted(os.listdir(self.state))
+            before_listing = sorted(os.listdir(self.trust_dir()))
             lock = mock.Mock(
                 side_effect=AssertionError("status must not take the lock"))
             with mock.patch.object(hao, "_trust_mutation_lock", lock):
@@ -3129,7 +3136,7 @@ class TestStatusBindingFields(RoutesCase):
             lock.assert_not_called()
             with open(binding_path, "rb") as fh:
                 self.assertEqual(fh.read(), before_table)
-            self.assertEqual(sorted(os.listdir(self.state)), before_listing)
+            self.assertEqual(sorted(os.listdir(self.trust_dir())), before_listing)
 
 
     def test_unknown_agent_status_reports_invalid_binding(self):
@@ -3651,8 +3658,7 @@ class TestCommandStartCallerGeneration(RoutesCase):
                     caller_record = json.loads(json.dumps(
                         saved["bindings"]["local|w1:p1"]))
                     ledger = ledger_module()
-                    binding_path = os.path.join(self.state,
-                                                ".trust-bindings")
+                    binding_path = self.binding_path()
                     if case == "missing_file":
                         os.remove(binding_path)
 
@@ -3704,7 +3710,7 @@ class TestCommandStartCallerGeneration(RoutesCase):
             world = self.trusted_pair()
             world.agent("w1:p2")["agent_status"] = "working"
             saved = json.loads(json.dumps(self.binding_table()))
-            binding_path = os.path.join(self.state, ".trust-bindings")
+            binding_path = self.binding_path()
             with open(binding_path, "w", encoding="utf-8") as fh:
                 fh.write("{corrupt")
             os.chmod(binding_path, 0o600)

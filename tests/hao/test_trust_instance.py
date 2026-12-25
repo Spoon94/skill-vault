@@ -218,6 +218,7 @@ class TestTrustInstancePinning(TrustCase):
         parent = os.path.dirname(self.state)
         if os.path.isdir(parent) and not os.listdir(parent):
             os.rmdir(parent)
+        shutil.rmtree(self.trust_root, ignore_errors=True)
 
     def run_full(self, world, argv, env=None, patch_gate=None):
         self._reset_state()

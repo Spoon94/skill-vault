@@ -40,16 +40,21 @@ class BindingCase(TrustCase):
     def ledger(self):
         return hao._load_module("hao_ledger", "ledger.py")
 
+    def trust_dir(self):
+        return os.path.join(self.trust_root, "local")
+
     def binding_path(self):
-        return os.path.join(self.state, BINDING_NAME)
+        return os.path.join(self.trust_dir(), BINDING_NAME)
 
     def marker_path(self, grant_id):
-        return os.path.join(self.state, f".trust-pending.{grant_id}")
+        return os.path.join(self.trust_dir(),
+                            f".trust-pending.{grant_id}")
 
     def pending_markers(self):
-        if not os.path.isdir(self.state):
+        base = self.trust_dir()
+        if not os.path.isdir(base):
             return []
-        return sorted(fn for fn in os.listdir(self.state)
+        return sorted(fn for fn in os.listdir(base)
                       if fn.startswith(".trust-pending."))
 
     def reset_state(self):
@@ -62,6 +67,7 @@ class BindingCase(TrustCase):
         parent = os.path.dirname(self.state)
         if os.path.isdir(parent) and not os.listdir(parent):
             os.rmdir(parent)
+        shutil.rmtree(self.trust_root, ignore_errors=True)
 
     @contextlib.contextmanager
     def patched_lock_root(self):
@@ -160,7 +166,7 @@ class TestBindingStorage(BindingCase):
         self.assertEqual(rc, 0, (out, err))
         gate.assert_called_once()
         self.assertTrue(os.path.isfile(self.binding_path()))
-        st = os.lstat(self.state)
+        st = os.lstat(self.trust_dir())
         self.assertEqual(stat.S_IMODE(st.st_mode), 0o700)
         st = os.lstat(self.binding_path())
         self.assertTrue(stat.S_ISREG(st.st_mode))
@@ -683,7 +689,7 @@ class TestBindingStorage(BindingCase):
             os.chmod(self.binding_path(), 0o644)
 
         def dir0755(world, target):
-            os.chmod(self.state, 0o755)
+            os.chmod(self.trust_dir(), 0o755)
 
         def bad_json(world, target):
             self.write_raw("{not json")
@@ -820,6 +826,19 @@ class TestBindingStorage(BindingCase):
             env["HAO_STATE_DIR"] = os.path.join(other, "hao", "tasks")
             rc, out, err = self.run_full(
                 world, ["name", "w2:p9", "cedar", "--role", "analyst",
+                        "--trusted", "--json"], env=env)
+        # Bindings live in the trust domain, not the task state root.
+        self.assertEqual(rc, 0, (out, err))
+        self.assertIn("local|w2:p9", self.load_bindings()["bindings"])
+        # A new empty trust domain has no bindings and refuses delegation.
+        world.add_pane("w2:p10", label="", workspace="w2",
+                       kind="claude", name="rowan")
+        world.calls = []
+        with tempfile.TemporaryDirectory() as other_domain:
+            env = dict(self.MANAGED_ENV)
+            env["HAO_TRUST_DIR"] = os.path.join(other_domain, "trust-root")
+            rc, out, err = self.run_full(
+                world, ["name", "w2:p10", "bilbo", "--role", "analyst",
                         "--trusted", "--json"], env=env)
         self.assertEqual(rc, 11, (out, err))
         self.assertEqual(self.policy_payload(out)["error_code"],
@@ -1581,7 +1600,7 @@ class TestReviewRegressionsStep2(BindingCase):
                                kind="claude", name="alder")
             rc, out, err, _gate = self.grant_human(world, name="raven")
             self.assertEqual(rc, 0, (out, err))
-            os.chmod(self.state, 0)
+            os.chmod(self.trust_dir(), 0)
             try:
                 with self.assertRaises(self.ledger().TrustBindingError):
                     self.load_bindings()
@@ -1589,12 +1608,13 @@ class TestReviewRegressionsStep2(BindingCase):
                     None, "w2:p9", a["pane"], a["agent"], hao._roles())
                 self.assertEqual(status, "invalid")
             finally:
-                os.chmod(self.state, 0o700)
+                os.chmod(self.trust_dir(), 0o700)
         with self.subTest(case="regular_file_state"):
             self.reset_state()
-            os.makedirs(os.path.dirname(self.state), mode=0o700,
+            os.makedirs(os.path.dirname(self.trust_dir()), mode=0o700,
                         exist_ok=True)
-            with open(self.state, "w", encoding="utf-8") as fh:
+            os.chmod(os.path.dirname(self.trust_dir()), 0o700)
+            with open(self.trust_dir(), "w", encoding="utf-8") as fh:
                 fh.write("not a directory")
             world = self.world()
             world.add_pane("w2:p9", label="", workspace="w2",
@@ -1614,7 +1634,7 @@ class TestReviewRegressionsStep2(BindingCase):
             self.reset_state()
             blocked = os.path.join(self.tmp.name, "blocked")
             os.makedirs(blocked, mode=0o700)
-            base = os.path.join(blocked, "tasks")
+            base = os.path.join(blocked, "trust-root")
             os.chmod(blocked, 0)
             world = self.world()
             world.add_pane("w2:p9", label="", workspace="w2",
@@ -1624,7 +1644,7 @@ class TestReviewRegressionsStep2(BindingCase):
                 rc, out, err = self.run_full(
                     world, ["name", "w2:p9", "raven", "--role", "analyst",
                             "--trusted", "--json"], env={
-                                "HAO_STATE_DIR": base}, patch_gate=gate)
+                                "HAO_TRUST_DIR": base}, patch_gate=gate)
             finally:
                 os.chmod(blocked, 0o700)
             self.assertEqual(rc, 11, (out, err))
@@ -1636,8 +1656,9 @@ class TestReviewRegressionsStep2(BindingCase):
             self.reset_state()
             real = os.path.join(self.tmp.name, "real-state-a")
             os.makedirs(real, mode=0o700)
-            os.makedirs(os.path.dirname(self.state), mode=0o700)
-            os.symlink(real, self.state)
+            os.makedirs(self.trust_root, mode=0o700, exist_ok=True)
+            os.chmod(self.trust_root, 0o700)
+            os.symlink(real, self.trust_dir())
             world = self.world()
             world.add_pane("w2:p9", label="", workspace="w2",
                            kind="claude", name="alder")
@@ -1661,8 +1682,8 @@ class TestReviewRegressionsStep2(BindingCase):
             rc, out, err, _gate = self.grant_human(world, name="raven")
             self.assertEqual(rc, 0, (out, err))
             real = os.path.join(self.tmp.name, "real-state-b")
-            os.rename(self.state, real)
-            os.symlink(real, self.state)
+            os.rename(self.trust_dir(), real)
+            os.symlink(real, self.trust_dir())
             with open(os.path.join(real, BINDING_NAME),
                       encoding="utf-8") as fh:
                 before = fh.read()
@@ -1676,7 +1697,7 @@ class TestReviewRegressionsStep2(BindingCase):
                       encoding="utf-8") as fh:
                 after = fh.read()
             self.assertEqual(before, after)
-            self.assertTrue(os.path.islink(self.state))
+            self.assertTrue(os.path.islink(self.trust_dir()))
         with self.subTest(case="wrong_owner"):
             self.reset_state()
             world = self.world()
@@ -1686,7 +1707,7 @@ class TestReviewRegressionsStep2(BindingCase):
             self.assertEqual(rc, 0, (out, err))
             world.calls = []
             real_lstat = os.lstat
-            state_path = self.state
+            state_path = self.trust_dir()
 
             def fake_lstat(path, *args, **kwargs):
                 st = real_lstat(path, *args, **kwargs)
@@ -2554,7 +2575,7 @@ class TestCommandStartCallerGeneration(BindingCase):
                 world, _a, b = self.delegating_world()
                 led = self.ledger()
                 saved = json.loads(json.dumps(self.load_bindings()))
-                binding_path = os.path.join(self.state, ".trust-bindings")
+                binding_path = self.binding_path()
                 if case == "absent":
                     led.remove_trust_bindings_file()
 

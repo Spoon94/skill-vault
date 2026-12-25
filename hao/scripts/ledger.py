@@ -419,8 +419,11 @@ def _write_egress_state(base, state, sync=True):
 
 TRUST_BINDINGS_NAME = ".trust-bindings"
 TRUST_PENDING_PREFIX = ".trust-pending."
+TRUST_REVOKED_NAME = ".trust-revoked"
+DOMAIN_MANIFEST_NAME = ".domain"
 _TRUST_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TRUST_GRANT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_TRUST_DOMAIN_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
 class TrustBindingError(Exception):
@@ -433,6 +436,315 @@ class TrustBindingWriteError(Exception):
 
 class TrustBindingWriteUncertain(TrustBindingWriteError):
     """The replacement happened, but directory sync failed."""
+
+
+def domain_name():
+    raw = os.environ.get("HAO_TRUST_DOMAIN", "local")
+    if not isinstance(raw, str) or not _TRUST_DOMAIN_RE.fullmatch(raw):
+        raise TrustBindingError("invalid trust domain")
+    return raw
+
+
+def trust_root_base():
+    override = os.environ.get("HAO_TRUST_DIR")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg and os.path.isabs(xdg):
+        base = xdg
+    else:
+        home = os.environ.get("HOME")
+        if not isinstance(home, str) or not home or not os.path.isabs(home):
+            raise TrustBindingError("invalid trust root")
+        base = os.path.join(home, ".local", "state")
+    return os.path.join(base, "hao", "trust-domains")
+
+
+def trust_dir():
+    return os.path.join(trust_root_base(), domain_name())
+
+
+def _trust_dir_lstat(base=None):
+    base = trust_dir() if base is None else base
+    try:
+        dst = os.lstat(base)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        raise TrustBindingError(
+            "trust binding directory unreadable") from exc
+    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+            or dst.st_uid != os.geteuid()
+            or stat.S_IMODE(dst.st_mode) != 0o700):
+        raise TrustBindingError("trust binding directory permissions")
+    return dst
+
+
+def _read_trust_private_json(path, label):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        raise TrustBindingError(f"trust {label} unreadable") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600):
+        raise TrustBindingError(f"trust {label} permissions")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle,
+                             object_pairs_hook=_trust_binding_pairs)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingError(f"trust {label} unreadable") from exc
+
+
+def _validate_domain_manifest(data, name):
+    if not isinstance(data, dict):
+        raise TrustBindingError("trust domain manifest type")
+    if (data.get("version") != 1
+            or isinstance(data.get("version"), bool)):
+        raise TrustBindingError("trust domain manifest version")
+    domain_id = data.get("domain_id")
+    if (not isinstance(domain_id, str)
+            or not _TRUST_GRANT_ID_RE.fullmatch(domain_id)):
+        raise TrustBindingError("trust domain manifest id")
+    if data.get("name") != name:
+        raise TrustBindingError("trust domain manifest name")
+    return domain_id
+
+
+def trust_domain_id():
+    name = domain_name()
+    base = os.path.join(trust_root_base(), name)
+    if _trust_dir_lstat(base) is None:
+        return None
+    data = _read_trust_private_json(
+        os.path.join(base, DOMAIN_MANIFEST_NAME), "domain manifest")
+    if data is None:
+        return None
+    return _validate_domain_manifest(data, name)
+
+
+def _validate_revoked_table(data):
+    if not isinstance(data, dict):
+        raise TrustBindingError("trust revoked table type")
+    if (data.get("version") != 1
+            or isinstance(data.get("version"), bool)):
+        raise TrustBindingError("trust revoked version")
+    revoked = data.get("revoked")
+    if not isinstance(revoked, list):
+        raise TrustBindingError("trust revoked list")
+    out = set()
+    for gid in revoked:
+        if (not isinstance(gid, str)
+                or not _TRUST_GRANT_ID_RE.fullmatch(gid)):
+            raise TrustBindingError("trust revoked grant id")
+        out.add(gid)
+    return out
+
+
+def revoked_grant_ids():
+    base = trust_dir()
+    if _trust_dir_lstat(base) is None:
+        return set()
+    data = _read_trust_private_json(
+        os.path.join(base, TRUST_REVOKED_NAME), "revoked table")
+    if data is None:
+        return set()
+    return _validate_revoked_table(data)
+
+
+def is_grant_revoked(grant_id):
+    if (not isinstance(grant_id, str)
+            or not _TRUST_GRANT_ID_RE.fullmatch(grant_id)):
+        return False
+    return grant_id in revoked_grant_ids()
+
+
+def _trust_json_tmp(base, name):
+    for _ in range(16):
+        candidate = os.path.join(
+            base, f"{name}.tmp.{secrets.token_hex(8)}")
+        try:
+            fd = os.open(candidate,
+                         os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            return candidate, fd
+        except FileExistsError:
+            continue
+    raise TrustBindingWriteError("trust binding temp allocation")
+
+
+def _trust_write_all(fd, raw):
+    written = 0
+    while written < len(raw):
+        written += os.write(fd, raw[written:])
+
+
+def _ensure_trust_dir():
+    """Create the verified 0700 trust domain directory; never symlinks."""
+    try:
+        target = trust_dir()
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingWriteError(
+            "trust binding directory unreadable") from exc
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        st = None
+    except Exception as exc:
+        raise TrustBindingWriteError(
+            "trust binding directory unreadable") from exc
+    if st is not None:
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+                or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o700):
+            raise TrustBindingWriteError(
+                "trust binding directory permissions")
+        return target
+    missing = []
+    cur = target
+    while True:
+        try:
+            pst = os.lstat(cur)
+        except FileNotFoundError:
+            missing.append(cur)
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+            continue
+        except Exception as exc:
+            raise TrustBindingWriteError(
+                "trust binding directory unreadable") from exc
+        if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
+            raise TrustBindingWriteError(
+                "trust binding directory permissions")
+        break
+    try:
+        for d in reversed(missing):
+            created = False
+            try:
+                os.mkdir(d, 0o700)
+                created = True
+            except FileExistsError:
+                pass
+            st = os.lstat(d)
+            if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+                    or st.st_uid != os.geteuid()):
+                raise TrustBindingWriteError(
+                    "trust binding directory permissions")
+            if stat.S_IMODE(st.st_mode) != 0o700:
+                if created:
+                    os.chmod(d, 0o700)
+                else:
+                    raise TrustBindingWriteError(
+                        "trust binding directory permissions")
+    except TrustBindingWriteError:
+        raise
+    except Exception as exc:
+        raise TrustBindingWriteError(
+            "trust binding directory create failed") from exc
+    return target
+
+
+def ensure_domain_manifest(base=None):
+    base = _trust_binding_write_dir() if base is None else base
+    name = domain_name()
+    path = os.path.join(base, DOMAIN_MANIFEST_NAME)
+    existing = _read_trust_private_json(path, "domain manifest")
+    if existing is not None:
+        return _validate_domain_manifest(existing, name)
+    manifest = {"version": 1, "domain_id": secrets.token_hex(16),
+                "name": name}
+    raw = json.dumps(manifest, ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    tmp = None
+    fd = None
+    try:
+        tmp, fd = _trust_json_tmp(base, DOMAIN_MANIFEST_NAME)
+        _trust_write_all(fd, raw)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        while True:
+            try:
+                os.link(tmp, path)
+                break
+            except FileExistsError:
+                existing = _read_trust_private_json(path, "domain manifest")
+                if existing is None:
+                    raise TrustBindingError(
+                        "trust domain manifest unreadable")
+                return _validate_domain_manifest(existing, name)
+    except TrustBindingError:
+        raise
+    except Exception as exc:
+        raise TrustBindingWriteError(
+            "trust domain manifest write failed") from exc
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return manifest["domain_id"]
+
+
+def record_revoked_grant(grant_id):
+    if (not isinstance(grant_id, str)
+            or not _TRUST_GRANT_ID_RE.fullmatch(grant_id)):
+        raise TrustBindingError("invalid revoked grant id")
+    base = _trust_binding_write_dir()
+    ensure_domain_manifest(base)
+    path = os.path.join(base, TRUST_REVOKED_NAME)
+    existing = _read_trust_private_json(path, "revoked table")
+    revoked = (_validate_revoked_table(existing)
+               if existing is not None else set())
+    revoked.add(grant_id)
+    out = {"version": 1, "revoked": sorted(revoked)}
+    raw = json.dumps(out, ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    tmp = None
+    fd = None
+    replaced = False
+    try:
+        tmp, fd = _trust_json_tmp(base, TRUST_REVOKED_NAME)
+        _trust_write_all(fd, raw)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, path)
+        replaced = True
+        tmp = None
+    except Exception as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if isinstance(exc, TrustBindingError):
+            raise
+        raise TrustBindingWriteError("trust revoked table write failed") from exc
+    try:
+        _fsync_dir(base)
+    except Exception as exc:
+        raise TrustBindingWriteUncertain(
+            "trust revoked table directory sync failed") from exc
 
 
 def _fsync_dir(path):
@@ -546,17 +858,15 @@ def load_trust_bindings():
     absence; unreadable, untraversable, non-directory or unsafe paths raise
     TrustBindingError so callers fail closed.
     """
-    base = state_dir()
     try:
-        dst = os.lstat(base)
-    except FileNotFoundError:
-        return None
+        base = trust_dir()
+    except TrustBindingError:
+        raise
     except Exception as exc:
-        raise TrustBindingError("trust binding directory unreadable") from exc
-    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
-            or dst.st_uid != os.geteuid()
-            or stat.S_IMODE(dst.st_mode) != 0o700):
-        raise TrustBindingError("trust binding directory permissions")
+        raise TrustBindingError(
+            "trust binding directory unreadable") from exc
+    if _trust_dir_lstat(base) is None:
+        return None
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     try:
         st = os.lstat(path)
@@ -579,51 +889,15 @@ def load_trust_bindings():
 
 
 def _trust_binding_write_dir():
-    """Return the verified 0700 state directory for writing, creating it safely."""
-    base = state_dir()
-    try:
-        st = os.lstat(base)
-    except FileNotFoundError:
-        parent = os.path.dirname(base)
-        try:
-            try:
-                pst = os.lstat(parent)
-            except FileNotFoundError:
-                os.makedirs(parent, mode=0o700, exist_ok=True)
-                try:
-                    if os.path.basename(parent).startswith("hao"):
-                        os.chmod(parent, 0o700)
-                except OSError:
-                    pass
-            else:
-                if (stat.S_ISLNK(pst.st_mode)
-                        or not stat.S_ISDIR(pst.st_mode)):
-                    raise TrustBindingWriteError(
-                        "trust binding directory permissions")
-            try:
-                os.mkdir(base, 0o700)
-            except FileExistsError:
-                pass
-            st = os.lstat(base)
-        except TrustBindingWriteError:
-            raise
-        except Exception as exc:
-            raise TrustBindingWriteError(
-                "trust binding directory create failed") from exc
-    except Exception as exc:
-        raise TrustBindingWriteError(
-            "trust binding directory unreadable") from exc
-    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.geteuid()
-            or stat.S_IMODE(st.st_mode) != 0o700):
-        raise TrustBindingWriteError("trust binding directory permissions")
-    return base
+    """Return the verified 0700 domain directory for writing, creating it."""
+    return _ensure_trust_dir()
 
 
 def write_trust_bindings(data):
     """Atomically replace the binding table; caller holds the write lock."""
     _validate_trust_bindings_table(data)
     base = _trust_binding_write_dir()
+    ensure_domain_manifest(base)
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     raw = json.dumps(data, ensure_ascii=True, sort_keys=True,
                      separators=(",", ":")).encode("ascii")
@@ -675,17 +949,15 @@ def write_trust_bindings(data):
 
 def remove_trust_bindings_file():
     """Remove the binding table and sync its directory."""
-    base = state_dir()
     try:
-        dst = os.lstat(base)
-    except FileNotFoundError:
-        return
+        base = trust_dir()
+    except TrustBindingError:
+        raise
     except Exception as exc:
-        raise TrustBindingError("trust binding directory unreadable") from exc
-    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
-            or dst.st_uid != os.geteuid()
-            or stat.S_IMODE(dst.st_mode) != 0o700):
-        raise TrustBindingError("trust binding directory permissions")
+        raise TrustBindingError(
+            "trust binding directory unreadable") from exc
+    if _trust_dir_lstat(base) is None:
+        return
     path = os.path.join(base, TRUST_BINDINGS_NAME)
     try:
         os.remove(path)
@@ -737,7 +1009,7 @@ def trust_pending_marker_exists(grant_id):
     """True when a pending marker entry exists for this generation."""
     try:
         name = trust_pending_marker_name(grant_id)
-        base = state_dir()
+        base = trust_dir()
     except TrustBindingError:
         return False
     try:
@@ -755,17 +1027,16 @@ def remove_trust_pending_marker(grant_id):
         name = trust_pending_marker_name(grant_id)
     except TrustBindingError:
         return False
-    base = state_dir()
     try:
-        dst = os.lstat(base)
-    except FileNotFoundError:
+        base = trust_dir()
+    except Exception:
+        return False
+    try:
+        dst = _trust_dir_lstat(base)
+    except TrustBindingError:
+        return False
+    if dst is None:
         return True
-    except OSError:
-        return False
-    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
-            or dst.st_uid != os.geteuid()
-            or stat.S_IMODE(dst.st_mode) != 0o700):
-        return False
     path = os.path.join(base, name)
     try:
         os.remove(path)

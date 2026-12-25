@@ -1776,10 +1776,26 @@ def _controlled_target_recheck(rec, in_trust_lock=False):
     return None
 
 
+def _controlled_domain_ok(rec):
+    if not isinstance(rec, dict):
+        return False
+    domain = rec.get("domain_id")
+    if domain is None:
+        return True
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        current = led.trust_domain_id()
+    except Exception:
+        return False
+    return current == domain
+
+
 def _done_controlled(rec, sid, raw_token, summary, final):
     b = _boundary()
     kind = rec.get("record_kind")
     if kind not in ("trusted_peer", "cross_tier_downlink"):
+        return _policy_fail("E_ROUTE_DENIED")
+    if not _controlled_domain_ok(rec):
         return _policy_fail("E_ROUTE_DENIED")
     sid = rec.get("shortid") or sid
     rec_token = rec.get("token")
@@ -1929,6 +1945,8 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     kind = rec0.get("record_kind")
     if kind not in ("trusted_peer", "cross_tier_downlink"):
         return fail(3, "task not found")
+    if not _controlled_domain_ok(rec0):
+        return _policy_fail("E_ROUTE_DENIED")
     if (isinstance(token_arg, str) and token_arg.startswith("hao-")
             and not hmac.compare_digest(
                 token_arg, str(rec0.get("token") or ""))):
@@ -1954,6 +1972,8 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
             return fail(8, "task record could not be read")
         if rec is None or rec.get("record_kind") != kind:
             return fail(3, "task not found")
+        if not _controlled_domain_ok(rec):
+            return _policy_fail("E_ROUTE_DENIED")
         status = rec.get("status")
         if status == "consumed":
             return fail(3, "task already consumed")

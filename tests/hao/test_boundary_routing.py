@@ -94,7 +94,8 @@ class FakeTTY:
         return self.reply + "\n"
 
 
-_ENV_KEYS = ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_ENV",
+_ENV_KEYS = ("HAO_STATE_DIR", "HAO_TRUST_DIR", "HAO_TRUST_DOMAIN",
+             "HERDR_PANE_ID", "HERDR_ENV",
              "HERDR_WORKSPACE_ID", "HAO_EGRESS_CONFIG", "HAO_ABORT_ALLOW")
 
 
@@ -516,8 +517,11 @@ class BoundaryCase(unittest.TestCase):
             json.dump(base_config(), fh)
         os.chmod(self.conf_path, 0o600)
         self.state = os.path.join(self.tmp.name, "hao", "tasks")
+        self.trust_root = os.path.join(self.tmp.name, "trust-root")
         self.base_env = {
             "HAO_STATE_DIR": self.state,
+            "HAO_TRUST_DIR": self.trust_root,
+            "HAO_TRUST_DOMAIN": "local",
             "HERDR_PANE_ID": None,
             "HERDR_ENV": None,
             "HERDR_WORKSPACE_ID": None,
@@ -526,6 +530,8 @@ class BoundaryCase(unittest.TestCase):
         }
         self._saved_env = _scrub_env()
         os.environ["HAO_STATE_DIR"] = self.state
+        os.environ["HAO_TRUST_DIR"] = self.trust_root
+        os.environ["HAO_TRUST_DOMAIN"] = "local"
         self.led = Ledger()
         self.config = base_config()
 
@@ -542,12 +548,24 @@ class BoundaryCase(unittest.TestCase):
         if env:
             e.update(env)
         saved_state = os.environ.get("HAO_STATE_DIR")
+        saved_trust_dir = os.environ.get("HAO_TRUST_DIR")
+        saved_trust_domain = os.environ.get("HAO_TRUST_DOMAIN")
         saved_pane = os.environ.get("HERDR_PANE_ID")
         state_path = e.get("HAO_STATE_DIR")
         state_existed = bool(state_path) and os.path.isdir(state_path)
+        trust_dir = e.get("HAO_TRUST_DIR")
+        trust_domain = e.get("HAO_TRUST_DOMAIN")
         try:
             if state_path is not None:
                 os.environ["HAO_STATE_DIR"] = state_path
+            if trust_dir is not None:
+                os.environ["HAO_TRUST_DIR"] = trust_dir
+            else:
+                os.environ.pop("HAO_TRUST_DIR", None)
+            if trust_domain is not None:
+                os.environ["HAO_TRUST_DOMAIN"] = trust_domain
+            else:
+                os.environ.pop("HAO_TRUST_DOMAIN", None)
             os.environ.pop("HERDR_PANE_ID", None)
             _seed_fixture_bindings(world)
         finally:
@@ -555,6 +573,14 @@ class BoundaryCase(unittest.TestCase):
                 os.environ.pop("HAO_STATE_DIR", None)
             else:
                 os.environ["HAO_STATE_DIR"] = saved_state
+            if saved_trust_dir is None:
+                os.environ.pop("HAO_TRUST_DIR", None)
+            else:
+                os.environ["HAO_TRUST_DIR"] = saved_trust_dir
+            if saved_trust_domain is None:
+                os.environ.pop("HAO_TRUST_DOMAIN", None)
+            else:
+                os.environ["HAO_TRUST_DOMAIN"] = saved_trust_domain
             if saved_pane is not None:
                 os.environ["HERDR_PANE_ID"] = saved_pane
         patches = [mock.patch.object(hao, "run_herdr",
@@ -572,8 +598,9 @@ class BoundaryCase(unittest.TestCase):
             if (state_path and not state_existed
                     and os.path.isdir(state_path)):
                 try:
-                    if os.listdir(state_path) == [".trust-bindings"]:
-                        os.remove(os.path.join(state_path, ".trust-bindings"))
+                    if os.listdir(state_path) in ([], [".trust-bindings"]):
+                        for name in os.listdir(state_path):
+                            os.remove(os.path.join(state_path, name))
                         os.rmdir(state_path)
                 except OSError:
                     pass

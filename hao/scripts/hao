@@ -1645,6 +1645,39 @@ def _trust_anchor_from_identity(pane_obj, agent_obj):
     return None
 
 
+def _new_trust_grant_id(led, table):
+    existing = set()
+    if isinstance(table, dict) and isinstance(table.get("bindings"), dict):
+        for rec in table["bindings"].values():
+            if (isinstance(rec, dict)
+                    and isinstance(rec.get("grant_id"), str)):
+                existing.add(rec["grant_id"])
+    revoked = led.revoked_grant_ids()
+    for _ in range(64):
+        gid = secrets.token_hex(16)
+        if gid not in existing and gid not in revoked:
+            return gid
+    raise RuntimeError("fresh trust grant id unavailable")
+
+
+def _trust_binding_repair_allowed(led, table, key):
+    """True when a trusted-labeled pane is unbound/inactive in D."""
+    if not isinstance(table, dict):
+        return True
+    bindings = table.get("bindings")
+    if not isinstance(bindings, dict) or key not in bindings:
+        return True
+    record = bindings[key]
+    if not isinstance(record, dict):
+        return False
+    grant_id = record.get("grant_id")
+    if grant_id in led.revoked_grant_ids():
+        return True
+    if record.get("pending_cleanup") is True:
+        return True
+    return bool(led.trust_pending_marker_exists(grant_id))
+
+
 def _trust_binding_remove(record_machine, pane):
     """Delete one binding record; return True when the record is gone."""
     led = _load_module("hao_ledger", "ledger.py")
@@ -1669,6 +1702,11 @@ def _trust_binding_remove(record_machine, pane):
             led.remove_trust_bindings_file()
     except Exception:
         return False
+    if isinstance(grant_id, str) and grant_id:
+        try:
+            led.record_revoked_grant(grant_id)
+        except Exception:
+            return False
     if (grant_id is not None
             and not led.remove_trust_pending_marker(grant_id)):
         return False
@@ -1693,7 +1731,16 @@ def _trust_binding_lookup(record_machine, pane):
     bindings = table.get("bindings")
     if not isinstance(bindings, dict):
         return "unreadable"
-    return "present" if key in bindings else "absent"
+    if key not in bindings:
+        return "absent"
+    record = bindings[key]
+    try:
+        revoked = led.revoked_grant_ids()
+    except led.TrustBindingError:
+        return "unreadable"
+    if isinstance(record, dict) and record.get("grant_id") in revoked:
+        return "absent"
+    return "present"
 
 
 def _trust_instance_snapshot(pane_obj, agent_obj):
@@ -1878,7 +1925,7 @@ def _capture_trust_caller_entry(cmd, args):
         return None
     led = _load_module("hao_ledger", "ledger.py")
     try:
-        path = os.path.join(led.state_dir(), led.TRUST_BINDINGS_NAME)
+        path = os.path.join(led.trust_dir(), led.TRUST_BINDINGS_NAME)
         os.lstat(path)
     except FileNotFoundError:
         return {"pane": pane, "status": "absent", "grant_id": None}
@@ -2020,6 +2067,7 @@ def _invalidate_terminal_grant(record_machine, pane, grant_id, led,
                     led.Ledger()._tidy()
                 except Exception:
                     pass
+            led.record_revoked_grant(grant_id)
             return True
         except Exception:
             return False
@@ -2101,6 +2149,12 @@ def _verify_trust_binding_record(machine, pane, pane_obj, agent_obj, roles,
             or record.get("pane_id") != pane):
         return "invalid", record
     grant_id = record.get("grant_id")
+    try:
+        revoked = led.revoked_grant_ids()
+    except led.TrustBindingError:
+        return "invalid", record
+    if grant_id in revoked:
+        return "changed", record
     if caller_entry is not None:
         entry_status = caller_entry.get("status")
         if entry_status != "present":
@@ -2507,8 +2561,24 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
             "E_TRUST_AUTHORITY" if managed else "E_TRUST_BINDING")
     cur = meta["label"]
     parsed_cur = b.parse_label(cur, roles)
-    if parsed_cur["trust_marker"] == "trusted":
-        return _policy_fail("E_TRUST_BINDING")
+    kept = False
+    repair = parsed_cur["trust_marker"] == "trusted"
+    if repair:
+        workspace_id = meta.get("workspace_id")
+        label_role = parsed_cur.get("role")
+        if (managed or clear_role
+                or parsed_cur.get("name") != name
+                or not isinstance(label_role, str)
+                or not isinstance(workspace_id, str) or not workspace_id
+                or cur != make_label_trusted(name, label_role)):
+            return _policy_fail("E_TRUST_BINDING")
+        if role is not None and role != label_role:
+            return _policy_fail("E_TRUST_BINDING")
+        if role is None:
+            role = label_role
+            kept = True
+        if role not in nm.ROLES:
+            return _policy_fail("E_TRUST_BINDING")
     rc, out, err = run_herdr(["agent", "list"], machine)
     if rc != 0:
         return _trust_read_error_rc(err)
@@ -2535,8 +2605,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         if parsed_pp["name"] == name:
             return fail(6, f"name {name!r} already reserved by label "
                            f"{pp.get('label')} on {pp.get('pane_id')}")
-    kept = False
-    if role is None and not clear_role:
+    if not repair and role is None and not clear_role:
         existing = parsed_cur["role"]
         if existing:
             role = existing
@@ -2568,10 +2637,16 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         pane, machine, meta, managed=managed)
     if snap_err is not None:
         return _trust_recheck_result(snap_err)
+    if repair and snapshot.get("orig_agent_name") != name:
+        return _policy_fail("E_TRUST_BINDING")
     if managed and snapshot["anchor"]["kind"] != "session":
         print(f"hao name: {_TRUST_DELEGATE_HUMAN_HINT}", file=sys.stderr)
         return _policy_fail("E_TRUST_AUTHORITY")
     _led = _load_module("hao_ledger", "ledger.py")
+    try:
+        _led.revoked_grant_ids()
+    except _led.TrustBindingError:
+        return _policy_fail("E_TRUST_BINDING")
     target_binding = None
     if machine is None:
         target_binding = _target_process_binding(
@@ -2600,7 +2675,15 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
         }
     else:
         try:
-            _led.load_trust_bindings()
+            table_now = _led.load_trust_bindings()
+            binding_now = _trust_binding_key(record_machine, pane)
+            if repair and not _trust_binding_repair_allowed(
+                    _led, table_now, binding_now):
+                print("hao name: warning: a session binding record already "
+                      "exists for this pane; clean it up with "
+                      f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
+                      "before granting again", file=sys.stderr)
+                return _policy_fail("E_TRUST_BINDING")
         except _led.TrustBindingError:
             return _policy_fail("E_TRUST_BINDING")
         gate_code = _trust_gate(hint_machine or "local", pane, name, role,
@@ -2613,12 +2696,29 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
             selector_rc = _trust_selector_recheck(target, pane, machine)
             if selector_rc is not None:
                 return selector_rc
-            recheck_err, _agent = _recheck_trust_endpoints(
-                snapshot, caller_snapshot, snapshot["orig_agent_name"],
-                machine, roles, target_binding=target_binding,
-                check_width=(machine is not None),
-                caller_binding_first=True, expected_tab=expected_tab,
-                target=target)
+            if repair:
+                recheck_err, _agent = _trust_target_recheck(
+                    snapshot, name, machine, roles, expect_label=label,
+                    require_active_trusted=True,
+                    expected_tab=expected_tab, target=target)
+                if recheck_err is None and target_binding is not None:
+                    current = _target_process_binding(
+                        snapshot["pane_id"], snapshot["agent_kind"])
+                    if (current is None
+                            or _compare_process_bindings(
+                                target_binding, current) != "ok"):
+                        recheck_err = "E_TRUST_BINDING"
+                if recheck_err is None and machine is not None:
+                    cols = pane_width(pane, machine)
+                    if cols is None or cols < 80:
+                        recheck_err = "E_CHANNEL_DENIED"
+            else:
+                recheck_err, _agent = _recheck_trust_endpoints(
+                    snapshot, caller_snapshot, snapshot["orig_agent_name"],
+                    machine, roles, target_binding=target_binding,
+                    check_width=(machine is not None),
+                    caller_binding_first=True, expected_tab=expected_tab,
+                    target=target)
             if recheck_err is not None:
                 return _trust_recheck_result(recheck_err)
             try:
@@ -2627,40 +2727,45 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                 return _policy_fail("E_TRUST_BINDING")
             binding_key = _trust_binding_key(record_machine, pane)
             if table is not None and binding_key in table["bindings"]:
-                print("hao name: warning: a session binding record already "
-                      "exists for this pane; clean it up with "
-                      f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
-                      "before granting again", file=sys.stderr)
-                return _policy_fail("E_TRUST_BINDING")
-            rc_ar, _out_ar, err_ar = run_herdr(
-                ["agent", "rename", pane, name], machine)
-            if rc_ar != 0:
-                code = herdr_error_rc(err_ar, 8)
-                _set_error("agent rename failed before trust marker; "
-                           "partial_state: ordinary agent name may have "
-                           "changed; no trust marker was written")
-                return code
-            recheck_err, _agent = _recheck_trust_endpoints(
-                snapshot, caller_snapshot, name, machine, roles,
-                target_binding=target_binding,
-                check_width=(machine is not None),
-                caller_binding_first=True)
-            if recheck_err is not None:
-                print("hao name: warning: ordinary agent name may already "
-                      "have been renamed; this command did not write a trust "
-                      "marker", file=sys.stderr)
-                return _trust_recheck_result(recheck_err)
-            rc_pr, _out_pr, _err_pr = run_herdr(
-                ["pane", "rename", pane, label], machine)
-            if rc_pr != 0:
-                return fail(
-                    8, f"pane rename failed or its response was lost; actual "
-                       f"permissions unknown; the trust marker may already be "
-                       f"active; verify with "
-                       f"{_trust_status_hint(hint_machine, pane)} and revoke "
-                       f"with "
-                       f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
-                       f"if needed")
+                active_block = (not repair
+                                or not _trust_binding_repair_allowed(
+                                    _led, table, binding_key))
+                if active_block:
+                    print("hao name: warning: a session binding record already "
+                          "exists for this pane; clean it up with "
+                          f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
+                          "before granting again", file=sys.stderr)
+                    return _policy_fail("E_TRUST_BINDING")
+            if not repair:
+                rc_ar, _out_ar, err_ar = run_herdr(
+                    ["agent", "rename", pane, name], machine)
+                if rc_ar != 0:
+                    code = herdr_error_rc(err_ar, 8)
+                    _set_error("agent rename failed before trust marker; "
+                               "partial_state: ordinary agent name may have "
+                               "changed; no trust marker was written")
+                    return code
+                recheck_err, _agent = _recheck_trust_endpoints(
+                    snapshot, caller_snapshot, name, machine, roles,
+                    target_binding=target_binding,
+                    check_width=(machine is not None),
+                    caller_binding_first=True)
+                if recheck_err is not None:
+                    print("hao name: warning: ordinary agent name may already "
+                          "have been renamed; this command did not write a "
+                          "trust marker", file=sys.stderr)
+                    return _trust_recheck_result(recheck_err)
+                rc_pr, _out_pr, _err_pr = run_herdr(
+                    ["pane", "rename", pane, label], machine)
+                if rc_pr != 0:
+                    return fail(
+                        8, f"pane rename failed or its response was lost; "
+                           f"actual permissions unknown; the trust marker may "
+                           f"already be active; verify with "
+                           f"{_trust_status_hint(hint_machine, pane)} and "
+                           f"revoke with "
+                           f"{_trust_revoke_hint(hint_machine, pane, name, role)} "
+                           f"if needed")
             readback_err, _agent = _trust_target_recheck(
                 snapshot, name, machine, roles, expect_label=label,
                 require_active_trusted=True)
@@ -2687,7 +2792,7 @@ def _cmd_name_trusted(target, name, role, clear_role, force, dry_run,
                 salt = table["salt"]
                 anchor = snapshot["anchor"]
                 record = {
-                    "grant_id": secrets.token_hex(16),
+                    "grant_id": _new_trust_grant_id(_led, table),
                     "machine": record_machine,
                     "pane_id": pane,
                     "name": name,
@@ -5142,6 +5247,10 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                         b.check_final_egress_payload(biz_text, ())
                     except b.PolicyError as exc:
                         return _policy_from(exc)
+                try:
+                    _domain_id = led_mod.trust_domain_id()
+                except led_mod.TrustBindingError:
+                    return _policy_fail("E_TRUST_BINDING")
                 now_ts = time.time()
                 fields = {
                     "record_kind": kind,
@@ -5187,6 +5296,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     "summary": None,
                     "done_at": None,
                     "reply_version": None,
+                    "domain_id": _domain_id,
                 }
                 try:
                     cprompt = build_controlled_prompt(
