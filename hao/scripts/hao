@@ -3731,6 +3731,12 @@ def _now_card_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _card_iso_from_ts(ts):
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
+
+
 def _validate_hao_card(card):
     """Validate one standard card and return a JSON-roundtripped copy."""
     if not isinstance(card, dict):
@@ -3763,13 +3769,9 @@ def _validate_hao_card(card):
 
 
 def _card_scalar_str(value):
-    if not isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    if (not value or ": " in value or "\n" in value or "\r" in value
-            or "\t" in value or value != value.strip()
-            or value[0] in "\"{[#-"):
-        return json.dumps(value, ensure_ascii=False)
-    return value
+    if isinstance(value, str):
+        return json.dumps(str(value), ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _render_card_yaml(card):
@@ -3901,21 +3903,17 @@ def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
     cap = _effective_cap(tier, max_lines)
     if cap:
         lines.append(f"Keep the conclusion within {cap} lines.")
-    try:
-        script_path = os.path.abspath(__file__)
-    except NameError:
-        script_path = os.path.abspath(_hao_script())
     lines.extend([
         "Submit a nonblank conclusion of at most 4000 characters.",
         "The reply is delivered as a result card linked via reply_to to the card_id above.",
         "Replace only the summary text inside the outer single quotes.",
         "Encode each literal single quote as " + "'\\''" + " in the shell.",
         "Run the following command exactly once. Only exit 0 confirms completion.",
-        "Do not assemble the token, echo the command or token, print a fallback "
-        "sentinel, or write a result file. On failure stop without retrying.",
-        f"{shlex.quote(sys.executable or 'python3')} "
-        f"{shlex.quote(script_path)} done {token} "
-        f"--summary='<结论正文>'",
+        "Do not echo the command in your reply body; on failure stop without "
+        "retrying.",
+        "Use the short task id command below; the full credential form "
+        "`hao done hao-<16hex>` is also accepted but not required.",
+        f"hao done {card.get('task_id')} --summary='<结论正文>'",
     ])
     return "\n".join(lines)
 
@@ -4873,6 +4871,9 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         fb_box = {}
         fb_ag, _fb_trec, fb_err = _verify_trusted_pane(
             pane, machine=machine,
+            expected_grant_id=(fb_rec.get("target_grant_id")
+                               if kind == "trusted_peer" else None),
+            expected_label=fb_rec.get("target_label"),
             require_trusted=(kind == "trusted_peer"),
             read_only=True, pane_obj_out=fb_box)
         if fb_err is not None:
@@ -4888,6 +4889,30 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 and _target_session_digest_from(fb_pobj, fb_ag)
                 != fb_rec.get("target_session_digest")):
             return _policy_fail("E_ROUTE_DENIED")
+        fb_anchor = fb_rec.get("target_anchor")
+        fb_proc = (fb_anchor.get("process")
+                   if isinstance(fb_anchor, dict) else None)
+        if isinstance(fb_proc, dict) and fb_proc:
+            cur_proc = _target_process_binding(
+                pane, fb_rec.get("target_agent_kind") or "claude")
+            if not isinstance(cur_proc, dict):
+                return _policy_fail("E_ROUTE_DENIED")
+            for _pk in ("agent_pid", "shell_pid"):
+                if (_pk in fb_proc
+                        and cur_proc.get(_pk) != fb_proc.get(_pk)):
+                    return _policy_fail("E_ROUTE_DENIED")
+            for _sk in ("agent_start", "shell_start"):
+                _expected = fb_proc.get(_sk)
+                if (isinstance(_expected, str) and _expected
+                        and cur_proc.get(_sk) != _expected):
+                    return _policy_fail("E_ROUTE_DENIED")
+        fb_name = fb_rec.get("target_agent_name")
+        if isinstance(fb_name, str) and fb_name:
+            cur_name = (fb_ag.get("name")
+                        if isinstance(fb_ag, dict) else None)
+            if (isinstance(cur_name, str) and cur_name
+                    and cur_name != fb_name):
+                return _policy_fail("E_ROUTE_DENIED")
     b = _boundary()
     if kind == "trusted_peer":
         if b.scan_root_secrets(text):

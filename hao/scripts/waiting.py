@@ -1800,11 +1800,14 @@ def _done_controlled(rec, sid, raw_token, summary, final):
         return _policy_fail("E_SECRET_REF_ONLY")
     if not clean_summary.strip():
         return _policy_fail("E_ROUTE_DENIED")
-    if not isinstance(raw_token, str) or not re.fullmatch(
-            r"hao-[0-9a-f]{16}", raw_token):
-        return _policy_fail("E_ROUTE_DENIED")
-    if not isinstance(rec_token, str) or not hmac.compare_digest(
-            raw_token, rec_token):
+    _tok_ok = False
+    if isinstance(raw_token, str):
+        if re.fullmatch(r"hao-[0-9a-f]{16}", raw_token):
+            _tok_ok = isinstance(rec_token, str) and hmac.compare_digest(
+                raw_token, rec_token)
+        elif re.fullmatch(r"[0-9a-f]{12}", raw_token):
+            _tok_ok = hmac.compare_digest(str(raw_token), str(sid))
+    if not _tok_ok:
         return _policy_fail("E_ROUTE_DENIED")
     herdr_pane = os.environ.get("HERDR_PANE_ID")
     if not herdr_pane or herdr_pane != rec.get("target_pane"):
@@ -1906,6 +1909,8 @@ def _done_controlled(rec, sid, raw_token, summary, final):
         print(json.dumps({
             "ok": True, "status": "done", "type": "result",
             "card_id": "res-" + str(sid), "reply_to": rec.get("card_id"),
+            "created_at": _card_iso_from_ts(
+                rec.get("done_at") or rec.get("created")),
         }))
         _JSON_HANDLED = True
     return 0
@@ -2021,6 +2026,8 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
         "type": "result",
         "card_id": "res-" + str(rec.get("shortid") or sid),
         "reply_to": rec.get("card_id"),
+        "created_at": _card_iso_from_ts(
+            rec.get("done_at") or rec.get("created")),
         "summary": clean,
         "reply_trust": ("trusted" if kind == "trusted_peer" else "untrusted"),
         "via": "ledger",
@@ -2365,7 +2372,58 @@ def _protected_done_generation_error(rec, caller):
     return None
 
 
-def cmd_done(token, summary, final=False):
+def _find_controlled_ledger_dir(sid, token):
+    """Locate the ledger directory holding this controlled task (local only)."""
+    _led = _load_module("hao_ledger", "ledger.py")
+    cands = []
+    seen = set()
+    try:
+        cur_dir = _led.state_dir()
+        dirs = [cur_dir, _led.default_state_dir_without_env()]
+        try:
+            dirs.append(os.path.join(
+                os.path.dirname(os.path.realpath(cur_dir)), "tasks"))
+        except Exception:
+            pass
+    except Exception:
+        return None
+    for base in dirs:
+        try:
+            key = os.path.realpath(base)
+        except Exception:
+            key = base
+        if key in seen:
+            continue
+        seen.add(key)
+        cands.append(base)
+    for base in cands:
+        fd = None
+        try:
+            path = os.path.join(base, sid + ".json")
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            with os.fdopen(fd, "rb") as fh:
+                fd = None
+                rec = json.loads(fh.read())
+        except Exception:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
+            continue
+        if not isinstance(rec, dict) or not _is_new_controlled(rec):
+            continue
+        if isinstance(token, str) and token.startswith("hao-"):
+            if not hmac.compare_digest(str(rec.get("token") or ""), token):
+                continue
+        return base
+    return None
+
+
+def cmd_done(token, summary, final=False, _ledger_pinned=False):
     _led = _load_module("hao_ledger", "ledger.py")
     if token is None:
         pane = os.environ.get("HERDR_PANE_ID")
@@ -2407,6 +2465,22 @@ def cmd_done(token, summary, final=False):
         except ValueError:
             _set_error("invalid token; expected 12-hex shortid or hao- token")
             return 2
+        if not _ledger_pinned:
+            _loc_base = _find_controlled_ledger_dir(sid, token)
+            if (_loc_base
+                    and os.path.abspath(_loc_base)
+                    != os.path.abspath(_led.state_dir())):
+                _had_env = "HAO_STATE_DIR" in os.environ
+                _old_env = os.environ.get("HAO_STATE_DIR")
+                os.environ["HAO_STATE_DIR"] = _loc_base
+                try:
+                    return cmd_done(token, summary, final=final,
+                                    _ledger_pinned=True)
+                finally:
+                    if _had_env and _old_env is not None:
+                        os.environ["HAO_STATE_DIR"] = _old_env
+                    else:
+                        os.environ.pop("HAO_STATE_DIR", None)
         rec_probe, probe_err = _read_controlled_rec_strict(sid)
         if probe_err is not None:
             if (sid.startswith("c") or _boundary_strict_context()

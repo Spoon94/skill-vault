@@ -140,7 +140,7 @@ class TestIssue43DefaultCommunication(Issue43Case):
                 # find prompt sent to target containing controlled done command
                 prompts = [p for p in w.prompt_calls() if p[1] == t]
                 self.assertTrue(prompts, (c, t, w.calls))
-                self.assertIn(" done hao-", prompts[-1][2])
+                self.assertIn("done ", prompts[-1][2])
 
         w = self.seed_into_state()
         rc, out, err = self.run_env(w, ["say", "w1:p3", "hello peer", "--json"], "w1:p1")
@@ -195,7 +195,7 @@ class TestIssue43DefaultCommunication(Issue43Case):
             tok = rec["token"]
             # find prompt sent to w1:p2
             p = [x for x in w.prompt_calls() if x[1] == "w1:p2"][-1][2]
-            self.assertIn(tok, p)  # prebuilt full-token done command is in prompt
+            self.assertNotIn(tok, p)  # credential-free prompt: no full token shown to recipient
 
             # spoofed HERDR_PANE_ID with wrong process owner refused
             ps["run_as"]("w1:p5")
@@ -209,10 +209,10 @@ class TestIssue43DefaultCommunication(Issue43Case):
                 w, ["done", tok, "--summary", "other-seat-reply", "--json"], "w1:p4")
             self.assertNotEqual(rc_b4, 0)
 
-            # shortid instead of full token refused
+            # unknown/other shortid still refused
             ps["run_as"]("w1:p2")
             rc_short, _, _ = self.run_env(
-                w, ["done", sid, "--summary", "shortid-reply", "--json"], "w1:p2")
+                w, ["done", "0" * 12, "--summary", "shortid-reply", "--json"], "w1:p2")
             self.assertNotEqual(rc_short, 0)
 
             # correct recipient with full token and summary succeeds

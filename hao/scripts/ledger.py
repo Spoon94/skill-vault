@@ -26,14 +26,19 @@ import time
 SHORTID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 
 
-def state_dir():
-    override = os.environ.get("HAO_STATE_DIR")
-    if override:
-        return os.path.abspath(os.path.expanduser(override))
+def default_state_dir_without_env():
+    """Default state dir when HAO_STATE_DIR is unset (pure local)."""
     if sys.platform.startswith("linux") and os.environ.get("XDG_RUNTIME_DIR"):
         return os.path.join(os.environ["XDG_RUNTIME_DIR"], "hao", "tasks")
     uid = getattr(os, "getuid", lambda: "user")()
     return os.path.join(tempfile.gettempdir(), f"hao-{uid}", "tasks")
+
+
+def state_dir():
+    override = os.environ.get("HAO_STATE_DIR")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return default_state_dir_without_env()
 
 
 def pane_result_path(pane):
@@ -873,7 +878,8 @@ class Ledger:
                 "record_kind", "target", "target_pane", "machine",
                 "target_machine", "caller_pane", "caller_grant_id",
                 "target_grant_id", "target_label", "target_terminal_id",
-                "target_session_digest")}
+                "target_session_digest", "target_agent_name",
+                "target_role", "target_agent_kind", "target_anchor")}
             rec.clear()
             rec.update({
                 "record_kind": saved["record_kind"],
@@ -889,6 +895,10 @@ class Ledger:
                 "target_label": saved["target_label"],
                 "target_terminal_id": saved["target_terminal_id"],
                 "target_session_digest": saved["target_session_digest"],
+                "target_agent_name": saved["target_agent_name"],
+                "target_role": saved["target_role"],
+                "target_agent_kind": saved["target_agent_kind"],
+                "target_anchor": saved["target_anchor"],
                 "consumed_at": ts,
                 "updated": ts,
             })

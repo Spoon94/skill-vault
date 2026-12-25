@@ -596,3 +596,199 @@ class TestFeedbackAnchorTOCTOU(PR45Case):
                         self.assertEqual(rc_fb, 11, (rc_fb, out_fb, err_fb))
                         self.assertEqual(len(self.controlled_records()), n_tasks_before)
                         self.assertEqual(len(w.prompt_calls()), n_prompts_before)
+
+
+class TestPR45Round2Review(PR45Case):
+    def test_feedback_refuses_process_or_label_change_with_same_terminal(self):
+        for old_state in ("done", "consumed"):
+            for mode in ("process_only_restart", "process_and_label_change"):
+                with self.subTest(old_state=old_state, mode=mode):
+                    w = self.seed_into_state()
+                    for h in (w.pane("w1:p2"), w.agent("w1:p2")):
+                        h["agent_session"] = {}
+                        h["terminal_id"] = "term-shared-constant"
+                    rc_a, out_a, err_a = self.run_env(w, ["ask", "w1:p2", "task for new member test", "--json"], "w1:p1")
+                    self.assertEqual(rc_a, 0, (out_a, err_a))
+                    rec = self._one_rec("cross_tier_downlink")
+                    sid = rec.get("shortid") or rec.get("_shortid")
+                    res_cid = "res-" + sid
+                    self.run_env(w, ["done", rec["token"], "--summary", "reply from original member", "--json"], "w1:p2")
+                    if old_state == "consumed":
+                        rc_w, _, _ = self.run_env(w, ["wait", "w1:p2", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+                        self.assertEqual(rc_w, 0)
+                    # Simulate process restart (change pids and start times)
+                    base = self._proc_state["gen"]["w1:p2"]
+                    base["a"] += 4444
+                    base["s"] += 4444
+                    base["start_a"] = "start-a-restarted-member"
+                    base["start_s"] = "start-s-restarted-member"
+                    if mode == "process_and_label_change":
+                        w.agent("w1:p2")["name"] = "newcomer"
+                        w.pane("w1:p2")["label"] = "hao-newcomer-factchecker"
+                    n_prompts = len(w.prompt_calls())
+                    n_recs = len(self.controlled_records())
+                    rc_fb, out_fb, err_fb = self.run_env(
+                        w, ["ask", "w1:p2", "旧成员验收反馈", "--feedback", res_cid, "--json"], "w1:p1")
+                    self.assertEqual(rc_fb, 11, (rc_fb, out_fb, err_fb))
+                    self.assertEqual(len(w.prompt_calls()), n_prompts)
+                    self.assertEqual(len(self.controlled_records()), n_recs)
+
+    def test_feedback_unchanged_target_still_allowed(self):
+        w = self.seed_into_state()
+        self.run_env(w, ["ask", "w1:p2", "positive feedback control", "--json"], "w1:p1")
+        rec = self._one_rec("cross_tier_downlink")
+        sid = rec.get("shortid") or rec.get("_shortid")
+        self.run_env(w, ["done", rec["token"], "--summary", "original reply", "--json"], "w1:p2")
+        res_cid = "res-" + sid
+        rc_fb, out_fb, err_fb = self.run_env(
+            w, ["ask", "w1:p2", "验收通过，请收尾", "--feedback", res_cid, "--json"], "w1:p1")
+        self.assertEqual(rc_fb, 0, (out_fb, err_fb))
+
+    def test_feedback_refuses_trusted_target_regrant(self):
+        for old_state in ("done", "consumed"):
+            with self.subTest(old_state=old_state):
+                w = self.seed_into_state()
+                rc_a, out_a, err_a = self.run_env(w, ["ask", "w1:p4", "peer task for regrant test", "--json"], "w1:p1")
+                self.assertEqual(rc_a, 0, (out_a, err_a))
+                rec = self._one_rec("trusted_peer")
+                sid = rec.get("shortid") or rec.get("_shortid")
+                res_cid = "res-" + sid
+                self.run_env(w, ["done", rec["token"], "--summary", "peer reply", "--json"], "w1:p4")
+                if old_state == "consumed":
+                    self.run_env(w, ["wait", "w1:p4", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+                with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
+                    old_tbl = led_mod.load_trust_bindings()
+                    old_rec = dict(old_tbl["bindings"]["local|w1:p4"])
+                    hao._trust_binding_remove("local", "w1:p4")
+                    fresh = led_mod.load_trust_bindings() or {
+                        "schema_version": 1, "salt": old_tbl["salt"], "bindings": {}}
+                    fresh["bindings"]["local|w1:p4"] = dict(old_rec, grant_id="7" * 32)
+                    led_mod.write_trust_bindings(fresh)
+                n_prompts = len(w.prompt_calls())
+                rc_fb, out_fb, err_fb = self.run_env(
+                    w, ["ask", "w1:p4", "反馈给重授信接收方", "--feedback", res_cid, "--json"], "w1:p1")
+                self.assertEqual(rc_fb, 11, (rc_fb, out_fb, err_fb))
+                self.assertEqual(len(w.prompt_calls()), n_prompts)
+
+    def test_done_locates_task_across_different_ledger_dirs_both_ways(self):
+        # Direction 1: requester has custom dir A (self.state); peer has custom env B != A
+        w = self.seed_into_state()
+        peer_dir = os.path.join(os.path.dirname(os.path.realpath(self.state)), "peer-custom-tasks")
+        os.makedirs(peer_dir, mode=0o700, exist_ok=True)
+        rc_a, out_a, err_a = self.run_env(w, ["ask", "w1:p2", "cross ledger task A", "--json"], "w1:p1")
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        rec = self._one_rec("cross_tier_downlink")
+        sid = rec.get("shortid") or rec.get("_shortid")
+        p = [x for x in w.prompt_calls() if x[1] == "w1:p2"][-1][2]
+        self.assertNotIn(rec["token"], p)
+        self.assertNotIn("HAO_STATE_DIR", p)
+        self.assertNotIn(os.path.realpath(self.state), p)
+        self.assertNotIn("scripts/hao", p)
+        rc_d, out_d, err_d = self.run_world(
+            w, ["done", sid, "--summary", "cross-dir reply works", "--json"],
+            env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": peer_dir, "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc_d, 0, (out_d, err_d))
+        self.assertFalse(os.path.exists(os.path.join(peer_dir, sid + ".json")),
+                         "peer's own ledger must not receive the done record")
+        rc_w, out_w, err_w = self.run_world(
+            w, ["wait", "w1:p2", rec["token"], "--timeout", "1", "--json"],
+            env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": self.state, "HAO_EGRESS_CONFIG": None})
+        self.assertEqual(rc_w, 0, (out_w, err_w))
+        self.assertIn("cross-dir reply works", out_w)
+
+        # Direction 2: task lives in DEFAULT user dir (fake tmp root); peer uses custom HAO_STATE_DIR
+        fake_tmp = os.path.join(os.path.dirname(os.path.realpath(self.state)), "fake-tmp-root")
+        os.makedirs(fake_tmp, mode=0o700, exist_ok=True)
+        with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
+            uid = getattr(os, "getuid", lambda: "user")()
+            default_dir = os.path.join(fake_tmp, f"hao-{uid}", "tasks")
+            os.makedirs(default_dir, mode=0o700, exist_ok=True)
+            # Seed bindings into default dir
+            w_def = R.World(
+                seed_fixture=False,
+                local_panes=[
+                    {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted", "agent": "claude", "cwd": "repo"},
+                    {"pane_id": "w1:p2", "label": "hao-birch-developer", "agent": "claude", "cwd": "repo"},
+                ],
+                local_agents=[
+                    {"pane_id": "w1:p1", "name": "cedar", "agent_status": "idle"},
+                    {"pane_id": "w1:p2", "name": "birch", "agent_status": "idle"},
+                ],
+                widths={"w1:p1": 120, "w1:p2": 120})
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": default_dir}):
+                os.environ.pop("HERDR_PANE_ID", None)
+                w_def.seed_fixture = True
+                R._seed_fixture_bindings(w_def)
+            # Dispatch in default dir (HAO_STATE_DIR unset -> default_dir)
+            env_req = {"HERDR_PANE_ID": "w1:p1"}
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": default_dir}):
+                # run_world sets env HAO_STATE_DIR from dict; pop inside e via explicit None value
+                rc_d2, out_d2, err_d2 = self.run_world(
+                    w_def, ["ask", "w1:p2", "task in default dir", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1", "HAO_EGRESS_CONFIG": None, "HAO_STATE_DIR": None})
+            # Find task record inside default_dir
+            dfiles = [f for f in os.listdir(default_dir) if f.endswith(".json")]
+            self.assertTrue(dfiles, (default_dir, out_d2, err_d2))
+            rdef = json.load(open(os.path.join(default_dir, dfiles[0]), encoding="utf-8"))
+            tok_def = rdef["token"]
+            # Peer runs done with custom HAO_STATE_DIR=peer_dir (not default)
+            with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
+                rc_p, out_p, err_p = self.run_world(
+                    w_def, ["done", tok_def, "--summary", "default dir located reply", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": peer_dir, "HAO_EGRESS_CONFIG": None})
+            self.assertEqual(rc_p, 0, (out_p, err_p))
+            self.assertFalse(os.path.exists(os.path.join(peer_dir, os.path.basename(dfiles[0]))))
+            with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
+                rc_wq, out_wq, err_wq = self.run_world(
+                    w_def, ["wait", "w1:p2", tok_def, "--timeout", "1", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": None, "HAO_EGRESS_CONFIG": None})
+            self.assertEqual(rc_wq, 0, (out_wq, err_wq))
+            self.assertIn("default dir located reply", out_wq)
+
+    def test_yaml_strings_all_quoted_exact_roundtrip_and_result_created_at(self):
+        tricky = ['123', 'null', 'true', 'hello # comment', '  padded  ', 'quote " slash \\ line\nbreak']
+        card = {
+            "type": "task",
+            "card_id": "card-roundtrip-1",
+            "created_at": "2026-12-25T12:00:00Z",
+            "objective": tricky[0],
+            "context": tricky[3],
+            "constraints": tricky,
+        }
+        txt = hao._render_card_yaml(card)
+        lines = [l for l in txt.splitlines() if l.strip() and not l.startswith("---")]
+        kv = {}
+        list_items = {}
+        for l in lines:
+            if l.startswith("  - "):
+                last_k = list(list_items.keys())[-1]
+                list_items[last_k].append(l[4:].strip())
+            elif ": " in l:
+                k, v = l.split(": ", 1)
+                kv[k] = v
+                last_k = k
+            elif l.endswith(":"):
+                last_k = l[:-1]
+                list_items[last_k] = []
+        self.assertTrue(kv.get("objective", "").startswith('"') and kv["objective"].endswith('"'), kv.get("objective"))
+        self.assertEqual(json.loads(kv["objective"]), "123")
+        self.assertEqual(json.loads(kv["context"]), "hello # comment")
+        decoded_list = [json.loads(x) for x in list_items["constraints"]]
+        self.assertEqual(decoded_list, tricky)
+
+        w = self.seed_into_state()
+        self.run_env(w, ["ask", "w1:p2", "created_at check task", "--json"], "w1:p1")
+        rec = self._one_rec("cross_tier_downlink")
+        rc_d, out_d, err_d = self.run_env(
+            w, ["done", rec["token"], "--summary", "result with created_at", "--json"], "w1:p2")
+        self.assertEqual(rc_d, 0, (out_d, err_d))
+        dj = json.loads(out_d.strip().splitlines()[-1])
+        self.assertIsInstance(dj.get("created_at"), str, dj)
+        self.assertTrue(dj["created_at"])
+        rc_w, out_w, err_w = self.run_env(
+            w, ["wait", "w1:p2", rec["token"], "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc_w, 0, (out_w, err_w))
+        wj = json.loads(out_w.strip().splitlines()[-1])
+        self.assertIsInstance(wj.get("created_at"), str, wj)
+        self.assertEqual(wj["card_id"], dj["card_id"])
+        self.assertEqual(wj["reply_to"], dj["reply_to"])
