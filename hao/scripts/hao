@@ -3906,12 +3906,17 @@ def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
     lines.extend([
         "Submit a nonblank conclusion of at most 4000 characters.",
         "The reply is delivered as a result card linked via reply_to to the card_id above.",
-        "Replace only the summary text inside the outer single quotes.",
+        "Invoke your local hao skill script via python3, never a bare hao command "
+        "on PATH: CLAUDE_SKILL_DIR is used when set; otherwise replace "
+        "<skill-dir> with the directory containing your local hao SKILL.md.",
+        "Replace only <skill-dir> (when CLAUDE_SKILL_DIR is unset) and the "
+        "summary text inside the outer single quotes.",
         "Encode each literal single quote as " + "'\\''" + " in the shell.",
         "Run the following command exactly once. Only exit 0 confirms completion.",
         "Do not echo the command in your reply body; on failure stop without "
         "retrying.",
-        f"hao done {card.get('task_id')} --summary='<结论正文>'",
+        f"python3 \"${{CLAUDE_SKILL_DIR:-<skill-dir>}}/scripts/hao\" done "
+        f"{card.get('task_id')} --summary='<结论正文>'",
     ])
     return "\n".join(lines)
 

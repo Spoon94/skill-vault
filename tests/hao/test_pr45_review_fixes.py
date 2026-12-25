@@ -4,6 +4,9 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
@@ -20,6 +23,31 @@ def _read_bytes(path):
 
 
 led_mod = hao._load_module("hao_ledger", "ledger.py")
+
+
+_DONE_CMD_RE = r'(?m)^python3 "\$\{CLAUDE_SKILL_DIR:-<skill-dir>\}/scripts/hao" done [0-9a-f]{12} --summary='
+
+
+def _done_cmd_line(prompt_text):
+    lines = [l for l in prompt_text.splitlines()
+             if l.startswith("python3 ") and " done " in l and "--summary=" in l]
+    if len(lines) != 1:
+        raise AssertionError("expected one python3 done command line, got: " + repr(lines))
+    return lines[0]
+
+
+def _done_shortid_arg(prompt_text):
+    argv = shlex.split(_done_cmd_line(prompt_text))
+    di = argv.index("done")
+    return argv[di + 1]
+
+
+def _local_skill_root():
+    script_path = os.path.abspath(hao._hao_script())
+    root = os.path.dirname(os.path.dirname(script_path))
+    assert os.path.isfile(os.path.join(root, "SKILL.md")), root
+    assert os.path.isfile(os.path.join(root, "scripts", "hao")), root
+    return root
 
 
 def _parse_card_block(text):
@@ -311,7 +339,7 @@ class TestP2StandardCards(PR45Case):
         # completion command outside visible card uses shortid and no credential hint
         self.assertNotIn(rec_t["token"], p_t)
         self.assertNotIn("hao-<16hex>", p_t)
-        self.assertRegex(p_t, r"(?m)^hao done [0-9a-f]{12} --summary=")
+        self.assertRegex(p_t, _DONE_CMD_RE)
 
     def test_parallel_results_linked_by_reply_to_and_type_result(self):
         w = self.seed_into_state()
@@ -382,7 +410,7 @@ class TestP2StandardCards(PR45Case):
         self.assertIn(feedback_txt, json.dumps(card_fb, ensure_ascii=False))
         self.assertNotEqual(card_fb.get("card_id"), res_cid)
         # feedback delivery is a controlled ask with credential-free completion command
-        self.assertRegex(p_fb, r"(?m)^hao done [0-9a-f]{12} --summary=")
+        self.assertRegex(p_fb, _DONE_CMD_RE)
 
     def test_body_type_field_cannot_override_card_type_or_route(self):
         w = self.seed_into_state()
@@ -715,14 +743,14 @@ class TestPR45Round2Review(PR45Case):
             self.assertNotIn(rec["token"], p)
             self.assertNotIn("HAO_STATE_DIR", p)
             self.assertNotIn(os.path.realpath(self.state), p)
-            self.assertNotIn("scripts/hao", p)
-            cmd_lines = [l for l in p.splitlines() if l.startswith("hao done ")]
+            self.assertNotIn("hao done", p)
+            cmd_lines = [_done_cmd_line(p)]
             self.assertEqual(len(cmd_lines), 1, p)
             argv_line = shlex.split(cmd_lines[0])
-            self.assertEqual(argv_line[:2], ["hao", "done"], argv_line)
-            self.assertEqual(argv_line[2], sid, (argv_line, sid))
+            self.assertEqual(argv_line[0], "python3", argv_line)
+            self.assertEqual(argv_line[argv_line.index("done") + 1], sid, (argv_line, sid))
             rc_d, out_d, err_d = self.run_world(
-                w, ["done", argv_line[2], "--summary", "cross-dir reply works", "--json"],
+                w, ["done", argv_line[argv_line.index("done") + 1], "--summary", "cross-dir reply works", "--json"],
                 env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": peer_dir, "HAO_EGRESS_CONFIG": None})
             self.assertEqual(rc_d, 0, (out_d, err_d))
             self.assertFalse(os.path.exists(os.path.join(peer_dir, sid + ".json")),
@@ -771,14 +799,14 @@ class TestPR45Round2Review(PR45Case):
                 tok_def = rdef["token"]
                 # Peer runs done with custom HAO_STATE_DIR=peer_dir (not default)
                 p_def = [x for x in w_def.prompt_calls() if x[1] == "w1:p2"][-1][2]
-                cl_def = [l for l in p_def.splitlines() if l.startswith("hao done ")]
+                cl_def = [_done_cmd_line(p_def)]
                 self.assertEqual(len(cl_def), 1, p_def)
                 argv_def = shlex.split(cl_def[0])
-                self.assertEqual(argv_def[:2], ["hao", "done"], argv_def)
-                self.assertEqual(argv_def[2], os.path.basename(dfiles[0])[:-5], (argv_def, dfiles))
+                self.assertEqual(argv_def[0], "python3", argv_def)
+                self.assertEqual(argv_def[argv_def.index("done") + 1], os.path.basename(dfiles[0])[:-5], (argv_def, dfiles))
                 with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
                     rc_p, out_p, err_p = self.run_world(
-                        w_def, ["done", argv_def[2], "--summary", "default dir located reply", "--json"],
+                        w_def, ["done", argv_def[argv_def.index("done") + 1], "--summary", "default dir located reply", "--json"],
                         env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": peer_dir, "HAO_EGRESS_CONFIG": None})
                 self.assertEqual(rc_p, 0, (out_p, err_p))
                 self.assertFalse(os.path.exists(os.path.join(peer_dir, os.path.basename(dfiles[0]))))
@@ -834,9 +862,9 @@ class TestPR45Round2Review(PR45Case):
             sid_a = files_a[0]
             ptr_a = os.path.join(default_dir, ".loc-" + sid_a)
             p_a = [x for x in w.prompt_calls() if x[1] == "w1:p2"][-1][2]
-            cmd_a = [l for l in p_a.splitlines() if l.startswith("hao done ")]
+            cmd_a = [_done_cmd_line(p_a)]
             self.assertEqual(len(cmd_a), 1, p_a)
-            argv_a = shlex.split(cmd_a[0])[2]
+            argv_a = _done_shortid_arg(p_a)
             self.assertEqual(argv_a, sid_a)
             rc_d1, out_d1, err_d1 = self.run_world(
                 w, ["done", argv_a, "--summary", "case A cross custom ok", "--json"],
@@ -871,7 +899,7 @@ class TestPR45Round2Review(PR45Case):
             sid_b = files_b[0]
             ptr_b = os.path.join(default_dir, ".loc-" + sid_b)
             p_b = [x for x in w.prompt_calls() if x[1] == "w1:p2"][-1][2]
-            argv_b = shlex.split([l for l in p_b.splitlines() if l.startswith("hao done ")][0])[2]
+            argv_b = _done_shortid_arg(p_b)
             rc_d2, out_d2, err_d2 = self.run_world(
                 w, ["done", argv_b, "--summary", "case B cross custom ok", "--json"],
                 env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": beta_dir, "HAO_EGRESS_CONFIG": None})
@@ -1433,3 +1461,108 @@ class TestPR45Round2Review(PR45Case):
         self.assertIsInstance(wj.get("created_at"), str, wj)
         self.assertEqual(wj["card_id"], dj["card_id"])
         self.assertEqual(wj["reply_to"], dj["reply_to"])
+
+
+class TestPR45Round3Review(PR45Case):
+    def test_prompt_completion_runs_in_clean_posix_shell_no_global_hao(self):
+        skill_root = _local_skill_root()
+        for kind_name, target in (("trusted_peer", "w1:p4"), ("cross_tier_downlink", "w1:p2")):
+            for use_claude_env in (True, False):
+                with self.subTest(kind=kind_name, claude_skill_dir=use_claude_env):
+                    w = self.seed_into_state()
+                    rc_a, out_a, err_a = self.run_env(
+                        w, ["ask", target, f"shell command check {kind_name}", "--json"], "w1:p1")
+                    self.assertEqual(rc_a, 0, (out_a, err_a))
+                    p = [x for x in w.prompt_calls() if x[1] == target][-1][2]
+                    raw_cmd = p.strip().splitlines()[-1]
+                    rec = self._one_rec(kind_name)
+                    self.assertNotIn(rec["token"], raw_cmd)
+                    self.assertNotIn(os.path.dirname(os.path.abspath(hao._hao_script())), raw_cmd)
+                    self.assertIn("done ", raw_cmd)
+
+                    base_tmp = os.path.join(os.path.dirname(os.path.realpath(self.state)), "shell-env")
+                    clean_bin = os.path.join(base_tmp, f"bin-{kind_name}-{use_claude_env}")
+                    cwd_dir = os.path.join(base_tmp, f"cwd-{kind_name}-{use_claude_env}")
+                    tdir = os.path.join(base_tmp, f"tmp-{kind_name}-{use_claude_env}")
+                    for d in (clean_bin, cwd_dir, tdir):
+                        os.makedirs(d, mode=0o700, exist_ok=True)
+                    py_link = os.path.join(clean_bin, "python3")
+                    if not os.path.exists(py_link):
+                        os.symlink(os.path.realpath(sys.executable), py_link)
+                    clean_path = clean_bin
+                    self.assertIsNone(shutil.which("hao", path=clean_path))
+                    self.assertIsNotNone(shutil.which("python3", path=clean_path))
+
+                    if use_claude_env:
+                        cmd = raw_cmd.replace("<结论正文>", "clean shell check")
+                    else:
+                        self.assertIn("<skill-dir>", raw_cmd)
+                        cmd = raw_cmd.replace("<skill-dir>", skill_root).replace("<结论正文>", "clean shell check")
+
+                    env = {
+                        "PATH": clean_path,
+                        "TMPDIR": tdir,
+                        "HOME": tdir,
+                        "HERDR_PANE_ID": target,
+                    }
+                    if use_claude_env:
+                        env["CLAUDE_SKILL_DIR"] = skill_root
+                    else:
+                        env.pop("CLAUDE_SKILL_DIR", None)
+                    proc = subprocess.run(
+                        ["/bin/sh", "-c", cmd], cwd=cwd_dir, env=env,
+                        capture_output=True, text=True, timeout=60)
+                    self.assertNotEqual(proc.returncode, 127, (proc.returncode, proc.stdout, proc.stderr))
+                    self.assertNotIn("command not found", proc.stderr)
+                    self.assertNotIn("can't open file", proc.stderr)
+                    self.assertIn("hao done:", proc.stderr, (proc.returncode, proc.stdout, proc.stderr))
+                    with open(os.path.join(self.state, rec["shortid"] + ".json"), encoding="utf-8") as fh:
+                        rec_disk = json.load(fh)
+                    self.assertEqual(rec_disk.get("status"), "running")
+
+    def test_prompt_completion_args_deliver_all_four_trust_and_ledger_combos(self):
+        skill_root = _local_skill_root()
+        for kind_name, target in (("trusted_peer", "w1:p4"), ("cross_tier_downlink", "w1:p2")):
+            for same_ledger in (True, False):
+                with self.subTest(kind=kind_name, same_ledger=same_ledger):
+                    tmp_root = os.path.join(
+                        os.path.dirname(os.path.realpath(self.state)),
+                        f"combo-{kind_name}-{same_ledger}")
+                    req_dir = os.path.join(tmp_root, "req-ledger")
+                    peer_dir = os.path.join(tmp_root, "peer-ledger")
+                    for d in (req_dir, peer_dir):
+                        os.makedirs(d, mode=0o700, exist_ok=True)
+                        os.chmod(d, 0o700)
+                    with mock.patch.object(self, "state", req_dir):
+                        w = self.seed_into_state()
+
+                    rc_a, out_a, err_a = self.run_world(
+                        w, ["ask", target, f"4-combo {kind_name} same={same_ledger}", "--json"],
+                        env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": req_dir, "HAO_EGRESS_CONFIG": None})
+                    self.assertEqual(rc_a, 0, (out_a, err_a))
+                    out_a_json = json.loads(out_a.strip().splitlines()[-1])
+                    p = [x for x in w.prompt_calls() if x[1] == target][-1][2]
+                    self.assertNotIn(out_a_json["token"], p)
+                    line = _done_cmd_line(p)
+                    argv = shlex.split(line)
+                    self.assertEqual(argv[0], "python3")
+                    di = argv.index("done")
+                    sid_arg = argv[di + 1]
+                    self.assertTrue(any(a.startswith("--summary=") for a in argv[di+2:]), argv)
+                    script_rel = argv[1]
+                    script_resolved = script_rel.replace("${CLAUDE_SKILL_DIR:-<skill-dir>}", skill_root).replace("<skill-dir>", skill_root)
+                    self.assertTrue(script_resolved.endswith("scripts/hao") and os.path.isfile(script_resolved), script_resolved)
+
+                    recv_env_dir = req_dir if same_ledger else peer_dir
+                    summary_text = f"combo {kind_name} {same_ledger} summary ok"
+                    rc_d, out_d, err_d = self.run_world(
+                        w, ["done", sid_arg, "--summary", summary_text, "--json"],
+                        env={"HERDR_PANE_ID": target, "HAO_STATE_DIR": recv_env_dir, "HAO_EGRESS_CONFIG": None})
+                    self.assertEqual(rc_d, 0, (out_d, err_d))
+                    if not same_ledger:
+                        self.assertFalse(os.path.exists(os.path.join(peer_dir, sid_arg + ".json")))
+                    rc_w, out_w, err_w = self.run_world(
+                        w, ["wait", target, sid_arg, "--timeout", "2", "--json"],
+                        env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": req_dir, "HAO_EGRESS_CONFIG": None})
+                    self.assertEqual(rc_w, 0, (out_w, err_w))
+                    self.assertIn(summary_text, out_w)
