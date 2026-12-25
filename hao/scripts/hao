@@ -2939,16 +2939,8 @@ def cmd_name(target, name, role=None, force=False, dry_run=False, machine=None,
                 _trust_identity_malformed(revoke_agent):
             return _policy_fail("E_TRUST_BINDING")
         revoke_instance = _trust_instance_snapshot(pane_obj, revoke_agent)
-        legacy_pure_revoke = bool(
-            initial_marker and pure_untrust_existing
-            and nm.is_blocked_name(name, nm.RESERVED))
-        if (legacy_pure_revoke and not machine
-                and not os.environ.get("HERDR_PANE_ID")):
-            gate_code = None
-        else:
-            gate_code = _trust_gate(
-                display_machine or "local", pane, name, role or "-",
-                cur or "-", action="revoke")
+        gate_code = _trust_gate(display_machine or "local", pane, name,
+                                role or "-", cur or "-", action="revoke")
         if gate_code:
             return _policy_fail(gate_code)
         try:

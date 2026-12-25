@@ -143,10 +143,12 @@ class TestP1UntrustLegacyName(PR45Case):
         keys_before = self._binding_keys()
         self.assertIn("local|w1:p8", keys_before, sorted(keys_before))
 
-        rc, out, err = self.run_world(
-            w, ["name", "w1:p8", "muse", "--untrusted", "--json"],
-            env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+        with mock.patch.object(hao, "_trust_gate", return_value=None) as gate:
+            rc, out, err = self.run_world(
+                w, ["name", "w1:p8", "muse", "--untrusted", "--json"],
+                env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
         self.assertEqual(rc, 0, (out, err))
+        self.assertTrue(gate.called, "human trust gate must still be invoked")
         new_label = w.pane("w1:p8")["label"]
         self.assertNotIn("#", new_label, new_label)
         self.assertEqual(new_label, "hao-muse-developer", new_label)
@@ -176,6 +178,19 @@ class TestP1UntrustLegacyName(PR45Case):
                 self.assertEqual(self._binding_keys(), before_keys)
                 renames = [c for c in w.calls if tuple(c[1][:2]) in (("pane", "rename"), ("agent", "rename"))]
                 self.assertEqual(renames, [], renames)
+
+    def test_untrust_legacy_name_refused_when_human_gate_denies(self):
+        w = self._seed_muse_trusted_pane()
+        with mock.patch.object(hao, "_trust_gate", return_value="E_TRUST_AUTHORITY") as gate:
+            rc, out, err = self.run_world(
+                w, ["name", "w1:p8", "muse", "--untrusted", "--json"],
+                env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": None})
+        self.assertTrue(gate.called)
+        self.assertEqual(rc, 11, (rc, out, err))
+        self.assertIn("#trusted", w.pane("w1:p8")["label"])
+        self.assertIn("local|w1:p8", self._binding_keys())
+        renames = [c for c in w.calls if tuple(c[1][:2]) in (("pane", "rename"), ("agent", "rename"))]
+        self.assertEqual(renames, [], renames)
 
 
 class TestP2LegacyRoleOps(PR45Case):
