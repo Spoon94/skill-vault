@@ -16,23 +16,7 @@ LAYOUTS = TEAM / "references" / "layouts.md"
 TEARDOWN = TEAM / "references" / "teardown.md"
 BOUNDARY = TEAM / "references" / "boundary-gate.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
-# Exact hao/ paths allowed in this roles/names and trust-communication PR.
-# Guard still rejects unrelated hao/ changes when this PR touches hao-team/.
-ALLOWED_HAO = {
-    'hao/CHANGELOG.md',
-    'hao/README.md',
-    'hao/SKILL.md',
-    'hao/references/boundary.md',
-    'hao/references/names.md',
-    'hao/references/protocol.md',
-    'hao/references/roles.md',
-    'hao/references/workflow.md',
-    'hao/scripts/boundary.py',
-    'hao/scripts/hao',
-    'hao/scripts/ledger.py',
-    'hao/scripts/names.py',
-    'hao/scripts/waiting.py',
-}
+ALLOWED_HAO = set()
 
 sys.path.insert(0, str(HAO.parent))
 _loader = SourceFileLoader("hao", str(HAO))
