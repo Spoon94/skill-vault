@@ -53,7 +53,7 @@ def _is_safe_owned_private_dir(path):
         return False
     if hasattr(os, "getuid") and st.st_uid != os.getuid():
         return False
-    return (st.st_mode & 0o077) == 0
+    return stat.S_IMODE(st.st_mode) == 0o700
 
 
 def _loc_pointer_path(shortid):
@@ -74,8 +74,13 @@ def write_locator_pointer(shortid, ledger_dir):
     tmp = None
     try:
         d = os.path.dirname(ptr)
-        if not os.path.lexists(d):
+        made_d = not os.path.lexists(d)
+        if made_d:
             os.makedirs(d, mode=0o700, exist_ok=True)
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
         if not _is_safe_owned_private_dir(d):
             return False
         raw = json.dumps({"shortid": shortid, "dir": src}).encode("utf-8")
@@ -83,6 +88,7 @@ def write_locator_pointer(shortid, ledger_dir):
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                      | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
+            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fd = None
                 fh.write(raw)
@@ -127,7 +133,7 @@ def read_locator_target(shortid):
         st = os.fstat(fd)
         if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
                 or (hasattr(os, "getuid") and st.st_uid != os.getuid())
-                or (st.st_mode & 0o077) != 0 or st.st_size > 4096):
+                or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size > 4096):
             return None
         with os.fdopen(fd, "rb") as fh:
             fd = None
@@ -1213,10 +1219,15 @@ class Ledger:
                         os.close(dfd)
                     except OSError:
                         pass
-            try:
-                write_locator_pointer(shortid, base)
-            except Exception:
-                pass
+            if os.path.realpath(base) != os.path.realpath(
+                    default_state_dir_without_env()):
+                try:
+                    _ptr_ok = write_locator_pointer(shortid, base)
+                except Exception:
+                    _ptr_ok = False
+                if not _ptr_ok:
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "locator_pointer_failed")
             return rec
         except ControlledTransitionError:
             if linked:
@@ -1455,6 +1466,8 @@ class Ledger:
             rp = os.path.realpath(result_path)
             if rp.startswith(results + os.sep):
                 _remove(rp)
+        if removed:
+            remove_locator_pointer(shortid)
         self._tidy()
         return removed
 
@@ -1797,6 +1810,7 @@ class Ledger:
                     else:
                         try:
                             os.remove(path)
+                            remove_locator_pointer(sid)
                             stats["removed"] += 1
                             removed_ids.add(sid)
                         except OSError:

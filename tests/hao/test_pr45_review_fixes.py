@@ -1178,6 +1178,214 @@ class TestPR45Round2Review(PR45Case):
             self.assertEqual(w_nojson.get("created_at"), expect_iso2, (w_nojson, out_w2))
             self.assertEqual(w_nojson.get("created_at"), d_json2.get("created_at"))
 
+    def _make_isolated_ptr_env(self):
+        fake_tmp = os.path.join(os.path.dirname(os.path.realpath(self.state)), "fake-tmp-tc18")
+        alpha_dir = os.path.join(fake_tmp, "alpha-custom-ledger")
+        beta_dir = os.path.join(fake_tmp, "beta-custom-ledger")
+        for d in (fake_tmp, alpha_dir, beta_dir):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
+        uid = getattr(os, "getuid", lambda: "user")()
+        default_dir = os.path.join(fake_tmp, f"hao-{uid}", "tasks")
+        return fake_tmp, alpha_dir, beta_dir, default_dir
+
+    def _seed_alpha_world(self, alpha_dir):
+        w = R.World(
+            seed_fixture=False,
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted", "agent": "claude", "cwd": "repo"},
+                {"pane_id": "w1:p2", "label": "hao-birch-developer", "agent": "claude", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "cedar", "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "birch", "agent_status": "idle"},
+            ],
+            widths={"w1:p1": 120, "w1:p2": 120})
+        with mock.patch.dict(os.environ, {"HAO_STATE_DIR": alpha_dir}):
+            os.environ.pop("HERDR_PANE_ID", None)
+            w.seed_fixture = True
+            R._seed_fixture_bindings(w)
+        w.seed_fixture = False
+        return w
+
+    def test_pointer_strict_modes_reject_0400_0700_ptr_and_0500_dirs(self):
+        fake_tmp, alpha_dir, beta_dir, default_dir = self._make_isolated_ptr_env()
+        led = led_mod
+        with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
+            self.assertTrue(led.write_locator_pointer("abcdef123456", alpha_dir))
+            ptr = os.path.join(default_dir, ".loc-abcdef123456")
+            self.assertEqual(oct(os.stat(ptr).st_mode & 0o7777), "0o600")
+            self.assertEqual(oct(os.stat(default_dir).st_mode & 0o7777), "0o700")
+            self.assertEqual(led.read_locator_target("abcdef123456"), os.path.realpath(alpha_dir))
+            for bad_mode in (0o400, 0o700, 0o644):
+                os.chmod(ptr, bad_mode)
+                self.assertIsNone(led.read_locator_target("abcdef123456"), oct(bad_mode))
+            os.chmod(ptr, 0o600)
+            self.assertEqual(led.read_locator_target("abcdef123456"), os.path.realpath(alpha_dir))
+            for bad_dir_mode in (0o500, 0o750, 0o755):
+                os.chmod(alpha_dir, bad_dir_mode)
+                self.assertIsNone(led.read_locator_target("abcdef123456"), oct(bad_dir_mode))
+            os.chmod(alpha_dir, 0o700)
+            os.chmod(default_dir, 0o500)
+            self.assertIsNone(led.read_locator_target("abcdef123456"))
+            self.assertFalse(led.write_locator_pointer("123456abcdef", alpha_dir))
+            os.chmod(default_dir, 0o700)
+            self.assertEqual(led.read_locator_target("abcdef123456"), os.path.realpath(alpha_dir))
+
+    def test_pointer_publish_failure_aborts_dispatch_zero_prompt_and_recovers(self):
+        fake_tmp, alpha_dir, beta_dir, default_dir = self._make_isolated_ptr_env()
+        w = self._seed_alpha_world(alpha_dir)
+        # Pre-existing unrelated record in alpha_dir must not be touched
+        pre_path = os.path.join(alpha_dir, "bbbbbbbbbbbb.json")
+        with open(pre_path, "w", encoding="utf-8") as fh:
+            json.dump({"shortid": "bbbbbbbbbbbb", "status": "cancelled", "target": "w1:p5",
+                       "created": time.time() - 9000, "updated": time.time() - 9000,
+                       "cancelled_at": time.time() - 9000}, fh)
+        with open(pre_path, "rb") as fh:
+            pre_bytes = fh.read()
+
+        orig_link = os.link
+
+        def fail_only_ptr_link(src, dst, *a, **kw):
+            if os.path.basename(str(dst)).startswith(".loc-"):
+                raise OSError("simulated locator pointer publish failure")
+            return orig_link(src, dst, *a, **kw)
+
+        with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
+            n_prompts = len(w.prompt_calls())
+            with mock.patch("os.link", side_effect=fail_only_ptr_link):
+                rc, out, err = self.run_world(
+                    w, ["ask", "w1:p2", "pointer failure dispatch test", "--json"],
+                    env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": alpha_dir, "HAO_EGRESS_CONFIG": None})
+            self.assertNotEqual(rc, 0, (rc, out, err))
+            self.assertEqual(len(w.prompt_calls()), n_prompts, "no prompt may be sent when pointer publish fails")
+            with open(pre_path, "rb") as fh:
+                self.assertEqual(fh.read(), pre_bytes, "pre-existing record must be untouched")
+            running_recs = []
+            for fn in os.listdir(alpha_dir):
+                if fn.endswith(".json"):
+                    with open(os.path.join(alpha_dir, fn), encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    if isinstance(rec, dict) and rec.get("status") == "running":
+                        running_recs.append(rec)
+            self.assertEqual(running_recs, [], "no running record left after failed pointer publish")
+            leftover_ptrs = [f for f in os.listdir(default_dir) if f.startswith(".loc-")] if os.path.isdir(default_dir) else []
+            self.assertEqual(leftover_ptrs, [], "no partial/stale pointer left behind")
+
+            # Immediate retry after cause removed must succeed end-to-end
+            rc2, out2, err2 = self.run_world(
+                w, ["ask", "w1:p2", "retry after pointer failure", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": alpha_dir, "HAO_EGRESS_CONFIG": None})
+            self.assertEqual(rc2, 0, (out2, err2))
+            run_sids = []
+            for fn in os.listdir(alpha_dir):
+                if fn.endswith(".json"):
+                    with open(os.path.join(alpha_dir, fn), encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    if isinstance(rec, dict) and rec.get("status") == "running":
+                        run_sids.append(rec)
+            self.assertEqual(len(run_sids), 1, run_sids)
+            rec1 = run_sids[0]
+            rc_d, out_d, err_d = self.run_world(
+                w, ["done", rec1["shortid"], "--summary", "delivered after retry", "--json"],
+                env={"HERDR_PANE_ID": "w1:p2", "HAO_STATE_DIR": beta_dir, "HAO_EGRESS_CONFIG": None})
+            self.assertEqual(rc_d, 0, (out_d, err_d))
+            self.assertFalse(os.path.exists(os.path.join(default_dir, ".loc-" + rec1["shortid"])))
+
+            # Default-ledger task record needs no pointer: create_controlled_exclusive succeeds
+            os.makedirs(default_dir, mode=0o700, exist_ok=True)
+            os.chmod(default_dir, 0o700)
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": default_dir}):
+                with mock.patch("os.link", side_effect=fail_only_ptr_link):
+                    drec = led_mod.Ledger().create_controlled_exclusive(
+                        "c123456789ab", {"status": "running", "token": "hao-" + "1" * 16})
+                self.assertEqual(drec["shortid"], "c123456789ab")
+            self.assertTrue(os.path.exists(os.path.join(default_dir, "c123456789ab.json")))
+            self.assertFalse(os.path.exists(os.path.join(default_dir, ".loc-c123456789ab")))
+
+    def test_clean_all_expired_removes_pointer_only_on_actual_removal(self):
+        fake_tmp, alpha_dir, beta_dir, default_dir = self._make_isolated_ptr_env()
+        w = self._seed_alpha_world(alpha_dir)
+        led = led_mod
+        with mock.patch("tempfile.gettempdir", return_value=fake_tmp):
+            rc, out, err = self.run_world(
+                w, ["ask", "w1:p2", "cleanup pointer test", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": alpha_dir, "HAO_EGRESS_CONFIG": None})
+            self.assertEqual(rc, 0, (out, err))
+            run1 = []
+            for fn in os.listdir(alpha_dir):
+                if fn.endswith(".json"):
+                    with open(os.path.join(alpha_dir, fn), encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    if isinstance(rec, dict) and rec.get("status") == "running":
+                        run1.append((fn, rec))
+            self.assertEqual(len(run1), 1)
+            fn1, rec1 = run1[0]
+            sid1 = rec1["shortid"]
+            rec_path = os.path.join(alpha_dir, fn1)
+            ptr_path = os.path.join(default_dir, ".loc-" + sid1)
+            self.assertTrue(os.path.isfile(ptr_path))
+
+            # 1. dry-run on expired record must keep both record and pointer
+            with open(rec_path, encoding="utf-8") as fh:
+                rmod = json.load(fh)
+            rmod["expires_at"] = time.time() - 50
+            rmod["updated"] = time.time() - 100
+            with open(rec_path, "w", encoding="utf-8") as fh:
+                json.dump(rmod, fh)
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": alpha_dir}):
+                st_dry = led.Ledger().cleanup(ttl_s=0, dry_run=True, all_=True)
+            self.assertTrue(os.path.exists(rec_path) and os.path.exists(ptr_path), st_dry)
+
+            # 2. unexpired running record not removed by non-all cleanup -> pointer kept
+            rmod["expires_at"] = time.time() + 3600
+            rmod["updated"] = time.time() - 5
+            with open(rec_path, "w", encoding="utf-8") as fh:
+                json.dump(rmod, fh)
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": alpha_dir}):
+                led.Ledger().cleanup(ttl_s=0, dry_run=False, all_=False)
+            self.assertTrue(os.path.exists(rec_path) and os.path.exists(ptr_path))
+
+            # 3. expired, actual os.remove fails (non-writable dir 0500) -> pointer NOT removed early
+            rmod["expires_at"] = time.time() - 50
+            with open(rec_path, "w", encoding="utf-8") as fh:
+                json.dump(rmod, fh)
+            os.chmod(alpha_dir, 0o500)
+            try:
+                with mock.patch.dict(os.environ, {"HAO_STATE_DIR": alpha_dir}):
+                    led.Ledger().cleanup(ttl_s=0, dry_run=False, all_=True)
+            finally:
+                os.chmod(alpha_dir, 0o700)
+            self.assertTrue(os.path.exists(rec_path), "record must still exist when remove failed")
+            self.assertTrue(os.path.exists(ptr_path), "pointer must not be removed when record removal failed")
+
+            # 4. expired, removal succeeds -> both record and pointer removed
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": alpha_dir}):
+                st_ok = led.Ledger().cleanup(ttl_s=0, dry_run=False, all_=True)
+            self.assertFalse(os.path.exists(rec_path), st_ok)
+            self.assertFalse(os.path.exists(ptr_path), st_ok)
+
+            # 5. consume() actually deleting a record also removes pointer
+            rc3, out3, err3 = self.run_world(
+                w, ["ask", "w1:p2", "consume pointer test", "--json"],
+                env={"HERDR_PANE_ID": "w1:p1", "HAO_STATE_DIR": alpha_dir, "HAO_EGRESS_CONFIG": None})
+            self.assertEqual(rc3, 0, (out3, err3))
+            run3 = []
+            for fn in os.listdir(alpha_dir):
+                if fn.endswith(".json"):
+                    with open(os.path.join(alpha_dir, fn), encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                    if isinstance(rec, dict) and rec.get("status") == "running":
+                        run3.append(rec)
+            self.assertEqual(len(run3), 1)
+            sid3 = run3[0]["shortid"]
+            ptr3 = os.path.join(default_dir, ".loc-" + sid3)
+            self.assertTrue(os.path.exists(ptr3))
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": alpha_dir}):
+                removed3 = led.Ledger().consume(sid3)
+            self.assertTrue(removed3)
+            self.assertFalse(os.path.exists(ptr3))
+
     def test_yaml_strings_all_quoted_exact_roundtrip_and_result_created_at(self):
         tricky = ['123', 'null', 'true', 'hello # comment', '  padded  ', 'quote " slash \\ line\nbreak']
         card = {
