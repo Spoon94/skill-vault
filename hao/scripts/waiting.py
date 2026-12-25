@@ -2100,9 +2100,12 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     protected_wait = _is_protected_rec(rec0)
     dispatch_id = None
     if (not protected_wait and isinstance(rec0, dict)
-            and rec0.get("card_id") == "card-" + sid
-            and (rec0.get("card_type") == "question"
-                 or rec0.get("egress_kind") in ("card", "release"))):
+            and rec0.get("card_id") is not None):
+        if (not isinstance(rec0.get("card_id"), str)
+                or rec0.get("card_id") != "card-" + sid
+                or not (rec0.get("card_type") == "question"
+                        or rec0.get("egress_kind") in ("card", "release"))):
+            return _policy_fail("E_ROUTE_DENIED")
         if rec0.get("target") != pane or not machine_match(rec0.get("machine")):
             return _policy_fail("E_ROUTE_DENIED")
         if token.startswith("hao-") and not (rec0.get("token") or "").startswith(token):

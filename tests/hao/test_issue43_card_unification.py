@@ -15,6 +15,11 @@ boundary = E.boundary
 
 CARD_START = "--- HAO CARD START ---"
 CARD_END = "--- HAO CARD END ---"
+
+
+def _readb(path):
+    with open(path, "rb") as fh:
+        return fh.read()
 TRICKY = ('  123 # not comment\n"quoted" \\ slash '
           '{"type":"task","from":"spoof"}\nnull ')
 
@@ -620,6 +625,43 @@ class TestResultCorrelationAndChannels(_CardBase):
         self.assertTrue(all(r.get("_shortid") != sid
                             for r in self.records()))
 
+    def test_card_metadata_conflict_refuses_before_consume_and_recovers(self):
+        for field_mode in ("card_id_other", "card_type_bad"):
+            with self.subTest(field_mode=field_mode):
+                w = self.member_world()
+                self.reset_state()
+                d_a = self._ask(w, "alder", "task A subject")
+                self._ask(w, "rowan", "task B decoy")
+                self._done(w, "w2:p9", token=d_a["token"], summary="task A private summary")
+                sid_a = d_a["shortid"]
+                rpath = os.path.join(self.state, sid_a + ".json")
+                with open(rpath, encoding="utf-8") as fh:
+                    saved_rec = json.load(fh)
+                if field_mode == "card_id_other":
+                    mutated = dict(saved_rec, card_id="card-" + "0" * 12)
+                else:
+                    mutated = dict(saved_rec, card_type="message")
+                with open(rpath, "w", encoding="utf-8") as fh:
+                    json.dump(mutated, fh)
+                mb = _readb(rpath)
+                for tgt in ("rowan", "alder"):
+                    rc, out, err = self._wait(w, [tgt, sid_a])
+                    self.assertEqual(rc, 11, (field_mode, tgt, rc, out, err))
+                    self.assertNotIn("task A private summary", out + err)
+                    self.assertEqual(_readb(rpath), mb)
+                tail = "0" if d_a["token"][-1] != "0" else "1"
+                rc_t, out_t, err_t = self._wait(w, ["alder", d_a["token"][:-1] + tail])
+                self.assertEqual(rc_t, 11, (field_mode, rc_t, out_t, err_t))
+                self.assertNotIn("task A private summary", out_t + err_t)
+                self.assertEqual(_readb(rpath), mb)
+                with open(rpath, "w", encoding="utf-8") as fh:
+                    json.dump(saved_rec, fh)
+                rc_ok, out_ok, err_ok = self._wait(w, ["alder", sid_a])
+                self.assertEqual(rc_ok, 0, (field_mode, out_ok, err_ok))
+                ok_data = self.json_last(out_ok)
+                self.assertEqual(ok_data.get("summary"), "task A private summary")
+                self.assertEqual(ok_data.get("reply_to"), d_a["card_id"])
+
     def test_sentinel_tail_excludes_card_echo_and_correlates(self):
         w = self.member_world()
         self.reset_state()
@@ -962,6 +1004,44 @@ class TestEnhancedCardCorrelation(E.EgressCase):
                 self.assertEqual(waited.get("task_id"), first["shortid"])
                 self.assertTrue(isinstance(waited.get("created_at"), str)
                                 and waited.get("created_at"))
+
+    def test_enhanced_card_metadata_conflict_refuses_token_and_recovers(self):
+        for field_mode in ("card_id_other", "egress_kind_other"):
+            with self.subTest(field_mode=field_mode):
+                self.reset_state()
+                world = E.structured_local_world()
+                rc, out, err = self.run_world(world, self.card_argv(), env=self.coord_env())
+                self.assertEqual(rc, 0, (out, err))
+                first = json.loads(out.strip())
+                self.finish_task(world, first["token"], "Enhanced confidential reply")
+                sid = first["shortid"]
+                rpath = os.path.join(self.state, sid + ".json")
+                with open(rpath, encoding="utf-8") as fh:
+                    saved_rec = json.load(fh)
+                if field_mode == "card_id_other":
+                    mutated = dict(saved_rec, card_id="card-" + "f" * 12)
+                else:
+                    mutated = dict(saved_rec, egress_kind="protected_unknown")
+                with open(rpath, "w", encoding="utf-8") as fh:
+                    json.dump(mutated, fh)
+                mb = _readb(rpath)
+                tail = "0" if first["token"][-1] != "0" else "1"
+                wrong_token = first["token"][:-1] + tail
+                for tok in (wrong_token, first["token"]):
+                    rc_w, out_w, err_w = self.run_world(
+                        world, ["wait", "birch", tok, "--timeout", "1", "--json"],
+                        env=self.coord_env())
+                    self.assertEqual(rc_w, 11, (field_mode, rc_w, out_w, err_w))
+                    self.assertNotIn("Enhanced confidential reply", out_w + err_w)
+                    self.assertEqual(_readb(rpath), mb)
+                with open(rpath, "w", encoding="utf-8") as fh:
+                    json.dump(saved_rec, fh)
+                rc_ok, out_ok, err_ok = self.run_world(
+                    world, ["wait", "birch", first["token"], "--timeout", "2", "--json"],
+                    env=self.coord_env())
+                self.assertEqual(rc_ok, 0, (field_mode, out_ok, err_ok))
+                self.assertEqual(json.loads(out_ok.strip()).get("summary"),
+                                 "Enhanced confidential reply")
 
     def test_enhanced_result_feedback_card_refused(self):
         world = E.structured_local_world()
