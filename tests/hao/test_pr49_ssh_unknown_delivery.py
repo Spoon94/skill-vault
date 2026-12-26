@@ -699,7 +699,6 @@ class PR49SSHUnknownDeliveryCase(unittest.TestCase):
             json.dumps({"error": {"code": "agent_not_found"}}),
             json.dumps({"error": {"code": "agent_pane_not_found"}}),
             json.dumps({"error": {"code": "unknown_machine"}}),
-            "unknown machine",
             json.dumps({"error": {"code": "invalid_agent_name"}}),
             json.dumps({"error": {"code": "invalid_agent_timeout"}}),
         ]
@@ -708,6 +707,8 @@ class PR49SSHUnknownDeliveryCase(unittest.TestCase):
                 self.assertIs(fn(value), True, value)
         unknown = [
             "",
+            "unknown machine",
+            "unknown_machine",
             "herdr command timed out after 30s: agent prompt",
             "ssh: Connection closed by remote host",
             "ssh: Connection reset by peer",

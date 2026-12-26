@@ -197,34 +197,67 @@ _DEFINITE_NONDELIVERY_CODES = frozenset({
     "unknown_machine", "invalid_agent_name", "invalid_agent_timeout",
 })
 
+def _structured_herdr_error_code(stderr):
+    """Return the strict JSON error code string from herdr stderr only.
+
+    Plain text diagnostics are never interpreted: only a JSON object with a
+    string ``error.code`` (or a top-level string ``code`` when ``error`` is
+    absent) yields a code. Non-string codes are ignored.
+    """
+    if not isinstance(stderr, str) or not stderr.strip():
+        return None
+    try:
+        obj = json.loads(stderr)
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if "error" in obj:
+        if not isinstance(obj["error"], dict):
+            return None
+        code = obj["error"].get("code")
+    else:
+        code = obj.get("code")
+    if type(code) is not str:
+        return None
+    return code
+
 def _remote_prompt_definitely_not_delivered(prompt_err, prompt_out=None,
                                             prompt_rc=None):
-    """True only when prompt failure proves the prompt was not delivered.
+    """True only for proven non-delivery: local spawn failure or strict JSON.
 
-    Timeout, interrupted connection, stalled/blocked agent, and other
-    ambiguous failures may already have reached the target, so they remain
-    unknown instead of rolling back a possibly running remote task.
+    Definite non-delivery is ONLY the local ``herdr unavailable:`` spawn
+    prefix, a strict JSON ``error.code`` in ``_DEFINITE_NONDELIVERY_CODES``,
+    or the exact synthetic ``rc==1``/empty-stderr ``{"result": {}}`` fixture
+    envelope. Plain text diagnostics are never interpreted. Timeout,
+    interrupted connection, stalled/blocked agent, and other ambiguous
+    failures may already have reached the target, so they remain unknown
+    instead of rolling back a possibly running remote task.
     """
-    if not isinstance(prompt_err, str):
-        return False
-    if prompt_err.startswith("herdr unavailable:"):
-        return True
-    if _herdr_err_code(prompt_err) in _DEFINITE_NONDELIVERY_CODES:
-        return True
-    # Legacy synthetic fixture shape used by existing regression callers:
-    # exit 1 with no diagnostic and stdout equal to the exact empty-result
-    # envelope. Matches ONLY that exact synthetic single-key literal
-    # {"result": {}} and never any real result payload; any non-empty result
-    # dict (ok/pane_id fields) or extra top-level key stays unknown delivery.
-    if (prompt_rc == 1 and prompt_err == ""
-            and isinstance(prompt_out, str) and prompt_out):
-        try:
-            data = json.loads(prompt_out)
-        except Exception:
+    try:
+        if not isinstance(prompt_err, str):
             return False
-        if data == {"result": {}}:
+        if prompt_err.startswith("herdr unavailable:"):
             return True
-    return False
+        code = _structured_herdr_error_code(prompt_err)
+        if code is not None and code in _DEFINITE_NONDELIVERY_CODES:
+            return True
+        # Legacy synthetic fixture shape used by existing regression callers:
+        # exit 1 with no diagnostic and stdout equal to the exact empty-result
+        # envelope. Matches ONLY that exact synthetic single-key literal
+        # {"result": {}} and never any real result payload; any non-empty result
+        # dict (ok/pane_id fields) or extra top-level key stays unknown delivery.
+        if (prompt_rc == 1 and prompt_err == ""
+                and isinstance(prompt_out, str) and prompt_out):
+            try:
+                data = json.loads(prompt_out)
+            except Exception:
+                return False
+            if data == {"result": {}}:
+                return True
+        return False
+    except Exception:
+        return False
 
 _INVALID_PANE_LABEL = object()
 
@@ -5872,6 +5905,22 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     occ_acquired = False
     dispatch_ok = False
     unknown_delivery = False
+    prompt_rc = 0
+    prompt_out = ""
+    prompt_err = ""
+    prompt_exc_unknown = False
+
+    def _task_running_on_disk():
+        try:
+            path = os.path.join(led_mod.state_dir(), csid + ".json")
+            with open(path, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except FileNotFoundError:
+            return False
+        except Exception:
+            return True
+        return isinstance(rec, dict) and rec.get("status") == "running"
+
     try:
         try:
             lf = led_mod._boundary_lock(led_mod.state_dir())
@@ -5879,8 +5928,6 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
             _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
             return fail(8, "task ledger unavailable")
         early = None
-        prompt_rc = 0
-        prompt_err = ""
         try:
             with _trust_mutation_lock():
                 if _boundary_mode_state()[0] != "default":
@@ -5957,11 +6004,28 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                 if early is None:
                     led_mod._unlock(lf)
                     lf = None
-                    prompt_rc, prompt_out, prompt_err = run_herdr(
-                        ["agent", "prompt", pane, cprompt], M)
+                    try:
+                        prompt_rc, prompt_out, prompt_err = run_herdr(
+                            ["agent", "prompt", pane, cprompt], M)
+                        if type(prompt_rc) is not int:
+                            prompt_rc = 8
+                            prompt_out = ""
+                            prompt_err = ""
+                            prompt_exc_unknown = True
+                    except Exception:
+                        prompt_rc = 8
+                        prompt_out = ""
+                        prompt_err = ""
+                        prompt_exc_unknown = True
                     if prompt_rc != 0:
-                        if _remote_prompt_definitely_not_delivered(
-                                prompt_err, prompt_out, prompt_rc):
+                        try:
+                            is_def_nondel = (
+                                False if prompt_exc_unknown else
+                                _remote_prompt_definitely_not_delivered(
+                                    prompt_err, prompt_out, prompt_rc))
+                        except Exception:
+                            is_def_nondel = False
+                        if is_def_nondel:
                             try:
                                 l.mark_controlled_failed(csid, ctoken)
                             except Exception:
@@ -5985,11 +6049,21 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         if prompt_rc != 0:
             if unknown_delivery:
                 dispatch_ok = True
-                rc_out = herdr_error_rc(prompt_err, 8)
-                if not rc_out:
+                try:
+                    code = _structured_herdr_error_code(prompt_err)
+                    rc_out = ERR.get(code, 8) if code else 8
+                except Exception:
+                    rc_out = 8
+                if type(rc_out) is not int or rc_out <= 0:
                     rc_out = 8
                 msg = ("delivery unverified (pending verification): check "
                        "the original task first before retrying")
+                next_cmd = (
+                    'python3 "${CLAUDE_SKILL_DIR:-<skill-dir>}/scripts/hao" '
+                    'wait ' + shlex.quote(str(pane)) + " "
+                    + shlex.quote(str(csid))
+                    + " --timeout " + shlex.quote(str(timeout))
+                    + " --machine " + shlex.quote(str(M)) + " --json")
                 payload = {
                     "ok": False,
                     "error": msg,
@@ -5998,9 +6072,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                     "status": "pending_verification",
                     "delivery_state": "pending_verification",
                     "task_status": "running",
-                    "next": (f'{sys.executable or "python3"} '
-                             f'"{_hao_script()}" wait {pane} {csid} '
-                             f'--timeout {timeout} --machine {M} --json'),
+                    "next": next_cmd,
                 }
                 print(json.dumps(payload, ensure_ascii=False))
                 globals()["_JSON_HANDLED"] = True
@@ -6013,7 +6085,8 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         if lf is not None:
             led_mod._unlock(lf)
             lf = None
-        if occ_acquired and not dispatch_ok:
+        if (occ_acquired and not dispatch_ok
+                and not _task_running_on_disk()):
             try:
                 led_mod.release_receipt_occupancy(M, pane, csid)
             except Exception:
@@ -6026,9 +6099,11 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         "max_lines": _effective_cap(tier, max_lines),
         "mode": "ledger",
         "machine": M,
-        "next": (f'{sys.executable or "python3"} "{_hao_script()}" '
-                 f'wait {pane} {csid} --timeout {timeout} '
-                 f'--machine {M} --json'),
+        "next": (
+            'python3 "${CLAUDE_SKILL_DIR:-<skill-dir>}/scripts/hao" wait '
+            + shlex.quote(str(pane)) + " " + shlex.quote(str(csid))
+            + " --timeout " + shlex.quote(str(timeout))
+            + " --machine " + shlex.quote(str(M)) + " --json"),
     }
     if not wait:
         return ask_res
