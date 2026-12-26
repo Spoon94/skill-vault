@@ -3088,6 +3088,25 @@ class Ledger:
             pass
         return result
 
+    def mark_controlled_delivery_unverified(self, shortid, expected_token):
+        """Mark one running controlled record's delivery as unverified.
+
+        Keeps status ``running`` and delivery ``sent`` so an already delivered
+        task can still complete normally, and leaves the origin locator,
+        expiry, and timestamps untouched.
+        """
+        def mutate(rec, ts):
+            if rec.get("status") != "running":
+                return ({"changed": False, "status": rec.get("status")}, False)
+            if not hmac.compare_digest(str(rec.get("token") or ""),
+                                       str(expected_token or "")):
+                raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
+            rec["delivery_state"] = "pending_verification"
+            return ({"changed": True,
+                     "delivery_state": "pending_verification"}, True)
+
+        return self._controlled_txn(shortid, mutate)
+
     def mark_protected_delivery(self, shortid, delivery):
         if delivery not in ("pending", "sent", "uncertain", "failed"):
             raise ValueError("invalid protected delivery state")

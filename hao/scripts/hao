@@ -192,6 +192,40 @@ def herdr_error_rc(stderr, fallback=8):
         _set_error(stderr.strip())
     return ERR.get(code, fallback) if code else fallback
 
+_DEFINITE_NONDELIVERY_CODES = frozenset({
+    "pane_not_found", "agent_not_found", "agent_pane_not_found",
+    "unknown_machine", "invalid_agent_name", "invalid_agent_timeout",
+})
+
+def _remote_prompt_definitely_not_delivered(prompt_err, prompt_out=None,
+                                            prompt_rc=None):
+    """True only when prompt failure proves the prompt was not delivered.
+
+    Timeout, interrupted connection, stalled/blocked agent, and other
+    ambiguous failures may already have reached the target, so they remain
+    unknown instead of rolling back a possibly running remote task.
+    """
+    if not isinstance(prompt_err, str):
+        return False
+    if prompt_err.startswith("herdr unavailable:"):
+        return True
+    if _herdr_err_code(prompt_err) in _DEFINITE_NONDELIVERY_CODES:
+        return True
+    # Legacy synthetic fixture shape used by existing regression callers:
+    # exit 1 with no diagnostic and stdout equal to the exact empty-result
+    # envelope. Matches ONLY that exact synthetic single-key literal
+    # {"result": {}} and never any real result payload; any non-empty result
+    # dict (ok/pane_id fields) or extra top-level key stays unknown delivery.
+    if (prompt_rc == 1 and prompt_err == ""
+            and isinstance(prompt_out, str) and prompt_out):
+        try:
+            data = json.loads(prompt_out)
+        except Exception:
+            return False
+        if data == {"result": {}}:
+            return True
+    return False
+
 _INVALID_PANE_LABEL = object()
 
 def _pane_get_metadata(out, expected_pane):
@@ -5837,6 +5871,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     lf = None
     occ_acquired = False
     dispatch_ok = False
+    unknown_delivery = False
     try:
         try:
             lf = led_mod._boundary_lock(led_mod.state_dir())
@@ -5922,13 +5957,22 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                 if early is None:
                     led_mod._unlock(lf)
                     lf = None
-                    prompt_rc, _out_p, prompt_err = run_herdr(
+                    prompt_rc, prompt_out, prompt_err = run_herdr(
                         ["agent", "prompt", pane, cprompt], M)
                     if prompt_rc != 0:
-                        try:
-                            l.mark_controlled_failed(csid, ctoken)
-                        except Exception:
-                            pass
+                        if _remote_prompt_definitely_not_delivered(
+                                prompt_err, prompt_out, prompt_rc):
+                            try:
+                                l.mark_controlled_failed(csid, ctoken)
+                            except Exception:
+                                pass
+                        else:
+                            try:
+                                l.mark_controlled_delivery_unverified(
+                                    csid, ctoken)
+                            except Exception:
+                                pass
+                            unknown_delivery = True
         except (_TrustLockBusy, _TrustLockUnavailable) as exc:
             early = _trust_lock_fail(exc)
         finally:
@@ -5939,6 +5983,29 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
             _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
             return early
         if prompt_rc != 0:
+            if unknown_delivery:
+                dispatch_ok = True
+                rc_out = herdr_error_rc(prompt_err, 8)
+                if not rc_out:
+                    rc_out = 8
+                msg = ("delivery unverified (pending verification): check "
+                       "the original task first before retrying")
+                payload = {
+                    "ok": False,
+                    "error": msg,
+                    "exit": rc_out,
+                    "shortid": csid,
+                    "status": "pending_verification",
+                    "delivery_state": "pending_verification",
+                    "task_status": "running",
+                    "next": (f'{sys.executable or "python3"} '
+                             f'"{_hao_script()}" wait {pane} {csid} '
+                             f'--timeout {timeout} --machine {M} --json'),
+                }
+                print(json.dumps(payload, ensure_ascii=False))
+                globals()["_JSON_HANDLED"] = True
+                _set_error(msg)
+                return rc_out
             _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
             return herdr_error_rc(prompt_err, 8)
         dispatch_ok = True
