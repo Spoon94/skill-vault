@@ -2355,10 +2355,13 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
         elif token_arg != sid:
             return _policy_fail("E_ROUTE_DENIED")
     rec_machine = rec0.get("machine") or rec0.get("target_machine") or None
-    enabled_profiles, mlist_rc = _enabled_machine_profiles_strict(
-        details=True)
-    if not mlist_rc and enabled_profiles is not None:
-        enabled_ids = [pid for pid, _label in enabled_profiles]
+    rc_m, out_m, _err_m = run_herdr(["machine", "list", "--json"])
+    if rc_m == 0:
+        profiles_ok, prc_parse = _parse_enabled_machine_profiles_out(
+            out_m, details=True)
+        if prc_parse or profiles_ok is None:
+            return _policy_fail("E_ROUTE_DENIED")
+        enabled_ids = [pid for pid, _label in profiles_ok]
         if rec_machine is None or rec_machine not in enabled_ids:
             return _policy_fail("E_ROUTE_DENIED")
     if machine == rec_machine:

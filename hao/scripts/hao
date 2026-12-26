@@ -6598,19 +6598,12 @@ def _recipient_matches_on(recipient, machine):
     return matches, None
 
 
-def _enabled_machine_profiles_strict(details=False):
-    """Return canonical enabled profile IDs, or fail on an incomplete list.
+def _parse_enabled_machine_profiles_out(out, details=False):
+    """Validate one machine-list payload without running herdr.
 
-    A legal empty array is different from empty output or a payload missing
-    ``machines``.  Every entry must carry a boolean ``enabled`` and a
-    canonical string ``id``; display labels are never used for enumeration
-    or deduplication, so same-label profiles remain distinct machines.
-    With ``details=True``, return ``[(id, label), ...]`` so an explicit
-    machine selector can be canonicalized the same way herdr resolves it.
+    Returns ``(profiles, None)`` on a complete list or ``(None, fail(8, ...))``
+    when the payload is empty, malformed, or schema-incomplete.
     """
-    rc, out, err = run_herdr(["machine", "list", "--json"])
-    if rc != 0:
-        return None, herdr_error_rc(err, 8)
     if not (out or "").strip():
         return None, fail(8, "herdr returned incomplete machine list")
     try:
@@ -6648,6 +6641,22 @@ def _enabled_machine_profiles_strict(details=False):
             label = ""
         profiles.append((pid, label) if details else pid)
     return profiles, None
+
+
+def _enabled_machine_profiles_strict(details=False):
+    """Return canonical enabled profile IDs, or fail on an incomplete list.
+
+    A legal empty array is different from empty output or a payload missing
+    ``machines``.  Every entry must carry a boolean ``enabled`` and a
+    canonical string ``id``; display labels are never used for enumeration
+    or deduplication, so same-label profiles remain distinct machines.
+    With ``details=True``, return ``[(id, label), ...]`` so an explicit
+    machine selector can be canonicalized the same way herdr resolves it.
+    """
+    rc, out, err = run_herdr(["machine", "list", "--json"])
+    if rc != 0:
+        return None, herdr_error_rc(err, 8)
+    return _parse_enabled_machine_profiles_out(out, details=details)
 
 
 def _canonical_machine_selector(selector, profiles):
