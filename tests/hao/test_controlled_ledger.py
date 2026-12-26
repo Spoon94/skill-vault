@@ -287,9 +287,14 @@ class BoundaryModeStateCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         os.chmod(self.tmp.name, 0o700)
         self.state = os.path.join(self.tmp.name, "tasks")
-        self._old = {k: os.environ.get(k) for k in ("HAO_STATE_DIR", "HAO_EGRESS_CONFIG")}
+        self.trust_root = os.path.join(self.tmp.name, "trust-root")
+        self._old = {k: os.environ.get(k) for k in (
+            "HAO_STATE_DIR", "HAO_TRUST_DIR", "HAO_TRUST_DOMAIN",
+            "HAO_EGRESS_CONFIG")}
         os.environ.pop("HAO_EGRESS_CONFIG", None)
         os.environ["HAO_STATE_DIR"] = self.state
+        os.environ["HAO_TRUST_DIR"] = self.trust_root
+        os.environ["HAO_TRUST_DOMAIN"] = "local"
 
     def tearDown(self):
         for k, v in self._old.items():
@@ -298,6 +303,9 @@ class BoundaryModeStateCase(unittest.TestCase):
             else:
                 os.environ[k] = v
         self.tmp.cleanup()
+
+    def control_dir(self):
+        return os.path.join(self.trust_root, "local")
 
     def mode(self):
         with mock.patch.object(hao, "_trust_lock_root",
@@ -317,9 +325,9 @@ class BoundaryModeStateCase(unittest.TestCase):
         }
 
     def write_egress(self, data, mode=0o600):
-        os.makedirs(self.state, mode=0o700, exist_ok=True)
-        os.chmod(self.state, 0o700)
-        p = os.path.join(self.state, ".boundary-egress")
+        os.makedirs(self.control_dir(), mode=0o700, exist_ok=True)
+        os.chmod(self.control_dir(), 0o700)
+        p = os.path.join(self.control_dir(), ".boundary-egress")
         with open(p, "w", encoding="utf-8") as fh:
             if isinstance(data, (bytes, str)):
                 fh.write(data)

@@ -22,7 +22,8 @@ install_offline_guard(hao)
 Ledger = hao._load_module("hao_ledger", "ledger.py").Ledger
 boundary = hao._boundary()
 
-_ENV_KEYS = ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_ENV",
+_ENV_KEYS = ("HAO_STATE_DIR", "HAO_TRUST_DIR", "HAO_TRUST_DOMAIN",
+             "HERDR_PANE_ID", "HERDR_ENV",
              "HERDR_WORKSPACE_ID", "HAO_EGRESS_CONFIG", "HAO_ABORT_ALLOW")
 
 
@@ -436,8 +437,11 @@ class EgressCase(unittest.TestCase):
         self.conf_path = os.path.join(self.conf_dir, "egress.json")
         self.write_config(base_config())
         self.state = os.path.join(self.tmp.name, "hao", "tasks")
+        self.trust_root = os.path.join(self.tmp.name, "trust-root")
         self.base_env = {
             "HAO_STATE_DIR": self.state,
+            "HAO_TRUST_DIR": self.trust_root,
+            "HAO_TRUST_DOMAIN": "local",
             "HERDR_PANE_ID": None,
             "HERDR_ENV": None,
             "HERDR_WORKSPACE_ID": None,
@@ -446,6 +450,8 @@ class EgressCase(unittest.TestCase):
         }
         self._saved_env = _scrub_env()
         os.environ["HAO_STATE_DIR"] = self.state
+        os.environ["HAO_TRUST_DIR"] = self.trust_root
+        os.environ["HAO_TRUST_DOMAIN"] = "local"
         self.led = Ledger()
 
     def tearDown(self):
@@ -465,18 +471,36 @@ class EgressCase(unittest.TestCase):
         shutil.rmtree(self.state, ignore_errors=True)
         results = os.path.join(os.path.dirname(self.state), "results")
         shutil.rmtree(results, ignore_errors=True)
+        shutil.rmtree(self.trust_root, ignore_errors=True)
+
+    def control_dir(self):
+        return os.path.join(
+            self.trust_root,
+            self.base_env.get("HAO_TRUST_DOMAIN", "local"))
 
     def run_world(self, world, argv, env=None, stdin_obj=None):
         e = dict(self.base_env)
         if env:
             e.update(env)
         saved_state = os.environ.get("HAO_STATE_DIR")
+        saved_trust_dir = os.environ.get("HAO_TRUST_DIR")
+        saved_trust_domain = os.environ.get("HAO_TRUST_DOMAIN")
         saved_pane = os.environ.get("HERDR_PANE_ID")
         state_path = e.get("HAO_STATE_DIR")
         state_existed = bool(state_path) and os.path.isdir(state_path)
+        trust_dir = e.get("HAO_TRUST_DIR")
+        trust_domain = e.get("HAO_TRUST_DOMAIN")
         try:
             if state_path is not None:
                 os.environ["HAO_STATE_DIR"] = state_path
+            if trust_dir is not None:
+                os.environ["HAO_TRUST_DIR"] = trust_dir
+            else:
+                os.environ.pop("HAO_TRUST_DIR", None)
+            if trust_domain is not None:
+                os.environ["HAO_TRUST_DOMAIN"] = trust_domain
+            else:
+                os.environ.pop("HAO_TRUST_DOMAIN", None)
             os.environ.pop("HERDR_PANE_ID", None)
             _seed_fixture_bindings(world)
         finally:
@@ -484,6 +508,14 @@ class EgressCase(unittest.TestCase):
                 os.environ.pop("HAO_STATE_DIR", None)
             else:
                 os.environ["HAO_STATE_DIR"] = saved_state
+            if saved_trust_dir is None:
+                os.environ.pop("HAO_TRUST_DIR", None)
+            else:
+                os.environ["HAO_TRUST_DIR"] = saved_trust_dir
+            if saved_trust_domain is None:
+                os.environ.pop("HAO_TRUST_DOMAIN", None)
+            else:
+                os.environ["HAO_TRUST_DOMAIN"] = saved_trust_domain
             if saved_pane is not None:
                 os.environ["HERDR_PANE_ID"] = saved_pane
         try:
@@ -493,8 +525,9 @@ class EgressCase(unittest.TestCase):
             if (state_path and not state_existed
                     and os.path.isdir(state_path)):
                 try:
-                    if os.listdir(state_path) == [".trust-bindings"]:
-                        os.remove(os.path.join(state_path, ".trust-bindings"))
+                    if os.listdir(state_path) in ([], [".trust-bindings"]):
+                        for name in os.listdir(state_path):
+                            os.remove(os.path.join(state_path, name))
                         os.rmdir(state_path)
                 except OSError:
                     pass
@@ -509,7 +542,7 @@ class EgressCase(unittest.TestCase):
         return json.loads(lines[-1])
 
     def audit_records(self):
-        path = os.path.join(self.state, "boundary-audit.jsonl")
+        path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         if not os.path.exists(path):
             return []
         with open(path, encoding="utf-8") as fh:
@@ -529,7 +562,7 @@ class EgressCase(unittest.TestCase):
         return out
 
     def egress_state(self):
-        path = os.path.join(self.state, ".boundary-egress")
+        path = os.path.join(self.control_dir(), ".boundary-egress")
         if not os.path.exists(path):
             return {}
         with open(path, encoding="utf-8") as fh:
@@ -1173,14 +1206,18 @@ class TestRelease(EgressCase):
             with self.subTest(label=label):
                 self.reset_state()
                 os.makedirs(self.state, mode=0o700)
+                world = structured_local_world()
+                world.seed_fixture = False
+                control = self.control_dir()
+                os.makedirs(control, mode=0o700, exist_ok=True)
+                os.chmod(control, 0o700)
                 if prep == "dir":
-                    os.chmod(self.state, 0o500)
+                    os.chmod(control, 0o500)
                 else:
-                    audit = os.path.join(self.state, "boundary-audit.jsonl")
+                    audit = os.path.join(control, "boundary-audit.jsonl")
                     with open(audit, "w", encoding="utf-8") as fh:
                         fh.write("")
                     os.chmod(audit, 0o644)
-                world = structured_local_world()
                 rc, out, err = self.run_world(
                     world, ["release", "formatcheck", "ready"],
                     env=self.coord_env())
@@ -1189,8 +1226,8 @@ class TestRelease(EgressCase):
                                  "E_AUDIT_UNAVAILABLE")
                 self.assertEqual(world.prompt_calls(), [])
                 self.assertEqual(self.all_records(), [])
-                os.chmod(self.state, 0o700)
-                audit = os.path.join(self.state, "boundary-audit.jsonl")
+                os.chmod(control, 0o700)
+                audit = os.path.join(control, "boundary-audit.jsonl")
                 if os.path.exists(audit):
                     os.chmod(audit, 0o600)
         # audit write failure inside fsync leaves no send and no consumed card
@@ -1291,10 +1328,10 @@ class TestCard(EgressCase):
         self.assertEqual([r["action"] for r in audit], ["card", "card"])
         for rec in audit:
             self.assertEqual(tuple(rec.keys()), boundary.AUDIT_FIELDS)
-        audit_path = os.path.join(self.state, "boundary-audit.jsonl")
+        audit_path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(audit_path).st_mode), 0o600)
-        est = os.path.join(self.state, ".boundary-egress")
+        est = os.path.join(self.control_dir(), ".boundary-egress")
         self.assertEqual(stat.S_IMODE(os.stat(est).st_mode), 0o600)
         with open(audit_path, encoding="utf-8") as fh:
             raw = fh.read()
@@ -1768,8 +1805,9 @@ class TestCard(EgressCase):
         self.assertEqual(self.audit_records(), [])
 
     def test_card_audit_failure_zero_prompt(self):
-        os.makedirs(self.state, mode=0o700)
-        audit = os.path.join(self.state, "boundary-audit.jsonl")
+        os.makedirs(self.control_dir(), mode=0o700, exist_ok=True)
+        os.chmod(self.control_dir(), 0o700)
+        audit = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         with open(audit, "w", encoding="utf-8") as fh:
             fh.write("")
         os.chmod(audit, 0o644)
@@ -1885,6 +1923,8 @@ else:
         env = {
             "PATH": bindir + os.pathsep + "/usr/bin:/bin",
             "HAO_STATE_DIR": self.state,
+            "HAO_TRUST_DIR": self.trust_root,
+            "HAO_TRUST_DOMAIN": "local",
             "HAO_EGRESS_CONFIG": self.conf_path,
             "HERDR_PANE_ID": "w1:p1",
             "HAO_TEST_CALL_LOG": log_path,
@@ -2500,7 +2540,7 @@ class TestReviewRegressions(EgressCase):
             prompts_before = len(world.prompt_calls())
             records_before = len(self.all_records())
             audit_before = len(self.audit_records())
-            state_path = os.path.join(self.state, ".boundary-egress")
+            state_path = os.path.join(self.control_dir(), ".boundary-egress")
             with open(state_path, encoding="utf-8") as fh:
                 state = json.load(fh)
             state["blocked"] = "audit_pending"

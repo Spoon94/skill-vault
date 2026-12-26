@@ -1503,6 +1503,8 @@ class TestPR45Round3Review(PR45Case):
                         "PATH": clean_path,
                         "TMPDIR": tdir,
                         "HOME": tdir,
+                        "HAO_TRUST_DIR": self.trust_root,
+                        "HAO_TRUST_DOMAIN": "local",
                         "HERDR_PANE_ID": target,
                     }
                     if use_claude_env:

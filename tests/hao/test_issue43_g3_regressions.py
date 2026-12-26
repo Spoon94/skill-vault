@@ -213,17 +213,17 @@ class TestR5ModeStateAndFsync(G3RegressionCase):
                 "--ref", "ref://local-readonly/demo-batch-07", "--json"],
             "w1:p1", extra_env={"HAO_EGRESS_CONFIG": self.conf_path})
         self.assertEqual(rc1, 0, (out1, err1))
-        self.assertTrue(os.path.exists(os.path.join(self.state, ".boundary-egress")))
+        self.assertTrue(os.path.exists(os.path.join(self.trust_dir(), ".boundary-egress")))
         for perm in (0o750, 0o755):
             with self.subTest(perm=oct(perm)):
-                os.chmod(self.state, perm)
+                os.chmod(self.trust_dir(), perm)
                 try:
                     with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
                         os.environ.pop("HAO_EGRESS_CONFIG", None)
                         mode, _ = hao._boundary_mode_state()
                     self.assertEqual(mode, "invalid", (perm, mode))
                 finally:
-                    os.chmod(self.state, 0o700)
+                    os.chmod(self.trust_dir(), 0o700)
 
     def test_directory_fsync_failure_on_egress_state_fails_dispatch(self):
         w = self.seed_into_state()
@@ -498,15 +498,15 @@ class TestG3Round2ModeAndFsync(G3RegressionCase):
                 "--ref", "ref://local-readonly/demo-batch-07", "--json"],
             "w1:p1", extra_env={"HAO_EGRESS_CONFIG": self.conf_path})
         self.assertEqual(rc1, 0, (out1, err1))
-        self.assertTrue(os.path.exists(os.path.join(self.state, ".boundary-egress")))
-        os.chmod(self.state, 0o500)
+        self.assertTrue(os.path.exists(os.path.join(self.trust_dir(), ".boundary-egress")))
+        os.chmod(self.trust_dir(), 0o500)
         try:
             with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.state}):
                 os.environ.pop("HAO_EGRESS_CONFIG", None)
                 mode, _ = hao._boundary_mode_state()
             self.assertEqual(mode, "enhanced", mode)
         finally:
-            os.chmod(self.state, 0o700)
+            os.chmod(self.trust_dir(), 0o700)
 
 
 class TestG3Round2DoctorAndFsyncEdge(G3RegressionCase):

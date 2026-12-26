@@ -1776,10 +1776,171 @@ def _controlled_target_recheck(rec, in_trust_lock=False):
     return None
 
 
+def _controlled_domain_ok(rec):
+    if not isinstance(rec, dict):
+        return False
+    domain = rec.get("domain_id")
+    if domain is None:
+        return True
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        current = led.trust_domain_id()
+    except Exception:
+        return False
+    return current == domain
+
+
+def _maybe_done_remote_receipt(sid, raw_token, summary, final):
+    """Handle an R-side local done for a paired remote receipt registry."""
+    rcpt = _load_module("hao_receipt", "receipt.py")
+    led = _load_module("hao_ledger", "ledger.py")
+    trust_fn = getattr(led, "trust_dir", None)
+    if not callable(trust_fn):
+        return None
+    try:
+        base = trust_fn()
+    except Exception:
+        return _policy_fail("E_ROUTE_DENIED")
+    try:
+        reg = rcpt.read_registry(base, sid)
+    except rcpt.ReceiptError:
+        return _policy_fail("E_ROUTE_DENIED")
+    if reg is None:
+        return None
+    now = time.time()
+    expires = reg.get("expires_at")
+    expired = (isinstance(expires, bool)
+               or not isinstance(expires, (int, float))
+               or expires != expires or abs(expires) >= 1e18
+               or now >= expires)
+    if expired:
+        try:
+            rcpt.remove_registry(base, sid, expected_ref=reg.get("ref"))
+        except Exception:
+            pass
+        return _policy_fail("E_ROUTE_DENIED")
+    if not isinstance(summary, str) or not summary.strip():
+        return _policy_fail("E_ROUTE_DENIED")
+    if len(summary) > 4000:
+        return _policy_fail("E_ROUTE_DENIED")
+    ref = reg.get("ref")
+    if not isinstance(ref, str) or not ref:
+        return _policy_fail("E_ROUTE_DENIED")
+    if ref in summary or "HAO_DONE" in summary:
+        return _policy_fail("E_ROUTE_DENIED")
+    b = _boundary()
+    clean = b.sanitize_untrusted_reply(summary)
+    try:
+        if b.scan_root_secrets(summary) or b.scan_root_secrets(clean):
+            return _policy_fail("E_SECRET_REF_ONLY")
+    except Exception:
+        return _policy_fail("E_SECRET_REF_ONLY")
+    if not clean.strip():
+        return _policy_fail("E_ROUTE_DENIED")
+    if _boundary_mode_state()[0] != "default":
+        return _policy_fail("E_CONTRACT_INVALID")
+    herdr_pane = os.environ.get("HERDR_PANE_ID")
+    if not herdr_pane or herdr_pane != reg.get("target_pane"):
+        return _policy_fail("E_ROUTE_DENIED")
+    pobj, ag = _receipt_fetch_target_live(run_herdr, herdr_pane)
+    if pobj is None or ag is None:
+        return _policy_fail("E_TRUST_BINDING")
+    kind_str = "claude"
+    if (isinstance(ag, dict) and isinstance(ag.get("agent"), str)
+            and ag.get("agent").strip()):
+        kind_str = ag.get("agent")
+    binding = _caller_process_binding(herdr_pane, kind_str)
+    tproc = _target_process_binding(herdr_pane, kind_str)
+    if (not isinstance(binding, dict)
+            or not _process_generation_matches(reg.get("target_process"),
+                                               binding)):
+        return _policy_fail("E_ROUTE_DENIED")
+    if (not isinstance(tproc, dict)
+            or not _process_generation_matches(reg.get("target_process"),
+                                               tproc)):
+        return _policy_fail("E_ROUTE_DENIED")
+    if not _receipt_target_live_check(
+            pobj, ag, expected_label=reg.get("target_label"),
+            expected_agent_name=reg.get("target_agent_name"),
+            expected_session_digest=reg.get("target_session_digest"),
+            expected_terminal_id=reg.get("target_terminal_id")):
+        return _policy_fail("E_TRUST_BINDING")
+    if final:
+        st = current_state(herdr_pane)
+        if st not in ("idle", "done"):
+            return fail(5, f"agent {herdr_pane} is {st}; --final requires idle or done")
+    try:
+        rcpt.cas_status(base, sid, "registered", "submitting",
+                        expected_ref=ref)
+    except rcpt.ReceiptError:
+        return _policy_fail("E_ROUTE_DENIED")
+    try:
+        cfg = rcpt.load_pairings(base)
+    except rcpt.ReceiptError:
+        try:
+            rcpt.cas_status(base, sid, "submitting", "registered",
+                            expected_ref=ref)
+        except Exception:
+            pass
+        return _policy_fail("E_CHANNEL_DENIED")
+    route = cfg.get("origins", {}).get(reg.get("origin_peer"))
+    if not isinstance(route, dict) or not isinstance(route.get("command"), list):
+        try:
+            rcpt.cas_status(base, sid, "submitting", "registered",
+                            expected_ref=ref)
+        except Exception:
+            pass
+        return _policy_fail("E_CHANNEL_DENIED")
+    req = {"peer": route["peer"], "origin_peer": cfg.get("self_peer"),
+           "op": "submit", "sid": sid, "ref": ref, "summary": summary}
+    try:
+        resp = rcpt.rpc_call(route["command"], req,
+                             timeout_s=route.get("timeout_s", 8.0))
+    except Exception:
+        try:
+            rcpt.cas_status(base, sid, "submitting", "registered",
+                            expected_ref=ref)
+        except Exception:
+            pass
+        return fail(8, "channel unavailable")
+    if resp.get("ok") is True and (resp.get("committed")
+                                   or resp.get("already")):
+        try:
+            rcpt.cas_status(base, sid, "submitting", "submitted",
+                            expected_ref=ref)
+        except Exception:
+            pass
+        global _JSON_HANDLED
+        if _JSON_OUTPUT:
+            print(json.dumps({
+                "ok": True, "status": "done", "type": "result",
+                "card_id": "res-" + str(sid),
+                "reply_to": reg.get("card_id"),
+            }))
+            _JSON_HANDLED = True
+        return 0
+    try:
+        rcpt.cas_status(base, sid, "submitting", "registered",
+                        expected_ref=ref)
+    except Exception:
+        pass
+    code = resp.get("error_code") or "E_ROUTE_DENIED"
+    exit_code = resp.get("exit", 11)
+    if exit_code == 11:
+        return _policy_fail(code if isinstance(code, str) else "E_ROUTE_DENIED")
+    if exit_code == 3:
+        return fail(3, "task not found")
+    return fail(8, "channel unavailable")
+
+
 def _done_controlled(rec, sid, raw_token, summary, final):
+    if rec.get("receipt_version") == 1:
+        return _policy_fail("E_ROUTE_DENIED")
     b = _boundary()
     kind = rec.get("record_kind")
     if kind not in ("trusted_peer", "cross_tier_downlink"):
+        return _policy_fail("E_ROUTE_DENIED")
+    if not _controlled_domain_ok(rec):
         return _policy_fail("E_ROUTE_DENIED")
     sid = rec.get("shortid") or sid
     rec_token = rec.get("token")
@@ -1917,18 +2078,124 @@ def _done_controlled(rec, sid, raw_token, summary, final):
     return 0
 
 
+def _locate_receipt_ledger_dir(sid, token):
+    """Locate a paired receipt task (receipt_version == 1) across task dirs.
+
+    Only records with ``receipt_version == 1`` are eligible; local
+    controlled wait stays scoped to the current task directory.
+    """
+    try:
+        _led = _load_module("hao_ledger", "ledger.py")
+    except Exception:
+        return None
+    dirs = []
+    try:
+        ent = _led.read_origin_locator(sid)
+    except Exception:
+        ent = None
+    if isinstance(ent, dict):
+        cand = ent.get("ledger_dir")
+        if isinstance(cand, str) and os.path.isabs(cand):
+            rd = os.path.realpath(cand)
+            try:
+                ost = os.lstat(rd)
+            except OSError:
+                ost = None
+            safe_fn = getattr(_led, "_is_private_0700_dir", None)
+            if callable(safe_fn):
+                safe = safe_fn(ost)
+            else:
+                safe = (ost is not None and stat.S_ISDIR(ost.st_mode)
+                        and not stat.S_ISLNK(ost.st_mode)
+                        and ost.st_uid == os.geteuid()
+                        and stat.S_IMODE(ost.st_mode) == 0o700)
+            if safe:
+                dirs.append(rd)
+    try:
+        ptr_dir = _led.read_locator_target(sid)
+    except Exception:
+        ptr_dir = None
+    if ptr_dir:
+        dirs.append(ptr_dir)
+    seen = set()
+    for base in dirs:
+        try:
+            key = os.path.realpath(base)
+        except Exception:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        fd = None
+        rec = None
+        try:
+            path = os.path.join(base, sid + ".json")
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode)
+                    or (hasattr(os, "getuid") and st.st_uid != os.getuid())):
+                continue
+            with os.fdopen(fd, "rb") as fh:
+                fd = None
+                rec = json.loads(fh.read())
+        except Exception:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
+            continue
+        if not isinstance(rec, dict) or not _is_new_controlled(rec):
+            continue
+        if rec.get("receipt_version") != 1:
+            continue
+        if str(rec.get("shortid") or "") != str(sid):
+            continue
+        if isinstance(token, str) and token.startswith("hao-"):
+            if not hmac.compare_digest(str(rec.get("token") or ""), token):
+                continue
+        return base
+    return None
+
+
 def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     b = _boundary()
     rec0, rerr = _read_controlled_rec_strict(sid)
     if rerr is not None:
         return fail(8, "task record could not be read")
     if rec0 is None:
+        tok_hint = (token_arg if isinstance(token_arg, str)
+                    and token_arg.startswith("hao-") else None)
+        loc = _locate_receipt_ledger_dir(sid, tok_hint)
+        if loc is not None:
+            try:
+                _led0 = _load_module("hao_ledger", "ledger.py")
+                cur_real = os.path.realpath(_led0.state_dir())
+            except Exception:
+                cur_real = None
+            if os.path.realpath(loc) != cur_real:
+                had = "HAO_STATE_DIR" in os.environ
+                old = os.environ.get("HAO_STATE_DIR")
+                os.environ["HAO_STATE_DIR"] = loc
+                try:
+                    return _wait_controlled_task(
+                        pane_arg, sid, token_arg, timeout, machine)
+                finally:
+                    if had and old is not None:
+                        os.environ["HAO_STATE_DIR"] = old
+                    else:
+                        os.environ.pop("HAO_STATE_DIR", None)
         return fail(3, "task not found")
     if rec0.get("status") == "consumed":
         return fail(3, "task not found")
     kind = rec0.get("record_kind")
     if kind not in ("trusted_peer", "cross_tier_downlink"):
         return fail(3, "task not found")
+    if not _controlled_domain_ok(rec0):
+        return _policy_fail("E_ROUTE_DENIED")
+    if rec0.get("receipt_version") == 1:
+        return _wait_remote_receipt_task(pane_arg, sid, token_arg, timeout,
+                                         machine)
     if (isinstance(token_arg, str) and token_arg.startswith("hao-")
             and not hmac.compare_digest(
                 token_arg, str(rec0.get("token") or ""))):
@@ -1954,6 +2221,8 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
             return fail(8, "task record could not be read")
         if rec is None or rec.get("record_kind") != kind:
             return fail(3, "task not found")
+        if not _controlled_domain_ok(rec):
+            return _policy_fail("E_ROUTE_DENIED")
         status = rec.get("status")
         if status == "consumed":
             return fail(3, "task already consumed")
@@ -2043,6 +2312,214 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     return out
 
 
+def _wait_remote_receipt_task(pane_arg, sid, token_arg, timeout, machine):
+    led = _load_module("hao_ledger", "ledger.py")
+    loc = _find_controlled_ledger_dir(sid, None)
+    if loc is None:
+        loc = led.state_dir()
+    had = "HAO_STATE_DIR" in os.environ
+    old = os.environ.get("HAO_STATE_DIR")
+    os.environ["HAO_STATE_DIR"] = loc
+    try:
+        return _wait_remote_receipt_task_pinned(
+            pane_arg, sid, token_arg, timeout, machine)
+    finally:
+        if had and old is not None:
+            os.environ["HAO_STATE_DIR"] = old
+        else:
+            os.environ.pop("HAO_STATE_DIR", None)
+
+
+def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
+                                     machine):
+    b = _boundary()
+    rec0, rerr = _read_controlled_rec_strict(sid)
+    if rerr is not None:
+        return fail(8, "task record could not be read")
+    if rec0 is None:
+        return fail(3, "task not found")
+    if rec0.get("status") == "consumed":
+        return fail(3, "task not found")
+    kind = rec0.get("record_kind")
+    if kind != "trusted_peer":
+        return fail(3, "task not found")
+    if not _controlled_domain_ok(rec0):
+        return _policy_fail("E_ROUTE_DENIED")
+    if rec0.get("receipt_version") != 1:
+        return _policy_fail("E_ROUTE_DENIED")
+    if isinstance(token_arg, str):
+        if token_arg.startswith("hao-"):
+            if not hmac.compare_digest(
+                    token_arg, str(rec0.get("token") or "")):
+                return _policy_fail("E_ROUTE_DENIED")
+        elif token_arg != sid:
+            return _policy_fail("E_ROUTE_DENIED")
+    rec_machine = rec0.get("machine") or rec0.get("target_machine") or None
+    rc_m, out_m, _err_m = run_herdr(["machine", "list", "--json"])
+    if rc_m == 0:
+        profiles_ok, prc_parse = _parse_enabled_machine_profiles_out(
+            out_m, details=True)
+        if prc_parse or profiles_ok is None:
+            return _policy_fail("E_ROUTE_DENIED")
+        enabled_ids = [pid for pid, _label in profiles_ok]
+        if rec_machine is None or rec_machine not in enabled_ids:
+            return _policy_fail("E_ROUTE_DENIED")
+    if machine == rec_machine:
+        resolved_machine = rec_machine
+    else:
+        resolved, mrc, _m_entries = _resolve_canonical_machine_context(
+            machine, strict=True)
+        if (mrc or not resolved or rec_machine is None
+                or resolved != rec_machine):
+            return _policy_fail("E_ROUTE_DENIED")
+        resolved_machine = rec_machine
+    target_pane = rec0.get("target_pane")
+    if pane_arg != target_pane:
+        pane_res, _lh, rrc = _resolve_target_full(
+            pane_arg, resolved_machine)
+        if rrc:
+            return rrc
+        if not isinstance(pane_res, str) or pane_res != target_pane:
+            return _policy_fail("E_ROUTE_DENIED")
+    _led = _load_module("hao_ledger", "ledger.py")
+    l = _led.Ledger()
+    deadline = None
+    if timeout:
+        deadline = time.time() + timeout
+    rec = rec0
+    last_caller_check = 0.0
+    while True:
+        rec, rerr = _read_controlled_rec_strict(sid)
+        if rerr is not None:
+            return fail(8, "task record could not be read")
+        if rec is None or rec.get("record_kind") != kind:
+            return fail(3, "task not found")
+        if not _controlled_domain_ok(rec):
+            return _policy_fail("E_ROUTE_DENIED")
+        status = rec.get("status")
+        if status == "consumed":
+            return fail(3, "task already consumed")
+        if status == "cancelled":
+            return _policy_fail("E_ROUTE_DENIED")
+        now = time.time()
+        exp = rec.get("expires_at")
+        if (isinstance(exp, bool) or not isinstance(exp, (int, float))
+                or now >= exp):
+            return _policy_fail("E_ROUTE_DENIED")
+        if status == "done":
+            break
+        if deadline is not None and now >= deadline:
+            _set_error(f"timeout after {timeout}s")
+            return 4
+        if time.monotonic() - last_caller_check >= 2.0:
+            _caller, cerr = _controlled_caller_check(rec)
+            if cerr is not None:
+                return _policy_fail(cerr)
+            last_caller_check = time.monotonic()
+        try:
+            time.sleep(0.5)
+        except Exception:
+            pass
+    summary = rec.get("summary")
+    if not isinstance(summary, str):
+        return _policy_fail("E_ROUTE_DENIED")
+    clean = b.sanitize_untrusted_reply(summary)
+    try:
+        if b.scan_root_secrets(summary) or b.scan_root_secrets(clean):
+            return _policy_fail("E_SECRET_REF_ONLY")
+    except Exception:
+        return _policy_fail("E_SECRET_REF_ONLY")
+    if not clean.strip():
+        return _policy_fail("E_ROUTE_DENIED")
+    rcpt = _load_module("hao_receipt", "receipt.py")
+    try:
+        cfg = rcpt.load_pairings(_led.trust_dir())
+    except Exception:
+        return _policy_fail("E_CHANNEL_DENIED")
+    entry = cfg.get("remotes", {}).get(rec.get("machine"))
+    if not isinstance(entry, dict) or not isinstance(entry.get("command"), list):
+        return _policy_fail("E_CHANNEL_DENIED")
+    try:
+        vr = rcpt.rpc_call(
+            entry["command"],
+            {"peer": entry["peer"], "op": "verify_target", "sid": sid,
+             "ref": rec.get("receipt_ref")},
+            timeout_s=entry.get("timeout_s", 8.0))
+    except Exception:
+        return _policy_fail("E_CHANNEL_DENIED")
+    if vr.get("ok") is not True or vr.get("still_same") is not True:
+        code = vr.get("error_code")
+        if code in ("E_CHANNEL_DENIED", "E_CONTRACT_INVALID"):
+            return _policy_fail(code)
+        return _policy_fail("E_TRUST_BINDING")
+    try:
+        with _trust_mutation_lock():
+            if _boundary_mode_state()[0] != "default":
+                return _policy_fail("E_CONTRACT_INVALID")
+            _caller, cerr = _controlled_caller_check(rec, in_trust_lock=True)
+            if cerr is not None:
+                return _policy_fail(cerr)
+            if not _remote_target_binding_ok(_led, rec):
+                return _policy_fail("E_TRUST_BINDING")
+            try:
+                l.claim_and_consume_controlled(
+                    sid, expected_kind=kind,
+                    expected_token=rec.get("token"),
+                    expected_caller_grant_id=rec.get("caller_grant_id"),
+                    expected_target_grant_id=rec.get("target_grant_id"),
+                    expected_snapshot={
+                        "caller_pane": rec.get("caller_pane"),
+                        "target_pane": rec.get("target_pane"),
+                        "machine": rec.get("machine"),
+                        "created": rec.get("created"),
+                        "expires_at": rec.get("expires_at"),
+                        "receipt_version": 1,
+                    },
+                    expected_reply_version=rec.get("reply_version"))
+            except _led.ControlledTransitionError as exc:
+                if exc.exit_code == 3:
+                    return fail(3, "task already consumed")
+                if exc.exit_code == 11:
+                    return _policy_fail(exc.code or "E_ROUTE_DENIED")
+                return fail(exc.exit_code, "task ledger unavailable")
+    except (_TrustLockBusy, _TrustLockUnavailable) as exc:
+        return _trust_lock_fail(exc)
+    try:
+        _led.release_receipt_occupancy(
+            rec.get("machine") or rec.get("target_machine"),
+            rec.get("target_pane") or rec.get("target"), sid)
+    except Exception:
+        pass
+    try:
+        _led.remove_origin_locator(sid)
+    except Exception:
+        pass
+    out = {
+        "ok": True,
+        "shortid": sid,
+        "status": "done",
+        "type": "result",
+        "card_id": "res-" + str(rec.get("shortid") or sid),
+        "reply_to": rec.get("card_id"),
+        "created_at": _card_iso_from_ts(
+            rec.get("done_at") or time.time()),
+        "summary": clean,
+        "reply_trust": "trusted",
+        "via": "ledger",
+        "mode": "ledger",
+        "role": rec.get("role") or rec.get("target_role"),
+        "tier": rec.get("tier") or rec.get("target_tier"),
+        "max_lines": rec.get("max_lines"),
+    }
+    try:
+        rcpt.rpc_call(
+            entry["command"],
+            {"peer": entry["peer"], "op": "close", "sid": sid,
+             "ref": rec.get("receipt_ref")},
+            timeout_s=entry.get("timeout_s", 8.0))
+    except Exception:
+        pass
+    return out
 def _attach_result_card(result, sid, card_id):
     if (isinstance(result, dict) and result.get("status") == "done"
             and card_id and "reply_to" not in result):
@@ -2065,6 +2542,25 @@ def cmd_wait(target, token, timeout, mode=None, machine=None,
     rec_probe, probe_err = _read_controlled_rec_strict(sid_probe)
     if probe_err is not None and sid_probe.startswith("c"):
         return fail(8, "task record could not be read")
+    if rec_probe is None and probe_err is None and sid_probe.startswith("c"):
+        tok_hint = (token if isinstance(token, str)
+                    and token.startswith("hao-") else None)
+        loc_probe = _locate_receipt_ledger_dir(sid_probe, tok_hint)
+        if loc_probe is not None:
+            had = "HAO_STATE_DIR" in os.environ
+            old = os.environ.get("HAO_STATE_DIR")
+            os.environ["HAO_STATE_DIR"] = loc_probe
+            try:
+                rec_probe, probe_err = _read_controlled_rec_strict(sid_probe)
+            finally:
+                if had and old is not None:
+                    os.environ["HAO_STATE_DIR"] = old
+                else:
+                    os.environ.pop("HAO_STATE_DIR", None)
+            if not (isinstance(rec_probe, dict)
+                    and rec_probe.get("receipt_version") == 1):
+                rec_probe = None
+                probe_err = None
     if rec_probe is not None and _is_new_controlled(rec_probe):
         if (mode == "file" or no_agent or accept_unknown or as_human
                 or _direct_human):
@@ -2402,7 +2898,28 @@ def _find_controlled_ledger_dir(sid, token):
     cands = []
     seen = set()
     try:
-        dirs = [_led.state_dir(), _led.default_state_dir_without_env()]
+        origin_dir = None
+        try:
+            ent = _led.read_origin_locator(sid)
+        except Exception:
+            ent = None
+        if isinstance(ent, dict):
+            cand = ent.get("ledger_dir")
+            if isinstance(cand, str) and os.path.isabs(cand):
+                rd = os.path.realpath(cand)
+                try:
+                    ost = os.lstat(rd)
+                except OSError:
+                    ost = None
+                if (ost is not None and stat.S_ISDIR(ost.st_mode)
+                        and not stat.S_ISLNK(ost.st_mode)
+                        and ost.st_uid == os.geteuid()
+                        and (stat.S_IMODE(ost.st_mode) & 0o077) == 0):
+                    origin_dir = rd
+        dirs = []
+        if origin_dir:
+            dirs.append(origin_dir)
+        dirs.extend([_led.state_dir(), _led.default_state_dir_without_env()])
         ptr_dir = _led.read_locator_target(sid)
         if ptr_dir:
             dirs.append(ptr_dir)
@@ -2490,6 +3007,11 @@ def cmd_done(token, summary, final=False, _ledger_pinned=False):
             _set_error("invalid token; expected 12-hex shortid or hao- token")
             return 2
         if not _ledger_pinned:
+            _remote_rc = _maybe_done_remote_receipt(
+                sid, token, summary, final)
+            if _remote_rc is not None:
+                globals()["_DONE_RELOCATED_SKIP_TIDY"] = True
+                return _remote_rc
             _loc_base = _find_controlled_ledger_dir(sid, token)
             if (_loc_base
                     and os.path.realpath(_loc_base)

@@ -19,7 +19,8 @@ from hao_test_guard import install_offline_guard  # noqa: E402
 install_offline_guard(hao)
 
 
-_ENV_KEYS = ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_ENV",
+_ENV_KEYS = ("HAO_STATE_DIR", "HAO_TRUST_DIR", "HAO_TRUST_DOMAIN",
+             "HERDR_PANE_ID", "HERDR_ENV",
              "HERDR_WORKSPACE_ID", "HAO_EGRESS_CONFIG", "HAO_ABORT_ALLOW")
 
 
@@ -193,8 +194,11 @@ class TrustCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         os.chmod(self.tmp.name, 0o700)
         self.state = os.path.join(self.tmp.name, "hao", "tasks")
+        self.trust_root = os.path.join(self.tmp.name, "trust-root")
         self.base_env = {
             "HAO_STATE_DIR": self.state,
+            "HAO_TRUST_DIR": self.trust_root,
+            "HAO_TRUST_DOMAIN": "local",
             "HERDR_PANE_ID": None,
             "HERDR_ENV": None,
             "HERDR_WORKSPACE_ID": None,
@@ -203,6 +207,8 @@ class TrustCase(unittest.TestCase):
         }
         self._saved_env = _scrub_env()
         os.environ["HAO_STATE_DIR"] = self.state
+        os.environ["HAO_TRUST_DIR"] = self.trust_root
+        os.environ["HAO_TRUST_DOMAIN"] = "local"
 
     def tearDown(self):
         _restore_env(self._saved_env)
@@ -217,6 +223,7 @@ class TrustCase(unittest.TestCase):
         parent = os.path.dirname(self.state)
         if os.path.isdir(parent) and not os.listdir(parent):
             os.rmdir(parent)
+        shutil.rmtree(self.trust_root, ignore_errors=True)
 
     def seed_human_grant(self, world, pane, name, role, fresh=True):
         """Seed one binding through the normal human grant write flow."""

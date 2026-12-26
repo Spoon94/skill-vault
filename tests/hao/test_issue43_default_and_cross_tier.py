@@ -391,7 +391,7 @@ class TestIssue43DoctorAndEnhancedMode(Issue43Case):
                 "--ref", "ref://local-readonly/demo-batch-07", "--json"],
             env={"HERDR_PANE_ID": "w1:p1", "HAO_EGRESS_CONFIG": self.conf_path})
         self.assertEqual(rc1, 0, (out1, err1))
-        self.assertTrue(os.path.exists(os.path.join(self.state, ".boundary-egress")))
+        self.assertTrue(os.path.exists(os.path.join(self.trust_dir(), ".boundary-egress")))
 
         # Step 2: unset HAO_EGRESS_CONFIG env (None) -> plain high->low ask must still be refused (enhanced persists)
         before_prompts = len(w.prompt_calls())
@@ -413,7 +413,7 @@ class TestIssue43DoctorAndEnhancedMode(Issue43Case):
         rc_c, out_c, err_c = self.run_world(
             w, ["clean", "--all", "--json"],
             env={"HERDR_PANE_ID": None, "HAO_EGRESS_CONFIG": self.conf_path})
-        self.assertTrue(os.path.exists(os.path.join(self.state, ".boundary-egress")),
+        self.assertTrue(os.path.exists(os.path.join(self.trust_dir(), ".boundary-egress")),
                         (rc_c, out_c, err_c))
 
 

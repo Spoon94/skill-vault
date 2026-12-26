@@ -192,11 +192,19 @@ class DoctorBoundaryCase(unittest.TestCase):
         self.conf_path = os.path.join(self.conf_dir, "egress.json")
         self.write_config(base_config())
         self.state = os.path.join(self.tmp.name, "hao", "tasks")
+        self.trust_root = os.path.join(self.tmp.name, "trust-root")
         os.makedirs(self.state, mode=0o700)
         os.chmod(self.state, 0o700)
+        self._saved_trust_env = {
+            key: os.environ.get(key)
+            for key in ("HAO_TRUST_DIR", "HAO_TRUST_DOMAIN")}
+        for key in self._saved_trust_env:
+            os.environ.pop(key, None)
         self._saved_env = _scrub_env()
         self.base_env = {
             "HAO_STATE_DIR": self.state,
+            "HAO_TRUST_DIR": self.trust_root,
+            "HAO_TRUST_DOMAIN": "local",
             "HERDR_PANE_ID": None,
             "HERDR_ENV": "1",
             "HERDR_WORKSPACE_ID": None,
@@ -207,6 +215,11 @@ class DoctorBoundaryCase(unittest.TestCase):
 
     def tearDown(self):
         _restore_env(self._saved_env)
+        for key, value in self._saved_trust_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         try:
             if os.path.isdir(self.state):
                 os.chmod(self.state, 0o700)
@@ -222,6 +235,9 @@ class DoctorBoundaryCase(unittest.TestCase):
         hao._POLICY_ERROR = None
         hao._JSON_OUTPUT = False
         hao._JSON_HANDLED = False
+
+    def control_dir(self):
+        return os.path.join(self.trust_root, "local")
 
     def write_config(self, cfg, mode=0o600):
         with open(self.conf_path, "w", encoding="utf-8") as fh:
@@ -439,7 +455,9 @@ class TestDoctorBoundary(DoctorBoundaryCase):
                 self.assertEqual(world.prompts, [])
 
     def test_audit_writability_modes_and_existing_file(self):
-        audit = os.path.join(self.state, "boundary-audit.jsonl")
+        os.makedirs(self.control_dir(), mode=0o700, exist_ok=True)
+        os.chmod(self.control_dir(), 0o700)
+        audit = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         with open(audit, "w", encoding="utf-8") as fh:
             fh.write("")
         os.chmod(audit, 0o600)
@@ -457,13 +475,13 @@ class TestDoctorBoundary(DoctorBoundaryCase):
             self.status_by_name(data["boundary"])["session_audit_writable"],
             "fail")
         os.chmod(audit, 0o600)
-        os.chmod(self.state, 0o755)
+        os.chmod(self.control_dir(), 0o755)
         rc, data, _err = self.json_doctor(trusted_world())
         self.assertEqual(rc, 0)
         self.assertEqual(
             self.status_by_name(data["boundary"])["session_audit_writable"],
             "fail")
-        os.chmod(self.state, 0o700)
+        os.chmod(self.control_dir(), 0o700)
 
     def test_audit_target_missing_state_dir_checks_parent(self):
         shutil.rmtree(self.state)

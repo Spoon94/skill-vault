@@ -94,7 +94,8 @@ class FakeTTY:
         return self.reply + "\n"
 
 
-_ENV_KEYS = ("HAO_STATE_DIR", "HERDR_PANE_ID", "HERDR_ENV",
+_ENV_KEYS = ("HAO_STATE_DIR", "HAO_TRUST_DIR", "HAO_TRUST_DOMAIN",
+             "HERDR_PANE_ID", "HERDR_ENV",
              "HERDR_WORKSPACE_ID", "HAO_EGRESS_CONFIG", "HAO_ABORT_ALLOW")
 
 
@@ -516,8 +517,11 @@ class BoundaryCase(unittest.TestCase):
             json.dump(base_config(), fh)
         os.chmod(self.conf_path, 0o600)
         self.state = os.path.join(self.tmp.name, "hao", "tasks")
+        self.trust_root = os.path.join(self.tmp.name, "trust-root")
         self.base_env = {
             "HAO_STATE_DIR": self.state,
+            "HAO_TRUST_DIR": self.trust_root,
+            "HAO_TRUST_DOMAIN": "local",
             "HERDR_PANE_ID": None,
             "HERDR_ENV": None,
             "HERDR_WORKSPACE_ID": None,
@@ -526,8 +530,13 @@ class BoundaryCase(unittest.TestCase):
         }
         self._saved_env = _scrub_env()
         os.environ["HAO_STATE_DIR"] = self.state
+        os.environ["HAO_TRUST_DIR"] = self.trust_root
+        os.environ["HAO_TRUST_DOMAIN"] = "local"
         self.led = Ledger()
         self.config = base_config()
+
+    def control_dir(self):
+        return os.path.join(self.trust_root, "local")
 
     def tearDown(self):
         _restore_env(self._saved_env)
@@ -542,12 +551,24 @@ class BoundaryCase(unittest.TestCase):
         if env:
             e.update(env)
         saved_state = os.environ.get("HAO_STATE_DIR")
+        saved_trust_dir = os.environ.get("HAO_TRUST_DIR")
+        saved_trust_domain = os.environ.get("HAO_TRUST_DOMAIN")
         saved_pane = os.environ.get("HERDR_PANE_ID")
         state_path = e.get("HAO_STATE_DIR")
         state_existed = bool(state_path) and os.path.isdir(state_path)
+        trust_dir = e.get("HAO_TRUST_DIR")
+        trust_domain = e.get("HAO_TRUST_DOMAIN")
         try:
             if state_path is not None:
                 os.environ["HAO_STATE_DIR"] = state_path
+            if trust_dir is not None:
+                os.environ["HAO_TRUST_DIR"] = trust_dir
+            else:
+                os.environ.pop("HAO_TRUST_DIR", None)
+            if trust_domain is not None:
+                os.environ["HAO_TRUST_DOMAIN"] = trust_domain
+            else:
+                os.environ.pop("HAO_TRUST_DOMAIN", None)
             os.environ.pop("HERDR_PANE_ID", None)
             _seed_fixture_bindings(world)
         finally:
@@ -555,6 +576,14 @@ class BoundaryCase(unittest.TestCase):
                 os.environ.pop("HAO_STATE_DIR", None)
             else:
                 os.environ["HAO_STATE_DIR"] = saved_state
+            if saved_trust_dir is None:
+                os.environ.pop("HAO_TRUST_DIR", None)
+            else:
+                os.environ["HAO_TRUST_DIR"] = saved_trust_dir
+            if saved_trust_domain is None:
+                os.environ.pop("HAO_TRUST_DOMAIN", None)
+            else:
+                os.environ["HAO_TRUST_DOMAIN"] = saved_trust_domain
             if saved_pane is not None:
                 os.environ["HERDR_PANE_ID"] = saved_pane
         patches = [mock.patch.object(hao, "run_herdr",
@@ -572,8 +601,9 @@ class BoundaryCase(unittest.TestCase):
             if (state_path and not state_existed
                     and os.path.isdir(state_path)):
                 try:
-                    if os.listdir(state_path) == [".trust-bindings"]:
-                        os.remove(os.path.join(state_path, ".trust-bindings"))
+                    if os.listdir(state_path) in ([], [".trust-bindings"]):
+                        for name in os.listdir(state_path):
+                            os.remove(os.path.join(state_path, name))
                         os.rmdir(state_path)
                 except OSError:
                     pass
@@ -593,7 +623,7 @@ class BoundaryCase(unittest.TestCase):
         raise AssertionError("no policy json")
 
     def audit_records(self):
-        path = os.path.join(self.state, "boundary-audit.jsonl")
+        path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         if not os.path.exists(path):
             return []
         with open(path, encoding="utf-8") as fh:
@@ -688,7 +718,7 @@ class TestSensitiveDispatch(BoundaryCase):
         for forbidden in ("prompt", "summary", "result_path", "screen",
                           "tail", "crc32hex8", "lines", "bytes"):
             self.assertNotIn(forbidden, rec)
-        audit_path = os.path.join(self.state, "boundary-audit.jsonl")
+        audit_path = os.path.join(self.control_dir(), "boundary-audit.jsonl")
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(audit_path).st_mode), 0o600)
         recs = self.audit_records()
@@ -908,8 +938,15 @@ class TestSensitiveDispatch(BoundaryCase):
 
     def test_audit_post_send_failure_keeps_intent_and_no_resend(self):
         world = self.remote_world()
-        with mock.patch("os.fsync", side_effect=[None, None, None,
-                                                  OSError("disk full")]):
+        fsync_calls = {"n": 0}
+
+        def fsync_fail_post_send(fd):
+            fsync_calls["n"] += 1
+            if fsync_calls["n"] == 6:
+                raise OSError("disk full")
+            return None
+
+        with mock.patch("os.fsync", side_effect=fsync_fail_post_send):
             rc, out, err = self.run_world(
                 world,
                 ["ask", "raven", "--machine", "lab",
@@ -1185,8 +1222,13 @@ class TestHumanDirectDispatch(BoundaryCase):
                          "E_CHANNEL_DENIED")
         self.assertEqual(world.prompt_calls(), [])
         world = self.make_world()
-        os.makedirs(self.state, mode=0o700, exist_ok=True)
-        os.chmod(self.state, 0o500)
+        world.seed_fixture = False
+        os.makedirs(self.control_dir(), mode=0o700, exist_ok=True)
+        os.chmod(self.control_dir(), 0o700)
+        audit = os.path.join(self.control_dir(), "boundary-audit.jsonl")
+        with open(audit, "w", encoding="utf-8") as fh:
+            fh.write("")
+        os.chmod(audit, 0o644)
         try:
             rc, out, err = self.run_world(
                 world,
@@ -1195,7 +1237,7 @@ class TestHumanDirectDispatch(BoundaryCase):
                  "--ref", "ref://local-readonly/demo-batch-07", "--json"],
                 env={"HERDR_PANE_ID": None}, stdin_tty=True)
         finally:
-            os.chmod(self.state, 0o700)
+            os.chmod(audit, 0o600)
         self.assertEqual(rc, 11)
         self.assertEqual(self.policy(out)["error_code"],
                          "E_AUDIT_UNAVAILABLE")
@@ -2558,7 +2600,7 @@ class TestRemoteFrame(BoundaryCase):
         self.assertIn("--lines", reads[0])
         self.assertEqual(reads[0][reads[0].index("--lines") + 1], "200")
         self.assertIsNone(self.led.get(sid))
-        with open(os.path.join(self.state, "boundary-audit.jsonl"),
+        with open(os.path.join(self.control_dir(), "boundary-audit.jsonl"),
                   encoding="utf-8") as fh:
             raw_audit = fh.read()
         for needle in ("f659b546", "alpha", "beta", "gamma",
@@ -3379,9 +3421,15 @@ class TestReviewRegressions(BoundaryCase):
                 state = os.path.join(
                     tempfile.mkdtemp(dir=self.tmp.name), "tasks")
                 os.makedirs(state, mode=0o700)
-                with open(os.path.join(state, marker), "w",
-                          encoding="utf-8") as fh:
+                root = tempfile.mkdtemp(dir=self.tmp.name)
+                os.chmod(root, 0o700)
+                domain = os.path.join(root, "local")
+                os.makedirs(domain, mode=0o700)
+                os.chmod(domain, 0o700)
+                marker_path = os.path.join(domain, marker)
+                with open(marker_path, "w", encoding="utf-8") as fh:
                     fh.write("{}")
+                os.chmod(marker_path, 0o600)
                 token = "hao-" + "a" * 16
                 world = make_world("revision_only")
                 rc, out, err = self.run_world(
@@ -3389,6 +3437,7 @@ class TestReviewRegressions(BoundaryCase):
                     ["wait", "w2:p5", "--token", token,
                      "--timeout", "1", "--json"],
                     env={"HAO_STATE_DIR": state,
+                         "HAO_TRUST_DIR": root,
                          "HAO_EGRESS_CONFIG": None,
                          "HERDR_PANE_ID": None})
                 self.assertEqual(rc, 11, (out, err))

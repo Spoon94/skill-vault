@@ -34,7 +34,7 @@ hao = _load("hao_pty_test", "hao")
 
 _CLEAN_ENV = (
     "HERDR_PANE_ID", "HERDR_WORKSPACE_ID", "HERDR_ENV", "HAO_EGRESS_CONFIG",
-    "HAO_STATE_DIR",
+    "HAO_STATE_DIR", "HAO_TRUST_DIR", "HAO_TRUST_DOMAIN",
 )
 
 
@@ -354,6 +354,9 @@ def _cli_child(case, state_dir):
     def child():
         _clean_trust_env()
         os.environ["HAO_STATE_DIR"] = state_dir
+        os.environ["HAO_TRUST_DIR"] = os.path.join(
+            os.path.dirname(state_dir), "trust-root")
+        os.environ["HAO_TRUST_DOMAIN"] = "local"
         lock_root = os.path.join(os.path.dirname(state_dir), "lock-root")
         os.makedirs(lock_root, exist_ok=True)
         os.chmod(lock_root, 0o700)
