@@ -520,6 +520,7 @@ DOMAIN_MANIFEST_NAME = ".domain"
 TRUST_ORIGINS_DIR = "receipt-origins"
 TRUST_BINDINGS_TXN_NAME = ".bindings-txn.json"
 RECEIPT_OCCUPANCY_DIR = "receipt-occupancy"
+LOCAL_SEAT_MACHINE_KEY = "local-seat-internal"
 _OCCUPANCY_LOCK_NAME = ".occupancy.lock"
 _OCCUPANCY_LOCK_TIMEOUT = 3.0
 _BINDINGS_TXN_MAX_BYTES = 8 * 1024 * 1024
@@ -1409,7 +1410,20 @@ def _occupancy_owner_terminal(entry):
         return False
     if not isinstance(rec, dict):
         return False
-    return rec.get("status") in ("consumed", "cancelled", "failed")
+    status = rec.get("status")
+    if status in ("consumed", "cancelled", "failed"):
+        return True
+    if rec.get("record_kind") not in ("trusted_peer", "cross_tier_downlink"):
+        return False
+    if status == "done":
+        return True
+    if status == "running":
+        expires = rec.get("expires_at")
+        return (not isinstance(expires, bool)
+                and isinstance(expires, (int, float))
+                and math.isfinite(expires)
+                and time.time() >= expires)
+    return False
 
 
 def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
@@ -2730,6 +2744,8 @@ class Ledger:
                                  expected_token, expected_caller_grant_id,
                                  expected_target_grant_id, expected_snapshot,
                                  summary, now=None):
+        captured = {}
+
         def mutate(rec, ts):
             if rec.get("record_kind") != expected_kind:
                 raise ControlledTransitionError(
@@ -2759,9 +2775,32 @@ class Ledger:
                             11, "E_ROUTE_DENIED", "snapshot")
             rec.update(status="done", summary=summary, done_at=ts,
                        updated=ts, reply_version=1)
+            captured.update({
+                "record_kind": rec.get("record_kind"),
+                "receipt_version": rec.get("receipt_version"),
+                "machine": rec.get("machine"),
+                "target_machine": rec.get("target_machine"),
+                "target_pane": rec.get("target_pane"),
+                "target": rec.get("target"),
+            })
             return ({"ok": True, "shortid": shortid, "status": "done",
                      "reply_version": 1, "done_at": ts}, True)
-        return self._controlled_txn(shortid, mutate, now=now)
+        result = self._controlled_txn(shortid, mutate, now=now)
+        if (isinstance(result, dict) and result.get("status") == "done"
+                and captured.get("record_kind") in (
+                    "trusted_peer", "cross_tier_downlink")
+                and captured.get("receipt_version") is None
+                and isinstance(shortid, str) and shortid):
+            try:
+                release_receipt_occupancy(
+                    captured.get("machine")
+                    or captured.get("target_machine")
+                    or LOCAL_SEAT_MACHINE_KEY,
+                    captured.get("target_pane") or captured.get("target"),
+                    shortid)
+            except Exception:
+                pass
+        return result
 
     def claim_and_consume_controlled(self, shortid, *, expected_kind,
                                      expected_token,
