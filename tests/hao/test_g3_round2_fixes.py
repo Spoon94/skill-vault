@@ -274,6 +274,11 @@ class TestRemoteRound2(G3.G3RemoteCase):
         self.assertEqual(rc, 0, (out, err))
         self.assertEqual(_mode(t_private), 0o700)
         self.assertEqual(len(_task_files(t_private)), 1)
+        sid = self.last_json(out, err).get("shortid")
+        rc_c, out_c, err_c = self.run_o(
+            ["cancel", sid, "--json"],
+            extra_env={"HAO_STATE_DIR": t_private})
+        self.assertEqual(rc_c, 0, (out_c, err_c))
         missing = os.path.join(parent, "brand-new-dir")
         self.assertFalse(os.path.exists(missing))
         rc2, out2, err2 = self.run_o(

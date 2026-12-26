@@ -2071,9 +2071,33 @@ class TestRouteGuards(BoundaryCase):
         rc, out, err = self.run_world(
             ordinary, ["say", "alder", "hi", "--json"], env=low_env)
         self.assertEqual(rc, 0, err)
-        self.assertEqual([a for _m, a in ordinary.calls],
-                         [("pane", "list"), ("agent", "list"),
-                          ("agent", "prompt", "w2:p9", "hi")])
+        calls = [a for _m, a in ordinary.calls]
+        self.assertTrue(all(_m is None for _m, _a in ordinary.calls))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[:2], [("pane", "list"), ("agent", "list")])
+        self.assertEqual(len(calls[2]), 4)
+        self.assertEqual(calls[2][:3], ("agent", "prompt", "w2:p9"))
+        lines = calls[2][3].splitlines()
+        self.assertEqual(lines[0], "--- HAO CARD START ---")
+        self.assertEqual(lines[-1], "--- HAO CARD END ---")
+        fields = {}
+        for line in lines[1:-1]:
+            key, value = line.split(": ", 1)
+            self.assertNotIn(key, fields)
+            fields[key] = json.loads(value)
+        self.assertEqual(
+            set(fields),
+            {"type", "card_id", "created_at", "from", "to", "body"})
+        self.assertEqual(fields["type"], "message")
+        self.assertEqual(fields["body"], "hi")
+        self.assertEqual(fields["from"], "birch")
+        self.assertEqual(fields["to"], "alder")
+        self.assertRegex(fields["card_id"], r"^msg-[0-9a-f]{12}$")
+        self.assertTrue(fields["created_at"])
+        say_json = json.loads(out.strip())
+        self.assertEqual(say_json.get("ok"), True)
+        self.assertEqual(say_json.get("pane_id"), "w2:p9")
+        self.assertEqual(say_json.get("card_id"), fields["card_id"])
         ordinary.reset_calls()
         rc, out, err = self.run_world(
             ordinary, ["ask", "w2:p9", "hello", "--json"], env=low_env)
