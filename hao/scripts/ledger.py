@@ -519,6 +519,9 @@ TRUST_REVOKED_NAME = ".trust-revoked"
 DOMAIN_MANIFEST_NAME = ".domain"
 TRUST_ORIGINS_DIR = "receipt-origins"
 TRUST_BINDINGS_TXN_NAME = ".bindings-txn.json"
+RECEIPT_OCCUPANCY_DIR = "receipt-occupancy"
+_OCCUPANCY_LOCK_NAME = ".occupancy.lock"
+_OCCUPANCY_LOCK_TIMEOUT = 3.0
 _BINDINGS_TXN_MAX_BYTES = 8 * 1024 * 1024
 _TRUST_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TRUST_GRANT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -1235,6 +1238,240 @@ def _read_private_raw_file(path, label, max_bytes=8 * 1024 * 1024):
     if len(raw) > max_bytes:
         raise TrustBindingError(f"trust {label} unreadable")
     return raw
+
+
+def _occupancy_key(machine_id, target_pane):
+    if (not isinstance(machine_id, str) or not machine_id
+            or not isinstance(target_pane, str) or not target_pane):
+        return None
+    return hashlib.sha256(
+        (machine_id + "\n" + target_pane).encode("utf-8")).hexdigest()
+
+
+def _ensure_occupancy_dir():
+    """Return the verified 0700 domain occupancy directory, creating it."""
+    base = trust_dir()
+    try:
+        st = os.lstat(base)
+    except OSError as exc:
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "bad_record") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "bad_record")
+    path = os.path.join(base, RECEIPT_OCCUPANCY_DIR)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "bad_record") from exc
+        try:
+            st = os.lstat(path)
+        except OSError as exc:
+            raise ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "bad_record") from exc
+    except OSError as exc:
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "bad_record") from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "bad_record")
+    return path
+
+
+@contextlib.contextmanager
+def _occupancy_lock(dir_path, timeout=None):
+    """Leaf mutex for domain receipt occupancy records (never unlinked)."""
+    lock_path = os.path.join(dir_path, _OCCUPANCY_LOCK_NAME)
+    fd = None
+    locked = False
+    try:
+        try:
+            fd = os.open(
+                lock_path, os.O_RDWR | os.O_CREAT
+                | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fst = os.fstat(fd)
+            if (not stat.S_ISREG(fst.st_mode)
+                    or fst.st_uid != os.geteuid()
+                    or stat.S_IMODE(fst.st_mode) != 0o600):
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "bad_record")
+            limit = _OCCUPANCY_LOCK_TIMEOUT if timeout is None else timeout
+            deadline = time.monotonic() + limit
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK,
+                                     errno.EACCES):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise ControlledTransitionError(
+                                8, "E_ROUTE_DENIED", "busy") from exc
+                        time.sleep(min(0.01, remaining))
+                        continue
+                    if exc.errno == errno.EINTR:
+                        if time.monotonic() >= deadline:
+                            raise ControlledTransitionError(
+                                8, "E_ROUTE_DENIED", "busy") from exc
+                        continue
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "bad_record") from exc
+        except ControlledTransitionError:
+            raise
+        except OSError as exc:
+            raise ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "bad_record") from exc
+        yield lock_path
+    finally:
+        if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
+    """Atomically claim domain-wide occupancy for one remote target seat."""
+    key = _occupancy_key(machine_id, target_pane)
+    if (key is None or not isinstance(sid, str) or not sid
+            or isinstance(expires_at, bool)
+            or not isinstance(expires_at, (int, float))
+            or not math.isfinite(expires_at)):
+        raise ControlledTransitionError(8, "E_ROUTE_DENIED", "bad_record")
+    try:
+        dir_path = _ensure_occupancy_dir()
+        name = "occ-" + key + ".json"
+        path = os.path.join(dir_path, name)
+        with _occupancy_lock(dir_path):
+            raw = _read_private_raw_file(path, "receipt occupancy")
+            if raw is not None:
+                try:
+                    entry = json.loads(
+                        raw.decode("utf-8"),
+                        object_pairs_hook=_trust_binding_pairs)
+                except TrustBindingError:
+                    raise
+                except Exception as exc:
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "bad_record") from exc
+                if (not isinstance(entry, dict)
+                        or entry.get("version") != 1
+                        or isinstance(entry.get("version"), bool)
+                        or entry.get("key") != key):
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "bad_record")
+                old_exp = entry.get("expires_at")
+                if (isinstance(old_exp, bool)
+                        or not isinstance(old_exp, (int, float))
+                        or not math.isfinite(old_exp)):
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "bad_record")
+                if time.time() < old_exp:
+                    return False, "busy"
+            new_entry = {
+                "version": 1, "key": key, "sid": sid,
+                "machine_id": machine_id, "target_pane": target_pane,
+                "expires_at": float(expires_at),
+                "ledger_dir": state_dir(),
+            }
+            new_raw = json.dumps(
+                new_entry, ensure_ascii=True, sort_keys=True,
+                separators=(",", ":")).encode("ascii")
+            _raw_atomic_write_file(dir_path, name, new_raw)
+            try:
+                _raw_fsync_dir(dir_path)
+            except OSError:
+                pass
+            return True, ""
+    except ControlledTransitionError:
+        raise
+    except TrustBindingError as exc:
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "bad_record") from exc
+    except Exception as exc:
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "bad_record") from exc
+
+
+def release_receipt_occupancy(machine_id, target_pane, sid):
+    """Best-effort release of one occupancy record; never raises."""
+    try:
+        key = _occupancy_key(machine_id, target_pane)
+        if key is None or not isinstance(sid, str) or not sid:
+            return False
+        try:
+            base = trust_dir()
+            st = os.lstat(base)
+        except Exception:
+            return False
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+                or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o700):
+            return False
+        dir_path = os.path.join(base, RECEIPT_OCCUPANCY_DIR)
+        try:
+            dst = os.lstat(dir_path)
+        except OSError:
+            return False
+        if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+                or dst.st_uid != os.geteuid()
+                or stat.S_IMODE(dst.st_mode) != 0o700):
+            return False
+        path = os.path.join(dir_path, "occ-" + key + ".json")
+        try:
+            with _occupancy_lock(dir_path, timeout=1.0):
+                try:
+                    raw = _read_private_raw_file(path, "receipt occupancy")
+                except Exception:
+                    return False
+                if raw is None:
+                    return False
+                try:
+                    entry = json.loads(
+                        raw.decode("utf-8"),
+                        object_pairs_hook=_trust_binding_pairs)
+                except Exception:
+                    return False
+                if not isinstance(entry, dict):
+                    return False
+                if entry.get("key") != key:
+                    return False
+                esid = entry.get("sid")
+                if (not isinstance(esid, str)
+                        or not hmac.compare_digest(esid, str(sid))):
+                    return False
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return False
+                try:
+                    _raw_fsync_dir(dir_path)
+                except OSError:
+                    pass
+                return True
+        except Exception:
+            return False
+    except Exception:
+        return False
 
 
 def _parse_manifest_raw(raw, name):
@@ -3133,6 +3370,7 @@ class Ledger:
         stats = {"removed": 0, "locks_removed": 0,
                  "dirs_removed": 0, "kept_running": 0}
         removed_ids = set()
+        occ_releases = []
         now = time.time()
         base = state_dir()
         if not os.path.isdir(base):
@@ -3188,6 +3426,12 @@ class Ledger:
                             remove_locator_pointer(sid)
                             stats["removed"] += 1
                             removed_ids.add(sid)
+                            if rec.get("receipt_version") == 1:
+                                occ_releases.append((
+                                    rec.get("machine")
+                                    or rec.get("target_machine"),
+                                    rec.get("target_pane")
+                                    or rec.get("target"), sid))
                         except OSError:
                             pass
                     continue
@@ -3265,6 +3509,8 @@ class Ledger:
         finally:
             os.close(dfd)
         if not dry_run:
+            for _m, _p, _sid in occ_releases:
+                release_receipt_occupancy(_m, _p, _sid)
             self._tidy()
         if not stats.get("kept_protected"):
             stats.pop("kept_protected", None)

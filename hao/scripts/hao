@@ -5835,6 +5835,8 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     led_mod = led
     l = led_mod.Ledger()
     lf = None
+    occ_acquired = False
+    dispatch_ok = False
     try:
         try:
             lf = led_mod._boundary_lock(led_mod.state_dir())
@@ -5867,6 +5869,17 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                     except led_mod.ControlledTransitionError:
                         busy = True
                     if busy:
+                        early = fail(6, "target pane already has an active task")
+                if early is None:
+                    try:
+                        _occ_ok, _occ_why = (
+                            led_mod.acquire_receipt_occupancy(
+                                M, pane, csid, fields["expires_at"]))
+                    except Exception:
+                        _occ_ok = False
+                    if _occ_ok:
+                        occ_acquired = True
+                    else:
                         early = fail(6, "target pane already has an active task")
                 if early is None:
                     try:
@@ -5928,9 +5941,16 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         if prompt_rc != 0:
             _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
             return herdr_error_rc(prompt_err, 8)
+        dispatch_ok = True
     finally:
         if lf is not None:
             led_mod._unlock(lf)
+            lf = None
+        if occ_acquired and not dispatch_ok:
+            try:
+                led_mod.release_receipt_occupancy(M, pane, csid)
+            except Exception:
+                pass
     ask_res = {
         "shortid": csid,
         "card_id": card_info["card_id"],
@@ -8127,6 +8147,13 @@ def _cancel_controlled(shortid, rec, emit_json=True, state_out=None):
                 return fail(exc.exit_code, "task ledger unavailable")
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
         return _trust_lock_fail(exc)
+    if cancel_changed and rec.get("receipt_version") == 1:
+        try:
+            _led.release_receipt_occupancy(
+                rec.get("machine") or rec.get("target_machine"),
+                rec.get("target_pane") or rec.get("target"), shortid)
+        except Exception:
+            pass
     if isinstance(state_out, dict):
         state_out["changed"] = cancel_changed
     if emit_json and _JSON_OUTPUT:
@@ -8737,7 +8764,7 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
         for sid, _rec in candidates:
             if _is_new_controlled(_rec):
                 try:
-                    led.cancel_controlled_running(
+                    stop_res = led.cancel_controlled_running(
                         sid, expected_kind=_rec.get("record_kind"),
                         expected_token=_rec.get("token"),
                         expected_caller_grant_id=_rec.get("caller_grant_id"),
@@ -8745,6 +8772,18 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                 except _stop_led_mod.ControlledTransitionError as exc:
                     if exc.exit_code not in (3, 6):
                         return fail(exc.exit_code, "task ledger unavailable")
+                else:
+                    if (isinstance(stop_res, dict)
+                            and stop_res.get("changed") is True
+                            and _rec.get("receipt_version") == 1):
+                        try:
+                            _stop_led_mod.release_receipt_occupancy(
+                                _rec.get("machine")
+                                or _rec.get("target_machine"),
+                                _rec.get("target_pane")
+                                or _rec.get("target"), sid)
+                        except Exception:
+                            pass
             else:
                 led.cancel(sid)
         if kill_pids:

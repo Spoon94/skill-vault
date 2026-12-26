@@ -2355,13 +2355,22 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
         elif token_arg != sid:
             return _policy_fail("E_ROUTE_DENIED")
     rec_machine = rec0.get("machine") or rec0.get("target_machine") or None
-    if machine != rec_machine:
-        return _policy_fail("E_ROUTE_DENIED")
-    if pane_arg != rec0.get("target_pane"):
-        pane_res, _lh, rrc = _resolve_target_full(pane_arg, machine)
+    if machine == rec_machine:
+        resolved_machine = rec_machine
+    else:
+        resolved, mrc, _m_entries = _resolve_canonical_machine_context(
+            machine, strict=True)
+        if (mrc or not resolved or rec_machine is None
+                or resolved != rec_machine):
+            return _policy_fail("E_ROUTE_DENIED")
+        resolved_machine = rec_machine
+    target_pane = rec0.get("target_pane")
+    if pane_arg != target_pane:
+        pane_res, _lh, rrc = _resolve_target_full(
+            pane_arg, resolved_machine)
         if rrc:
             return rrc
-        if pane_res != rec0.get("target_pane"):
+        if not isinstance(pane_res, str) or pane_res != target_pane:
             return _policy_fail("E_ROUTE_DENIED")
     _led = _load_module("hao_ledger", "ledger.py")
     l = _led.Ledger()
@@ -2466,6 +2475,12 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
                 return fail(exc.exit_code, "task ledger unavailable")
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
         return _trust_lock_fail(exc)
+    try:
+        _led.release_receipt_occupancy(
+            rec.get("machine") or rec.get("target_machine"),
+            rec.get("target_pane") or rec.get("target"), sid)
+    except Exception:
+        pass
     try:
         _led.remove_origin_locator(sid)
     except Exception:

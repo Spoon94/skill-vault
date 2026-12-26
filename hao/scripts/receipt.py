@@ -737,8 +737,53 @@ def _write_entry_tmp(dir_path, name, entry):
     return tmp, raw
 
 
+def _remove_registry_locked_if(dir_path, sid, predicate):
+    """Remove one registry json under its lock if predicate allows.
+
+    Returns ``"removed"``, ``"absent"``, or ``"kept"``.  The per-sid lock
+    file is unlinked after the lock is released and only when the JSON was
+    removed or was already absent; a kept active entry keeps its lock file.
+    """
+    path = os.path.join(dir_path, sid + ".json")
+    lock_path = path + ".lock"
+    clean_lock = False
+    result = "kept"
+    try:
+        with _registry_lock(dir_path, sid):
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                clean_lock = True
+                result = "absent"
+            else:
+                if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                        or st.st_uid != os.geteuid()
+                        or stat.S_IMODE(st.st_mode) != 0o600
+                        or st.st_size > MAX_FRAME):
+                    raise ReceiptError("registry", "E_ROUTE_DENIED")
+                with open(path, encoding="utf-8") as fh:
+                    entry = _validate_registry_entry(
+                        _strict_json_loads(fh.read()), sid)
+                if not predicate(entry):
+                    result = "kept"
+                else:
+                    os.remove(path)
+                    try:
+                        _fsync_dir_path(dir_path)
+                    except OSError:
+                        pass
+                    clean_lock = True
+                    result = "removed"
+    finally:
+        if clean_lock:
+            try:
+                os.unlink(lock_path)
+            except OSError:
+                pass
+    return result
+
+
 def _purge_expired(dir_path, keep_sid):
-    now = time.time()
     try:
         names = os.listdir(dir_path)
     except OSError:
@@ -752,18 +797,25 @@ def _purge_expired(dir_path, keep_sid):
         path = os.path.join(dir_path, fn)
         try:
             st = os.lstat(path)
-            if (not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)
-                    or st.st_uid != os.geteuid()
-                    or stat.S_IMODE(st.st_mode) != 0o600):
-                continue
-            with open(path, encoding="utf-8") as fh:
-                ent = json.load(fh)
-            exp = ent.get("expires_at")
-            status = ent.get("status")
-            if (isinstance(exp, (int, float)) and not isinstance(exp, bool)
+        except OSError:
+            continue
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_size > MAX_FRAME):
+            continue
+
+        def _expired(entry):
+            now = time.time()
+            exp = entry.get("expires_at")
+            status = entry.get("status")
+            return (isinstance(exp, (int, float))
+                    and not isinstance(exp, bool)
                     and ((status != "submitted" and exp < now - 60)
-                         or (status == "submitted" and exp < now - 3600))):
-                os.remove(path)
+                         or (status == "submitted" and exp < now - 3600)))
+
+        try:
+            _remove_registry_locked_if(dir_path, sid, _expired)
         except Exception:
             continue
 
@@ -906,39 +958,17 @@ def remove_registry(domain_base, sid, expected_ref=None):
     dir_path = _validate_receipts_dir_for_read(domain_base)
     if dir_path is None:
         return True
-    path = os.path.join(dir_path, sid + ".json")
-    if not os.path.lexists(path):
+
+    def _remove_ok(entry):
+        if expected_ref is not None:
+            if (not isinstance(expected_ref, str)
+                    or not hmac.compare_digest(entry.get("ref", ""),
+                                               expected_ref)):
+                raise ReceiptError("state", "E_ROUTE_DENIED")
         return True
-    lock_path = os.path.join(dir_path, sid + ".json.lock")
-    try:
-        with _registry_lock(dir_path, sid):
-            if not os.path.lexists(path):
-                return True
-            st = os.lstat(path)
-            if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
-                    or st.st_uid != os.geteuid()
-                    or stat.S_IMODE(st.st_mode) != 0o600
-                    or st.st_size > MAX_FRAME):
-                raise ReceiptError("registry", "E_ROUTE_DENIED")
-            with open(path, encoding="utf-8") as fh:
-                entry = _validate_registry_entry(
-                    _strict_json_loads(fh.read()), sid)
-            if expected_ref is not None:
-                if (not isinstance(expected_ref, str)
-                        or not hmac.compare_digest(entry.get("ref", ""),
-                                                   expected_ref)):
-                    raise ReceiptError("state", "E_ROUTE_DENIED")
-            os.remove(path)
-            try:
-                _fsync_dir_path(dir_path)
-            except OSError:
-                pass
-            return True
-    finally:
-        try:
-            os.unlink(lock_path)
-        except OSError:
-            pass
+
+    _remove_registry_locked_if(dir_path, sid, _remove_ok)
+    return True
 
 
 def _mode_of(h):
