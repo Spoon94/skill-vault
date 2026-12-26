@@ -105,7 +105,11 @@ def fake_herdr(args, machine=None):
         except OSError:
             pass
         rc = w.get("prompt_rc", 0)
-        return (int(rc) if isinstance(rc, int) else 0), json.dumps({"result": {}}), ""
+        rc_i = int(rc) if isinstance(rc, int) else 0
+        if rc_i != 0:
+            return rc_i, "", json.dumps(
+                {"error": {"code": "agent_pane_not_found"}})
+        return rc_i, json.dumps({"result": {}}), ""
     return 0, json.dumps({"result": {}}), ""
 
 h.run_herdr = fake_herdr
@@ -504,8 +508,11 @@ class RemotePeerCase(unittest.TestCase):
             except OSError:
                 pass
             rc = world.get("prompt_rc", 0)
-            return (int(rc) if isinstance(rc, int) else 0), \
-                json.dumps({"result": {}}), ""
+            rc_i = int(rc) if isinstance(rc, int) else 0
+            if rc_i != 0:
+                return rc_i, "", json.dumps(
+                    {"error": {"code": "agent_pane_not_found"}})
+            return rc_i, json.dumps({"result": {}}), ""
         return 0, json.dumps({"result": {}}), ""
 
     def _proc_for(self, which, pane, kind=None):

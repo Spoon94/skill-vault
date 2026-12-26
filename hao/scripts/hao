@@ -233,13 +233,12 @@ def _structured_herdr_error_code(stderr):
 
 def _remote_prompt_definitely_not_delivered(prompt_err, prompt_out=None,
                                             prompt_rc=None):
-    """True only for proven non-delivery: local spawn failure or strict JSON.
+    """True only for local spawn failure or strict JSON pre-delivery code.
 
     Definite non-delivery is ONLY the local ``herdr unavailable:`` spawn
-    prefix, a strict JSON ``error.code`` in ``_DEFINITE_NONDELIVERY_CODES``,
-    or the exact synthetic ``rc==1``/empty-stderr ``{"result": {}}`` fixture
-    envelope. Plain text diagnostics are never interpreted. Timeout,
-    interrupted connection, stalled/blocked agent, and other ambiguous
+    prefix or a strict JSON ``error.code`` in ``_DEFINITE_NONDELIVERY_CODES``.
+    Plain text diagnostics are never interpreted. Timeout, interrupted
+    connection, stalled/blocked agent, empty stdout, and other ambiguous
     failures may already have reached the target, so they remain unknown
     instead of rolling back a possibly running remote task.
     """
@@ -251,19 +250,6 @@ def _remote_prompt_definitely_not_delivered(prompt_err, prompt_out=None,
         code = _structured_herdr_error_code(prompt_err)
         if code is not None and code in _DEFINITE_NONDELIVERY_CODES:
             return True
-        # Legacy synthetic fixture shape used by existing regression callers:
-        # exit 1 with no diagnostic and stdout equal to the exact empty-result
-        # envelope. Matches ONLY that exact synthetic single-key literal
-        # {"result": {}} and never any real result payload; any non-empty result
-        # dict (ok/pane_id fields) or extra top-level key stays unknown delivery.
-        if (prompt_rc == 1 and prompt_err == ""
-                and isinstance(prompt_out, str) and prompt_out):
-            try:
-                data = json.loads(prompt_out)
-            except Exception:
-                return False
-            if data == {"result": {}}:
-                return True
         return False
     except Exception:
         return False

@@ -209,7 +209,7 @@ class PR49SSHUnknownR2Case(unittest.TestCase):
         self.assertIs(
             call_det({"error": {"code": "pane_not_found"}}), False)
         self.assertIs(call_det("unknown_machine"), False)
-        self.assertIs(call_det("", '{"result": {}}', 1), True)
+        self.assertIs(call_det("", '{"result": {}}', 1), False)
         self.assertIs(call_det("", '{"result": {}}', 0), False)
         self.assertIs(
             call_det("", '{"result": {"ok": false}}', 1), False)

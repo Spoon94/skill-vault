@@ -2,9 +2,10 @@
 
 A definite pre-delivery rollback must return the structured code's exit code
 and a fixed safe reason for both nested ``error.code`` and top-level ``code``
-JSON, never echoing raw stderr or temporary paths.  Spawn failures and the
-synthetic empty-result envelope use the fixed fallback reason, while unknown
-delivery and the normal happy path remain unchanged.
+JSON, never echoing raw stderr or temporary paths.  Spawn failures use the
+fixed fallback reason, while synthetic empty-result envelopes follow the
+unknown-delivery pending verification path instead of rollback and the
+normal happy path remains unchanged.
 """
 import contextlib
 import json
@@ -202,15 +203,14 @@ class PR49SSHUnknownR3Case(unittest.TestCase):
                 self._run_structured_case(
                     structure, "invalid_agent_timeout", True, retry=False)
 
-    # ---- Spawn failure and synthetic envelope fixed fallback ---------
-    def test_spawn_failure_and_synthetic_envelope_fixed_message_no_raw_paths(self):
+    # ---- Spawn failure fixed fallback --------------------------------
+    def test_spawn_failure_fixed_message_no_raw_paths(self):
         cases = (
             (
                 "spawn_failure", 8, "",
                 "herdr unavailable: /private/tmp/should-not-leak-xyz/herdr",
                 ("/private/tmp/should-not-leak-xyz", "should-not-leak-xyz"),
             ),
-            ("synthetic_envelope", 1, '{"result": {}}', "", ()),
         )
         for name, f_rc, f_out, f_err, forbidden in cases:
             for use_json in (False, True):
