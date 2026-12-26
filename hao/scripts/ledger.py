@@ -1567,6 +1567,22 @@ def release_receipt_occupancy(machine_id, target_pane, sid):
         return False
 
 
+def _lstat_missing_only(path):
+    """Return True only when ``os.lstat`` confirms the path is absent.
+
+    A generic existence check can treat every ``OSError`` as absent, hiding
+    an I/O failure as a concurrently removed file. Only an explicit
+    ``FileNotFoundError`` is confirmed absence; any other error is not.
+    """
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _occupancy_scan_for_task(occ_dir, base_real, sid):
     """Read-only check of domain occupancy entries for one task record.
 
@@ -1576,10 +1592,10 @@ def _occupancy_scan_for_task(occ_dir, base_real, sid):
     Returns ``(False, [])`` when the directory or an entry could not be
     confirmed; callers must then preserve the terminal record.
     """
-    if not os.path.lexists(occ_dir):
-        return True, []
     try:
         st = os.lstat(occ_dir)
+    except FileNotFoundError:
+        return True, []
     except OSError:
         return False, []
     if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
@@ -1598,11 +1614,11 @@ def _occupancy_scan_for_task(occ_dir, base_real, sid):
         try:
             raw = _read_private_raw_file(path, "receipt occupancy")
         except Exception:
-            if os.path.lexists(path):
+            if not _lstat_missing_only(path):
                 return False, []
             continue
         if raw is None:
-            if os.path.lexists(path):
+            if not _lstat_missing_only(path):
                 return False, []
             continue
         try:
@@ -1610,7 +1626,7 @@ def _occupancy_scan_for_task(occ_dir, base_real, sid):
                 raw.decode("utf-8"),
                 object_pairs_hook=_trust_binding_pairs)
         except Exception:
-            if os.path.lexists(path):
+            if not _lstat_missing_only(path):
                 return False, []
             continue
         try:
@@ -1633,7 +1649,7 @@ def _occupancy_scan_for_task(occ_dir, base_real, sid):
             owned = (esid == sid
                      and os.path.realpath(ledger_dir) == base_real)
         except Exception:
-            if os.path.lexists(path):
+            if not _lstat_missing_only(path):
                 return False, []
             continue
         if owned:
