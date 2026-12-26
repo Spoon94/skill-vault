@@ -1567,69 +1567,109 @@ def release_receipt_occupancy(machine_id, target_pane, sid):
         return False
 
 
-def _occupancy_entries_for_ledger_dir(base):
-    """Map sid -> (machine_id, target_pane) for occupancy owned by base."""
+def _occupancy_scan_for_task(occ_dir, base_real, sid):
+    """Read-only check of domain occupancy entries for one task record.
+
+    Returns ``(True, matched)`` only when the occupancy directory and every
+    entry in it were verified readable and valid, so ``matched`` is the
+    definitive set of occupancy entries owned by ``(base_real, sid)``.
+    Returns ``(False, [])`` when the directory or an entry could not be
+    confirmed; callers must then preserve the terminal record.
+    """
+    if not os.path.lexists(occ_dir):
+        return True, []
     try:
-        root = trust_dir()
-        occ_dir = os.path.join(root, RECEIPT_OCCUPANCY_DIR)
-        base_real = os.path.realpath(base)
+        st = os.lstat(occ_dir)
+    except OSError:
+        return False, []
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        return False, []
+    try:
         names = os.listdir(occ_dir)
-    except Exception:
-        return {}
-    entries = {}
-    for name in names:
-        if not (name.startswith("occ-") and name.endswith(".json")):
+    except OSError:
+        return False, []
+    matched = []
+    for fn in sorted(names):
+        if not (fn.startswith("occ-") and fn.endswith(".json")):
+            continue
+        path = os.path.join(occ_dir, fn)
+        try:
+            raw = _read_private_raw_file(path, "receipt occupancy")
+        except Exception:
+            if os.path.lexists(path):
+                return False, []
+            continue
+        if raw is None:
+            if os.path.lexists(path):
+                return False, []
             continue
         try:
-            raw = _read_private_raw_file(
-                os.path.join(occ_dir, name), "receipt occupancy")
-            if raw is None:
-                continue
             entry = json.loads(
                 raw.decode("utf-8"),
                 object_pairs_hook=_trust_binding_pairs)
+        except Exception:
+            if os.path.lexists(path):
+                return False, []
+            continue
+        try:
             if not isinstance(entry, dict):
-                continue
-            sid = entry.get("sid")
+                raise ValueError("occupancy entry type")
+            esid = entry.get("sid")
             machine_id = entry.get("machine_id")
             target_pane = entry.get("target_pane")
             ledger_dir = entry.get("ledger_dir")
-            if (not isinstance(sid, str) or not sid
+            if (not isinstance(esid, str) or not esid
                     or not isinstance(machine_id, str) or not machine_id
                     or not isinstance(target_pane, str) or not target_pane
                     or not isinstance(ledger_dir, str) or not ledger_dir):
-                continue
+                raise ValueError("occupancy entry fields")
             key = _occupancy_key(machine_id, target_pane)
-            if key is None or name != "occ-" + key + ".json":
-                continue
+            if key is None or fn != "occ-" + key + ".json":
+                raise ValueError("occupancy entry key")
             if "key" in entry and entry.get("key") != key:
-                continue
-            if os.path.realpath(ledger_dir) != base_real:
-                continue
-            entries[sid] = (machine_id, target_pane)
+                raise ValueError("occupancy entry key field")
+            owned = (esid == sid
+                     and os.path.realpath(ledger_dir) == base_real)
         except Exception:
+            if os.path.lexists(path):
+                return False, []
             continue
-    return entries
+        if owned:
+            matched.append((machine_id, target_pane, entry))
+    return True, matched
 
 
-def _release_occupancy_before_record_remove(sid, pair):
-    """Release mapped occupancy; return True only when its file is gone."""
-    if pair is None:
-        return True
-    machine_id, target_pane = pair
-    try:
-        release_receipt_occupancy(machine_id, target_pane, sid)
-    except Exception:
-        pass
-    key = _occupancy_key(machine_id, target_pane)
-    if key is None:
-        return False
+def _confirm_clear_and_release_for_record(base, sid):
+    """Release live occupancy for (base, sid) and confirm none remains."""
     try:
         occ_dir = os.path.join(trust_dir(), RECEIPT_OCCUPANCY_DIR)
+        base_real = os.path.realpath(base)
+        ok, matched = _occupancy_scan_for_task(occ_dir, base_real, sid)
+        if not ok:
+            return False
+        if not matched:
+            return True
+        for machine_id, target_pane, _entry in matched:
+            try:
+                release_receipt_occupancy(machine_id, target_pane, sid)
+            except Exception:
+                pass
+        ok2, matched2 = _occupancy_scan_for_task(occ_dir, base_real, sid)
+        if not ok2:
+            return False
+        return not matched2
     except Exception:
         return False
-    return not os.path.lexists(
-        os.path.join(occ_dir, "occ-" + key + ".json"))
+
+
+def _record_needs_occupancy_check(rec):
+    if not isinstance(rec, dict):
+        return False
+    return (rec.get("record_kind") in ("trusted_peer",
+                                       "cross_tier_downlink")
+            or rec.get("status") == "consumed")
 
 
 def _parse_manifest_raw(raw, name):
@@ -3532,12 +3572,6 @@ class Ledger:
         base = state_dir()
         if not os.path.isdir(base):
             return stats
-        occ_by_sid = {}
-        if not dry_run:
-            try:
-                occ_by_sid = _occupancy_entries_for_ledger_dir(base)
-            except Exception:
-                occ_by_sid = {}
         try:
             dfd = os.open(base, os.O_RDONLY)
         except OSError:
@@ -3584,8 +3618,9 @@ class Ledger:
                         stats["removed"] += 1
                         removed_ids.add(sid)
                     else:
-                        if not _release_occupancy_before_record_remove(
-                                sid, occ_by_sid.get(sid)):
+                        if (_record_needs_occupancy_check(rec)
+                                and not _confirm_clear_and_release_for_record(
+                                    base, sid)):
                             continue
                         try:
                             os.remove(path)
@@ -3637,8 +3672,9 @@ class Ledger:
                         stats["removed"] += 1
                         removed_ids.add(sid)
                     else:
-                        if not _release_occupancy_before_record_remove(
-                                sid, occ_by_sid.get(sid)):
+                        if (_record_needs_occupancy_check(rec)
+                                and not _confirm_clear_and_release_for_record(
+                                    base, sid)):
                             continue
                         try:
                             os.remove(path)
