@@ -1347,6 +1347,71 @@ def _occupancy_lock(dir_path, timeout=None):
                 pass
 
 
+def _occupancy_owner_terminal(entry):
+    """Read-only check whether an occupancy owner task is releasable."""
+    old_dir = entry.get("ledger_dir")
+    old_sid = entry.get("sid")
+    if (not isinstance(old_dir, str) or not old_dir
+            or not os.path.isabs(old_dir) or "\x00" in old_dir
+            or not isinstance(old_sid, str) or not old_sid
+            or not re.fullmatch(r"[0-9a-f]{12,64}", old_sid)):
+        return False
+    try:
+        dst = os.lstat(old_dir)
+    except OSError:
+        return False
+    if (stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode)
+            or dst.st_uid != os.geteuid()
+            or stat.S_IMODE(dst.st_mode) != 0o700):
+        return False
+    path = os.path.join(old_dir, old_sid + ".json")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            if os.path.realpath(old_dir) == os.path.realpath(
+                    default_state_dir_without_env()):
+                return False
+        except Exception:
+            return False
+        return True
+    except OSError:
+        return False
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or st.st_size > 2 * 1024 * 1024):
+        return False
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or fst.st_uid != os.geteuid()
+                or fst.st_size > 2 * 1024 * 1024):
+            return False
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(2 * 1024 * 1024 + 1)
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > 2 * 1024 * 1024:
+        return False
+    try:
+        rec = json.loads(raw.decode("utf-8"),
+                         object_pairs_hook=_trust_binding_pairs)
+    except Exception:
+        return False
+    if not isinstance(rec, dict):
+        return False
+    return rec.get("status") in ("consumed", "cancelled", "failed")
+
+
 def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
     """Atomically claim domain-wide occupancy for one remote target seat."""
     key = _occupancy_key(machine_id, target_pane)
@@ -1384,7 +1449,8 @@ def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
                     raise ControlledTransitionError(
                         8, "E_ROUTE_DENIED", "bad_record")
                 if time.time() < old_exp:
-                    return False, "busy"
+                    if not _occupancy_owner_terminal(entry):
+                        return False, "busy"
             new_entry = {
                 "version": 1, "key": key, "sid": sid,
                 "machine_id": machine_id, "target_pane": target_pane,
@@ -1394,11 +1460,38 @@ def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
             new_raw = json.dumps(
                 new_entry, ensure_ascii=True, sort_keys=True,
                 separators=(",", ":")).encode("ascii")
-            _raw_atomic_write_file(dir_path, name, new_raw)
             try:
+                _raw_atomic_write_file(dir_path, name, new_raw)
                 _raw_fsync_dir(dir_path)
-            except OSError:
-                pass
+            except Exception as exc:
+                try:
+                    cur_raw = _read_private_raw_file(
+                        path, "receipt occupancy")
+                except Exception:
+                    cur_raw = None
+                cur = None
+                if cur_raw is not None:
+                    try:
+                        cur = json.loads(
+                            cur_raw.decode("utf-8"),
+                            object_pairs_hook=_trust_binding_pairs)
+                    except Exception:
+                        cur = None
+                if (isinstance(cur, dict) and cur.get("key") == key
+                        and isinstance(cur.get("sid"), str)
+                        and hmac.compare_digest(cur["sid"], str(sid))):
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        pass
+                    try:
+                        _raw_fsync_dir(dir_path)
+                    except Exception:
+                        pass
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "occ_commit_failed") from exc
             return True, ""
     except ControlledTransitionError:
         raise

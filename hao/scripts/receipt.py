@@ -737,7 +737,7 @@ def _write_entry_tmp(dir_path, name, entry):
     return tmp, raw
 
 
-def _remove_registry_locked_if(dir_path, sid, predicate):
+def _remove_registry_locked_if(dir_path, sid, predicate, lock_timeout_s=5.0):
     """Remove one registry json under its lock if predicate allows.
 
     Returns ``"removed"``, ``"absent"``, or ``"kept"``.  The per-sid lock
@@ -749,7 +749,7 @@ def _remove_registry_locked_if(dir_path, sid, predicate):
     clean_lock = False
     result = "kept"
     try:
-        with _registry_lock(dir_path, sid):
+        with _registry_lock(dir_path, sid, timeout_s=lock_timeout_s):
             try:
                 st = os.lstat(path)
             except FileNotFoundError:
@@ -784,6 +784,7 @@ def _remove_registry_locked_if(dir_path, sid, predicate):
 
 
 def _purge_expired(dir_path, keep_sid):
+    purge_deadline = time.monotonic() + 0.3
     try:
         names = os.listdir(dir_path)
     except OSError:
@@ -794,6 +795,8 @@ def _purge_expired(dir_path, keep_sid):
         sid = fn[:-5]
         if not SID_RE.fullmatch(sid):
             continue
+        if time.monotonic() >= purge_deadline:
+            break
         path = os.path.join(dir_path, fn)
         try:
             st = os.lstat(path)
@@ -815,7 +818,8 @@ def _purge_expired(dir_path, keep_sid):
                          or (status == "submitted" and exp < now - 3600)))
 
         try:
-            _remove_registry_locked_if(dir_path, sid, _expired)
+            _remove_registry_locked_if(
+                dir_path, sid, _expired, lock_timeout_s=0.05)
         except Exception:
             continue
 
@@ -853,7 +857,7 @@ def create_registry(domain_base, entry):
 
 
 @contextlib.contextmanager
-def _registry_lock(dir_path, sid):
+def _registry_lock(dir_path, sid, timeout_s=5.0):
     lock_path = os.path.join(dir_path, sid + ".json.lock")
     fd = None
     locked = False
@@ -864,7 +868,7 @@ def _registry_lock(dir_path, sid):
         if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
                 or stat.S_IMODE(st.st_mode) != 0o600):
             raise ReceiptError("registry", "E_ROUTE_DENIED")
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + timeout_s
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -875,7 +879,8 @@ def _registry_lock(dir_path, sid):
                     raise ReceiptError("registry", "E_ROUTE_DENIED") from exc
                 if time.monotonic() >= deadline:
                     raise ReceiptError("state", "E_ROUTE_DENIED")
-                time.sleep(0.05)
+                remaining = deadline - time.monotonic()
+                time.sleep(min(0.05, max(0.0, remaining)))
         yield lock_path
     except ReceiptError:
         raise
