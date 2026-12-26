@@ -197,6 +197,15 @@ _DEFINITE_NONDELIVERY_CODES = frozenset({
     "unknown_machine", "invalid_agent_name", "invalid_agent_timeout",
 })
 
+_NONDELIVERY_REASONS = {
+    "pane_not_found": "remote target not found before prompt delivery",
+    "agent_not_found": "remote target not found before prompt delivery",
+    "agent_pane_not_found": "remote target not found before prompt delivery",
+    "unknown_machine": "target machine unavailable before prompt delivery",
+    "invalid_agent_name": "invalid prompt parameter before delivery",
+    "invalid_agent_timeout": "invalid prompt parameter before delivery",
+}
+
 def _structured_herdr_error_code(stderr):
     """Return the strict JSON error code string from herdr stderr only.
 
@@ -5905,6 +5914,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     occ_acquired = False
     dispatch_ok = False
     unknown_delivery = False
+    def_nondel_code = None
     prompt_rc = 0
     prompt_out = ""
     prompt_err = ""
@@ -6030,6 +6040,13 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                                 l.mark_controlled_failed(csid, ctoken)
                             except Exception:
                                 pass
+                            try:
+                                def_nondel_code = (
+                                    _structured_herdr_error_code(prompt_err))
+                            except Exception:
+                                def_nondel_code = None
+                            if type(def_nondel_code) is not str:
+                                def_nondel_code = None
                         else:
                             try:
                                 l.mark_controlled_delivery_unverified(
@@ -6079,7 +6096,17 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                 _set_error(msg)
                 return rc_out
             _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
-            return herdr_error_rc(prompt_err, 8)
+            try:
+                rc_ret = (ERR.get(def_nondel_code, 8)
+                          if def_nondel_code is not None else 8)
+            except Exception:
+                rc_ret = 8
+            if type(rc_ret) is not int or rc_ret <= 0:
+                rc_ret = 8
+            fixed_msg = _NONDELIVERY_REASONS.get(
+                def_nondel_code, "remote prompt was not delivered")
+            _set_error(fixed_msg)
+            return rc_ret
         dispatch_ok = True
     finally:
         if lf is not None:
