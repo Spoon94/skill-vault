@@ -752,3 +752,35 @@ class TestOriginRecovery(unittest.TestCase):
         self.assertEqual(self.occupancy(), [])
         self.assertFalse(self.locator(sid).exists())
         self.assertFalse(Path(self.f.o_log).exists())
+
+    def test_synced_confirmed_extra_sync_failure_never_reissues(self):
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original = ledger.Ledger._controlled_txn
+        sync = os.fsync
+        state = {'active': False, 'count': 0}
+
+        def fail_extra(fd):
+            if state['active'] and os.path.samestat(
+                    os.fstat(fd), os.stat(self.f.o_state)):
+                state['count'] += 1
+                if state['count'] > 1:
+                    raise OSError('synthetic sync failure')
+            return sync(fd)
+
+        def inject(ledger_obj, sid, fn, *args, **kwargs):
+            if fn.__name__ == 'confirmed':
+                state['active'] = True
+            return original(ledger_obj, sid, fn, *args, **kwargs)
+
+        with mock.patch.object(ledger.Ledger, '_controlled_txn', inject), \
+                mock.patch.object(os, 'fsync', fail_extra):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertGreaterEqual(state['count'], 1)
+        sid = json.loads(out)['shortid']
+        self.assertEqual(self.f.r_done(sid, 'synthetic sample')[0], 0)
+        if rc != 0:
+            self.assertEqual(rc, 8, (out, err))
+            self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+            self.assertEqual(len(Path(self.f.o_log).read_text().splitlines()), 1)
+        self.assertEqual(self.f.o_wait(sid)[0], 0)
+        self.assertEqual(self.f.o_wait(sid)[0], 3)

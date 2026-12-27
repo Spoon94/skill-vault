@@ -5775,26 +5775,26 @@ def _pull_mark_failed_release(led, ledger, rec):
     return True
 
 
-def _pull_confirmed_state_persisted(ledger, sid, rec):
+def _pull_confirmed_state_matches(sid, rec):
     token = rec.get("token")
+    current, rerr = _read_controlled_rec_strict(sid)
+    return (rerr is None and isinstance(current, dict)
+            and current.get("status") == "running"
+            and current.get("delivery") == "sent"
+            and current.get("delivery_state") == "sent"
+            and isinstance(token, str) and bool(token)
+            and hmac.compare_digest(str(current.get("token") or ""),
+                                    token)
+            and current.get("receipt_ref") == rec.get("receipt_ref")
+            and current.get("target_anchor") == rec.get("target_anchor"))
 
-    def _matches():
-        current, rerr = _read_controlled_rec_strict(sid)
-        return (rerr is None and isinstance(current, dict)
-                and current.get("status") == "running"
-                and current.get("delivery") == "sent"
-                and current.get("delivery_state") == "sent"
-                and isinstance(token, str) and bool(token)
-                and hmac.compare_digest(str(current.get("token") or ""),
-                                        token)
-                and current.get("receipt_ref") == rec.get("receipt_ref")
-                and current.get("target_anchor") == rec.get("target_anchor"))
 
-    if not _matches():
+def _pull_confirmed_state_persisted(ledger, sid, rec):
+    if not _pull_confirmed_state_matches(sid, rec):
         return False
     if not ledger.confirm_state_dir_sync():
         return False
-    return _matches()
+    return _pull_confirmed_state_matches(sid, rec)
 
 
 def _pull_compensate_preprompt(ledger, rec, timeout, failure_code):
@@ -6042,17 +6042,22 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
             except Exception:
                 pass
             return _pull_pending(rec, timeout, "pending_verification")
+        confirmed_applied = []
+
         def confirmed(current, now):
             if current.get("receipt_ref") != rec["receipt_ref"] or current.get("status") != "running":
                 return None, False
             current.update(delivery_state="sent", updated=now)
+            confirmed_applied.append(True)
             return None, True
-        persisted = False
+
         try:
             ledger._controlled_txn(sid, confirmed)
-            persisted = _pull_confirmed_state_persisted(ledger, sid, rec)
         except Exception:
             persisted = _pull_confirmed_state_persisted(ledger, sid, rec)
+        else:
+            persisted = (bool(confirmed_applied)
+                         and _pull_confirmed_state_matches(sid, rec))
         if not persisted:
             try:
                 ledger.mark_controlled_delivery_unverified(sid, rec["token"])
