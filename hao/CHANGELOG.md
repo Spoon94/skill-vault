@@ -2,7 +2,7 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
-## 2026-12-27 · PR pending unified task cards and review lifecycle (pending merge)
+## 2026-12-27 · #51 unified task cards and review lifecycle (pending merge)
 
 - Validate task fields before dispatch and keep constraints visible across allowed routes. Add seven templates and examples for reconciling payments and reviewing announcements.
 - Check controlled seat occupancy across task directories in the same trust domain. Release the executor at delivery and exclude expired work from the running list.
