@@ -5743,18 +5743,26 @@ def _pull_mark_failed_release(led, ledger, rec):
     """Release local seat/locator only after verified same-generation cancel."""
     sid = rec["shortid"]
     token = rec.get("token")
+
+    def _cancelled_on_disk():
+        current, rerr = _read_controlled_rec_strict(sid)
+        return (rerr is None and isinstance(current, dict)
+                and current.get("status") == "cancelled"
+                and isinstance(token, str) and bool(token)
+                and hmac.compare_digest(str(current.get("token") or ""),
+                                        token))
+
     try:
         ledger.mark_controlled_failed(
             sid, token, delivery="failed",
             delivery_state="not_delivered")
     except Exception:
         pass
-    current, rerr = _read_controlled_rec_strict(sid)
-    if (rerr is not None or not isinstance(current, dict)
-            or current.get("status") != "cancelled"
-            or not isinstance(token, str) or not token
-            or not hmac.compare_digest(str(current.get("token") or ""),
-                                       token)):
+    if not _cancelled_on_disk():
+        return False
+    if not ledger.confirm_state_dir_sync():
+        return False
+    if not _cancelled_on_disk():
         return False
     try:
         led.release_receipt_occupancy(rec["machine"], rec["target_pane"], sid)
@@ -5765,6 +5773,28 @@ def _pull_mark_failed_release(led, ledger, rec):
     except Exception:
         pass
     return True
+
+
+def _pull_confirmed_state_persisted(ledger, sid, rec):
+    token = rec.get("token")
+
+    def _matches():
+        current, rerr = _read_controlled_rec_strict(sid)
+        return (rerr is None and isinstance(current, dict)
+                and current.get("status") == "running"
+                and current.get("delivery") == "sent"
+                and current.get("delivery_state") == "sent"
+                and isinstance(token, str) and bool(token)
+                and hmac.compare_digest(str(current.get("token") or ""),
+                                        token)
+                and current.get("receipt_ref") == rec.get("receipt_ref")
+                and current.get("target_anchor") == rec.get("target_anchor"))
+
+    if not _matches():
+        return False
+    if not ledger.confirm_state_dir_sync():
+        return False
+    return _matches()
 
 
 def _pull_compensate_preprompt(ledger, rec, timeout, failure_code):
@@ -6017,7 +6047,18 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
                 return None, False
             current.update(delivery_state="sent", updated=now)
             return None, True
-        ledger._controlled_txn(sid, confirmed)
+        persisted = False
+        try:
+            ledger._controlled_txn(sid, confirmed)
+            persisted = _pull_confirmed_state_persisted(ledger, sid, rec)
+        except Exception:
+            persisted = _pull_confirmed_state_persisted(ledger, sid, rec)
+        if not persisted:
+            try:
+                ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+            except Exception:
+                pass
+            return _pull_pending(rec, timeout, "pending_verification")
     except Exception:
         return _pull_pending(rec, timeout, "pending_verification")
     if wait:

@@ -1139,6 +1139,24 @@ def _raw_fsync_dir(path):
         os.close(fd)
 
 
+def confirm_state_dir_sync():
+    """Re-fsync the current task directory after a possibly unconfirmed replace."""
+    dfd = None
+    try:
+        base = state_dir()
+        dfd = os.open(base, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        os.fsync(dfd)
+        return True
+    except Exception:
+        return False
+    finally:
+        if dfd is not None:
+            try:
+                os.close(dfd)
+            except OSError:
+                pass
+
+
 def _raw_atomic_write_file(dir_path, filename, raw_bytes):
     """Low-level atomic replace helper used by journal and rollback paths."""
     if not isinstance(raw_bytes, (bytes, bytearray)):
@@ -3392,7 +3410,8 @@ class Ledger:
                 raise ControlledTransitionError(3, "E_ROUTE_DENIED", "missing")
             try:
                 with open(p, encoding="utf-8") as fh:
-                    rec = json.load(fh)
+                    raw_before = fh.read()
+                rec = json.loads(raw_before)
                 if not isinstance(rec, dict):
                     raise ValueError("record is not an object")
             except (OSError, ValueError):
@@ -3417,11 +3436,33 @@ class Ledger:
                         os.close(wfd)
                 os.replace(tmp, p)
                 tmp = None
-                dfd = os.open(base, os.O_RDONLY)
-                try:
-                    os.fsync(dfd)
-                finally:
-                    os.close(dfd)
+                synced = False
+                last_sync_error = None
+                for _attempt in range(2):
+                    dfd = None
+                    try:
+                        dfd = os.open(base, os.O_RDONLY)
+                        os.fsync(dfd)
+                        synced = True
+                    except Exception as exc:
+                        last_sync_error = exc
+                    finally:
+                        if dfd is not None:
+                            try:
+                                os.close(dfd)
+                            except OSError:
+                                pass
+                    if synced:
+                        break
+                if not synced:
+                    try:
+                        _raw_atomic_write_file(
+                            base, os.path.basename(p),
+                            raw_before.encode("utf-8"))
+                    except Exception:
+                        pass
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "write_failed") from last_sync_error
             except ControlledTransitionError:
                 raise
             except Exception:
@@ -3446,6 +3487,9 @@ class Ledger:
                     os.close(fd)
                 except OSError:
                     pass
+
+    def confirm_state_dir_sync(self):
+        return confirm_state_dir_sync()
 
     @staticmethod
     def _controlled_expiry_ok(rec, ts):

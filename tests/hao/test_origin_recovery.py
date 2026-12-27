@@ -564,3 +564,191 @@ class TestOriginRecovery(unittest.TestCase):
                     sid, 'hao-' + '0' * 16)
             self.assertTrue(locator.exists())
             self.assertEqual(self.occupancy(), [sid])
+
+    def test_confirmed_directory_sync(self):
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original = ledger.Ledger._controlled_txn
+        sync = os.fsync
+        failed = []
+
+        def fail_once(fd):
+            if not failed and os.path.samestat(
+                    os.fstat(fd), os.stat(self.f.o_state)):
+                failed.append(True)
+                raise OSError('synthetic directory sync failure')
+            return sync(fd)
+
+        def inject(ledger_obj, sid, fn, *args, **kwargs):
+            if fn.__name__ == 'confirmed':
+                with mock.patch.object(os, 'fsync', fail_once):
+                    return original(ledger_obj, sid, fn, *args, **kwargs)
+            return original(ledger_obj, sid, fn, *args, **kwargs)
+
+        with mock.patch.object(ledger.Ledger, '_controlled_txn', inject):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertTrue(failed)
+        sid = json.loads(out)['shortid']
+        self.assertEqual(self.f.r_done(sid, 'synthetic sample')[0], 0)
+        if rc != 0:
+            self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+            self.assertEqual(len(Path(self.f.o_log).read_text().splitlines()), 1)
+        self.assertEqual(self.f.o_wait(sid)[0], 0)
+
+    def test_confirmed_directory_sync_unconfirmed_requires_wait(self):
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original = ledger.Ledger._controlled_txn
+        sync = os.fsync
+        failed = []
+        active = {'on': False}
+
+        def fail_dir(fd):
+            if active['on'] and os.path.samestat(
+                    os.fstat(fd), os.stat(self.f.o_state)):
+                failed.append(True)
+                raise OSError('synthetic directory sync failure')
+            return sync(fd)
+
+        def inject(ledger_obj, sid, fn, *args, **kwargs):
+            if fn.__name__ == 'confirmed':
+                active['on'] = True
+            return original(ledger_obj, sid, fn, *args, **kwargs)
+
+        with mock.patch.object(ledger.Ledger, '_controlled_txn', inject), \
+                mock.patch.object(os, 'fsync', fail_dir):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertTrue(failed)
+        self.assertEqual(rc, 8, (out, err))
+        sid = json.loads(out)['shortid']
+        self.assertEqual(self.f.o_record(sid)['status'], 'running')
+        self.assertEqual(self.f.o_record(sid)['delivery_state'],
+                         'pending_verification')
+        self.assertEqual(self.occupancy(), [sid])
+        self.assertTrue(self.locator(sid).exists())
+        self.assertEqual(self.remote_status(sid), 'registered')
+        prompts = Path(self.f.o_log).read_text().splitlines()
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+        self.assertEqual(len(Path(self.f.o_log).read_text().splitlines()), 1)
+        self.assertEqual(self.f.r_done(sid, 'synthetic sample')[0], 0)
+        rc, out, err = self.f.o_wait(sid)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(json.loads(out)['summary'], 'synthetic sample')
+        self.assertEqual(len(Path(self.f.o_log).read_text().splitlines()), 1)
+
+    def test_ack_retry_alias(self):
+        sid = self.ask()
+        self.assertEqual(self.f.r_done(sid, 'synthetic sample')[0], 0)
+        with mock.patch.object(RP.hao, '_pull_ack', return_value=None):
+            self.assertEqual(self.f.o_wait(sid)[0], 0)
+        self.assertIn('pull_ack', self.f.o_record(sid))
+        args = ['wait', RP.R_PANE, sid, '--machine', RP.M_LABEL, '--json']
+        env = {'HAO_STATE_DIR': str(Path(self.f.tmp.name) / 'other')}
+        rc, out, err = self.f.run_side('o', args, env)
+        self.assertEqual(rc, 3, (out, err))
+        self.assertNotIn('synthetic sample', out + err)
+        self.assertEqual(json.loads(
+            Path(self.f.r_registry_path(sid)).read_text())['status'], 'acked')
+        self.assertNotIn('pull_ack', self.f.o_record(sid))
+
+    def test_ack_retry_alias_drift_not_confirmed(self):
+        sid = self.ask()
+        self.assertEqual(self.f.r_done(sid, 'synthetic sample')[0], 0)
+        with mock.patch.object(RP.hao, '_pull_ack', return_value=None):
+            self.assertEqual(self.f.o_wait(sid)[0], 0)
+        self.f.o_world['profiles'].append(
+            {'id': 'other-id', 'label': RP.M_LABEL, 'enabled': True})
+        self.f.save_worlds()
+        args = ['wait', RP.R_PANE, sid, '--machine', RP.M_LABEL, '--json']
+        env = {'HAO_STATE_DIR': str(Path(self.f.tmp.name) / 'other')}
+        rc, out, err = self.f.run_side('o', args, env)
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn('synthetic sample', out + err)
+        self.assertEqual(self.remote_status(sid), 'ready')
+        self.assertIn('pull_ack', self.f.o_record(sid))
+
+    def _reject_prompt_fake(self):
+        original = self.f._fake
+
+        def reject(who, args, machine=None):
+            if args[:2] == ['agent', 'prompt']:
+                return 8, '', json.dumps(
+                    {'error': {'code': 'agent_pane_not_found'}})
+            return original(who, args, machine)
+        return reject
+
+    def test_cancel_directory_sync_unconfirmed_preserves_seat(self):
+        sync = os.fsync
+        failed = []
+        active = {'on': False}
+
+        def fail_dir(fd):
+            if active['on'] and os.path.samestat(
+                    os.fstat(fd), os.stat(self.f.o_state)):
+                failed.append(True)
+                raise OSError('synthetic directory sync failure')
+            return sync(fd)
+
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original_mark = ledger.Ledger.mark_controlled_failed
+
+        def mark_wrap(ledger_obj, sid, token, *args, **kwargs):
+            active['on'] = True
+            return original_mark(ledger_obj, sid, token, *args, **kwargs)
+
+        with mock.patch.object(self.f, '_fake',
+                               side_effect=self._reject_prompt_fake()), \
+                mock.patch.object(os, 'fsync', fail_dir), \
+                mock.patch.object(ledger.Ledger, 'mark_controlled_failed',
+                                  mark_wrap):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertTrue(failed)
+        self.assertEqual(rc, 8, (out, err))
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(json.loads(out).get('shortid'), sid)
+        self.assertEqual(self.remote_status(sid), 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['status'], 'running')
+        self.assertEqual(self.f.o_record(sid)['delivery_state'],
+                         'pending_verification')
+        self.assertEqual(self.occupancy(), [sid])
+        self.assertTrue(self.locator(sid).exists())
+        self.assertFalse(Path(self.f.o_log).exists())
+        self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+
+    def test_cancel_directory_sync_confirmed_releases(self):
+        sync = os.fsync
+        failed = []
+        dir_syncs = []
+        active = {'on': False}
+
+        def fail_once(fd):
+            if active['on'] and os.path.samestat(
+                    os.fstat(fd), os.stat(self.f.o_state)):
+                dir_syncs.append(True)
+                if not failed:
+                    failed.append(True)
+                    raise OSError('synthetic directory sync failure')
+            return sync(fd)
+
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original_mark = ledger.Ledger.mark_controlled_failed
+
+        def mark_wrap(ledger_obj, sid, token, *args, **kwargs):
+            active['on'] = True
+            return original_mark(ledger_obj, sid, token, *args, **kwargs)
+
+        with mock.patch.object(self.f, '_fake',
+                               side_effect=self._reject_prompt_fake()), \
+                mock.patch.object(os, 'fsync', fail_once), \
+                mock.patch.object(ledger.Ledger, 'mark_controlled_failed',
+                                  mark_wrap):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertTrue(failed)
+        self.assertGreaterEqual(len(dir_syncs), 2)
+        self.assertEqual(rc, 8, (out, err))
+        self.assertIn('remote prompt was not delivered', out + err)
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(self.remote_status(sid), 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['status'], 'cancelled')
+        self.assertEqual(self.occupancy(), [])
+        self.assertFalse(self.locator(sid).exists())
+        self.assertFalse(Path(self.f.o_log).exists())

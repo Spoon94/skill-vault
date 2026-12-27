@@ -2453,6 +2453,28 @@ def _locate_receipt_ledger_dir(sid, token):
     return None
 
 
+def _resolve_consumed_ack_machine(machine, stored_machine):
+    """Resolve the retry selector to the canonical stored v2 machine ID."""
+    rc_m, out_m, _err_m = run_herdr(["machine", "list", "--json"])
+    if rc_m != 0:
+        return None, _policy_fail("E_CHANNEL_DENIED")
+    profiles_ok, prc_parse = _parse_enabled_machine_profiles_out(
+        out_m, details=True)
+    if prc_parse or profiles_ok is None:
+        return None, _policy_fail("E_ROUTE_DENIED")
+    enabled_ids = [pid for pid, _label in profiles_ok]
+    if (not isinstance(stored_machine, str)
+            or stored_machine not in enabled_ids):
+        return None, _policy_fail("E_ROUTE_DENIED")
+    if machine == stored_machine:
+        return stored_machine, None
+    resolved, mrc, _m_entries = _resolve_canonical_machine_context(
+        machine, strict=True)
+    if mrc or not resolved or resolved != stored_machine:
+        return None, _policy_fail("E_ROUTE_DENIED")
+    return stored_machine, None
+
+
 def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
     b = _boundary()
     rec0, rerr = _read_controlled_rec_strict(sid)
@@ -2483,8 +2505,12 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
         return fail(3, "task not found")
     if rec0.get("status") == "consumed":
         pending_ack = rec0.get("pull_ack")
-        if (isinstance(pending_ack, dict) and pending_ack.get("machine") == machine
+        if (isinstance(pending_ack, dict)
                 and pending_ack.get("target_pane") == pane_arg):
+            ack_machine, ack_rc = _resolve_consumed_ack_machine(
+                machine, pending_ack.get("machine"))
+            if ack_rc is not None:
+                return ack_rc
             _pull_ack(pending_ack)
         return fail(3, "task not found")
     kind = rec0.get("record_kind")
