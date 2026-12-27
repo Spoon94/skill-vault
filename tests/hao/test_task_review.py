@@ -2445,7 +2445,8 @@ class TestReviewUnitAndGuards(_IssueBase):
 
 class TestReviewCrossMachine(unittest.TestCase):
     def setUp(self):
-        self.h = RP.RemotePeerCase("runTest")
+        from test_pull_lifecycle import PullCase
+        self.h = PullCase("runTest")
         self.h.setUp()
 
     def tearDown(self):
@@ -2568,19 +2569,19 @@ class TestReviewCrossMachine(unittest.TestCase):
         with mock.patch.object(sys, "stdin", io.StringIO("")):
             rc_rs, out_rs, err_rs = self.h.run_side(
                 "r", ["review", sid, "show", "--json"])
-        self.assertEqual(rc_rs, 3, (out_rs, err_rs))
+        self.assertEqual(rc_rs, 11, (out_rs, err_rs))
         r_data = self._json_one(out_rs, err_rs)
         self.assertIs(r_data.get("ok"), False, r_data)
-        self.assertEqual(r_data.get("error"), "not_found", r_data)
+        self.assertEqual(r_data.get("error"), "policy_blocked", r_data)
         accept_r_raw = json.dumps({"checks": [
             {"id": "A1", "state": "verified", "evidence_ref": "e1"},
             {"id": "A2", "state": "verified", "evidence_ref": "e2"}]})
         with mock.patch.object(sys, "stdin", io.StringIO(accept_r_raw)):
             rc_ra, out_ra, err_ra = self.h.run_side(
                 "r", ["review", sid, "accept", "--json"])
-        self.assertEqual(rc_ra, 3, (out_ra, err_ra))
+        self.assertEqual(rc_ra, 11, (out_ra, err_ra))
         self.assertEqual(self._json_one(out_ra, err_ra).get("error"),
-                         "not_found")
+                         "policy_blocked")
         self.assertFalse(os.path.exists(r_reviews))
 
     def test_cross_machine_claimed_write_failure_keeps_result_and_review(self):

@@ -78,6 +78,10 @@ The following `python3 scripts/hao` commands are all relative to the SKILL.md di
 3. **Dispatch and waiting**: `python3 scripts/hao ask <target> "<task>" [--wait] [--mode sentinel|lifecycle|file] [--wake TARGET] [--timeout S] [--text-only] [--max-lines N] [--machine M]`; `--max-lines` overrides the tier default (`0` unlimited, negative exit 2); when `--mode` is omitted, a narrow pane (<40 columns) automatically uses file. `python3 scripts/hao wait <target> --token <t> [--timeout S]`; `python3 scripts/hao done --summary "<result payload>"` (omit token to use the newest running task on the caller pane); `python3 scripts/hao cancel <t>` / `python3 scripts/hao abort <t> [--interrupt]` / `python3 scripts/hao stop <target> [--dry-run]`. **cancel only cancels waiting, it does not stop the peer**; `stop` stops only the current turn and does not read or write the ledger; when the target is working, cancel suggests `abort --interrupt`.
 4. **Other**: `python3 scripts/hao list [--status|--all-machines [--project NAME]] [--tab TAB] [--tabs] [--show-trust]` / `status [target] [--machine M] [--show-trust]` / `say [--machine M]` / `result` / `doctor [--machine M] [--boundary]` / `clean [--all] [--ttl S] [--dry-run]`; cross-machine management in `references/remote.md`.
 
+For an assignment, turn the user's goal into one [task card](references/task-cards.md) per executor. Use `ask --task` with JSON on stdin. Show the objective, deliverables, acceptance criteria, and every constraint. Include only materials needed for this task.
+
+The executor delivers with `done`. The originating coordinator claims with `wait`, checks the evidence, then records `review hold`, `review accept`, or `review rework`. Only rework needs a new reply. Acceptance grants no permission to publish or merge.
+
 ## Information boundary
 
 - A pane is trusted only when its live label carries the third segment `-#trusted` (for example `'hao-raven-analyst-#trusted'`), its role is valid, and its presence is online. Always single-quote complete labels in shell commands. Without the marker a pane is untrusted.

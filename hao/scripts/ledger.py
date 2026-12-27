@@ -2626,6 +2626,40 @@ def _review_dir_safe(path, missing_ok=False):
     return True
 
 
+def _save_private_result(rec, summary):
+    try:
+        base = state_dir()
+        _review_dir_safe(base, missing_ok=False)
+        directory, created = _review_ensure_one(base, ".private-results")
+        if created:
+            _raw_fsync_dir(base)
+        handle = "pr-" + os.urandom(16).hex()
+        raw = summary.encode("utf-8")
+        _raw_atomic_write_file(directory, handle + ".body", raw)
+        _raw_fsync_dir(directory)
+        rec.update(result_handle=handle, result_protected=True,
+                   private_sha256=hashlib.sha256(raw).hexdigest())
+    except Exception as exc:
+        raise ControlledTransitionError(8, "E_ROUTE_DENIED", "private_store") from exc
+
+
+def _verify_private_result(rec):
+    try:
+        handle = rec["result_handle"]
+        if not re.fullmatch(r"pr-[0-9a-f]{32}", handle):
+            raise ValueError("invalid handle")
+        directory = os.path.join(state_dir(), ".private-results")
+        _review_dir_safe(directory, missing_ok=False)
+        path = os.path.join(directory, handle + ".body")
+        if os.lstat(path).st_nlink != 1:
+            raise ValueError("invalid links")
+        raw = _read_private_raw_file(path, "private result", 16384)
+        if not raw or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), rec["private_sha256"]):
+            raise ValueError("invalid body")
+    except Exception as exc:
+        raise ControlledTransitionError(8, "E_ROUTE_DENIED", "private_store") from exc
+
+
 def review_store_dir(t_dir):
     return os.path.join(t_dir, ".reviews")
 
@@ -3208,7 +3242,12 @@ class Ledger:
                     if rec.get(key) != value:
                         raise ControlledTransitionError(
                             11, "E_ROUTE_DENIED", "snapshot")
-            rec.update(status="done", summary=summary, done_at=ts,
+            if rec.get("result_policy") == "private":
+                _save_private_result(rec, summary)
+                stored_summary = None
+            else:
+                stored_summary = summary
+            rec.update(status="done", summary=stored_summary, done_at=ts,
                        updated=ts, reply_version=1)
             captured.update({
                 "record_kind": rec.get("record_kind"),
@@ -3271,6 +3310,8 @@ class Ledger:
             if rec.get("reply_version") != expected_reply_version:
                 raise ControlledTransitionError(
                     11, "E_ROUTE_DENIED", "reply_version")
+            if rec.get("result_policy") == "private":
+                _verify_private_result(rec)
             claim_copy = None
             if review_claim is not None:
                 if (rec.get("task_version") != 2
@@ -3297,6 +3338,15 @@ class Ledger:
                 "parent_sid", "task_version", "purpose", "route_class",
                 "card_type", "result_policy", "caller_label",
                 "caller_role", "caller_agent_name", "caller_agent_kind")}
+            private_handle = rec.get("result_handle") if rec.get("result_policy") == "private" else None
+            pull_ack = None
+            if rec.get("receipt_version") == 2:
+                pull_ack = {key: rec.get(key) for key in (
+                    "shortid", "receipt_ref", "machine", "target_pane", "card_id",
+                    "expires_at", "receipt_version", "caller_anchor", "domain_id",
+                    "target_binding_key", "target_label", "target_grant_id",
+                    "target_agent_name", "target_session_digest", "target_terminal_id",
+                    "target_anchor", "caller_pane", "caller_grant_id", "reply_version")}
             rec.clear()
             tomb = {
                 "record_kind": saved["record_kind"],
@@ -3329,6 +3379,12 @@ class Ledger:
                         "caller_agent_kind"):
                     tomb[key] = saved.get(key)
                 tomb["review_claim"] = claim_copy
+            if private_handle is not None:
+                tomb["result_handle"] = private_handle
+                tomb["result_protected"] = True
+            if pull_ack is not None:
+                tomb["pull_ack"] = pull_ack
+                tomb["receipt_version"] = 2
             rec.update(tomb)
             return (out, True)
         return self._controlled_txn(shortid, mutate, now=now)

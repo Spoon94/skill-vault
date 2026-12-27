@@ -2,6 +2,13 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-27 · PR pending unified task cards and review lifecycle (pending merge)
+
+- Validate task fields before dispatch and keep constraints visible across allowed routes. Add seven templates and examples for reconciling payments and reviewing announcements.
+- Check controlled seat occupancy across task directories in the same trust domain. Release the executor at delivery and exclude expired work from the running list.
+- Pull approved, sanitized task results over Herdr from the originating coordinator. Require an explicitly paired adapter. Keep protected results local and return only a handle. Physical two-machine verification is pending.
+- Record acceptance separately from delivery and claim. Link rework to the original card and preserve evidence, reviewer requirements, and the original task on uncertain delivery.
+
 ## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
 - Moved trust bindings, `.trust-revoked` grant tombstones, `.boundary-egress` frozen config/quota, `boundary-audit.jsonl`, `.boundary.lock`, `.enhanced-required`, `receipt-pairings.json`, and the private receipt registry into the domain trust store D (`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`, strict 0700/0600 ownership/no-symlink, never `HAO_STATE_DIR`/`TMPDIR`/cwd fallback) so credentials and quota are reused across task directories T while task records stay in T; switching T never resets quota and a missing state/latch/legacy-T egress file fails closed instead of silently downgrading enhanced mode.

@@ -719,7 +719,8 @@ class TestTaskInputGuardsAndSecrets(_IssueBase):
 
 class TestCrossMachineTaskInput(unittest.TestCase):
     def setUp(self):
-        self.h = RP.RemotePeerCase("runTest")
+        from test_pull_lifecycle import PullCase
+        self.h = PullCase("runTest")
         self.h.setUp()
 
     def tearDown(self):

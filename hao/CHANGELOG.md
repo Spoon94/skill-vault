@@ -2,6 +2,13 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
+## 2026-12-27 · PR pending unified task cards and review lifecycle (pending merge)
+
+- Validate task fields before dispatch and keep constraints visible across allowed routes. Add seven templates and examples for reconciling payments and reviewing announcements.
+- Check controlled seat occupancy across task directories in the same trust domain. Release the executor at delivery and exclude expired work from the running list.
+- Pull approved, sanitized task results over Herdr from the originating coordinator. Require an explicitly paired adapter. Keep protected results local and return only a handle. Physical two-machine verification is pending.
+- Record acceptance separately from delivery and claim. Link rework to the original card and preserve evidence, reviewer requirements, and the original task on uncertain delivery.
+
 ## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
 - **Domain store (issue #48)**: trust bindings, `.trust-revoked`, `.domain`, enhanced egress/audit/quota state, `.enhanced-required`, L1 `.boundary.lock`, pairing config, and private receipt registry now live in D (`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`, 0700/0600, euid/no-symlink, never `HAO_STATE_DIR`/`TMPDIR`/cwd fallback); task records and default controlled dispatch locks remain in T, with L2 trust mutation lock on the home directory fd and L3 per-task locks.
