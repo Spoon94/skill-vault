@@ -4343,8 +4343,8 @@ def _dispatch_card_fields(card):
     return {k: card[k] for k in ("type", "card_id", "created_at")}
 
 
-def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
-                            card=None):
+def _controlled_prompt_prefix(task, token, tier=None, max_lines=None, role=None,
+                              card=None):
     if not isinstance(token, str) or not re.fullmatch(r"hao-[0-9a-f]{16}", token):
         raise ValueError("invalid controlled task credential")
     if not isinstance(task, str) or not task.strip() or token in task:
@@ -4378,6 +4378,13 @@ def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
     cap = _effective_cap(tier, max_lines)
     if cap:
         lines.append(f"Keep the conclusion within {cap} lines.")
+    return lines, card
+
+
+def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
+                            card=None):
+    lines, card = _controlled_prompt_prefix(
+        task, token, tier=tier, max_lines=max_lines, role=role, card=card)
     lines.extend([
         "Submit a nonblank conclusion of at most 4000 characters.",
         "The reply is delivered as a result card linked via reply_to to the card_id above.",
@@ -5683,22 +5690,24 @@ def _pull_error(exc):
     return _policy_fail("E_CHANNEL_DENIED")
 
 
-def _pull_prompt(prompt, sid, share):
-    # Keep the rendered card and role, but never request a body in argv.
-    head, marker, _ = prompt.partition("Submit a nonblank conclusion")
-    if not marker:
-        raise ValueError("missing delivery instructions")
+def _build_pull_prompt(task, token, sid, share, tier=None, max_lines=None,
+                       role=None, card=None):
+    lines, card = _controlled_prompt_prefix(
+        task, token, tier=tier, max_lines=max_lines, role=role, card=card)
     guidance = ("Prepare only a sanitized result approved for sharing. "
                 "Include evidence and any unverified items. Never forward "
                 "the task or initiate a connection. " if share else
                 "Keep the result private. ")
-    return (head + guidance + "Use a private file with mode 0600. Do not "
-            "print its contents or include them in arguments or logs. "
-            "Stop if these requirements cannot be met. Run once using "
-            "the local skill directory and your private file.\n"
-            'python3 "${CLAUDE_SKILL_DIR:-<skill-dir>}/scripts/hao" done '
-            + sid + " --summary-stdin" + (" --share-result" if share else "")
-            + ' < "$PRIVATE_SUMMARY_FILE"')
+    lines.extend([
+        guidance + "Use a private file with mode 0600. Do not "
+        "print its contents or include them in arguments or logs. "
+        "Stop if these requirements cannot be met. Run once using "
+        "the local skill directory and your private file.",
+        'python3 "${CLAUDE_SKILL_DIR:-<skill-dir>}/scripts/hao" done '
+        + sid + " --summary-stdin" + (" --share-result" if share else "")
+        + ' < "$PRIVATE_SUMMARY_FILE"',
+    ])
+    return "\n".join(lines)
 
 
 def _pull_authorized(rec, locked=False):
@@ -6226,9 +6235,14 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                    and isinstance(task_spec.get("objective"), str)
                    else text)
     try:
-        cprompt = build_controlled_prompt(
-            prompt_task, ctoken, tier=tier, max_lines=max_lines, role=role,
-            card=card_info)
+        if pull:
+            cprompt = _build_pull_prompt(
+                prompt_task, ctoken, csid, True, tier=tier,
+                max_lines=max_lines, role=role, card=card_info)
+        else:
+            cprompt = build_controlled_prompt(
+                prompt_task, ctoken, tier=tier, max_lines=max_lines,
+                role=role, card=card_info)
     except ValueError:
         if task_spec is not None:
             return _policy_fail("E_ROUTE_DENIED")
@@ -6239,7 +6253,6 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     except Exception:
         return fail(8, "task ledger unavailable")
     if pull:
-        cprompt = _pull_prompt(cprompt, csid, share=True)
         proc_r, sess_r, tid_r = None, target_session_digest, target_terminal_id
     else:
         prepare_req = {
@@ -7015,11 +7028,14 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                                and isinstance(task_spec.get("objective"), str)
                                else text)
                 try:
-                    cprompt = build_controlled_prompt(
-                        prompt_task, ctoken, tier=tier, max_lines=max_lines,
-                        role=role, card=card_info)
                     if private:
-                        cprompt = _pull_prompt(cprompt, csid, share=False)
+                        cprompt = _build_pull_prompt(
+                            prompt_task, ctoken, csid, False, tier=tier,
+                            max_lines=max_lines, role=role, card=card_info)
+                    else:
+                        cprompt = build_controlled_prompt(
+                            prompt_task, ctoken, tier=tier,
+                            max_lines=max_lines, role=role, card=card_info)
                 except ValueError:
                     if task_spec is not None:
                         return _policy_fail("E_ROUTE_DENIED")

@@ -405,6 +405,20 @@ def main(argv=None, h=None):
         return 11
 
 
+def _adapter_read_lines(h, entry, machine):
+    pane = entry["adapter_pane"]
+    width = h.pane_width(pane, machine)
+    _check(isinstance(width, int) and not isinstance(width, bool)
+           and width > 0)
+    max_frame = _LIMIT - 32
+    prefix_chars = len(_PREFIX) + 32 + 1
+    echo_prefix = len("python3 ") + len(entry["script"]) + 1
+    budget = prefix_chars + max_frame + echo_prefix + max_frame + 64
+    wanted = (budget + width - 1) // width
+    cap = (2 * _LIMIT + width - 1) // width + 2
+    return max(1, min(wanted, cap))
+
+
 def _send(h, machine, entry, req, timeout):
     led, rc = _modules(h)
     frame = _pack(entry["key"], b"request:", req)
@@ -415,12 +429,15 @@ def _send(h, machine, entry, req, timeout):
     with rc._registry_lock(led.trust_dir(), ".pull-transport", timeout):
         _adapter(h, entry, machine, req["data"]["target_pane"])
         _check(time.monotonic() < deadline)
+        read_lines = _adapter_read_lines(h, entry, machine)
         try:
             ret, _, _ = h.run_herdr(["pane", "run", pane, command], machine)
             _check(ret == 0)
             while time.monotonic() < deadline:
+                read_lines = _adapter_read_lines(h, entry, machine)
                 ret, text, _ = h.run_herdr(["pane", "read", pane, "--source",
-                                            "recent-unwrapped", "--lines", "300"], machine)
+                                            "recent-unwrapped", "--lines",
+                                            str(read_lines)], machine)
                 _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
                 lines = [line for line in text.splitlines() if line.startswith(prefix)]
                 if lines:
