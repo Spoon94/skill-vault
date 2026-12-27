@@ -2600,6 +2600,268 @@ def remove_trust_pending_marker(grant_id):
     return True
 
 
+REVIEW_HIDDEN_DIRS = (".reviews",)
+_REVIEW_HEX12_RE = re.compile(r"^[0-9a-f]{12}$")
+_REVIEW_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+REVIEW_LOCK_TIMEOUT = 5.0
+
+
+def _review_bad():
+    return ControlledTransitionError(8, "E_ROUTE_DENIED", "review_store")
+
+
+def _review_dir_safe(path, missing_ok=False):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        if missing_ok:
+            return False
+        raise _review_bad()
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or (stat.S_IMODE(st.st_mode) & 0o077) != 0):
+        raise _review_bad()
+    return True
+
+
+def review_store_dir(t_dir):
+    return os.path.join(t_dir, ".reviews")
+
+
+def review_root_dir(t_dir, root_sid):
+    if (not isinstance(root_sid, str)
+            or _REVIEW_HEX12_RE.fullmatch(root_sid) is None):
+        raise _review_bad()
+    return os.path.join(review_store_dir(t_dir), root_sid)
+
+
+def review_by_sid_path(t_dir, sid):
+    if not isinstance(sid, str) or _REVIEW_HEX12_RE.fullmatch(sid) is None:
+        raise _review_bad()
+    return os.path.join(review_store_dir(t_dir), "by-sid", sid + ".json")
+
+
+def review_round_path(t_dir, root_sid, sid):
+    if not isinstance(sid, str) or _REVIEW_HEX12_RE.fullmatch(sid) is None:
+        raise _review_bad()
+    return os.path.join(review_root_dir(t_dir, root_sid),
+                        "round-" + sid + ".json")
+
+
+def review_state_path(t_dir, root_sid):
+    return os.path.join(review_root_dir(t_dir, root_sid), "state.json")
+
+
+def review_rework_path(t_dir, root_sid, digest):
+    if (not isinstance(digest, str)
+            or _REVIEW_DIGEST_RE.fullmatch(digest) is None):
+        raise _review_bad()
+    return os.path.join(review_root_dir(t_dir, root_sid),
+                        "rework-" + digest + ".json")
+
+
+def review_validate_base(t_dir):
+    if not isinstance(t_dir, str) or not t_dir:
+        raise _review_bad()
+    return _review_dir_safe(review_store_dir(t_dir), missing_ok=True)
+
+
+def review_validate_by_sid_dir(t_dir):
+    if not review_validate_base(t_dir):
+        return False
+    return _review_dir_safe(
+        os.path.join(review_store_dir(t_dir), "by-sid"), missing_ok=True)
+
+
+def review_validate_root_dir(t_dir, root_sid):
+    if not review_validate_base(t_dir):
+        return False
+    return _review_dir_safe(review_root_dir(t_dir, root_sid),
+                            missing_ok=True)
+
+
+def _review_ensure_one(parent, name):
+    path = os.path.join(parent, name)
+    created = False
+    try:
+        os.mkdir(path, 0o700)
+        created = True
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise _review_bad() from exc
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or (stat.S_IMODE(st.st_mode) & 0o077) != 0):
+        raise _review_bad()
+    if created and stat.S_IMODE(st.st_mode) != 0o700:
+        try:
+            os.chmod(path, 0o700)
+        except OSError as exc:
+            raise _review_bad() from exc
+        st = os.lstat(path)
+        if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+                or stat.S_IMODE(st.st_mode) != 0o700):
+            raise _review_bad()
+    return path, created
+
+
+def review_ensure_dirs(t_dir, root_sid):
+    if (not isinstance(t_dir, str) or not os.path.isabs(t_dir)):
+        raise _review_bad()
+    try:
+        ost = os.lstat(t_dir)
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (not stat.S_ISDIR(ost.st_mode) or stat.S_ISLNK(ost.st_mode)
+            or ost.st_uid != os.geteuid()):
+        raise _review_bad()
+    base_dir, made_base = _review_ensure_one(t_dir, ".reviews")
+    _review_ensure_one(base_dir, root_sid)
+    _review_ensure_one(base_dir, "by-sid")
+    if made_base:
+        try:
+            _fsync_dir(t_dir)
+        except OSError:
+            pass
+    return base_dir
+
+
+def review_write_atomic(path, obj):
+    if not isinstance(path, str) or not path:
+        raise _review_bad()
+    parent = os.path.dirname(path)
+    name = os.path.basename(path)
+    if not name or name in (".", "..") or "/" in name or "\x00" in name:
+        raise _review_bad()
+    _review_dir_safe(parent, missing_ok=False)
+    try:
+        raw = json.dumps(obj, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+        _raw_atomic_write_file(parent, name, raw)
+    except ControlledTransitionError:
+        raise
+    except Exception as exc:
+        raise _review_bad() from exc
+
+
+def review_read_json(path):
+    if not isinstance(path, str) or not path:
+        raise _review_bad()
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+            or st.st_size > 2 * 1024 * 1024):
+        raise _review_bad()
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode) or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600
+                or fst.st_size > 2 * 1024 * 1024):
+            raise _review_bad()
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(2 * 1024 * 1024 + 1)
+    except ControlledTransitionError:
+        raise
+    except OSError as exc:
+        raise _review_bad() from exc
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > 2 * 1024 * 1024:
+        raise _review_bad()
+    try:
+        def _pairs(items):
+            out = {}
+            for key, value in items:
+                if key in out:
+                    raise ValueError("duplicate key")
+                out[key] = value
+            return out
+
+        def _constant(_value):
+            raise ValueError("constant")
+
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+                          parse_constant=_constant)
+    except Exception as exc:
+        raise _review_bad() from exc
+    if not isinstance(data, dict):
+        raise _review_bad()
+    return data
+
+
+@contextlib.contextmanager
+def review_root_lock(t_dir, root_sid, timeout=None):
+    root_dir = review_root_dir(t_dir, root_sid)
+    _review_dir_safe(root_dir, missing_ok=False)
+    lock_path = os.path.join(root_dir, "root.lock")
+    fd = None
+    locked = False
+    try:
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fst = os.fstat(fd)
+            if (not stat.S_ISREG(fst.st_mode)
+                    or fst.st_uid != os.geteuid()
+                    or stat.S_IMODE(fst.st_mode) != 0o600):
+                raise _review_bad()
+            limit = (REVIEW_LOCK_TIMEOUT if timeout is None
+                     else float(timeout))
+            deadline = time.monotonic() + limit
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK,
+                                     errno.EACCES, errno.EINTR):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise ControlledTransitionError(
+                                6, "E_ROUTE_DENIED",
+                                "review_lock_busy") from exc
+                        time.sleep(min(0.01, remaining))
+                        continue
+                    raise _review_bad() from exc
+        except ControlledTransitionError:
+            raise
+        except OSError as exc:
+            raise _review_bad() from exc
+        yield lock_path
+    finally:
+        if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 class Ledger:
     def __init__(self):
         # Lazy on purpose: constructing a Ledger must not create anything.
@@ -3412,13 +3674,15 @@ class Ledger:
                 if not os.path.exists(os.path.join(base, sid + ".json")):
                     _remove(path)
             elif (os.path.isdir(path) and not os.path.islink(path)
-                  and not fn.startswith(".")):
+                  and not fn.startswith(".") and fn not in REVIEW_HIDDEN_DIRS):
                 if not os.path.exists(os.path.join(base, fn + ".json")):
                     _remove_tree(path)
         # legacy cleanup lock no longer used
         try:
             names = os.listdir(base)
         except OSError:
+            return
+        if any(fn in REVIEW_HIDDEN_DIRS for fn in names):
             return
         if any(fn.endswith(".json") for fn in names):
             return
@@ -3772,7 +4036,9 @@ class Ledger:
                         stats["locks_removed"] += 1
                         if not dry_run and not _remove(path):
                             stats["locks_removed"] -= 1
-                elif os.path.isdir(path) and not os.path.islink(path) and not fn.startswith("."):
+                elif (os.path.isdir(path) and not os.path.islink(path)
+                      and not fn.startswith(".")
+                      and fn not in REVIEW_HIDDEN_DIRS):
                     if (fn in removed_ids
                             or not os.path.exists(os.path.join(base, fn + ".json"))):
                         stats["dirs_removed"] += 1

@@ -2189,6 +2189,8 @@ def _trust_entry_command_applies(cmd, args):
         return True
     if cmd == "status":
         return True
+    if cmd == "review":
+        return getattr(args, "action", None) in ("hold", "accept", "rework")
     return False
 
 
@@ -5658,7 +5660,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                                   classification=None, intent=None, ref=None,
                                   card=None, text_only=False, workspace=None,
                                   feedback=None, task_spec=None,
-                                  task_explicit=False):
+                                  task_explicit=False, rework_meta=None):
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only
             or wake is not None or feedback is not None):
@@ -5768,6 +5770,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
             task_spec, card_id=_new_card_id("card"), task_id=csid,
             from_name=from_name, to_name=to_name,
             created_at=_now_card_iso())
+        card_info = _apply_rework_card_changes(card_info, rework_meta)
     else:
         card_info = {
             "type": "question",
@@ -5914,14 +5917,8 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         "receipt_version": 1,
         "receipt_ref": receipt_ref,
     }
-    if task_explicit and isinstance(task_spec, dict):
-        fields.update({
-            "task_version": 2,
-            "purpose": "assignment",
-            "task_spec": _task_spec_copy(task_spec),
-            "root_card_id": card_info["card_id"],
-            "round": 1,
-        })
+    fields = _apply_rework_task_fields(
+        fields, task_spec, task_explicit, card_info["card_id"], rework_meta)
     led_mod = led
     l = led_mod.Ledger()
     lf = None
@@ -6157,7 +6154,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                               classification=None, intent=None, ref=None,
                               card=None, text_only=False, workspace=None,
                               feedback=None, task_spec=None,
-                              task_explicit=False):
+                              task_explicit=False, rework_meta=None):
     if task_explicit and (
             (kind == "cross_tier_downlink"
              and route_class != "trusted_to_untrusted_default")
@@ -6176,7 +6173,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
             classification=classification, intent=intent, ref=ref,
             card=card, text_only=text_only, workspace=workspace,
             feedback=feedback, task_spec=task_spec,
-            task_explicit=task_explicit)
+            task_explicit=task_explicit, rework_meta=rework_meta)
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only):
         return _policy_fail("E_ROUTE_DENIED")
@@ -6450,6 +6447,8 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                             task_spec, card_id=_new_card_id("card"),
                             task_id=csid, from_name=from_name,
                             to_name=to_name, created_at=_now_card_iso())
+                        card_info = _apply_rework_card_changes(
+                            card_info, rework_meta)
                     else:
                         base_type = (
                             "question"
@@ -6536,14 +6535,9 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     "reply_version": None,
                     "domain_id": _domain_id,
                 }
-                if task_explicit and isinstance(task_spec, dict):
-                    fields.update({
-                        "task_version": 2,
-                        "purpose": "assignment",
-                        "task_spec": _task_spec_copy(task_spec),
-                        "root_card_id": card_info["card_id"],
-                        "round": 1,
-                    })
+                fields = _apply_rework_task_fields(
+                    fields, task_spec, task_explicit, card_info["card_id"],
+                    rework_meta)
                 prompt_task = (task_spec.get("objective")
                                if isinstance(task_spec, dict)
                                and isinstance(task_spec.get("objective"), str)
@@ -6634,14 +6628,15 @@ def _dispatch_trusted_peer_controlled(pane, label, machine, role, tier,
                                       classification=None, intent=None,
                                       ref=None, card=None, text_only=False,
                                       workspace=None, feedback=None,
-                                      task_spec=None, task_explicit=False):
+                                      task_spec=None, task_explicit=False,
+                                      rework_meta=None):
     return _dispatch_controlled_task(
         "trusted_peer", "trusted_to_trusted_free", pane, label, machine,
         role, tier, text, caller, wait, timeout, max_lines, mode=mode,
         wake=wake, as_human=as_human, classification=classification,
         intent=intent, ref=ref, card=card, text_only=text_only,
         workspace=workspace, feedback=feedback, task_spec=task_spec,
-        task_explicit=task_explicit)
+        task_explicit=task_explicit, rework_meta=rework_meta)
 
 
 def _dispatch_cross_tier_controlled(pane, label, machine, role, tier,
@@ -6651,14 +6646,16 @@ def _dispatch_cross_tier_controlled(pane, label, machine, role, tier,
                                     classification=None, intent=None,
                                     ref=None, card=None, text_only=False,
                                     workspace=None, feedback=None,
-                                    task_spec=None, task_explicit=False):
+                                    task_spec=None, task_explicit=False,
+                                    rework_meta=None):
     return _dispatch_controlled_task(
         "cross_tier_downlink", "trusted_to_untrusted_default", pane, label,
         machine, role, tier, text, caller, wait, timeout, max_lines,
         mode=mode, wake=wake, as_human=as_human,
         classification=classification, intent=intent, ref=ref, card=card,
         text_only=text_only, workspace=workspace, feedback=feedback,
-        task_spec=task_spec, task_explicit=task_explicit)
+        task_spec=task_spec, task_explicit=task_explicit,
+        rework_meta=rework_meta)
 
 
 def _egress_audit_precheck(b, state_dir):
@@ -7920,11 +7917,61 @@ def _task_spec_copy(spec):
     return out
 
 
+def _apply_rework_card_changes(card_info, rework_meta):
+    if rework_meta is None or not isinstance(card_info, dict):
+        return card_info
+    changes = (rework_meta.get("changes")
+               if isinstance(rework_meta, dict) else None)
+    if not isinstance(changes, list):
+        changes = []
+    changes = [str(item) for item in changes]
+    ordered = {}
+    inserted = False
+    for key, value in card_info.items():
+        if key == "changes":
+            continue
+        ordered[key] = value
+        if key == "task_id" and not inserted:
+            ordered["changes"] = changes
+            inserted = True
+    if not inserted:
+        ordered["changes"] = changes
+    return ordered
+
+
+def _apply_rework_task_fields(fields, task_spec, task_explicit, card_id,
+                              rework_meta):
+    if rework_meta is not None and isinstance(task_spec, dict):
+        fields.update({
+            "task_version": 2,
+            "purpose": "assignment",
+            "task_spec": _task_spec_copy(task_spec),
+            "root_card_id": rework_meta.get("root_card_id"),
+            "round": rework_meta.get("round"),
+            "root_sid": rework_meta.get("root_sid"),
+            "parent_sid": rework_meta.get("parent_sid"),
+            "reply_to": rework_meta.get("reply_to"),
+        })
+        policy = rework_meta.get("result_policy")
+        if isinstance(policy, str) and policy:
+            fields["result_policy"] = policy
+    elif task_explicit and isinstance(task_spec, dict):
+        fields.update({
+            "task_version": 2,
+            "purpose": "assignment",
+            "task_spec": _task_spec_copy(task_spec),
+            "root_card_id": card_id,
+            "round": 1,
+        })
+    return fields
+
+
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
             strict_ledger=False, text_only=False, max_lines=None,
             classification=None, as_human=False, intent=None, ref=None,
             card=None, card_fields=None, card_stdin=False, thread=None,
-            feedback=None, task=False, task_spec=None, task_explicit=False):
+            feedback=None, task=False, task_spec=None, task_explicit=False,
+            rework_meta=None):
     if task:
         incompat = {
             "feedback": feedback,
@@ -8157,7 +8204,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 classification=classification, intent=intent, ref=ref,
                 card=None, text_only=text_only,
                 workspace=pane_workspace, feedback=feedback,
-                task_spec=task_spec, task_explicit=task_explicit)
+                task_spec=task_spec, task_explicit=task_explicit,
+                rework_meta=rework_meta)
         if route_class == "trusted_to_untrusted_default":
             return _dispatch_cross_tier_controlled(
                 pane, label, machine, role, tier, token, shortid,
@@ -8166,7 +8214,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 classification=classification, intent=intent, ref=ref,
                 card=None, text_only=text_only,
                 workspace=pane_workspace, feedback=feedback,
-                task_spec=task_spec, task_explicit=task_explicit)
+                task_spec=task_spec, task_explicit=task_explicit,
+                rework_meta=rework_meta)
         if feedback is not None:
             return _policy_fail("E_ROUTE_DENIED")
         if wake:
@@ -10552,6 +10601,15 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     s_info = info
     if show_trust:
         s_info = _sanitize_status_trust_info(info)
+    if not text_mode:
+        try:
+            _status_led = _load_module("hao_ledger", "ledger.py")
+            _review_summary = _status_review_summary(_status_led)
+        except Exception:
+            _review_summary = None
+        if _review_summary:
+            s_info = dict(s_info)
+            s_info["review"] = _review_summary
     if _JSON_OUTPUT and not text_mode:
         s_info["ok"] = True
     if text_mode:
@@ -11282,8 +11340,998 @@ _JSON_OUTPUT = False
 
 _JSON_HANDLED = False
 
+_REVIEW_STATES = ("pending_review", "accepted", "rework_requested")
+_REVIEW_STDERR = {
+    "invalid_review": "invalid review input",
+    "not_found": "task not found",
+    "policy_blocked": "policy blocked",
+    "review_incomplete": "review incomplete",
+    "reviewer_mismatch": "designated reviewer mismatch",
+    "review_already_decided": "review already decided",
+    "superseded_round": "review round superseded",
+    "review_not_ready": "review not ready",
+    "review_in_progress": "review in progress",
+    "rework_in_progress": "rework already in progress",
+    "rework_pending_verification": "rework delivery pending verification",
+    "rework_dispatch_failed": "rework dispatch failed",
+    "review_store_unavailable": "review store unavailable",
+    "review_busy": "review store busy",
+}
+
+
+def _review_mod():
+    return _load_module("hao_review", "review.py")
+
+
+def _review_emit(payload):
+    print(json.dumps(payload, ensure_ascii=False))
+    globals()["_JSON_HANDLED"] = True
+    return 0
+
+
+def _review_error(rc, error, field=None, expected=None, shortid=None):
+    payload = {"ok": False, "exit": rc, "error": error}
+    if field is not None:
+        payload["field"] = field
+    if expected is not None:
+        payload["expected"] = expected
+    if shortid is not None:
+        payload["shortid"] = shortid
+    print(json.dumps(payload, ensure_ascii=False))
+    globals()["_JSON_HANDLED"] = True
+    _set_error(_REVIEW_STDERR.get(error, "review failed"))
+    return rc
+
+
+def _review_error_spec(spec):
+    return _review_error(spec.get("rc", 8), spec.get("error",
+                                                     "review_failed"),
+                         shortid=spec.get("shortid"))
+
+
+def _review_ctrl_error(exc):
+    if getattr(exc, "reason", "") == "review_lock_busy":
+        return _review_error(6, "review_busy")
+    return _review_error(8, "review_store_unavailable")
+
+
+def _review_task_record_read(t_dir, sid):
+    path = os.path.join(t_dir, sid + ".json")
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600
+                or fst.st_size > 2 * 1024 * 1024):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(2 * 1024 * 1024 + 1)
+    except Exception:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        return None
+    if len(raw) > 2 * 1024 * 1024:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _review_task_status(t_dir, sid):
+    rec = _review_task_record_read(t_dir, sid)
+    if rec is None:
+        exists = os.path.lexists(os.path.join(t_dir, sid + ".json"))
+        return exists, None
+    status = rec.get("status")
+    return True, status if isinstance(status, str) else None
+
+
+def _review_record_valid(rec, sid, root_sid):
+    if not isinstance(rec, dict):
+        return False
+    if rec.get("schema") != "hao-review-v1":
+        return False
+    if rec.get("sid") != sid or rec.get("root_sid") != root_sid:
+        return False
+    if rec.get("claim_state") != "claimed":
+        return False
+    claimed_at = rec.get("claimed_at")
+    if (isinstance(claimed_at, bool)
+            or not isinstance(claimed_at, (int, float))):
+        return False
+    for key in ("card_id", "root_card_id", "caller_pane",
+                "caller_grant_id", "target_pane"):
+        value = rec.get(key)
+        if not isinstance(value, str) or not value:
+            return False
+    rnd = rec.get("round")
+    if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+        return False
+    parent = rec.get("parent_sid")
+    if (parent is not None
+            and (not isinstance(parent, str)
+                 or not re.fullmatch(r"[0-9a-f]{12}", parent))):
+        return False
+    spec = rec.get("task_spec")
+    if not isinstance(spec, dict):
+        return False
+    try:
+        _taskcard().parse_task_spec(spec, allow_legacy_type=False)
+    except Exception:
+        return False
+    if not isinstance(rec.get("caller_anchor"), dict):
+        return False
+    domain = rec.get("domain_id")
+    if (not isinstance(domain, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", domain)):
+        return False
+    if rec.get("review_state") not in _REVIEW_STATES:
+        return False
+    return True
+
+
+def _review_state_valid(state, root_sid):
+    if not isinstance(state, dict):
+        return False
+    if state.get("version") != 1 or state.get("root_sid") != root_sid:
+        return False
+    latest = state.get("latest_sid")
+    if (not isinstance(latest, str)
+            or not re.fullmatch(r"[0-9a-f]{12}", latest)):
+        return False
+    rnd = state.get("round")
+    if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+        return False
+    return state.get("review_state") in _REVIEW_STATES
+
+
+def _review_load_ctx(sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    t_dir = led.state_dir()
+    try:
+        if not led.review_validate_base(t_dir):
+            return None, _review_error(3, "not_found")
+        if not led.review_validate_by_sid_dir(t_dir):
+            return None, _review_error(3, "not_found")
+        ptr = led.review_read_json(led.review_by_sid_path(t_dir, sid))
+    except led.ControlledTransitionError:
+        return None, _review_error(8, "review_store_unavailable")
+    except Exception:
+        return None, _review_error(8, "review_store_unavailable")
+    if ptr is None:
+        return None, _review_error(3, "not_found")
+    if (not isinstance(ptr, dict)
+            or set(ptr.keys()) != {"root_sid", "sid"}
+            or ptr.get("sid") != sid):
+        return None, _review_error(8, "review_store_unavailable")
+    root_sid = ptr.get("root_sid")
+    if (not isinstance(root_sid, str)
+            or not re.fullmatch(r"[0-9a-f]{12}", root_sid)):
+        return None, _review_error(8, "review_store_unavailable")
+    try:
+        if not led.review_validate_root_dir(t_dir, root_sid):
+            return None, _review_error(8, "review_store_unavailable")
+        rec = led.review_read_json(
+            led.review_round_path(t_dir, root_sid, sid))
+        state = led.review_read_json(led.review_state_path(t_dir, root_sid))
+    except led.ControlledTransitionError:
+        return None, _review_error(8, "review_store_unavailable")
+    except Exception:
+        return None, _review_error(8, "review_store_unavailable")
+    if rec is None:
+        return None, _review_error(8, "review_store_unavailable")
+    if (isinstance(rec, dict) and rec.get("claim_state") == "pending"
+            and rec.get("schema") == "hao-review-v1"
+            and rec.get("sid") == sid and rec.get("root_sid") == root_sid):
+        return None, _review_error(3, "not_found")
+    if not _review_record_valid(rec, sid, root_sid):
+        return None, _review_error(8, "review_store_unavailable")
+    if state is None or not _review_state_valid(state, root_sid):
+        return None, _review_error(8, "review_store_unavailable")
+    return {"t_dir": t_dir, "root_sid": root_sid, "rec": rec,
+            "state": state}, None
+
+
+def _review_authorize(rec, in_trust_lock=False, emit=True):
+    def _deny():
+        if emit:
+            return _review_error(11, "policy_blocked")
+        return 11
+
+    if rec.get("caller_pane") == rec.get("target_pane"):
+        return _deny()
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        current = led.trust_domain_id()
+    except Exception:
+        return _deny()
+    if (not isinstance(current, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", current)
+            or current != rec.get("domain_id")):
+        return _deny()
+    env_pane = os.environ.get("HERDR_PANE_ID")
+    if env_pane and env_pane != rec.get("caller_pane"):
+        return _deny()
+    caller, err = _controlled_caller_check(rec,
+                                           in_trust_lock=in_trust_lock)
+    if err is not None or not isinstance(caller, dict):
+        return _deny()
+    if caller.get("kind") != "trusted_coordinator":
+        return _deny()
+    return None
+
+
+def _review_read_input(action, rec):
+    rv = _review_mod()
+    try:
+        tty = bool(getattr(sys.stdin, "isatty", lambda: False)())
+    except Exception:
+        tty = False
+    if tty:
+        return None, _review_error(2, "invalid_review", field="stdin",
+                                   expected="non-TTY JSON")
+    try:
+        raw = sys.stdin.read(rv.MAX_INPUT_BYTES + 1)
+    except Exception:
+        return None, _review_error(2, "invalid_review", field="stdin",
+                                   expected="non-TTY JSON")
+    raw_text = raw
+    if isinstance(raw_text, bytes):
+        try:
+            raw_text = raw_text.decode("utf-8")
+        except Exception:
+            raw_text = None
+    b = _boundary()
+    if isinstance(raw_text, str):
+        try:
+            if b.scan_root_secrets(raw_text):
+                return None, _review_error(11, "policy_blocked")
+        except Exception:
+            return None, _review_error(11, "policy_blocked")
+    try:
+        obj = rv.strict_review_loads(raw)
+    except rv.ReviewInputError as exc:
+        return None, _review_error(2, "invalid_review", field=exc.field,
+                                   expected=exc.expected)
+    except Exception:
+        return None, _review_error(2, "invalid_review", field="<json>",
+                                   expected="valid JSON object")
+    try:
+        norm = rv.parse_review_input(obj, rec.get("task_spec") or {},
+                                     action)
+    except rv.ReviewInputError as exc:
+        return None, _review_error(2, "invalid_review", field=exc.field,
+                                   expected=exc.expected)
+    except Exception:
+        return None, _review_error(2, "invalid_review", field="<json>",
+                                   expected="valid JSON object")
+    to_scan = []
+    for check in norm.get("checks", []):
+        if isinstance(check.get("note"), str):
+            to_scan.append(check["note"])
+        if isinstance(check.get("evidence_ref"), str):
+            to_scan.append(check["evidence_ref"])
+    for key in ("reason", "reviewer", "opinion_ref"):
+        if isinstance(norm.get(key), str):
+            to_scan.append(norm[key])
+    try:
+        for text in to_scan:
+            if b.scan_root_secrets(text):
+                return None, _review_error(11, "policy_blocked")
+    except Exception:
+        return None, _review_error(11, "policy_blocked")
+    return norm, None
+
+
+def _review_read_locked(t_dir, root_sid, sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    rec = led.review_read_json(led.review_round_path(t_dir, root_sid, sid))
+    state = led.review_read_json(led.review_state_path(t_dir, root_sid))
+    if (not _review_record_valid(rec, sid, root_sid)
+            or not _review_state_valid(state, root_sid)):
+        raise led.ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "review_store")
+    return rec, state
+
+
+def _review_precheck(t_dir, sid, rec, state):
+    if state.get("latest_sid") != sid:
+        return {"rc": 6, "error": "superseded_round"}
+    exists, status = _review_task_status(t_dir, sid)
+    if exists and status != "consumed":
+        return {"rc": 6, "error": "review_not_ready"}
+    return None
+
+
+def _review_res_active(t_dir, root_sid, parent_sid, ignore_digest=None):
+    led = _load_module("hao_ledger", "ledger.py")
+    root_dir = led.review_root_dir(t_dir, root_sid)
+    try:
+        names = sorted(os.listdir(root_dir))
+    except OSError as exc:
+        raise led.ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "review_store") from exc
+    for fn in names:
+        match = re.fullmatch(r"rework-([0-9a-f]{64})\.json", fn)
+        if not match:
+            continue
+        digest = match.group(1)
+        if ignore_digest is not None and digest == ignore_digest:
+            continue
+        res = led.review_read_json(os.path.join(root_dir, fn))
+        if res is None:
+            continue
+        if not isinstance(res, dict):
+            raise led.ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "review_store")
+        if res.get("parent_sid") != parent_sid:
+            continue
+        status = res.get("status")
+        if status == "reserved":
+            return {"kind": "reserved", "digest": digest}
+        if status == "pending_verification":
+            child = res.get("child_sid")
+            child = (child if isinstance(child, str)
+                     and re.fullmatch(r"[0-9a-f]{12}", child) else None)
+            return {"kind": "pending", "digest": digest,
+                    "child_sid": child}
+        if status in ("completed", "failed"):
+            continue
+        raise led.ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "review_store")
+    return None
+
+
+def _review_res_error(active):
+    if active.get("kind") == "pending":
+        spec = {"rc": 6, "error": "rework_pending_verification"}
+        if active.get("child_sid"):
+            spec["shortid"] = active["child_sid"]
+        return spec
+    return {"rc": 6, "error": "rework_in_progress"}
+
+
+def _review_show(ctx):
+    try:
+        rec = ctx["rec"]
+        state = ctx["state"]
+        pub = _review_mod().public_review_dict(rec)
+        pub["overall_review_state"] = state.get("review_state")
+        pub["latest_sid"] = state.get("latest_sid")
+        _exists, status = _review_task_status(ctx["t_dir"], rec.get("sid"))
+        pub["task_status"] = status if status else "unknown"
+        return _review_emit(pub)
+    except Exception:
+        return _review_error(8, "review_store_unavailable")
+
+
+def _review_hold(t_dir, root_sid, sid, rec0, norm, digest):
+    led = _load_module("hao_ledger", "ledger.py")
+    rv = _review_mod()
+    outcome = None
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec0, in_trust_lock=True,
+                                 emit=False) is not None:
+                return _review_error(11, "policy_blocked")
+            led.review_ensure_dirs(t_dir, root_sid)
+            with led.review_root_lock(t_dir, root_sid):
+                rec2, st2 = _review_read_locked(t_dir, root_sid, sid)
+                err = _review_precheck(t_dir, sid, rec2, st2)
+                if err is not None:
+                    outcome = err
+                else:
+                    active = _review_res_active(t_dir, root_sid, sid)
+                    if active is not None:
+                        outcome = _review_res_error(active)
+                    elif rec2.get("review_state") in (
+                            "accepted", "rework_requested"):
+                        outcome = {"rc": 6,
+                                   "error": "review_already_decided"}
+                    else:
+                        existing = rec2.get("designated_reviewer")
+                        in_reviewer = norm.get("reviewer")
+                        if (in_reviewer is not None and existing is not None
+                                and existing != in_reviewer):
+                            outcome = {"rc": 6, "error": "reviewer_mismatch"}
+                        else:
+                            newrec = dict(rec2)
+                            if (in_reviewer is not None
+                                    and existing is None):
+                                newrec["designated_reviewer"] = in_reviewer
+                            for key in ("reviewer", "opinion_ref", "reason"):
+                                if key in norm:
+                                    newrec[key] = norm[key]
+                            newrec["checks"] = norm["checks"]
+                            newrec["review_state"] = "pending_review"
+                            newrec["last_hold_digest"] = digest
+                            newrec["last_digest"] = digest
+                            newrec["decision_digest"] = digest
+                            newrec["updated_at"] = time.time()
+                            newst = dict(st2)
+                            newst["review_state"] = "pending_review"
+                            led.review_write_atomic(
+                                led.review_round_path(t_dir, root_sid, sid),
+                                newrec)
+                            led.review_write_atomic(
+                                led.review_state_path(t_dir, root_sid),
+                                newst)
+                            outcome = {"ok": newrec}
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    except OSError:
+        return _review_error(8, "review_store_unavailable")
+    if "ok" in (outcome or {}):
+        pub = rv.public_review_dict(outcome["ok"])
+        pub["held"] = True
+        return _review_emit(pub)
+    return _review_error_spec(outcome or {"rc": 8,
+                                          "error": "review_store_unavailable"})
+
+
+def _review_accept(t_dir, root_sid, sid, rec0, norm, digest):
+    led = _load_module("hao_ledger", "ledger.py")
+    rv = _review_mod()
+    outcome = None
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec0, in_trust_lock=True,
+                                 emit=False) is not None:
+                return _review_error(11, "policy_blocked")
+            led.review_ensure_dirs(t_dir, root_sid)
+            with led.review_root_lock(t_dir, root_sid):
+                rec2, st2 = _review_read_locked(t_dir, root_sid, sid)
+                err = _review_precheck(t_dir, sid, rec2, st2)
+                if err is not None:
+                    outcome = {"error": err}
+                else:
+                    active = _review_res_active(t_dir, root_sid, sid)
+                    if active is not None:
+                        outcome = {"error": _review_res_error(active)}
+                    elif rec2.get("review_state") == "accepted":
+                        if rec2.get("last_decision_digest") == digest:
+                            outcome = {"ok": rec2, "already": True}
+                        else:
+                            outcome = {"error": {
+                                "rc": 6,
+                                "error": "review_already_decided"}}
+                    elif rec2.get("review_state") == "rework_requested":
+                        outcome = {"error": {
+                            "rc": 6, "error": "review_already_decided"}}
+                    else:
+                        incomplete = any(
+                            c.get("state") != "verified"
+                            or not c.get("evidence_ref")
+                            for c in norm["checks"])
+                        designated = rec2.get("designated_reviewer")
+                        gate_bad = False
+                        if designated is not None:
+                            opinion = norm.get("opinion_ref")
+                            if (norm.get("reviewer") != designated
+                                    or not isinstance(opinion, str)
+                                    or not opinion):
+                                gate_bad = True
+                        if incomplete or gate_bad:
+                            outcome = {"error": {
+                                "rc": 6, "error": "review_incomplete"}}
+                        else:
+                            now = time.time()
+                            newrec = dict(rec2)
+                            newrec["checks"] = norm["checks"]
+                            for key in ("reviewer", "opinion_ref", "reason"):
+                                if key in norm:
+                                    newrec[key] = norm[key]
+                            newrec["review_state"] = "accepted"
+                            newrec["accepted_at"] = now
+                            newrec["updated_at"] = now
+                            newrec["last_decision_digest"] = digest
+                            newrec["decision_digest"] = digest
+                            newrec["last_digest"] = digest
+                            newst = dict(st2)
+                            newst["review_state"] = "accepted"
+                            led.review_write_atomic(
+                                led.review_round_path(t_dir, root_sid, sid),
+                                newrec)
+                            led.review_write_atomic(
+                                led.review_state_path(t_dir, root_sid),
+                                newst)
+                            outcome = {"ok": newrec, "accepted": True}
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    except OSError:
+        return _review_error(8, "review_store_unavailable")
+    if "ok" in (outcome or {}):
+        pub = rv.public_review_dict(outcome["ok"])
+        if outcome.get("accepted"):
+            pub["accepted"] = True
+        if outcome.get("already"):
+            pub["already"] = True
+        return _review_emit(pub)
+    return _review_error_spec((outcome or {}).get(
+        "error", {"rc": 8, "error": "review_store_unavailable"}))
+
+
+def _review_rework_changes(norm, spec):
+    rv = _review_mod()
+    labels = rv.acceptance_labels(spec)
+    changes = []
+    for check in norm["checks"]:
+        if check["state"] == "verified":
+            continue
+        parts = [str(check["id"]), "[" + str(check["state"]) + "]"]
+        note = check.get("note")
+        if isinstance(note, str) and note:
+            parts.append(note)
+        else:
+            label = labels.get(check["id"])
+            if isinstance(label, str) and label:
+                parts.append(label)
+        changes.append(" ".join(parts))
+    reason = norm.get("reason")
+    if isinstance(reason, str) and reason:
+        changes.append("rework: " + reason)
+    return changes
+
+
+def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
+    led = _load_module("hao_ledger", "ledger.py")
+    rv = _review_mod()
+    phase1 = None
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec0, in_trust_lock=True,
+                                 emit=False) is not None:
+                return _review_error(11, "policy_blocked")
+            led.review_ensure_dirs(t_dir, root_sid)
+            with led.review_root_lock(t_dir, root_sid):
+                rec2, st2 = _review_read_locked(t_dir, root_sid, sid)
+                res_path = led.review_rework_path(t_dir, root_sid, digest)
+                existing = None
+                if os.path.lexists(res_path):
+                    existing = led.review_read_json(res_path)
+                    if not isinstance(existing, dict):
+                        raise led.ControlledTransitionError(
+                            8, "E_ROUTE_DENIED", "review_store")
+                task_exists, task_status = _review_task_status(t_dir, sid)
+                task_bad = bool(task_exists and task_status != "consumed")
+                completed = (existing is not None
+                             and existing.get("status") == "completed")
+                if task_bad:
+                    phase1 = {"error": {"rc": 6,
+                                        "error": "review_not_ready"}}
+                elif completed:
+                    child = existing.get("child_sid")
+                    if (not isinstance(child, str)
+                            or not re.fullmatch(r"[0-9a-f]{12}", child)):
+                        raise led.ControlledTransitionError(
+                            8, "E_ROUTE_DENIED", "review_store")
+                    phase1 = {"replay": True, "reservation": existing,
+                              "rec": rec2}
+                elif st2.get("latest_sid") != sid:
+                    phase1 = {"error": {"rc": 6,
+                                        "error": "superseded_round"}}
+                elif rec2.get("review_state") in (
+                        "accepted", "rework_requested"):
+                    phase1 = {"error": {"rc": 6,
+                                        "error": "review_already_decided"}}
+                else:
+                    handled = False
+                    if existing is not None:
+                        status = existing.get("status")
+                        if status == "reserved":
+                            phase1 = {"error": {
+                                "rc": 6, "error": "rework_in_progress"}}
+                            handled = True
+                        elif status == "pending_verification":
+                            spec = {"rc": 6,
+                                    "error": "rework_pending_verification"}
+                            child = existing.get("child_sid")
+                            if (isinstance(child, str)
+                                    and re.fullmatch(
+                                        r"[0-9a-f]{12}", child)):
+                                spec["shortid"] = child
+                            phase1 = {"error": spec}
+                            handled = True
+                        elif status == "failed":
+                            handled = False
+                        else:
+                            raise led.ControlledTransitionError(
+                                8, "E_ROUTE_DENIED", "review_store")
+                    if not handled:
+                        active = _review_res_active(
+                            t_dir, root_sid, sid, ignore_digest=digest)
+                        if active is not None:
+                            phase1 = {"error": _review_res_error(active)}
+                        else:
+                            now = time.time()
+                            rnd = rec2.get("round", 1)
+                            if (isinstance(rnd, bool)
+                                    or not isinstance(rnd, int)
+                                    or rnd < 1):
+                                rnd = 1
+                            new_round = rnd + 1
+                            spec_copy = json.loads(json.dumps(
+                                rec2.get("task_spec"), ensure_ascii=False))
+                            reservation = {
+                                "schema": "hao-review-rework-v1",
+                                "status": "reserved",
+                                "digest": digest,
+                                "root_sid": root_sid,
+                                "parent_sid": sid,
+                                "round": new_round,
+                                "root_card_id": (
+                                    rec2.get("root_card_id")
+                                    or rec2.get("card_id")),
+                                "previous_card_id": rec2.get("card_id"),
+                                "task_spec": spec_copy,
+                                "checks": norm["checks"],
+                                "reason": norm.get("reason"),
+                                "child_sid": None,
+                                "child_card_id": None,
+                                "created_at": now,
+                                "updated_at": now,
+                            }
+                            newrec = dict(rec2)
+                            newrec["last_rework_digest"] = digest
+                            newrec["updated_at"] = now
+                            led.review_write_atomic(res_path, reservation)
+                            led.review_write_atomic(
+                                led.review_round_path(t_dir, root_sid, sid),
+                                newrec)
+                            phase1 = {"go": True, "rec": newrec,
+                                      "state": st2,
+                                      "reservation": reservation,
+                                      "res_path": res_path,
+                                      "round": new_round}
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    except OSError:
+        return _review_error(8, "review_store_unavailable")
+    if phase1 is None:
+        return _review_error(8, "review_store_unavailable")
+    if "error" in phase1:
+        return _review_error_spec(phase1["error"])
+    if phase1.get("replay"):
+        res = phase1["reservation"]
+        rec2 = phase1["rec"]
+        child = res.get("child_sid")
+        failed_items = [c["id"] for c in norm["checks"]
+                        if c["state"] != "verified"]
+        pub = {
+            "ok": True,
+            "action": "rework",
+            "shortid": child,
+            "new_shortid": child,
+            "card_id": res.get("child_card_id"),
+            "round": res.get("round"),
+            "root_card_id": (res.get("root_card_id")
+                             or rec2.get("root_card_id")),
+            "previous_shortid": sid,
+            "failed_items": failed_items,
+            "review_state": (rec2.get("review_state")
+                             or "rework_requested"),
+            "already": True,
+        }
+        return _review_emit(pub)
+    rec_run = phase1["rec"]
+    spec = json.loads(json.dumps(rec_run.get("task_spec"),
+                                 ensure_ascii=False))
+    changes = _review_rework_changes(norm, spec)
+    failed_items = [c["id"] for c in norm["checks"]
+                    if c["state"] != "verified"]
+    new_round = phase1["round"]
+    rework_meta = {
+        "round": new_round,
+        "root_sid": root_sid,
+        "root_card_id": (rec_run.get("root_card_id")
+                         or rec_run.get("card_id")),
+        "parent_sid": sid,
+        "changes": changes,
+        "reply_to": rec_run.get("card_id"),
+        "result_policy": rec_run.get("result_policy") or "ordinary",
+    }
+    target = rec_run.get("target_pane")
+    machine = rec_run.get("machine") or rec_run.get("target_machine")
+    import io as _io
+    names = ("_JSON_HANDLED", "_JSON_OUTPUT", "_ERROR_DETAIL",
+             "_POLICY_ERROR", "_WAIT_DIAG", "_WAIT_MISSING_DONE",
+             "_DONE_RELOCATED_SKIP_TIDY")
+    missing = object()
+    saved = {name: globals().get(name, missing) for name in names}
+    buf = _io.StringIO()
+    ebuf = _io.StringIO()
+    nested_result = None
+    try:
+        with contextlib.redirect_stdout(buf), \
+                contextlib.redirect_stderr(ebuf):
+            nested_result = cmd_ask(
+                target=target, text=spec.get("objective"), wait=False,
+                mode=None, wake=None,
+                timeout=rec_run.get("timeout_s") or 1800,
+                machine=machine, strict_ledger=False, text_only=False,
+                max_lines=None, classification=None, as_human=False,
+                intent=None, ref=None, card=None, card_fields=None,
+                card_stdin=False, thread=None, feedback=None,
+                task=True, task_spec=spec, task_explicit=True,
+                rework_meta=rework_meta)
+    except Exception:
+        nested_result = None
+    finally:
+        for name, value in saved.items():
+            if value is missing:
+                globals().pop(name, None)
+            else:
+                globals()[name] = value
+    child_sid = None
+    child_card_id = None
+    child_payload = None
+    text_out = buf.getvalue().strip()
+    if text_out:
+        lines_out = [ln for ln in text_out.splitlines() if ln.strip()]
+        for line in lines_out[::-1]:
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                child_payload = obj
+                break
+    if isinstance(nested_result, dict):
+        rc_child = 0
+        if isinstance(nested_result.get("shortid"), str):
+            child_sid = nested_result["shortid"]
+        if isinstance(nested_result.get("card_id"), str):
+            child_card_id = nested_result["card_id"]
+    else:
+        if isinstance(nested_result, int) and not isinstance(
+                nested_result, bool):
+            rc_child = nested_result
+        else:
+            rc_child = 8
+        if isinstance(child_payload, dict):
+            if isinstance(child_payload.get("shortid"), str):
+                child_sid = child_payload["shortid"]
+            if isinstance(child_payload.get("card_id"), str):
+                child_card_id = child_payload["card_id"]
+    if (not isinstance(child_sid, str)
+            or not re.fullmatch(r"[0-9a-f]{12}", child_sid)):
+        child_sid = None
+    if child_sid and not child_card_id:
+        child_record = _review_task_record_read(t_dir, child_sid)
+        if isinstance(child_record, dict) and isinstance(
+                child_record.get("card_id"), str):
+            child_card_id = child_record["card_id"]
+    res_path = phase1["res_path"]
+
+    def _update_reservation(updates):
+        try:
+            with led.review_root_lock(t_dir, root_sid):
+                current = led.review_read_json(res_path)
+                if not isinstance(current, dict):
+                    raise led.ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "review_store")
+                current = dict(current)
+                current.update(updates)
+                current["updated_at"] = time.time()
+                led.review_write_atomic(res_path, current)
+        except led.ControlledTransitionError:
+            raise
+        except OSError as exc:
+            raise led.ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "review_store") from exc
+
+    if rc_child == 0 and child_sid is not None:
+        done_outcome = None
+        try:
+            with _trust_mutation_lock():
+                if _review_authorize(rec_run, in_trust_lock=True,
+                                     emit=False) is not None:
+                    _update_reservation({
+                        "status": "pending_verification",
+                        "child_sid": child_sid,
+                        "child_card_id": child_card_id,
+                    })
+                    done_outcome = {"auth": True}
+                else:
+                    with led.review_root_lock(t_dir, root_sid):
+                        current = led.review_read_json(res_path)
+                        if not isinstance(current, dict):
+                            raise led.ControlledTransitionError(
+                                8, "E_ROUTE_DENIED", "review_store")
+                        rec2, st2 = _review_read_locked(
+                            t_dir, root_sid, sid)
+                        now = time.time()
+                        res_new = dict(current)
+                        res_new.update({
+                            "status": "completed",
+                            "child_sid": child_sid,
+                            "child_card_id": child_card_id,
+                            "updated_at": now,
+                        })
+                        rec_new = dict(rec2)
+                        rec_new["checks"] = norm["checks"]
+                        for key in ("reviewer", "opinion_ref", "reason"):
+                            if key in norm:
+                                rec_new[key] = norm[key]
+                        rec_new["review_state"] = "rework_requested"
+                        rec_new["rework_shortid"] = child_sid
+                        rec_new["last_rework_digest"] = digest
+                        rec_new["last_decision_digest"] = digest
+                        rec_new["decision_digest"] = digest
+                        rec_new["last_digest"] = digest
+                        rec_new["updated_at"] = now
+                        st_new = dict(st2)
+                        st_new["latest_sid"] = child_sid
+                        st_new["round"] = new_round
+                        st_new["review_state"] = "rework_requested"
+                        led.review_write_atomic(res_path, res_new)
+                        led.review_write_atomic(
+                            led.review_round_path(t_dir, root_sid, sid),
+                            rec_new)
+                        led.review_write_atomic(
+                            led.review_state_path(t_dir, root_sid),
+                            st_new)
+                        done_outcome = {"ok": True}
+        except led.ControlledTransitionError as exc:
+            return _review_ctrl_error(exc)
+        if done_outcome and done_outcome.get("auth"):
+            return _review_error(11, "policy_blocked")
+        pub = {
+            "ok": True,
+            "action": "rework",
+            "shortid": child_sid,
+            "new_shortid": child_sid,
+            "card_id": child_card_id,
+            "round": new_round,
+            "root_card_id": (rec_run.get("root_card_id")
+                             or rec_run.get("card_id")),
+            "previous_shortid": sid,
+            "failed_items": failed_items,
+            "review_state": "rework_requested",
+        }
+        return _review_emit(pub)
+    pending = False
+    if rc_child != 0 and child_sid is not None:
+        child_record = _review_task_record_read(t_dir, child_sid)
+        if (isinstance(child_record, dict)
+                and child_record.get("status") == "running"):
+            pending = True
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec_run, in_trust_lock=True,
+                                 emit=False) is not None:
+                if pending:
+                    _update_reservation({
+                        "status": "pending_verification",
+                        "child_sid": child_sid,
+                        "child_card_id": child_card_id,
+                    })
+                    return _review_error(11, "policy_blocked")
+                _update_reservation({"status": "failed"})
+                return _review_error(11, "policy_blocked")
+            if pending:
+                _update_reservation({
+                    "status": "pending_verification",
+                    "child_sid": child_sid,
+                    "child_card_id": child_card_id,
+                })
+            else:
+                _update_reservation({
+                    "status": "failed",
+                    "child_sid": child_sid,
+                    "child_card_id": child_card_id,
+                })
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    if pending:
+        return _review_error(8, "rework_pending_verification",
+                             shortid=child_sid)
+    rc_out = (rc_child if rc_child in (2, 3, 4, 6, 7, 8, 11) else 11)
+    return _review_error(rc_out, "rework_dispatch_failed")
+
+
+def cmd_review(shortid, action):
+    if action not in ("show", "hold", "accept", "rework"):
+        return _review_error(2, "invalid_review", field="action",
+                             expected="one of: show, hold, accept, rework")
+    try:
+        sid = normalize_id(shortid)
+    except ValueError:
+        return _review_error(2, "invalid_review", field="shortid",
+                             expected="12-hex shortid or hao- token")
+    ctx, err = _review_load_ctx(sid)
+    if err is not None:
+        return err
+    auth_err = _review_authorize(ctx["rec"], in_trust_lock=False)
+    if auth_err is not None:
+        return auth_err
+    if action == "show":
+        return _review_show(ctx)
+    norm, inp_err = _review_read_input(action, ctx["rec"])
+    if inp_err is not None:
+        return inp_err
+    digest = _review_mod().decision_digest(norm)
+    if action == "hold":
+        return _review_hold(ctx["t_dir"], ctx["root_sid"], sid,
+                            ctx["rec"], norm, digest)
+    if action == "accept":
+        return _review_accept(ctx["t_dir"], ctx["root_sid"], sid,
+                              ctx["rec"], norm, digest)
+    return _review_rework(ctx["t_dir"], ctx["root_sid"], sid,
+                          ctx["rec"], norm, digest)
+
+
+def _status_review_summary(led):
+    base = led.state_dir()
+    try:
+        if not led.review_validate_base(base):
+            return None
+        if not led.review_validate_by_sid_dir(base):
+            return None
+    except Exception:
+        return None
+    if not os.environ.get("HERDR_PANE_ID"):
+        return None
+    try:
+        actor = _caller_actor(read_only=True)
+    except Exception:
+        return None
+    if (actor.get("kind") != "trusted_coordinator"
+            or actor.get("binding") != "active"):
+        return None
+    cpane = actor.get("pane")
+    cgrant = actor.get("grant_id")
+    if (not isinstance(cpane, str) or not cpane
+            or not isinstance(cgrant, str) or not cgrant):
+        return None
+    counts = {}
+    try:
+        names = os.listdir(os.path.join(base, ".reviews", "by-sid"))
+    except OSError:
+        return None
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        sid = fn[:-5]
+        if not re.fullmatch(r"[0-9a-f]{12}", sid):
+            continue
+        try:
+            ptr = led.review_read_json(led.review_by_sid_path(base, sid))
+            if (not isinstance(ptr, dict) or ptr.get("sid") != sid):
+                continue
+            root = ptr.get("root_sid")
+            if (not isinstance(root, str)
+                    or not re.fullmatch(r"[0-9a-f]{12}", root)):
+                continue
+            if not led.review_validate_root_dir(base, root):
+                continue
+            rec = led.review_read_json(
+                led.review_round_path(base, root, sid))
+            if not _review_record_valid(rec, sid, root):
+                continue
+            if (rec.get("caller_pane") != cpane
+                    or rec.get("caller_grant_id") != cgrant):
+                continue
+            state = rec.get("review_state")
+            if state in _REVIEW_STATES:
+                counts[state] = counts.get(state, 0) + 1
+        except Exception:
+            continue
+    nonzero = {k: v for k, v in counts.items() if v > 0}
+    return nonzero or None
+
+
 _JSON_COMMANDS = {"name", "clear", "restore", "cancel", "abort", "stop",
-                  "status", "result", "done", "suggest", "list", "say", "doctor", "clean"}
+                  "status", "result", "done", "suggest", "list", "say",
+                  "doctor", "clean", "review"}
 
 def _json_out(obj):
     print(json.dumps(obj, ensure_ascii=False))
@@ -12002,6 +13050,13 @@ def build_parser():
     sp.add_argument("--show-trust", dest="show_trust", action="store_true",
                     help="include trust_marker, effective_trust, and trust_state")
     sp.add_argument("--json", action="store_true", help="emit JSON with ok=true")
+
+    sp = add("review", lambda a: cmd_review(a.shortid, a.action), [],
+             "Review a delivered task.")
+    sp.add_argument("shortid", help="task token or 12-hex shortid")
+    sp.add_argument("action", choices=["show", "hold", "accept", "rework"],
+                    help="review action")
+    sp.add_argument("--json", action="store_true", help="emit JSON")
 
     def _say(a):
         if len(a.args) == 1:
