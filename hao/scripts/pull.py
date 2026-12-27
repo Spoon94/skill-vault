@@ -24,12 +24,14 @@ _LIMIT = 65536
 
 
 class PullError(Exception):
-    def __init__(self, exit_code=11, code="E_CHANNEL_DENIED", definite=False):
+    def __init__(self, exit_code=11, code="E_CHANNEL_DENIED", definite=False,
+                 unsent=False):
         super().__init__(code)
         self.exit_code = exit_code
         self.code = code
         self.unknown = exit_code == 8
         self.definite = definite
+        self.unsent = unsent
 
 
 def _check(condition):
@@ -168,7 +170,9 @@ def _adapter(h, entry, machine, target):
 
 @_public
 def preflight(h, machine, target_pane):
-    _adapter(h, _config(h)["remotes"][machine], machine, target_pane)
+    entry = _config(h)["remotes"][machine]
+    _adapter(h, entry, machine, target_pane)
+    _adapter_read_lines(h, entry, machine)
 
 
 def _pack(key, direction, obj):
@@ -421,83 +425,103 @@ def _adapter_read_lines(h, entry, machine):
 
 def _send(h, machine, entry, req, timeout):
     led, rc = _modules(h)
-    frame = _pack(entry["key"], b"request:", req)
-    prefix = _PREFIX + req["nonce"] + ":"
-    pane = entry["adapter_pane"]
-    command = "python3 " + entry["script"] + " " + frame
     deadline = time.monotonic() + timeout
-    with rc._registry_lock(led.trust_dir(), ".pull-transport", timeout):
-        _adapter(h, entry, machine, req["data"]["target_pane"])
-        _check(time.monotonic() < deadline)
-        read_lines = _adapter_read_lines(h, entry, machine)
-        try:
-            ret, _, _ = h.run_herdr(["pane", "run", pane, command], machine)
-            _check(ret == 0)
-            while time.monotonic() < deadline:
-                read_lines = _adapter_read_lines(h, entry, machine)
-                ret, text, _ = h.run_herdr(["pane", "read", pane, "--source",
-                                            "recent-unwrapped", "--lines",
-                                            str(read_lines)], machine)
-                _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
-                lines = [line for line in text.splitlines() if line.startswith(prefix)]
-                if lines:
-                    _check(len(lines) == 1 and time.monotonic() < deadline)
-                    reply = lines[0][len(prefix):]
-                    obj = _unpack(rc, reply)
-                    _check(hmac.compare_digest(reply, _pack(entry["key"], b"response:", obj))
-                           and set(obj) == {"request_hash", "result"}
-                           and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest()
-                           and time.time() < req["deadline"])
-                    return obj["result"]
-                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-        except Exception:
+    attempted = False
+    try:
+        frame = _pack(entry["key"], b"request:", req)
+        prefix = _PREFIX + req["nonce"] + ":"
+        pane = entry["adapter_pane"]
+        command = "python3 " + entry["script"] + " " + frame
+        with rc._registry_lock(led.trust_dir(), ".pull-transport", timeout):
+            _adapter(h, entry, machine, req["data"]["target_pane"])
+            _check(time.monotonic() < deadline)
+            read_lines = _adapter_read_lines(h, entry, machine)
+            attempted = True
+            try:
+                ret, _, _ = h.run_herdr(["pane", "run", pane, command], machine)
+                _check(ret == 0)
+                while time.monotonic() < deadline:
+                    read_lines = _adapter_read_lines(h, entry, machine)
+                    ret, text, _ = h.run_herdr(["pane", "read", pane, "--source",
+                                                "recent-unwrapped", "--lines",
+                                                str(read_lines)], machine)
+                    _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
+                    lines = [line for line in text.splitlines() if line.startswith(prefix)]
+                    if lines:
+                        _check(len(lines) == 1 and time.monotonic() < deadline)
+                        reply = lines[0][len(prefix):]
+                        obj = _unpack(rc, reply)
+                        _check(hmac.compare_digest(reply, _pack(entry["key"], b"response:", obj))
+                               and set(obj) == {"request_hash", "result"}
+                               and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest()
+                               and time.time() < req["deadline"])
+                        return obj["result"]
+                    time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+            except Exception:
+                raise PullError(8) from None
+    except PullError as exc:
+        if exc.unsent or attempted:
+            raise
+        raise PullError(exc.exit_code, exc.code, definite=exc.definite,
+                        unsent=True) from None
+    except Exception:
+        if attempted:
             raise PullError(8) from None
-    raise PullError(8)
+        raise PullError(11, "E_CHANNEL_DENIED", unsent=True) from None
+    raise PullError(8, unsent=not attempted)
 
 
 @_public
 def exchange(h, machine, op, rec, timeout_s=5, require_anchor=False):
     """One exchange. Never redispatch or fall back to the v1 return channel."""
-    cfg = _config(h)
-    entry = cfg["remotes"][machine]
-    caller = h._caller_actor(strict=True, read_only=True)
-    _check(caller.get("kind") == "trusted_coordinator" and caller.get("binding") == "active"
-           and caller.get("grant_id") and h._controlled_domain_ok(rec)
-           and rec.get("caller_pane", caller["pane"]) == caller["pane"]
-           and rec.get("caller_grant_id", caller["grant_id"]) == caller["grant_id"])
-    if "caller_anchor" in rec:
-        _check(h._originator_anchor_ok(rec))
-    if "target_binding_key" in rec or "target_grant_id" in rec:
-        _check(h._remote_target_binding_ok(_modules(h)[0], rec))
-    _check(op in _OPS and rec["machine"] == machine
-           and type(rec["receipt_version"]) is int and rec["receipt_version"] == 2
-           and rec.get("result_policy", "ordinary") == "ordinary"
-           and rec.get("classification") in (None, "ordinary")
-           and not rec.get("protected") and not rec.get("result_protected")
-           and type(timeout_s) in (int, float) and math.isfinite(timeout_s) and timeout_s > 0)
-    anchor_obj = rec.get("target_anchor")
-    anchor_proc = None
-    if anchor_obj is not None or require_anchor:
-        _check(isinstance(anchor_obj, dict)
-               and isinstance(anchor_obj.get("process"), dict))
-        anchor_proc = anchor_obj["process"]
-    data = dict(sid=rec["shortid"], ref=rec["receipt_ref"], card_id=rec["card_id"],
-                target_pane=rec["target_pane"], expires_at=rec["expires_at"])
-    if op in ("ack", "cancel") and anchor_proc is not None:
-        data["expected_process"] = anchor_proc
-    _identity(data)
-    _check(time.time() < data["expires_at"])
-    if op == "register":
-        data.update({k: rec[k] for k in _TARGET})
-        _check(_name(data["target_agent_name"]) and _hex(data["target_session_digest"], 64)
-               and (data["target_terminal_id"] is None or _name(data["target_terminal_id"]))
-               and h._parse_label(data["target_label"]).get("trusted") is True
-               and h._parse_label(data["target_label"]).get("name") == data["target_agent_name"])
-    timeout = min(timeout_s, 10)
-    req = dict(version=2, origin=cfg["self_peer"], receiver=entry["peer"],
-               machine=machine, op=op, nonce=secrets.token_hex(16),
-               deadline=math.ceil(time.time() + timeout + 1), data=data,
-               adapter=entry["adapter_pane"], terminal=entry["adapter_terminal_id"])
+    try:
+        cfg = _config(h)
+        entry = cfg["remotes"][machine]
+        caller = h._caller_actor(strict=True, read_only=True)
+        _check(caller.get("kind") == "trusted_coordinator" and caller.get("binding") == "active"
+               and caller.get("grant_id") and h._controlled_domain_ok(rec)
+               and rec.get("caller_pane", caller["pane"]) == caller["pane"]
+               and rec.get("caller_grant_id", caller["grant_id"]) == caller["grant_id"])
+        if "caller_anchor" in rec:
+            _check(h._originator_anchor_ok(rec))
+        if "target_binding_key" in rec or "target_grant_id" in rec:
+            _check(h._remote_target_binding_ok(_modules(h)[0], rec))
+        _check(op in _OPS and rec["machine"] == machine
+               and type(rec["receipt_version"]) is int and rec["receipt_version"] == 2
+               and rec.get("result_policy", "ordinary") == "ordinary"
+               and rec.get("classification") in (None, "ordinary")
+               and not rec.get("protected") and not rec.get("result_protected")
+               and type(timeout_s) in (int, float) and math.isfinite(timeout_s) and timeout_s > 0)
+        anchor_obj = rec.get("target_anchor")
+        anchor_proc = None
+        if anchor_obj is not None or require_anchor:
+            _check(isinstance(anchor_obj, dict)
+                   and isinstance(anchor_obj.get("process"), dict))
+            anchor_proc = anchor_obj["process"]
+        data = dict(sid=rec["shortid"], ref=rec["receipt_ref"], card_id=rec["card_id"],
+                    target_pane=rec["target_pane"], expires_at=rec["expires_at"])
+        if op in ("ack", "cancel") and anchor_proc is not None:
+            data["expected_process"] = anchor_proc
+        _identity(data)
+        _check(time.time() < data["expires_at"])
+        if op == "register":
+            data.update({k: rec[k] for k in _TARGET})
+            _check(_name(data["target_agent_name"]) and _hex(data["target_session_digest"], 64)
+                   and (data["target_terminal_id"] is None or _name(data["target_terminal_id"]))
+                   and h._parse_label(data["target_label"]).get("trusted") is True
+                   and h._parse_label(data["target_label"]).get("name") == data["target_agent_name"])
+        timeout = min(timeout_s, 10)
+        req = dict(version=2, origin=cfg["self_peer"], receiver=entry["peer"],
+                   machine=machine, op=op, nonce=secrets.token_hex(16),
+                   deadline=math.ceil(time.time() + timeout + 1), data=data,
+                   adapter=entry["adapter_pane"], terminal=entry["adapter_terminal_id"])
+    except PullError as exc:
+        if exc.unsent:
+            raise
+        raise PullError(exc.exit_code, exc.code, definite=exc.definite,
+                        unsent=True) from None
+    except Exception:
+        raise PullError(11, "E_CHANNEL_DENIED", unsent=True) from None
     result = _send(h, machine, entry, req, timeout)
     if result.get("ok") is False:
         if (result.get("reason") == "ready"

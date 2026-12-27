@@ -5784,6 +5784,41 @@ def _pull_mark_failed_release(led, ledger, rec):
     return True
 
 
+def _pull_cleanup_setup_failure(led, ledger, rec, timeout):
+    """Terminate one local registration record that never reached the target."""
+    sid = rec["shortid"]
+    token = rec.get("token")
+    try:
+        current, rerr = _read_controlled_rec_strict(sid)
+    except Exception:
+        current, rerr = None, 8
+    if rerr is None and isinstance(current, dict):
+        if (isinstance(token, str) and token
+                and hmac.compare_digest(str(current.get("token") or ""),
+                                        token)):
+            try:
+                released = _pull_mark_failed_release(led, ledger, rec)
+            except Exception:
+                released = False
+            if released:
+                return fail(8, "task ledger unavailable")
+            return _pull_pending(rec, timeout, "pending_verification")
+        try:
+            led.release_receipt_occupancy(
+                rec["machine"], rec["target_pane"], sid)
+        except Exception:
+            pass
+        return fail(8, "task ledger unavailable")
+    if rerr is None:
+        try:
+            led.release_receipt_occupancy(
+                rec["machine"], rec["target_pane"], sid)
+        except Exception:
+            pass
+        return fail(8, "task ledger unavailable")
+    return _pull_pending(rec, timeout, "pending_verification")
+
+
 def _pull_confirmed_state_matches(sid, rec):
     token = rec.get("token")
     current, rerr = _read_controlled_rec_strict(sid)
@@ -5956,6 +5991,8 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
     ctx = globals()
     rec.pop("target_anchor", None)
     rec.update(delivery="pending", delivery_state="registering")
+    held = False
+    setup_failed = False
     try:
         if not _pull_authorized(rec):
             return _policy_fail("E_TRUST_BINDING")
@@ -5971,18 +6008,25 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
             acquired, _ = led.acquire_receipt_occupancy(machine, pane, sid, rec["expires_at"])
             if not acquired:
                 return fail(6, "target pane already has an active task")
+            held = True
             try:
                 ledger.create_controlled_exclusive(sid, rec)
                 led.write_origin_locator(sid, os.path.realpath(led.state_dir()), rec["expires_at"])
             except Exception:
-                if not os.path.lexists(os.path.join(led.state_dir(), sid + ".json")):
-                    led.release_receipt_occupancy(machine, pane, sid)
-                return fail(8, "task ledger unavailable")
+                setup_failed = True
     except Exception:
+        setup_failed = True
+    if setup_failed and held:
+        return _pull_cleanup_setup_failure(led, ledger, rec, timeout)
+    if setup_failed:
         return fail(8, "task ledger unavailable")
     try:
         registered = pull.exchange(ctx, machine, "register", rec)
     except pull.PullError as exc:
+        if getattr(exc, "unsent", False):
+            if not _pull_mark_failed_release(led, ledger, rec):
+                return _pull_pending(rec, timeout, "pending_verification")
+            return _pull_error(exc)
         if exc.exit_code == 6:
             if not _pull_mark_failed_release(led, ledger, rec):
                 return _pull_pending(rec, timeout, "pending_verification")
