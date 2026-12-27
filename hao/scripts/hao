@@ -2,6 +2,8 @@
 
 import json
 
+import math
+
 import os
 
 import re
@@ -5659,11 +5661,18 @@ def _pull_module():
     return _load_module("hao_pull", "pull.py")
 
 
-def _pull_restricted():
+def _pull_policy_state():
     try:
-        return _pull_module().executor_only(globals())
-    except Exception:
-        return True
+        pull = _pull_module()
+        return pull.config_mode(globals())
+    except Exception as exc:
+        if getattr(exc, "code", None) == "E_TRUST_BINDING":
+            return "trust_invalid"
+        return "invalid"
+
+
+def _pull_restricted():
+    return _pull_policy_state() not in ("absent", "origin")
 
 
 def _pull_error(exc):
@@ -5730,6 +5739,161 @@ def _pull_pending(rec, timeout, status):
     return fail(8, msg)
 
 
+def _pull_mark_failed_release(led, ledger, rec):
+    sid = rec["shortid"]
+    try:
+        ledger.mark_controlled_failed(
+            sid, rec["token"], delivery="failed",
+            delivery_state="not_delivered")
+    except Exception:
+        pass
+    try:
+        led.release_receipt_occupancy(rec["machine"], rec["target_pane"], sid)
+    except Exception:
+        pass
+    try:
+        led.remove_origin_locator(sid)
+    except Exception:
+        pass
+
+
+def _pull_compensate_preprompt(ledger, rec, timeout, failure_code):
+    """Prompt was definitely not sent: cancel the registered generation first."""
+    pull = _pull_module()
+    sid = rec["shortid"]
+    try:
+        result = pull.exchange(globals(), rec["machine"], "cancel", rec,
+                               timeout_s=5)
+    except Exception:
+        try:
+            ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+        except Exception:
+            pass
+        return _pull_pending(rec, timeout, "pending_verification")
+    if (not isinstance(result, dict) or result.get("ok") is not True
+            or result.get("status") != "cancelled"):
+        try:
+            ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+        except Exception:
+            pass
+        return _pull_pending(rec, timeout, "pending_verification")
+    led = _load_module("hao_ledger", "ledger.py")
+    _pull_mark_failed_release(led, ledger, rec)
+    if failure_code == "prompt_not_delivered":
+        return fail(8, "remote prompt was not delivered")
+    return _policy_fail(failure_code or "E_TRUST_BINDING")
+
+
+def _pull_cancel_remote(rec):
+    """Return 0 only when R confirmed the original v2 generation cancelled."""
+    if (not isinstance(rec, dict) or rec.get("receipt_version") != 2
+            or rec.get("record_kind") != "trusted_peer"
+            or rec.get("status") != "running"):
+        return 0
+    machine = rec.get("machine")
+    if not isinstance(machine, str) or not machine:
+        return 11
+    if not _pull_authorized(rec):
+        return 11
+    pull = _pull_module()
+    try:
+        result = pull.exchange(globals(), machine, "cancel", rec, timeout_s=5)
+    except pull.PullError as exc:
+        if exc.code == "E_TASK_READY" or exc.exit_code == 6:
+            return 6
+        if exc.exit_code == 8:
+            return 8
+        return 11
+    except Exception:
+        return 8
+    if (isinstance(result, dict) and result.get("ok") is True
+            and result.get("status") == "cancelled"):
+        return 0
+    return 11
+
+
+def _pull_reconcile_seat(led, machine, pane):
+    """Import/reverify a ready previous v2 task and release its exact sid seat."""
+    try:
+        entry = led.read_receipt_occupancy(machine, pane)
+    except Exception:
+        entry = None
+    if not isinstance(entry, dict):
+        return None
+    sid = entry.get("sid")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{12}", sid):
+        return None
+    exp = entry.get("expires_at")
+    if (isinstance(exp, (bool, type(None)))
+            or not isinstance(exp, (int, float)) or not math.isfinite(exp)
+            or time.time() >= exp):
+        return None
+    old_real = led._origin_ledger_dir_safe(entry.get("ledger_dir"))
+    if old_real is None:
+        return None
+    try:
+        locator = led.read_origin_locator(sid)
+    except Exception:
+        locator = None
+    if (not isinstance(locator, dict) or locator.get("sid") != sid):
+        return None
+    loc_dir = led._origin_ledger_dir_safe(locator.get("ledger_dir"))
+    if (loc_dir is None
+            or os.path.realpath(loc_dir) != os.path.realpath(old_real)):
+        return None
+    old_rec = _review_task_record_read(loc_dir, sid)
+    if not isinstance(old_rec, dict):
+        return None
+    try:
+        domain = led.trust_domain_id()
+    except Exception:
+        return None
+    if (old_rec.get("record_kind") != "trusted_peer"
+            or old_rec.get("receipt_version") != 2
+            or old_rec.get("shortid") != sid
+            or old_rec.get("machine") != machine
+            or old_rec.get("target_machine", machine) != machine
+            or old_rec.get("target_pane") != pane
+            or old_rec.get("target", pane) != pane
+            or old_rec.get("domain_id") != domain
+            or old_rec.get("status") not in ("running", "done")):
+        return None
+    if old_rec.get("status") == "running":
+        if (old_rec.get("summary") is not None
+                or old_rec.get("reply_version") is not None):
+            return None
+    elif (old_rec.get("reply_version") != 1
+          or not isinstance(old_rec.get("summary"), str)):
+        return None
+    had = "HAO_STATE_DIR" in os.environ
+    old_env = os.environ.get("HAO_STATE_DIR")
+    os.environ["HAO_STATE_DIR"] = loc_dir
+    try:
+        if not _pull_authorized(old_rec):
+            return None
+        if old_rec.get("status") == "running":
+            kind, _rc, _result = _pull_import_probe(old_rec, None)
+            if kind != "imported":
+                return None
+        else:
+            if _pull_remote_verify_done(old_rec, None) is not None:
+                return None
+    except Exception:
+        return None
+    finally:
+        if had and old_env is not None:
+            os.environ["HAO_STATE_DIR"] = old_env
+        else:
+            os.environ.pop("HAO_STATE_DIR", None)
+    try:
+        released = led.release_receipt_occupancy(machine, pane, sid)
+    except Exception:
+        released = False
+    if not released:
+        return None
+    return sid
+
+
 def _dispatch_pull(rec, prompt, rework, wait, timeout):
     led = _load_module("hao_ledger", "ledger.py")
     ledger = led.Ledger()
@@ -5741,6 +5905,10 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
     try:
         if not _pull_authorized(rec):
             return _policy_fail("E_TRUST_BINDING")
+        try:
+            _pull_reconcile_seat(led, machine, pane)
+        except Exception:
+            pass
         with _trust_mutation_lock():
             if not _pull_authorized(rec, locked=True):
                 return _policy_fail("E_TRUST_AUTHORITY")
@@ -5763,31 +5931,40 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
         if registered["status"] != "registered":
             return _pull_pending(rec, timeout, "registration_unverified")
         process = registered["target_process"]
+        rec["target_anchor"] = {"process": process}
         if rework is not None and not _rework_target_matches(
                 rework.get("target_snapshot"), pane=pane, label=rec["target_label"],
                 agent_name=rec["target_agent_name"], agent_kind=rec["target_agent_kind"],
                 target_grant_id=rec["target_grant_id"], session_digest=rec["target_session_digest"],
                 terminal_id=rec["target_terminal_id"], proc_sample=process, kind="trusted_peer"):
-            return _policy_fail("E_TRUST_BINDING")
+            return _pull_compensate_preprompt(
+                ledger, rec, timeout, "E_TRUST_BINDING")
         if not _pull_authorized(rec):
-            return _policy_fail("E_TRUST_BINDING")
+            return _pull_compensate_preprompt(
+                ledger, rec, timeout, "E_TRUST_BINDING")
+        arm_rejected = False
         with _trust_mutation_lock():
             if not _pull_authorized(rec, locked=True):
-                return _policy_fail("E_TRUST_AUTHORITY")
-            def arm(current, now):
-                if (current.get("status") != "running" or current.get("delivery") != "pending"
-                        or current.get("receipt_ref") != rec["receipt_ref"]
-                        or current.get("token") != rec["token"] or now >= rec["expires_at"]):
-                    raise ValueError("task changed")
-                current.update(target_anchor={"process": process}, delivery="sent",
-                               delivery_state="pending_verification", updated=now)
-                return None, True
-            ledger._controlled_txn(sid, arm)
+                arm_rejected = True
+            else:
+                def arm(current, now):
+                    if (current.get("status") != "running" or current.get("delivery") != "pending"
+                            or current.get("receipt_ref") != rec["receipt_ref"]
+                            or current.get("token") != rec["token"] or now >= rec["expires_at"]):
+                        raise ValueError("task changed")
+                    current.update(target_anchor={"process": process}, delivery="sent",
+                                   delivery_state="pending_verification", updated=now)
+                    return None, True
+                ledger._controlled_txn(sid, arm)
+        if arm_rejected:
+            return _pull_compensate_preprompt(
+                ledger, rec, timeout, "E_TRUST_AUTHORITY")
     except pull.PullError as exc:
         if exc.exit_code == 6:
-            ledger.mark_controlled_failed(sid, rec["token"])
-            led.release_receipt_occupancy(machine, pane, sid)
-            led.remove_origin_locator(sid)
+            _pull_mark_failed_release(led, ledger, rec)
+            return _pull_error(exc)
+        if exc.exit_code == 11 and getattr(exc, "definite", False):
+            _pull_mark_failed_release(led, ledger, rec)
             return _pull_error(exc)
         return _pull_pending(rec, timeout, "registration_unverified")
     except Exception:
@@ -5796,11 +5973,12 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
         rc, out, err = run_herdr(["agent", "prompt", pane, prompt], machine)
         if type(rc) is not int or rc != 0:
             if _remote_prompt_definitely_not_delivered(err, out, rc):
-                pull.exchange(ctx, machine, "cancel", rec)
-                ledger.mark_controlled_failed(sid, rec["token"])
-                led.release_receipt_occupancy(machine, pane, sid)
-                led.remove_origin_locator(sid)
-                return fail(8, "remote prompt was not delivered")
+                return _pull_compensate_preprompt(
+                    ledger, rec, timeout, "prompt_not_delivered")
+            try:
+                ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+            except Exception:
+                pass
             return _pull_pending(rec, timeout, "pending_verification")
         def confirmed(current, now):
             if current.get("receipt_ref") != rec["receipt_ref"] or current.get("status") != "running":
@@ -6560,7 +6738,11 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         if _boundary_mode_state()[0] != "default":
             return _policy_fail("E_CONTRACT_INVALID")
         try:
-            led_mod.ensure_task_dir()
+            if private:
+                led_mod.ensure_task_dir(private=True)
+                led_mod.validate_private_results_dir()
+            else:
+                led_mod.ensure_task_dir()
         except Exception:
             return fail(8, "task ledger unavailable")
         try:
@@ -6747,6 +6929,9 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 fields = _apply_rework_task_fields(
                     fields, task_spec, task_explicit, card_info["card_id"],
                     rework_meta)
+                if private:
+                    fields["result_handle"] = (
+                        led_mod.new_private_result_handle())
                 prompt_task = (task_spec.get("objective")
                                if isinstance(task_spec, dict)
                                and isinstance(task_spec.get("objective"), str)
@@ -8310,10 +8495,12 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             card=None, card_fields=None, card_stdin=False, thread=None,
             feedback=None, task=False, task_spec=None, task_explicit=False,
             rework_meta=None, protect_result=False):
-    try:
-        if _pull_module().executor_only(globals()):
-            return _policy_fail("E_ROUTE_DENIED")
-    except Exception:
+    pull_state = _pull_policy_state()
+    if pull_state == "executor":
+        return _policy_fail("E_ROUTE_DENIED")
+    if pull_state == "trust_invalid":
+        return _policy_fail("E_TRUST_BINDING")
+    if pull_state == "invalid":
         return fail(8, "ledger write failed: task policy unavailable")
     if protect_result:
         if not task:
@@ -9015,6 +9202,16 @@ def _cancel_controlled(shortid, rec, emit_json=True, state_out=None):
     caller, deny = _controlled_cancel_identity(rec)
     if deny:
         return _policy_fail(deny)
+    if (rec.get("receipt_version") == 2
+            and rec.get("record_kind") == "trusted_peer"
+            and rec.get("status") == "running"):
+        remote_rc = _pull_cancel_remote(rec)
+        if remote_rc == 6:
+            return fail(6, f"task {shortid} is already done")
+        if remote_rc == 8:
+            return fail(8, "remote task cancellation unavailable")
+        if remote_rc != 0:
+            return _pull_error(_pull_module().PullError(11))
     try:
         with _trust_mutation_lock():
             caller2, deny2 = _controlled_cancel_identity(
@@ -9632,6 +9829,17 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                     print(_TRUST_BINDING_MESSAGES["changed"],
                           file=sys.stderr)
                     return _policy_fail("E_TRUST_AUTHORITY")
+        for _sid, _rec in candidates:
+            if (_rec.get("receipt_version") == 2
+                    and _rec.get("record_kind") == "trusted_peer"
+                    and _rec.get("status") == "running"):
+                remote_rc = _pull_cancel_remote(_rec)
+                if remote_rc == 6:
+                    return fail(6, f"task {_sid} is already done")
+                if remote_rc == 8:
+                    return fail(8, "remote task cancellation unavailable")
+                if remote_rc != 0:
+                    return _pull_error(_pull_module().PullError(11))
     kill_set = set(kill_pids)
     for p in leftovers:
         p["will_end"] = p["pid"] in kill_set
@@ -11962,7 +12170,11 @@ def _review_authorize(rec, in_trust_lock=False, emit=True):
             return _review_error(11, "policy_blocked")
         return 11
 
-    if rec.get("caller_pane") == rec.get("target_pane"):
+    if (rec.get("caller_pane") == rec.get("target_pane")
+            and rec.get("caller_machine")
+            == (rec.get("target_machine")
+                if rec.get("target_machine") is not None
+                else rec.get("machine"))):
         return _deny()
     try:
         led = _load_module("hao_ledger", "ledger.py")
@@ -12941,6 +13153,41 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
     return _review_error(rc_out, "rework_dispatch_failed")
 
 
+def _review_resolve_t_dir(sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    cur = led.state_dir()
+    try:
+        cur_real = os.path.realpath(cur)
+    except Exception:
+        cur_real = cur
+    if os.path.lexists(os.path.join(cur, sid + ".json")):
+        return cur
+    try:
+        if led.review_validate_by_sid_dir(cur) and os.path.lexists(
+                led.review_by_sid_path(cur, sid)):
+            return cur
+    except Exception:
+        return cur
+    try:
+        locator = led.read_origin_locator(sid)
+    except Exception:
+        locator = None
+    if not isinstance(locator, dict) or locator.get("sid") != sid:
+        return cur
+    target = led._origin_ledger_dir_safe(locator.get("ledger_dir"))
+    if target is None or target == cur_real:
+        return cur
+    if os.path.lexists(os.path.join(target, sid + ".json")):
+        return target
+    try:
+        if (led.review_validate_by_sid_dir(target)
+                and os.path.lexists(led.review_by_sid_path(target, sid))):
+            return target
+    except Exception:
+        pass
+    return cur
+
+
 def cmd_review(shortid, action):
     if _pull_restricted():
         return _policy_fail("E_ROUTE_DENIED")
@@ -12952,26 +13199,45 @@ def cmd_review(shortid, action):
     except ValueError:
         return _review_error(2, "invalid_review", field="shortid",
                              expected="12-hex shortid or hao- token")
-    ctx, err = _review_load_ctx(sid)
-    if err is not None:
-        return err
-    auth_err = _review_authorize(ctx["rec"], in_trust_lock=False)
-    if auth_err is not None:
-        return auth_err
-    if action == "show":
-        return _review_show(ctx)
-    norm, inp_err = _review_read_input(action, ctx["rec"])
-    if inp_err is not None:
-        return inp_err
-    digest = _review_mod().decision_digest(norm)
-    if action == "hold":
-        return _review_hold(ctx["t_dir"], ctx["root_sid"], sid,
-                            ctx["rec"], norm, digest)
-    if action == "accept":
-        return _review_accept(ctx["t_dir"], ctx["root_sid"], sid,
+    led = _load_module("hao_ledger", "ledger.py")
+    target_dir = _review_resolve_t_dir(sid)
+    try:
+        cur_real = os.path.realpath(led.state_dir())
+        tgt_real = os.path.realpath(target_dir)
+    except Exception:
+        cur_real = tgt_real = None
+    changed_env = bool(tgt_real and cur_real and tgt_real != cur_real)
+    had = "HAO_STATE_DIR" in os.environ
+    old_env = os.environ.get("HAO_STATE_DIR")
+    if changed_env:
+        os.environ["HAO_STATE_DIR"] = target_dir
+    try:
+        ctx, err = _review_load_ctx(sid)
+        if err is not None:
+            return err
+        auth_err = _review_authorize(ctx["rec"], in_trust_lock=False)
+        if auth_err is not None:
+            return auth_err
+        if action == "show":
+            return _review_show(ctx)
+        norm, inp_err = _review_read_input(action, ctx["rec"])
+        if inp_err is not None:
+            return inp_err
+        digest = _review_mod().decision_digest(norm)
+        if action == "hold":
+            return _review_hold(ctx["t_dir"], ctx["root_sid"], sid,
+                                ctx["rec"], norm, digest)
+        if action == "accept":
+            return _review_accept(ctx["t_dir"], ctx["root_sid"], sid,
+                                  ctx["rec"], norm, digest)
+        return _review_rework(ctx["t_dir"], ctx["root_sid"], sid,
                               ctx["rec"], norm, digest)
-    return _review_rework(ctx["t_dir"], ctx["root_sid"], sid,
-                          ctx["rec"], norm, digest)
+    finally:
+        if changed_env:
+            if had and old_env is not None:
+                os.environ["HAO_STATE_DIR"] = old_env
+            else:
+                os.environ.pop("HAO_STATE_DIR", None)
 
 
 def _status_review_summary(led):
@@ -13939,15 +14205,22 @@ def main(argv=None):
     try:
         globals()["_DONE_RELOCATED_SKIP_TIDY"] = False
         result = None
-        if cmd != "ask" and _pull_restricted() and (cmd not in ("done", "status", "doctor")
-                                                  or getattr(args, "machine", None)):
-            result = _policy_fail("E_ROUTE_DENIED")
+        pull_state = _pull_policy_state()
+        if cmd != "ask" and pull_state not in ("absent", "origin") and (
+                cmd not in ("done", "status", "doctor")
+                or getattr(args, "machine", None)):
+            result = _policy_fail(
+                "E_TRUST_BINDING" if pull_state == "trust_invalid"
+                else "E_ROUTE_DENIED")
         if result is None:
             result = _explicit_name_local_precheck(cmd, args)
         if result is None and cmd == "ask":
             result = _prepare_task_input_for_args(args)
-            if result is None and getattr(args, "machine", None) and _pull_restricted():
-                result = _policy_fail("E_ROUTE_DENIED")
+            if (result is None and getattr(args, "machine", None)
+                    and pull_state not in ("absent", "origin")):
+                result = _policy_fail(
+                    "E_TRUST_BINDING" if pull_state == "trust_invalid"
+                    else "E_ROUTE_DENIED")
         if result is None and cmd == "ask" and getattr(args, "machine", None):
             if getattr(args, "classification", None) == "sensitive":
                 try:

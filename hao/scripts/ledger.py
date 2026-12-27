@@ -1517,6 +1517,45 @@ def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
             8, "E_ROUTE_DENIED", "bad_record") from exc
 
 
+def read_receipt_occupancy(machine_id, target_pane):
+    """Read one domain occupancy owner entry without creating any path."""
+    try:
+        key = _occupancy_key(machine_id, target_pane)
+        if key is None:
+            return None
+        base = trust_dir()
+        st = os.lstat(base)
+        if not _is_private_0700_dir(st):
+            return None
+        dir_path = os.path.join(base, RECEIPT_OCCUPANCY_DIR)
+        dst = os.lstat(dir_path)
+        if not _is_private_0700_dir(dst):
+            return None
+        path = os.path.join(dir_path, "occ-" + key + ".json")
+        raw = _read_private_raw_file(path, "receipt occupancy")
+        if raw is None:
+            return None
+        entry = json.loads(raw.decode("utf-8"),
+                           object_pairs_hook=_trust_binding_pairs)
+        if (not isinstance(entry, dict)
+                or entry.get("version") != 1
+                or isinstance(entry.get("version"), bool)
+                or entry.get("key") != key
+                or entry.get("machine_id") != machine_id
+                or entry.get("target_pane") != target_pane
+                or not isinstance(entry.get("sid"), str)
+                or not entry.get("sid")
+                or not isinstance(entry.get("ledger_dir"), str)
+                or not os.path.isabs(entry.get("ledger_dir"))
+                or isinstance(entry.get("expires_at"), bool)
+                or not isinstance(entry.get("expires_at"), (int, float))
+                or not math.isfinite(entry.get("expires_at"))):
+            return None
+        return entry
+    except Exception:
+        return None
+
+
 def release_receipt_occupancy(machine_id, target_pane, sid):
     """Best-effort release of one occupancy record; never raises."""
     try:
@@ -2626,19 +2665,132 @@ def _review_dir_safe(path, missing_ok=False):
     return True
 
 
+_PRIVATE_HANDLE_RE = re.compile(r"^pr-[0-9a-f]{32}$")
+
+
+def new_private_result_handle():
+    return "pr-" + os.urandom(16).hex()
+
+
+def _private_results_dir(create=False):
+    base = state_dir()
+    try:
+        ensure_task_dir(private=True)
+        ost = os.lstat(base)
+    except Exception as exc:
+        raise _review_bad() from exc
+    if not _is_private_0700_dir(ost):
+        raise _review_bad()
+    directory = os.path.join(base, ".private-results")
+    try:
+        st = os.lstat(directory)
+    except FileNotFoundError:
+        if not create:
+            return directory
+        try:
+            directory, created = _review_ensure_one(base, ".private-results")
+            if created:
+                _raw_fsync_dir(base)
+            st = os.lstat(directory)
+        except ControlledTransitionError:
+            raise
+        except Exception as exc:
+            raise _review_bad() from exc
+    except OSError as exc:
+        raise _review_bad() from exc
+    if not _is_private_0700_dir(st):
+        raise _review_bad()
+    return directory
+
+
+def validate_private_results_dir():
+    """Validate the task dir and any existing .private-results before writes."""
+    _private_results_dir(create=False)
+    return True
+
+
+def _safe_remove_private_body(base, handle):
+    """Remove one known private body only under safe private storage."""
+    if not isinstance(handle, str) or _PRIVATE_HANDLE_RE.fullmatch(handle) is None:
+        return False
+    try:
+        base = os.path.abspath(base)
+    except Exception:
+        return False
+    try:
+        bst = os.lstat(base)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not _is_private_0700_dir(bst):
+        return False
+    directory = os.path.join(base, ".private-results")
+    fd = None
+    try:
+        try:
+            dst = os.lstat(directory)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if not _is_private_0700_dir(dst):
+            return False
+        flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(directory, flags)
+        fst = os.fstat(fd)
+        if (not _is_private_0700_dir(fst)
+                or fst.st_dev != dst.st_dev or fst.st_ino != dst.st_ino):
+            return False
+        name = handle + ".body"
+        try:
+            st = os.lstat(name, dir_fd=fd)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_nlink != 1):
+            return False
+        try:
+            os.unlink(name, dir_fd=fd)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _save_private_result(rec, summary):
     try:
-        base = state_dir()
-        _review_dir_safe(base, missing_ok=False)
-        directory, created = _review_ensure_one(base, ".private-results")
-        if created:
-            _raw_fsync_dir(base)
-        handle = "pr-" + os.urandom(16).hex()
+        handle = rec.get("result_handle")
+        if (not isinstance(handle, str)
+                or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
+            handle = new_private_result_handle()
+        directory = _private_results_dir(create=True)
         raw = summary.encode("utf-8")
         _raw_atomic_write_file(directory, handle + ".body", raw)
         _raw_fsync_dir(directory)
         rec.update(result_handle=handle, result_protected=True,
                    private_sha256=hashlib.sha256(raw).hexdigest())
+    except ControlledTransitionError as exc:
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "private_store") from exc
     except Exception as exc:
         raise ControlledTransitionError(8, "E_ROUTE_DENIED", "private_store") from exc
 
@@ -2646,12 +2798,14 @@ def _save_private_result(rec, summary):
 def _verify_private_result(rec):
     try:
         handle = rec["result_handle"]
-        if not re.fullmatch(r"pr-[0-9a-f]{32}", handle):
+        if (not isinstance(handle, str)
+                or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
             raise ValueError("invalid handle")
-        directory = os.path.join(state_dir(), ".private-results")
-        _review_dir_safe(directory, missing_ok=False)
+        directory = _private_results_dir(create=False)
         path = os.path.join(directory, handle + ".body")
-        if os.lstat(path).st_nlink != 1:
+        st = os.lstat(path)
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or st.st_nlink != 1):
             raise ValueError("invalid links")
         raw = _read_private_raw_file(path, "private result", 16384)
         if not raw or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), rec["private_sha256"]):
@@ -3067,6 +3221,97 @@ def _review_claim_snapshot_binding(t_dir, sid, rec, ev):
                 or expected_snap[key] != ev.get(key)):
             raise _review_claim_bad()
     return True
+
+
+def _cleanup_remove_private_body(base, rec):
+    if not isinstance(rec, dict):
+        return True
+    if not (rec.get("result_protected") is True
+            or rec.get("result_policy") == "private"):
+        return True
+    handle = rec.get("result_handle")
+    if handle is None:
+        return True
+    if (not isinstance(handle, str)
+            or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
+        return False
+    return _safe_remove_private_body(base, handle)
+
+
+def _cleanup_private_round_bodies(base, ttl_s, all_, now):
+    try:
+        bst = os.lstat(base)
+    except OSError:
+        return
+    if not _is_private_0700_dir(bst):
+        return
+    try:
+        if (not review_validate_base(base)
+                or not review_validate_by_sid_dir(base)):
+            return
+        bydir = os.path.join(review_store_dir(base), "by-sid")
+        names = sorted(
+            fn for fn in os.listdir(bydir)
+            if fn.endswith(".json")
+            and _REVIEW_HEX12_RE.fullmatch(fn[:-5]))
+    except Exception:
+        return
+    try:
+        pst = os.lstat(os.path.join(base, ".private-results"))
+    except OSError:
+        return
+    if not _is_private_0700_dir(pst):
+        return
+    for fn in names:
+        sid = fn[:-5]
+        try:
+            ptr = review_read_json(review_by_sid_path(base, sid))
+            if (not isinstance(ptr, dict)
+                    or set(ptr) != {"root_sid", "sid"}
+                    or ptr.get("sid") != sid):
+                continue
+            root = ptr.get("root_sid")
+            if (not isinstance(root, str)
+                    or _REVIEW_HEX12_RE.fullmatch(root) is None):
+                continue
+            if not review_validate_root_dir(base, root):
+                continue
+            rec = review_read_json(review_round_path(base, root, sid))
+            if (not isinstance(rec, dict) or rec.get("sid") != sid
+                    or rec.get("root_sid") != root):
+                continue
+            state = rec.get("review_state")
+            if state not in ("accepted", "rework_requested"):
+                continue
+            if not all_:
+                ts = (rec.get("accepted_at")
+                      if state == "accepted" else rec.get("updated_at"))
+                if (not isinstance(ts, (int, float))
+                        or isinstance(ts, bool) or not math.isfinite(ts)):
+                    ts = rec.get("updated_at")
+                if (not isinstance(ts, (int, float))
+                        or isinstance(ts, bool) or not math.isfinite(ts)):
+                    continue
+                if now - ts <= ttl_s:
+                    continue
+            raw = _read_private_raw_file(
+                os.path.join(base, sid + ".json"), "task record",
+                2 * 1024 * 1024)
+            if raw is None:
+                continue
+            t_rec = json.loads(raw.decode("utf-8"))
+            if (not isinstance(t_rec, dict)
+                    or t_rec.get("status") != "consumed"
+                    or t_rec.get("result_protected") is not True):
+                continue
+            review_claim_verify_loaded(base, sid, rec, t_rec)
+            handle = t_rec.get("result_handle")
+            if (not isinstance(handle, str)
+                    or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
+                continue
+            _safe_remove_private_body(base, handle)
+        except Exception:
+            continue
 
 
 class Ledger:
@@ -3628,7 +3873,8 @@ class Ledger:
                 except OSError:
                     pass
 
-    def mark_controlled_failed(self, shortid, expected_token, delivery="failed"):
+    def mark_controlled_failed(self, shortid, expected_token, delivery="failed",
+                               delivery_state=None):
         """Mark one running controlled record failed after a prompt error."""
         def mutate(rec, ts):
             if rec.get("status") != "running":
@@ -3638,6 +3884,8 @@ class Ledger:
                 raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
             rec["status"] = "cancelled"
             rec["delivery"] = delivery
+            if delivery_state is not None:
+                rec["delivery_state"] = delivery_state
             rec["updated"] = ts
             return ({"changed": True, "status": "cancelled"}, True)
         result = self._controlled_txn(shortid, mutate)
@@ -4221,6 +4469,11 @@ class Ledger:
                                 and not _confirm_clear_and_release_for_record(
                                     base, sid)):
                             continue
+                        if not _cleanup_remove_private_body(base, rec):
+                            stats["kept_protected"] = (
+                                stats.get("kept_protected", 0) + 1)
+                            stats["kept_running"] += 1
+                            continue
                         try:
                             os.remove(path)
                             remove_locator_pointer(sid)
@@ -4275,6 +4528,9 @@ class Ledger:
                                 and not _confirm_clear_and_release_for_record(
                                     base, sid)):
                             continue
+                        if not _cleanup_remove_private_body(base, rec):
+                            stats["kept_running"] += 1
+                            continue
                         try:
                             os.remove(path)
                             stats["removed"] += 1
@@ -4282,6 +4538,7 @@ class Ledger:
                         except OSError:
                             pass
             if not dry_run:
+                _cleanup_private_round_bodies(base, ttl_s, all_, now)
                 for _removed_sid in removed_ids:
                     try:
                         remove_origin_locator(_removed_sid)

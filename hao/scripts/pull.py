@@ -24,11 +24,12 @@ _LIMIT = 65536
 
 
 class PullError(Exception):
-    def __init__(self, exit_code=11, code="E_CHANNEL_DENIED"):
+    def __init__(self, exit_code=11, code="E_CHANNEL_DENIED", definite=False):
         super().__init__(code)
         self.exit_code = exit_code
         self.code = code
         self.unknown = exit_code == 8
+        self.definite = definite
 
 
 def _check(condition):
@@ -70,38 +71,74 @@ def _hex(value, n):
 
 def _config(h):
     led, rc = _modules(h)
-    base = led.trust_dir()
+    try:
+        base = led.trust_dir()
+    except Exception:
+        raise PullError(11, "E_TRUST_BINDING") from None
     path = os.path.join(base, "herdr-pull.json")
     try:
         os.lstat(path)
     except FileNotFoundError:
         return None
-    _check(led._trust_dir_lstat(base) is not None and _hex(led.trust_domain_id(), 32))
-    cfg = rc._strict_json_loads(led._read_private_raw_file(path, "pull", _LIMIT))
-    executor = cfg["executor_only"]
-    table = "origins" if executor else "remotes"
-    _check(set(cfg) == {"self_peer", "version", "executor_only", table}
-           and type(executor) is bool and type(cfg["version"]) is int
-           and cfg["version"] == 2 and _name(cfg["self_peer"])
-           and isinstance(cfg[table], dict) and cfg[table])
-    keys = set()
-    for name, entry in cfg[table].items():
-        extra = {"targets", "machine"} if executor else {"peer", "script"}
-        _check(set(entry) == {"adapter_pane", "adapter_terminal_id", "key"} | extra
-               and _name(name) and _name(entry["adapter_pane"])
-               and _name(entry["adapter_terminal_id"]) and _hex(entry["key"], 64)
-               and entry["key"] not in keys)
-        keys.add(entry["key"])
-        if executor:
-            targets = entry["targets"]
-            _check(_name(entry["machine"]) and name != cfg["self_peer"]
-                   and isinstance(targets, list) and targets and all(map(_name, targets))
-                   and len(targets) == len(set(targets)) and entry["adapter_pane"] not in targets)
-        else:
-            _check(_name(entry["peer"]) and entry["peer"] != cfg["self_peer"]
-                   and re.fullmatch(r"(/[A-Za-z0-9_.-]+)*/scripts/pull\.py", entry["script"])
-                   and os.path.normpath(entry["script"]) == entry["script"])
+    except Exception:
+        try:
+            led._trust_dir_lstat(base)
+        except Exception:
+            raise PullError(11, "E_TRUST_BINDING") from None
+        raise PullError(11, "E_ROUTE_DENIED") from None
+    try:
+        _check(led._trust_dir_lstat(base) is not None
+               and _hex(led.trust_domain_id(), 32))
+    except PullError:
+        raise
+    except Exception:
+        raise PullError(11, "E_TRUST_BINDING") from None
+    try:
+        cfg = rc._strict_json_loads(
+            led._read_private_raw_file(path, "pull", _LIMIT))
+        executor = cfg["executor_only"]
+        table = "origins" if executor else "remotes"
+        _check(set(cfg) == {"self_peer", "version", "executor_only", table}
+               and type(executor) is bool and type(cfg["version"]) is int
+               and cfg["version"] == 2 and _name(cfg["self_peer"])
+               and isinstance(cfg[table], dict) and cfg[table])
+        keys = set()
+        for name, entry in cfg[table].items():
+            extra = {"targets", "machine"} if executor else {"peer", "script"}
+            _check(set(entry) == {"adapter_pane", "adapter_terminal_id", "key"} | extra
+                   and _name(name) and _name(entry["adapter_pane"])
+                   and _name(entry["adapter_terminal_id"]) and _hex(entry["key"], 64)
+                   and entry["key"] not in keys)
+            keys.add(entry["key"])
+            if executor:
+                targets = entry["targets"]
+                _check(_name(entry["machine"]) and name != cfg["self_peer"]
+                       and isinstance(targets, list) and targets and all(map(_name, targets))
+                       and len(targets) == len(set(targets)) and entry["adapter_pane"] not in targets)
+            else:
+                _check(_name(entry["peer"]) and entry["peer"] != cfg["self_peer"]
+                       and re.fullmatch(r"(/[A-Za-z0-9_.-]+)*/scripts/pull\.py", entry["script"])
+                       and os.path.normpath(entry["script"]) == entry["script"])
+    except PullError:
+        raise
+    except Exception:
+        raise PullError(11, "E_ROUTE_DENIED") from None
     return cfg
+
+
+def config_mode(h):
+    """Return absent/executor/origin; fail closed when config is unreadable."""
+    if isinstance(h, dict):
+        h = SimpleNamespace(**h)
+    try:
+        cfg = _config(h)
+    except PullError:
+        raise
+    except Exception:
+        raise PullError(11, "E_ROUTE_DENIED") from None
+    if cfg is None:
+        return "absent"
+    return "executor" if cfg["executor_only"] else "origin"
 
 
 @_public
@@ -275,7 +312,12 @@ def _seat_free(led, rc, directory, target):
 def _operate(h, req, pinned):
     led, rc = _modules(h)
     data, op = req["data"], req["op"]
-    _check(set(data) == (_ID | _TARGET if op == "register" else _ID))
+    extra = {"expected_process"} if op in ("ack", "cancel") else set()
+    if op == "register":
+        _check(set(data) == (_ID | _TARGET))
+    else:
+        _check(_ID <= set(data)
+               and (set(data) - _ID) <= extra)
     _identity(data)
     _check(time.time() < data["expires_at"] <= time.time() + 3600)
     directory = rc._ensure_receipts_dir(led.trust_dir())
@@ -283,7 +325,8 @@ def _operate(h, req, pinned):
     with rc._registry_lock(directory, ".pull"):
         _reserve_nonce(led, rc, directory, req)
         reg = _read(led, rc, directory, sid)
-        binding = dict(data, **pinned)
+        op_data = {k: v for k, v in data.items() if k != "expected_process"}
+        binding = dict(op_data, **pinned)
         if reg is None:
             _check(op == "register" and not os.path.lexists(
                 os.path.join(led.state_dir(), sid + ".json")))
@@ -293,9 +336,16 @@ def _operate(h, req, pinned):
             _write(led, directory, reg)
         else:
             _check(all(reg[k] == v for k, v in binding.items()))
+            if op in ("ack", "cancel") and "expected_process" in data:
+                expected = data["expected_process"]
+                _check(isinstance(expected, dict)
+                       and h._process_generation_matches(
+                           expected, reg.get("target_process")))
             if op in ("register", "status", "fetch"):
                 _live(h, reg)
         if op in ("ack", "cancel"):
+            if op == "cancel" and reg["status"] == "ready":
+                raise PullError(11, "E_TASK_READY")
             previous, new = (("ready", "acked") if op == "ack"
                              else ("registered", "cancelled"))
             if reg["status"] == previous:
@@ -335,6 +385,8 @@ def _handle(h, frame):
         result = _operate(h, req, _binding(h, cfg, entry, req["origin"]))
     except PullError as exc:
         result = dict(ok=False, exit=exc.exit_code)
+        if exc.code == "E_TASK_READY" and exc.exit_code == 11:
+            result["reason"] = "ready"
     response = dict(request_hash=hashlib.sha256(frame.encode()).hexdigest(), result=result)
     return _PREFIX + req["nonce"] + ":" + _pack(key, b"response:", response)
 
@@ -387,7 +439,7 @@ def _send(h, machine, entry, req, timeout):
 
 
 @_public
-def exchange(h, machine, op, rec, timeout_s=5):
+def exchange(h, machine, op, rec, timeout_s=5, require_anchor=False):
     """One exchange. Never redispatch or fall back to the v1 return channel."""
     cfg = _config(h)
     entry = cfg["remotes"][machine]
@@ -406,8 +458,16 @@ def exchange(h, machine, op, rec, timeout_s=5):
            and rec.get("classification") in (None, "ordinary")
            and not rec.get("protected") and not rec.get("result_protected")
            and type(timeout_s) in (int, float) and math.isfinite(timeout_s) and timeout_s > 0)
+    anchor_obj = rec.get("target_anchor")
+    anchor_proc = None
+    if anchor_obj is not None or require_anchor:
+        _check(isinstance(anchor_obj, dict)
+               and isinstance(anchor_obj.get("process"), dict))
+        anchor_proc = anchor_obj["process"]
     data = dict(sid=rec["shortid"], ref=rec["receipt_ref"], card_id=rec["card_id"],
                 target_pane=rec["target_pane"], expires_at=rec["expires_at"])
+    if op in ("ack", "cancel") and anchor_proc is not None:
+        data["expected_process"] = anchor_proc
     _identity(data)
     _check(time.time() < data["expires_at"])
     if op == "register":
@@ -423,9 +483,13 @@ def exchange(h, machine, op, rec, timeout_s=5):
                adapter=entry["adapter_pane"], terminal=entry["adapter_terminal_id"])
     result = _send(h, machine, entry, req, timeout)
     if result.get("ok") is False:
+        if (result.get("reason") == "ready"
+                and set(result) == {"ok", "exit", "reason"}
+                and result.get("exit") == 11):
+            raise PullError(11, "E_TASK_READY")
         _check(set(result) == {"ok", "exit"} and type(result["exit"]) is int
                and result["exit"] in (6, 8, 11))
-        raise PullError(result["exit"])
+        raise PullError(result["exit"], definite=True)
     keys = {"ok", "status", "sid", "card_id", "reply_version", "target_process"}
     if op == "register":
         keys |= _TARGET | {"target_name"}
@@ -438,7 +502,7 @@ def exchange(h, machine, op, rec, timeout_s=5):
     elif op in ("ack", "cancel"):
         _check(result["status"] == ("acked" if op == "ack" else "cancelled"))
     proc = result["target_process"]
-    anchor = (rec.get("target_anchor") or {}).get("process", proc)
+    anchor = anchor_proc if anchor_proc is not None else proc
     _check(set(result) == keys and result["ok"] is True and result["status"] in _STATES
            and result["sid"] == data["sid"] and result["card_id"] == data["card_id"]
            and type(result["reply_version"]) is int and result["reply_version"] == 1

@@ -186,8 +186,8 @@ class TestM3DoneLedgerContract(unittest.TestCase):
             def write_done(self, *a, **k):
                 raise OSError("ledger unavailable")
 
-        fake = types.SimpleNamespace(Ledger=UnreadableLedger)
-        with mock.patch.object(hao, "_load_module", return_value=fake):
+        ledger = hao._load_module("hao_ledger", "ledger.py")
+        with mock.patch.object(ledger, "Ledger", UnreadableLedger):
             rc, out, err = run_cli(
                 ["done", "hao-" + "aabbccddeeff" + "0011"])
         self.assertEqual(rc, 0)
@@ -199,8 +199,8 @@ class TestM3DoneLedgerContract(unittest.TestCase):
             def __init__(self, *a, **k):
                 raise OSError("ledger unavailable")
 
-        fake = types.SimpleNamespace(Ledger=CtorBoom)
-        with mock.patch.object(hao, "_load_module", return_value=fake):
+        ledger = hao._load_module("hao_ledger", "ledger.py")
+        with mock.patch.object(ledger, "Ledger", CtorBoom):
             rc, out, err = run_cli(
                 ["done", "hao-" + "aabbccddeeff" + "0011"])
         self.assertEqual(rc, 0)

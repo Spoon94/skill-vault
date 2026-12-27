@@ -2648,13 +2648,54 @@ def _wait_remote_receipt_task(pane_arg, sid, token_arg, timeout, machine):
             os.environ.pop("HAO_STATE_DIR", None)
 
 
-def _pull_import(rec, deadline):
-    """Import a shareable result into the origin ledger without claiming it."""
+def _pull_target_anchor_ok(rec):
+    anchor = rec.get("target_anchor") if isinstance(rec, dict) else None
+    proc = anchor.get("process") if isinstance(anchor, dict) else None
+    return isinstance(proc, dict) and bool(proc)
+
+
+def _pull_fetch_result_ok(rec, result):
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return False
+    if result.get("status") != "ready":
+        return False
+    if (result.get("sid") != rec.get("shortid")
+            or result.get("card_id") != rec.get("card_id")):
+        return False
+    summary = result.get("summary")
+    body_sha = result.get("body_sha256")
+    if not isinstance(summary, str) or not isinstance(body_sha, str):
+        return False
+    try:
+        digest = hashlib.sha256(summary.encode("utf-8")).hexdigest()
+    except Exception:
+        return False
+    if not hmac.compare_digest(digest, body_sha):
+        return False
+    anchor = rec.get("target_anchor")
+    proc = anchor.get("process") if isinstance(anchor, dict) else None
+    if not isinstance(proc, dict) or not proc:
+        return False
+    try:
+        if not _process_generation_matches(proc, result.get("target_process")):
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def _pull_remote_verify_done(rec, deadline=None):
+    """Revalidate one imported O done record against signed R proof."""
+    if rec.get("receipt_version") != 2:
+        return None
+    if rec.get("status") != "done" or rec.get("delivery") != "sent":
+        return _policy_fail("E_TRUST_BINDING")
+    if not isinstance(rec.get("summary"), str):
+        return _policy_fail("E_ROUTE_DENIED")
+    if not _pull_target_anchor_ok(rec):
+        return _policy_fail("E_TRUST_BINDING")
     pull = _pull_module()
-    led = _load_module("hao_ledger", "ledger.py")
     machine = rec["machine"]
-    if rec.get("delivery") != "sent":
-        return fail(8, "registration unverified; no task prompt was confirmed")
     ctx = globals()
     try:
         if not _pull_authorized(rec):
@@ -2662,23 +2703,62 @@ def _pull_import(rec, deadline):
         remaining = min(5, deadline - time.time()) if deadline else 5
         if remaining <= 0:
             return fail(4, "wait timed out")
-        status = pull.exchange(ctx, machine, "status", rec, timeout_s=remaining)
-        if status["status"] == "registered":
-            time.sleep(min(0.25, remaining))
-            return None
-        if status["status"] != "ready" or not _pull_authorized(rec):
-            return _policy_fail("E_ROUTE_DENIED")
-        remaining = min(5, deadline - time.time()) if deadline else 5
-        if remaining <= 0:
-            return fail(4, "wait timed out")
-        result = pull.exchange(ctx, machine, "fetch", rec, timeout_s=remaining)
+        result = pull.exchange(ctx, machine, "fetch", rec,
+                               timeout_s=remaining, require_anchor=True)
         if not _pull_authorized(rec):
             return _policy_fail("E_TRUST_AUTHORITY")
         if deadline and time.time() >= deadline:
             return fail(4, "wait timed out")
+    except pull.PullError as exc:
+        return _pull_error(exc)
+    except Exception:
+        return fail(8, "remote result unavailable")
+    if not _pull_fetch_result_ok(rec, result):
+        return _policy_fail("E_TRUST_BINDING")
+    if rec.get("reply_version") != result.get("reply_version"):
+        return _policy_fail("E_TRUST_BINDING")
+    if rec.get("summary") != result.get("summary"):
+        return _policy_fail("E_TRUST_BINDING")
+    return None
+
+
+def _pull_import_probe(rec, deadline=None):
+    """Probe once and import a ready v2 result as done without ACK/claim."""
+    pull = _pull_module()
+    led = _load_module("hao_ledger", "ledger.py")
+    machine = rec["machine"]
+    if rec.get("delivery") != "sent":
+        return "error", fail(
+            8, "registration unverified; no task prompt was confirmed"), None
+    ctx = globals()
+    try:
+        if not _pull_authorized(rec):
+            return "error", _policy_fail("E_TRUST_AUTHORITY"), None
+        if not _pull_target_anchor_ok(rec):
+            return "error", _policy_fail("E_TRUST_BINDING"), None
+        remaining = min(5, deadline - time.time()) if deadline else 5
+        if remaining <= 0:
+            return "error", fail(4, "wait timed out"), None
+        status = pull.exchange(ctx, machine, "status", rec,
+                               timeout_s=remaining, require_anchor=True)
+        if status["status"] == "registered":
+            return "pending", None, None
+        if status["status"] != "ready" or not _pull_authorized(rec):
+            return "error", _policy_fail("E_ROUTE_DENIED"), None
+        remaining = min(5, deadline - time.time()) if deadline else 5
+        if remaining <= 0:
+            return "error", fail(4, "wait timed out"), None
+        result = pull.exchange(ctx, machine, "fetch", rec,
+                               timeout_s=remaining, require_anchor=True)
+        if not _pull_authorized(rec):
+            return "error", _policy_fail("E_TRUST_AUTHORITY"), None
+        if deadline and time.time() >= deadline:
+            return "error", fail(4, "wait timed out"), None
+        if not _pull_fetch_result_ok(rec, result):
+            return "error", _policy_fail("E_TRUST_BINDING"), None
         with _trust_mutation_lock():
             if not _pull_authorized(rec, locked=True):
-                return _policy_fail("E_TRUST_AUTHORITY")
+                return "error", _policy_fail("E_TRUST_AUTHORITY"), None
             led.Ledger().complete_controlled_once(
                 rec["shortid"], expected_kind="trusted_peer", expected_token=rec["token"],
                 expected_caller_grant_id=rec["caller_grant_id"],
@@ -2688,19 +2768,35 @@ def _pull_import(rec, deadline):
                     "target_anchor", "target_session_digest", "target_terminal_id", "domain_id")},
                 summary=result["summary"])
     except pull.PullError as exc:
-        return _pull_error(exc)
+        return "error", _pull_error(exc), None
     except led.ControlledTransitionError as exc:
         if exc.exit_code == 3:
-            return fail(3, "task already consumed")
+            return "error", fail(3, "task already consumed"), None
         if exc.exit_code == 11:
             current, err = _read_controlled_rec_strict(rec["shortid"])
             if not err and current and current.get("status") == "done":
-                return None
-            return _policy_fail("E_ROUTE_DENIED")
-        return fail(8, "task ledger unavailable")
+                return "imported", None, result
+            return "error", _policy_fail("E_ROUTE_DENIED"), None
+        return "error", fail(8, "task ledger unavailable"), None
     except Exception:
-        return fail(8, "remote result unavailable")
-    return None
+        return "error", fail(8, "remote result unavailable"), None
+    return "imported", None, result
+
+
+def _pull_import(rec, deadline):
+    """Import a shareable result into the origin ledger without claiming it."""
+    if rec.get("delivery") != "sent":
+        return fail(8, "registration unverified; no task prompt was confirmed")
+    kind, rc, _result = _pull_import_probe(rec, deadline)
+    if kind == "pending":
+        remaining = min(5, deadline - time.time()) if deadline else 5
+        if remaining <= 0:
+            return fail(4, "wait timed out")
+        time.sleep(min(0.25, remaining))
+        return None
+    if kind == "imported":
+        return None
+    return rc
 
 
 def _pull_ack(rec):
@@ -2709,7 +2805,8 @@ def _pull_ack(rec):
     try:
         if not _pull_authorized(rec):
             return
-        _pull_module().exchange(globals(), rec["machine"], "ack", rec)
+        _pull_module().exchange(globals(), rec["machine"], "ack", rec,
+                                require_anchor=True)
         def clear(current, now):
             marker = current.get("pull_ack")
             if (current.get("status") != "consumed" or not marker
@@ -2833,8 +2930,9 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
     if not clean.strip():
         return _policy_fail("E_ROUTE_DENIED")
     if pull:
-        if not _pull_authorized(rec):
-            return _policy_fail("E_TRUST_BINDING")
+        rc_proof = _pull_remote_verify_done(rec, deadline)
+        if rc_proof is not None:
+            return rc_proof
     else:
         rcpt = _load_module("hao_receipt", "receipt.py")
         try:
@@ -2873,21 +2971,27 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
                 claim_ev, rfail = _prepare_claim_review(rec)
                 if rfail is not None:
                     return rfail
+            claim_snapshot = {
+                "caller_pane": rec.get("caller_pane"),
+                "target_pane": rec.get("target_pane"),
+                "machine": rec.get("machine"),
+                "created": rec.get("created"),
+                "expires_at": rec.get("expires_at"),
+                "receipt_version": rec["receipt_version"],
+                "summary": summary,
+            }
+            if pull:
+                for key in ("receipt_ref", "card_id", "target_anchor",
+                            "target_session_digest", "target_terminal_id",
+                            "domain_id"):
+                    claim_snapshot[key] = rec.get(key)
             try:
                 l.claim_and_consume_controlled(
                     sid, expected_kind=kind,
                     expected_token=rec.get("token"),
                     expected_caller_grant_id=rec.get("caller_grant_id"),
                     expected_target_grant_id=rec.get("target_grant_id"),
-                    expected_snapshot={
-                        "caller_pane": rec.get("caller_pane"),
-                        "target_pane": rec.get("target_pane"),
-                        "machine": rec.get("machine"),
-                        "created": rec.get("created"),
-                        "expires_at": rec.get("expires_at"),
-                        "receipt_version": rec["receipt_version"],
-                        "summary": summary,
-                    },
+                    expected_snapshot=claim_snapshot,
                     expected_reply_version=rec.get("reply_version"),
                     review_claim=claim_ev)
             except _led.ControlledTransitionError as exc:

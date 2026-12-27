@@ -63,7 +63,7 @@ class TestPullLifecycle(unittest.TestCase):
         return json.loads(p.stdout) if p.stdout else {}
 
     def ask(self, *args, expected=0):
-        return self.call('o', ['ask', RP.R_PANE, '--machine', RP.M, *args],
+        return self.call('o', ['ask', RP.R_PANE, *args, '--machine', RP.M],
                          self.spec if '--task' in args else b'', expected)
 
     def wait(self, sid, expected=0):
