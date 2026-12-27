@@ -3877,11 +3877,11 @@ class Ledger:
                                delivery_state=None):
         """Mark one running controlled record failed after a prompt error."""
         def mutate(rec, ts):
-            if rec.get("status") != "running":
-                return ({"changed": False, "status": rec.get("status")}, False)
             if not hmac.compare_digest(str(rec.get("token") or ""),
                                        str(expected_token or "")):
                 raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
+            if rec.get("status") != "running":
+                return ({"changed": False, "status": rec.get("status")}, False)
             rec["status"] = "cancelled"
             rec["delivery"] = delivery
             if delivery_state is not None:
@@ -3889,10 +3889,13 @@ class Ledger:
             rec["updated"] = ts
             return ({"changed": True, "status": "cancelled"}, True)
         result = self._controlled_txn(shortid, mutate)
-        try:
-            remove_origin_locator(shortid)
-        except Exception:
-            pass
+        if (isinstance(result, dict)
+                and result.get("changed") is True
+                and result.get("status") == "cancelled"):
+            try:
+                remove_origin_locator(shortid)
+            except Exception:
+                pass
         return result
 
     def mark_controlled_delivery_unverified(self, shortid, expected_token):

@@ -5740,13 +5740,22 @@ def _pull_pending(rec, timeout, status):
 
 
 def _pull_mark_failed_release(led, ledger, rec):
+    """Release local seat/locator only after verified same-generation cancel."""
     sid = rec["shortid"]
+    token = rec.get("token")
     try:
         ledger.mark_controlled_failed(
-            sid, rec["token"], delivery="failed",
+            sid, token, delivery="failed",
             delivery_state="not_delivered")
     except Exception:
         pass
+    current, rerr = _read_controlled_rec_strict(sid)
+    if (rerr is not None or not isinstance(current, dict)
+            or current.get("status") != "cancelled"
+            or not isinstance(token, str) or not token
+            or not hmac.compare_digest(str(current.get("token") or ""),
+                                       token)):
+        return False
     try:
         led.release_receipt_occupancy(rec["machine"], rec["target_pane"], sid)
     except Exception:
@@ -5755,6 +5764,7 @@ def _pull_mark_failed_release(led, ledger, rec):
         led.remove_origin_locator(sid)
     except Exception:
         pass
+    return True
 
 
 def _pull_compensate_preprompt(ledger, rec, timeout, failure_code):
@@ -5778,7 +5788,10 @@ def _pull_compensate_preprompt(ledger, rec, timeout, failure_code):
             pass
         return _pull_pending(rec, timeout, "pending_verification")
     led = _load_module("hao_ledger", "ledger.py")
-    _pull_mark_failed_release(led, ledger, rec)
+    if not _pull_mark_failed_release(led, ledger, rec):
+        return _pull_pending(rec, timeout, "pending_verification")
+    if failure_code == "task_ledger_unavailable":
+        return fail(8, "task ledger unavailable")
     if failure_code == "prompt_not_delivered":
         return fail(8, "remote prompt was not delivered")
     return _policy_fail(failure_code or "E_TRUST_BINDING")
@@ -5859,7 +5872,9 @@ def _pull_reconcile_seat(led, machine, pane):
             or old_rec.get("status") not in ("running", "done")):
         return None
     if old_rec.get("status") == "running":
-        if (old_rec.get("summary") is not None
+        if (old_rec.get("delivery") != "sent"
+                or old_rec.get("delivery_state") != "sent"
+                or old_rec.get("summary") is not None
                 or old_rec.get("reply_version") is not None):
             return None
     elif (old_rec.get("reply_version") != 1
@@ -5928,47 +5943,64 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
         return fail(8, "task ledger unavailable")
     try:
         registered = pull.exchange(ctx, machine, "register", rec)
-        if registered["status"] != "registered":
-            return _pull_pending(rec, timeout, "registration_unverified")
-        process = registered["target_process"]
-        rec["target_anchor"] = {"process": process}
+    except pull.PullError as exc:
+        if exc.exit_code == 6:
+            if not _pull_mark_failed_release(led, ledger, rec):
+                return _pull_pending(rec, timeout, "pending_verification")
+            return _pull_error(exc)
+        if exc.exit_code == 11 and getattr(exc, "definite", False):
+            if not _pull_mark_failed_release(led, ledger, rec):
+                return _pull_pending(rec, timeout, "pending_verification")
+            return _pull_error(exc)
+        return _pull_pending(rec, timeout, "registration_unverified")
+    except Exception:
+        return _pull_pending(rec, timeout, "registration_unverified")
+    if registered["status"] != "registered":
+        return _pull_pending(rec, timeout, "registration_unverified")
+    process = registered["target_process"]
+    rec["target_anchor"] = {"process": process}
+    preprompt_error = None
+    try:
         if rework is not None and not _rework_target_matches(
                 rework.get("target_snapshot"), pane=pane, label=rec["target_label"],
                 agent_name=rec["target_agent_name"], agent_kind=rec["target_agent_kind"],
                 target_grant_id=rec["target_grant_id"], session_digest=rec["target_session_digest"],
                 terminal_id=rec["target_terminal_id"], proc_sample=process, kind="trusted_peer"):
-            return _pull_compensate_preprompt(
-                ledger, rec, timeout, "E_TRUST_BINDING")
-        if not _pull_authorized(rec):
-            return _pull_compensate_preprompt(
-                ledger, rec, timeout, "E_TRUST_BINDING")
-        arm_rejected = False
-        with _trust_mutation_lock():
-            if not _pull_authorized(rec, locked=True):
-                arm_rejected = True
-            else:
-                def arm(current, now):
-                    if (current.get("status") != "running" or current.get("delivery") != "pending"
-                            or current.get("receipt_ref") != rec["receipt_ref"]
-                            or current.get("token") != rec["token"] or now >= rec["expires_at"]):
-                        raise ValueError("task changed")
-                    current.update(target_anchor={"process": process}, delivery="sent",
-                                   delivery_state="pending_verification", updated=now)
-                    return None, True
-                ledger._controlled_txn(sid, arm)
-        if arm_rejected:
-            return _pull_compensate_preprompt(
-                ledger, rec, timeout, "E_TRUST_AUTHORITY")
-    except pull.PullError as exc:
-        if exc.exit_code == 6:
-            _pull_mark_failed_release(led, ledger, rec)
-            return _pull_error(exc)
-        if exc.exit_code == 11 and getattr(exc, "definite", False):
-            _pull_mark_failed_release(led, ledger, rec)
-            return _pull_error(exc)
-        return _pull_pending(rec, timeout, "registration_unverified")
+            preprompt_error = "E_TRUST_BINDING"
+        elif not _pull_authorized(rec):
+            preprompt_error = "E_TRUST_BINDING"
+        else:
+            try:
+                with _trust_mutation_lock():
+                    if not _pull_authorized(rec, locked=True):
+                        preprompt_error = "E_TRUST_AUTHORITY"
+                    else:
+                        def arm(current, now):
+                            if (current.get("status") != "running" or current.get("delivery") != "pending"
+                                    or current.get("receipt_ref") != rec["receipt_ref"]
+                                    or current.get("token") != rec["token"] or now >= rec["expires_at"]):
+                                raise ValueError("task changed")
+                            current.update(target_anchor={"process": process}, delivery="sent",
+                                           delivery_state="pending_verification", updated=now)
+                            return None, True
+                        ledger._controlled_txn(sid, arm)
+                        after, aerr = _read_controlled_rec_strict(sid)
+                        if (aerr is not None or not isinstance(after, dict)
+                                or after.get("status") != "running"
+                                or after.get("delivery") != "sent"
+                                or after.get("delivery_state") != "pending_verification"
+                                or after.get("target_anchor") != {"process": process}
+                                or not isinstance(rec.get("token"), str)
+                                or not hmac.compare_digest(
+                                    str(after.get("token") or ""), rec["token"])):
+                            preprompt_error = "task_ledger_unavailable"
+            except Exception:
+                preprompt_error = "task_ledger_unavailable"
     except Exception:
-        return _pull_pending(rec, timeout, "registration_unverified")
+        preprompt_error = "task_ledger_unavailable"
+    if preprompt_error is not None:
+        return _pull_compensate_preprompt(
+            ledger, rec, timeout, preprompt_error)
     try:
         rc, out, err = run_herdr(["agent", "prompt", pane, prompt], machine)
         if type(rc) is not int or rc != 0:

@@ -1,5 +1,7 @@
 """Regression checks for the origin lifecycle, using synthetic local fixture processes."""
+import contextlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -281,3 +283,284 @@ class TestOriginRecovery(unittest.TestCase):
 
     def test_stop_waits_preserves_ready_delivery(self):
         self.check_ready_cannot_be_discarded('stop')
+
+    def occupancy(self):
+        path = Path(self.f.o_domain) / 'receipt-occupancy'
+        return sorted(json.loads(item.read_text())['sid']
+                      for item in path.glob('occ-*.json'))
+
+    def locator(self, sid):
+        return Path(self.f.o_domain) / 'receipt-origins' / (sid + '.json')
+
+    def test_unknown_prompt_ready_rejects_retry_until_explicit_wait(self):
+        original = self.f._fake
+
+        def lose(who, args, machine=None):
+            response = original(who, args, machine)
+            if args[:2] == ['agent', 'prompt']:
+                return 8, '', 'connection closed'
+            return response
+
+        with mock.patch.object(self.f, '_fake', side_effect=lose):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertEqual(rc, 8, (out, err))
+        sid = json.loads(out)['shortid']
+        self.assertEqual(self.f.o_record(sid)['delivery_state'],
+                         'pending_verification')
+        self.assertEqual(self.f.r_done(sid, 'sample')[0], 0)
+        before_record = self.f.o_record(sid)
+        rc, out, err = self.f.run_side('o', self.args)
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(self.occupancy(), [sid])
+        self.assertEqual(len(Path(self.f.o_log).read_text().splitlines()), 1)
+        self.assertEqual(self.f.o_record(sid), before_record)
+        self.assertEqual(self.remote_status(sid), 'ready')
+        rc, out, err = self.f.o_wait(sid)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(json.loads(out)['summary'], 'sample')
+        self.assertEqual(self.f.o_record(sid)['status'], 'consumed')
+        self.assertEqual(len(Path(self.f.o_log).read_text().splitlines()), 1)
+
+    def test_running_child_remains_occupied_after_a_claim(self):
+        sid = self.ask()
+        self.assertEqual(self.f.r_done(sid, 'first')[0], 0)
+        env = {'HAO_STATE_DIR': str(Path(self.f.tmp.name) / 'other')}
+        child = self.ask(env)
+        self.assertNotEqual(child, sid)
+        self.assertEqual(self.f.o_wait(sid)[0], 0)
+        self.assertEqual(self.occupancy(), [child])
+        self.assertEqual(self.remote_status(child), 'registered')
+        child_rec = json.loads(
+            (Path(env['HAO_STATE_DIR']) / (child + '.json')).read_text())
+        self.assertEqual(child_rec['status'], 'running')
+        before_o = self.f.o_task_files()
+        before_r = self.f.r_files()
+        self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+        self.assertEqual(self.occupancy(), [child])
+        self.assertEqual(self.remote_status(child), 'registered')
+        self.assertEqual(self.f.o_task_files(), before_o)
+        self.assertEqual(self.f.r_files(), before_r)
+        self.assertEqual(self.f.r_done(child, 'second')[0], 0)
+        rc, out, err = self.f.o_wait(child)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(json.loads(out)['summary'], 'second')
+        self.assertEqual(self.occupancy(), [])
+
+    def test_stop_waits_dry_run_is_read_only(self):
+        sid = self.ask()
+        record = Path(self.f.o_record_path(sid))
+        locator = self.locator(sid)
+        registry = Path(self.f.r_registry_path(sid))
+        snapshots = {p: p.read_bytes() for p in (record, locator, registry)}
+        occ_dir = Path(self.f.o_domain) / 'receipt-occupancy'
+        occ_before = {p.name: p.read_bytes() for p in occ_dir.glob('occ-*.json')}
+        log_before = Path(self.f.o_log).read_bytes()
+        rc, out, err = self.f.run_side(
+            'o', ['stop', RP.R_PANE, '--waits', '--machine', RP.M,
+                  '--dry-run', '--json'])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(self.remote_status(sid), 'registered')
+        self.assertEqual(self.occupancy(), [sid])
+        self.assertEqual(Path(self.f.o_log).read_bytes(), log_before)
+        for path, data in snapshots.items():
+            self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(
+            {p.name: p.read_bytes() for p in occ_dir.glob('occ-*.json')},
+            occ_before)
+
+    def test_arm_commit_failure_compensates_without_prompt(self):
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original = ledger.Ledger._controlled_txn
+
+        def interrupt(ledger_obj, sid, fn, *args, **kwargs):
+            if fn.__name__ == 'arm':
+                raise OSError('synthetic interruption')
+            return original(ledger_obj, sid, fn, *args, **kwargs)
+
+        with mock.patch.object(ledger.Ledger, '_controlled_txn', interrupt):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(Path(self.f.o_log).exists())
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(self.remote_status(sid), 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['status'], 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['delivery_state'],
+                         'not_delivered')
+        self.assertEqual(self.occupancy(), [])
+        self.assertFalse(self.locator(sid).exists())
+
+    def test_locked_reauth_failure_compensates_outside_lock(self):
+        hao = RP.hao
+        original_auth = hao._pull_authorized
+        original_lock = hao._trust_mutation_lock
+        pull_mod = hao._load_module('hao_pull', 'pull.py')
+        original_exchange = pull_mod.exchange
+        state = {'locked_calls': 0, 'depth': 0, 'cancel_depths': []}
+
+        def auth(rec, locked=False):
+            if locked:
+                state['locked_calls'] += 1
+                if state['locked_calls'] >= 2:
+                    return False
+            return original_auth(rec, locked=locked)
+
+        @contextlib.contextmanager
+        def lock_wrap(timeout=None):
+            state['depth'] += 1
+            try:
+                with original_lock(timeout=timeout):
+                    yield
+            finally:
+                state['depth'] -= 1
+
+        def exchange_wrap(h, machine, op, rec, *args, **kwargs):
+            if op == 'cancel':
+                state['cancel_depths'].append(state['depth'])
+            return original_exchange(h, machine, op, rec, *args, **kwargs)
+
+        with mock.patch.object(hao, '_pull_authorized', side_effect=auth), \
+                mock.patch.object(hao, '_trust_mutation_lock',
+                                  side_effect=lock_wrap), \
+                mock.patch.object(pull_mod, 'exchange',
+                                  side_effect=exchange_wrap):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(Path(self.f.o_log).exists())
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(self.remote_status(sid), 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['status'], 'cancelled')
+        self.assertEqual(self.occupancy(), [])
+        self.assertFalse(self.locator(sid).exists())
+        self.assertTrue(state['cancel_depths'])
+        self.assertTrue(all(d == 0 for d in state['cancel_depths']), state)
+
+    def test_arm_failure_unconfirmed_compensation_preserves_seat(self):
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original = ledger.Ledger._controlled_txn
+
+        def interrupt(ledger_obj, sid, fn, *args, **kwargs):
+            if fn.__name__ == 'arm':
+                raise OSError('synthetic interruption')
+            return original(ledger_obj, sid, fn, *args, **kwargs)
+
+        pull_mod = RP.hao._load_module('hao_pull', 'pull.py')
+        original_exchange = pull_mod.exchange
+
+        def fail_cancel(h, machine, op, rec, *args, **kwargs):
+            if op == 'cancel':
+                raise pull_mod.PullError(8)
+            return original_exchange(h, machine, op, rec, *args, **kwargs)
+
+        with mock.patch.object(ledger.Ledger, '_controlled_txn', interrupt), \
+                mock.patch.object(pull_mod, 'exchange', fail_cancel):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertEqual(rc, 8, (out, err))
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(json.loads(out).get('shortid'), sid)
+        self.assertEqual(self.remote_status(sid), 'registered')
+        self.assertEqual(self.f.o_record(sid)['status'], 'running')
+        self.assertEqual(self.occupancy(), [sid])
+        self.assertTrue(self.locator(sid).exists())
+        self.assertFalse(Path(self.f.o_log).exists())
+        self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+        self.assertFalse(Path(self.f.o_log).exists())
+
+    def test_failure_write_not_released(self):
+        original = self.f._fake
+
+        def reject(who, args, machine=None):
+            if args[:2] == ['agent', 'prompt']:
+                return 8, '', json.dumps(
+                    {'error': {'code': 'agent_pane_not_found'}})
+            return original(who, args, machine)
+
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        with mock.patch.object(self.f, '_fake', side_effect=reject), \
+                mock.patch.object(ledger.Ledger, 'mark_controlled_failed',
+                                  side_effect=OSError('interruption')):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertEqual(rc, 8, (out, err))
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(json.loads(out).get('shortid'), sid)
+        self.assertEqual(self.remote_status(sid), 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['status'], 'running')
+        self.assertEqual(self.occupancy(), [sid])
+        self.assertTrue(self.locator(sid).exists())
+        self.assertFalse(Path(self.f.o_log).exists())
+        self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+
+    def test_failure_unchanged_not_released(self):
+        original = self.f._fake
+
+        def reject(who, args, machine=None):
+            if args[:2] == ['agent', 'prompt']:
+                return 8, '', json.dumps(
+                    {'error': {'code': 'agent_pane_not_found'}})
+            return original(who, args, machine)
+
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        with mock.patch.object(self.f, '_fake', side_effect=reject), \
+                mock.patch.object(
+                    ledger.Ledger, 'mark_controlled_failed',
+                    return_value={'changed': False, 'status': 'running'}):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertEqual(rc, 8, (out, err))
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(json.loads(out).get('shortid'), sid)
+        self.assertEqual(self.remote_status(sid), 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['status'], 'running')
+        self.assertEqual(self.occupancy(), [sid])
+        self.assertTrue(self.locator(sid).exists())
+        self.assertFalse(Path(self.f.o_log).exists())
+        self.assertEqual(self.f.run_side('o', self.args)[0], 6)
+
+    def test_failure_unchanged_but_committed_cancelled_releases(self):
+        original = self.f._fake
+
+        def reject(who, args, machine=None):
+            if args[:2] == ['agent', 'prompt']:
+                return 8, '', json.dumps(
+                    {'error': {'code': 'agent_pane_not_found'}})
+            return original(who, args, machine)
+
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        original_mark = ledger.Ledger.mark_controlled_failed
+
+        def mark_then_unchanged(ledger_obj, sid, token, *args, **kwargs):
+            original_mark(ledger_obj, sid, token, *args, **kwargs)
+            return {'changed': False, 'status': 'cancelled'}
+
+        with mock.patch.object(self.f, '_fake', side_effect=reject), \
+                mock.patch.object(ledger.Ledger, 'mark_controlled_failed',
+                                  mark_then_unchanged):
+            rc, out, err = self.f.run_side('o', self.args)
+        self.assertEqual(rc, 8, (out, err))
+        self.assertIn('remote prompt was not delivered', out + err)
+        sid, = [p[:-5] for p in self.f.o_task_files()]
+        self.assertEqual(self.remote_status(sid), 'cancelled')
+        self.assertEqual(self.f.o_record(sid)['status'], 'cancelled')
+        self.assertEqual(self.occupancy(), [])
+        self.assertFalse(self.locator(sid).exists())
+        self.assertFalse(Path(self.f.o_log).exists())
+
+    def test_mark_failed_done_keeps_locator(self):
+        sid = self.interrupt_claim()
+        locator = self.locator(sid)
+        self.assertTrue(locator.exists())
+        record = self.f.o_record(sid)
+        self.assertEqual(record['status'], 'done')
+        env = {k: v for k, v in self.f.side_env('o').items()
+               if v is not None}
+        ledger = RP.hao._load_module('hao_ledger', 'ledger.py')
+        with mock.patch.dict(os.environ, env, clear=False):
+            result = ledger.Ledger().mark_controlled_failed(
+                sid, record['token'])
+            self.assertFalse(
+                isinstance(result, dict) and result.get('changed') is True)
+            self.assertEqual(self.f.o_record(sid)['status'], 'done')
+            self.assertTrue(locator.exists())
+            with self.assertRaises(ledger.ControlledTransitionError):
+                ledger.Ledger().mark_controlled_failed(
+                    sid, 'hao-' + '0' * 16)
+            self.assertTrue(locator.exists())
+            self.assertEqual(self.occupancy(), [sid])
