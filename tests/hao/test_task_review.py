@@ -8,6 +8,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 import unittest
@@ -245,6 +246,25 @@ class _IssueBase(unittest.TestCase):
     def _task_path(self, sid):
         return os.path.join(self.case.state, sid + ".json")
 
+    def _occ_path(self, pane):
+        key = hashlib.sha256(
+            ("local-seat-internal\n" + pane).encode("utf-8")).hexdigest()
+        return os.path.join(self.case.trust_dir(), "receipt-occupancy",
+                            "occ-" + key + ".json")
+
+    def _rework_reservations(self, root_sid):
+        root = self._review_root(root_sid)
+        if not os.path.isdir(root):
+            return []
+        return sorted(fn for fn in os.listdir(root)
+                      if fn.startswith("rework-") and fn.endswith(".json"))
+
+    def _write_raw_600(self, path, raw):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        os.chmod(path, 0o600)
+
     def _task_files(self, state_dir=None):
         state_dir = state_dir or self.case.state
         if not os.path.isdir(state_dir):
@@ -464,6 +484,10 @@ class TestReviewLifecycle(_IssueBase):
         rec["claim_state"] = "pending"
         rec["claimed_at"] = None
         self._write_json_600(self._round_path(sid), rec)
+        task_path = self._task_path(sid)
+        task_rec = self._read_json(task_path, "task record")
+        task_rec.pop("review_claim", None)
+        self._write_json_600(task_path, task_rec)
         for action, stdin_text in (("show", ""),
                                    ("accept", self._accept_json())):
             with self.subTest(case="pending", action=action):
@@ -1571,6 +1595,697 @@ class TestReviewRework(_IssueBase):
         self.assertEqual(res2.get("child_sid"), new_sid)
 
 
+class TestReviewClaimAtomicityFix(_IssueBase):
+    def test_claim_claimed_write_failure_keeps_result_and_review_recoverable(self):
+        w = self.fresh()
+        asked = self._ask_task(w, _copy_spec())
+        sid = asked.get("shortid")
+        summary = "recoverable answer marker-7711"
+        self._done(w, sid, "w1:p2", summary)
+        orig = led_mod.review_write_atomic
+
+        def inject(path, obj):
+            if (os.path.basename(path) == f"round-{sid}.json"
+                    and obj.get("claim_state") == "claimed"):
+                raise OSError("interrupted claimed write")
+            return orig(path, obj)
+
+        prompts = self._prompt_count(w)
+        with mock.patch.object(led_mod, "review_write_atomic",
+                               side_effect=inject):
+            rc, out, err = self.run_env(
+                w, ["wait", "w1:p2", sid, "--timeout", "2", "--json"],
+                "w1:p1")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertIn(summary, out)
+        task_rec = self._read_json(self._task_path(sid), "task record")
+        self.assertEqual(task_rec.get("status"), "consumed")
+        ev = task_rec.get("review_claim")
+        self.assertIsInstance(ev, dict, task_rec)
+        raw_ev = json.dumps(ev, ensure_ascii=False)
+        self.assertNotIn(summary, raw_ev)
+        self.assertNotIn("token", ev)
+        self.assertNotIn("receipt_ref", ev)
+        self.assertNotIn("summary", ev)
+        self.assertEqual(self._review_record(sid).get("claim_state"),
+                         "pending")
+        rc2, out2, err2 = self.run_env(
+            w, ["wait", "w1:p2", sid, "--timeout", "1", "--json"], "w1:p1")
+        self.assertEqual(rc2, 3, (out2, err2))
+        self.assertNotIn(summary, out2)
+        rc_s, out_s, err_s = self._review(w, sid, "show", "w1:p1")
+        self.assertEqual(rc_s, 0, (out_s, err_s))
+        self.assertEqual(self._json_one(out_s, err_s).get("review_state"),
+                         "pending_review")
+        rc_a, out_a, err_a = self._review(
+            w, sid, "accept", "w1:p1", stdin_text=self._accept_json())
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        self.assertEqual(self._json_one(out_a, err_a).get("review_state"),
+                         "accepted")
+        self.assertEqual(self._prompt_count(w), prompts)
+
+    def test_claim_pointer_write_failure_stays_done_and_retry_recovers(self):
+        w = self.fresh()
+        asked = self._ask_task(w, _copy_spec())
+        sid = asked.get("shortid")
+        summary = "pointer failure answer marker-8811"
+        self._done(w, sid, "w1:p2", summary)
+        orig = led_mod.review_write_atomic
+
+        def inject(path, obj):
+            if ("by-sid" in path
+                    and os.path.basename(path) == f"{sid}.json"):
+                raise OSError("interrupted pointer write")
+            return orig(path, obj)
+
+        with mock.patch.object(led_mod, "review_write_atomic",
+                               side_effect=inject):
+            rc, out, err = self.run_env(
+                w, ["wait", "w1:p2", sid, "--timeout", "2", "--json"],
+                "w1:p1")
+        self.assertEqual(rc, 8, (out, err))
+        self.assertNotIn(summary, out)
+        task_rec = self._read_json(self._task_path(sid), "task record")
+        self.assertEqual(task_rec.get("status"), "done")
+        self.assertTrue(os.path.isfile(self._round_path(sid)))
+        self.assertFalse(os.path.lexists(self._by_sid_path(sid)))
+        rc_s, out_s, err_s = self._review(w, sid, "show", "w1:p1")
+        self.assertNotEqual(rc_s, 0, (out_s, err_s))
+        rc2, out2, err2 = self.run_env(
+            w, ["wait", "w1:p2", sid, "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc2, 0, (out2, err2))
+        self.assertIn(summary, out2)
+        self.assertTrue(os.path.isfile(self._by_sid_path(sid)))
+        task_rec = self._read_json(self._task_path(sid), "task record")
+        self.assertEqual(task_rec.get("status"), "consumed")
+        self.assertIsInstance(task_rec.get("review_claim"), dict)
+        rc_s2, out_s2, err_s2 = self._review(w, sid, "show", "w1:p1")
+        self.assertEqual(rc_s2, 0, (out_s2, err_s2))
+        self.assertEqual(self._json_one(out_s2, err_s2).get("review_state"),
+                         "pending_review")
+
+    def test_claim_failure_after_snapshot_then_retry_recovers(self):
+        w = self.fresh()
+        asked = self._ask_task(w, _copy_spec())
+        sid = asked.get("shortid")
+        summary = "claim failure answer marker-9911"
+        self._done(w, sid, "w1:p2", summary)
+        orig = led_mod.Ledger.claim_and_consume_controlled
+        fired = []
+
+        def inject(self, *args, **kwargs):
+            if not fired:
+                fired.append(True)
+                raise led_mod.ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "test")
+            return orig(self, *args, **kwargs)
+
+        with mock.patch.object(led_mod.Ledger,
+                               "claim_and_consume_controlled", inject):
+            rc, out, err = self.run_env(
+                w, ["wait", "w1:p2", sid, "--timeout", "2", "--json"],
+                "w1:p1")
+        self.assertEqual(rc, 8, (out, err))
+        self.assertNotIn(summary, out)
+        task_rec = self._read_json(self._task_path(sid), "task record")
+        self.assertEqual(task_rec.get("status"), "done")
+        self.assertNotIn("review_claim", task_rec)
+        self.assertTrue(os.path.isfile(self._round_path(sid)))
+        self.assertTrue(os.path.isfile(self._by_sid_path(sid)))
+        rc_show, out_show, err_show = self._review(w, sid, "show", "w1:p1")
+        self.assertNotEqual(rc_show, 0, (out_show, err_show))
+        rc2, out2, err2 = self.run_env(
+            w, ["wait", "w1:p2", sid, "--timeout", "2", "--json"], "w1:p1")
+        self.assertEqual(rc2, 0, (out2, err2))
+        self.assertIn(summary, out2)
+        task_rec = self._read_json(self._task_path(sid), "task record")
+        self.assertEqual(task_rec.get("status"), "consumed")
+        self.assertIsInstance(task_rec.get("review_claim"), dict)
+        rc_s, out_s, err_s = self._review(w, sid, "show", "w1:p1")
+        self.assertEqual(rc_s, 0, (out_s, err_s))
+        self.assertEqual(self._json_one(out_s, err_s).get("review_state"),
+                         "pending_review")
+
+    def test_concurrent_claim_single_winner_and_evidence_review(self):
+        w = self.fresh()
+        asked = self._ask_task(w, _copy_spec())
+        sid = asked.get("shortid")
+        self._done(w, sid, "w1:p2", "concurrent claim answer")
+        o_rec = self._read_json(self._task_path(sid), "task record")
+        prepare = getattr(hao, "_prepare_claim_review", None)
+        if not callable(prepare):
+            self.fail("_prepare_claim_review missing")
+        try:
+            with mock.patch.dict(os.environ, {
+                    "HAO_STATE_DIR": self.case.state,
+                    "HAO_TRUST_DIR": self.case.trust_root,
+                    "HAO_TRUST_DOMAIN": "local"}, clear=False):
+                prepared = prepare(o_rec)
+        except Exception as exc:
+            self.fail(f"prepare claim review failed: {exc!r}")
+        if isinstance(prepared, tuple):
+            ev, rfail = prepared
+        else:
+            self.fail(f"unexpected prepare result: {prepared!r}")
+        self.assertIsNone(rfail)
+        self.assertIsInstance(ev, dict)
+        self.assertTrue(os.path.isfile(self._round_path(sid)))
+        self.assertTrue(os.path.isfile(self._by_sid_path(sid)))
+        ledger_path = os.path.join(
+            os.path.dirname(os.path.abspath(hao.__file__)), "ledger.py")
+        spec = {
+            "expected_kind": o_rec.get("record_kind"),
+            "expected_token": o_rec.get("token"),
+            "expected_caller_grant_id": o_rec.get("caller_grant_id"),
+            "expected_target_grant_id": o_rec.get("target_grant_id"),
+            "expected_snapshot": {
+                "caller_pane": o_rec.get("caller_pane"),
+                "target_pane": o_rec.get("target_pane"),
+                "created": o_rec.get("created"),
+                "expires_at": o_rec.get("expires_at"),
+            },
+            "expected_reply_version": o_rec.get("reply_version"),
+            "review_claim": ev,
+        }
+        go_path = os.path.join(self.case.tmp.name, "claim-go")
+        script = (
+            "import importlib.machinery, importlib.util, json, os, sys, time\n"
+            "ledger_path, sid, spec_json, go_path = sys.argv[1:5]\n"
+            "spec = json.loads(spec_json)\n"
+            "loader = importlib.machinery.SourceFileLoader("
+            "'ledger_child', ledger_path)\n"
+            "mod_spec = importlib.util.spec_from_loader("
+            "'ledger_child', loader)\n"
+            "mod = importlib.util.module_from_spec(mod_spec)\n"
+            "loader.exec_module(mod)\n"
+            "while not os.path.exists(go_path):\n"
+            "    time.sleep(0.01)\n"
+            "try:\n"
+            "    res = mod.Ledger().claim_and_consume_controlled("
+            "sid, **spec)\n"
+            "    print(json.dumps({'ok': True, 'res': res}))\n"
+            "except Exception as exc:\n"
+            "    print(json.dumps({'ok': False, 'code': "
+            "getattr(exc, 'exit_code', None), "
+            "'type': type(exc).__name__}))\n"
+        )
+        env = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "HAO_STATE_DIR": self.case.state,
+            "TMPDIR": self.case.tmp.name,
+            "HOME": self.case.tmp.name,
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        procs = []
+        for _ in range(2):
+            procs.append(subprocess.Popen(
+                [sys.executable, "-c", script, ledger_path, sid,
+                 json.dumps(spec), go_path],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                cwd=self.case.tmp.name, text=True))
+        with open(go_path, "w", encoding="utf-8") as fh:
+            fh.write("go")
+        outputs = []
+        try:
+            for proc in procs:
+                out_p, err_p = proc.communicate(timeout=15)
+                lines = [ln for ln in out_p.splitlines() if ln.strip()]
+                if not lines:
+                    self.fail(f"child produced no output: {err_p!r}")
+                try:
+                    outputs.append(json.loads(lines[-1]))
+                except Exception as exc:
+                    self.fail(f"bad child output {out_p!r} {err_p!r}: {exc}")
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        winners = [o for o in outputs if o.get("ok") is True]
+        losers = [o for o in outputs if o.get("ok") is False]
+        self.assertEqual(len(winners), 1, outputs)
+        self.assertEqual(len(losers), 1, outputs)
+        self.assertEqual(losers[0].get("code"), 3, outputs)
+        task_rec = self._read_json(self._task_path(sid), "task record")
+        self.assertEqual(task_rec.get("status"), "consumed")
+        self.assertEqual(task_rec.get("review_claim", {}).get("sid"), sid)
+        self.assertEqual(self._review_record(sid).get("claim_state"),
+                         "pending")
+        rc_s, out_s, err_s = self._review(w, sid, "show", "w1:p1")
+        self.assertEqual(rc_s, 0, (out_s, err_s))
+        self.assertEqual(self._json_one(out_s, err_s).get("review_state"),
+                         "pending_review")
+        rc_a, out_a, err_a = self._review(
+            w, sid, "accept", "w1:p1", stdin_text=self._accept_json())
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+
+    def test_clean_after_promotion_failure_keeps_evidence_and_accept(self):
+        w = self.fresh()
+        asked = self._ask_task(w, _copy_spec())
+        sid = asked.get("shortid")
+        summary = "clean evidence answer marker-6611"
+        self._done(w, sid, "w1:p2", summary)
+        orig = led_mod.review_write_atomic
+
+        def inject(path, obj):
+            if (os.path.basename(path) == f"round-{sid}.json"
+                    and obj.get("claim_state") == "claimed"):
+                raise OSError("interrupted claimed write")
+            return orig(path, obj)
+
+        with mock.patch.object(led_mod, "review_write_atomic",
+                               side_effect=inject):
+            rc, out, err = self.run_env(
+                w, ["wait", "w1:p2", sid, "--timeout", "2", "--json"],
+                "w1:p1")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertIn(summary, out)
+        rc_c, out_c, err_c = self.run_env(
+            w, ["clean", "--all", "--json"], "w1:p1")
+        self.assertEqual(rc_c, 0, (out_c, err_c))
+        self.assertTrue(os.path.isfile(self._task_path(sid)),
+                        "claim evidence tombstone must survive clean")
+        task_rec = self._read_json(self._task_path(sid), "task record")
+        self.assertEqual(task_rec.get("status"), "consumed")
+        self.assertIsInstance(task_rec.get("review_claim"), dict)
+        rc_s, out_s, err_s = self._review(w, sid, "show", "w1:p1")
+        self.assertEqual(rc_s, 0, (out_s, err_s))
+        rc_a, out_a, err_a = self._review(
+            w, sid, "accept", "w1:p1", stdin_text=self._accept_json())
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+
+    def test_review_rejects_missing_or_tampered_original_snapshot(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        round_orig = self._read_bytes(self._round_path(sid))
+        task_orig = self._read_bytes(self._task_path(sid))
+        prompts = self._prompt_count(w)
+        for label, mutate in (
+                ("missing-target-anchor",
+                 lambda r: r.pop("target_anchor", None)),
+                ("missing-version",
+                 lambda r: r.pop("snapshot_version", None)),
+                ("missing-tdir",
+                 lambda r: r.pop("t_dir_hash", None)),
+                ("wrong-digest",
+                 lambda r: r.__setitem__("snapshot_digest", "0" * 64)),
+                ("changed-target-label",
+                 lambda r: r.__setitem__("target_label", "hao-other-role")),
+                ("changed-round",
+                 lambda r: r.__setitem__("round", 9)),
+                ("changed-tdir",
+                 lambda r: r.__setitem__("t_dir_hash", "f" * 64))):
+            with self.subTest(case=label):
+                rec = json.loads(round_orig.decode("utf-8"))
+                mutate(rec)
+                self._write_json_600(self._round_path(sid), rec)
+                rc, out, err = self._review(w, sid, "accept", "w1:p1",
+                                            stdin_text=self._accept_json())
+                self.assertNotEqual(rc, 0, (label, out, err))
+                self.assertEqual(self._read_bytes(self._task_path(sid)),
+                                 task_orig)
+                self._write_raw_600(self._round_path(sid), round_orig)
+        for label, mutate in (
+                ("wrong-evidence-digest",
+                 lambda r: r["review_claim"].__setitem__(
+                     "snapshot_digest", "0" * 64)),
+                ("wrong-evidence-domain",
+                 lambda r: r["review_claim"].__setitem__(
+                     "domain_id", "1" * 32)),
+                ("wrong-evidence-card",
+                 lambda r: r["review_claim"].__setitem__(
+                     "card_id", "card-" + "0" * 12))):
+            with self.subTest(case=label):
+                trec = json.loads(task_orig.decode("utf-8"))
+                ev = trec.get("review_claim")
+                if not isinstance(ev, dict):
+                    self.fail("claim evidence missing from task record")
+                mutate(trec)
+                self._write_json_600(self._task_path(sid), trec)
+                rc, out, err = self._review(w, sid, "show", "w1:p1")
+                self.assertNotEqual(rc, 0, (label, out, err))
+                self._write_raw_600(self._task_path(sid), task_orig)
+        rc, out, err = self._review(w, sid, "show", "w1:p1")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(self._prompt_count(w), prompts)
+
+
+class TestReviewReworkFix(_IssueBase):
+    def test_rework_lost_response_keeps_child_sid_occupancy_and_no_redispatch(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        decision = self._rework_json()
+        orig_fake = w.fake
+        root_dir = self._review_root(sid)
+        captured = {"reservation": None, "child": None}
+
+        def fake(args, machine=None):
+            if args[:2] == ["agent", "prompt"]:
+                for fn in self._rework_reservations(sid):
+                    captured["reservation"] = self._read_json(
+                        os.path.join(root_dir, fn), "reservation")
+                for fn in self._task_files():
+                    rec = self._read_json(self._task_path(fn[:-5]),
+                                          "task record")
+                    if (rec.get("parent_sid") == sid
+                            and rec.get("status") == "running"):
+                        captured["child"] = rec
+            result = orig_fake(args, machine)
+            if args[:2] == ["agent", "prompt"]:
+                return 8, "", "connection closed"
+            return result
+
+        with mock.patch.object(w, "fake", fake):
+            rc, out, err = self._review(w, sid, "rework", "w1:p1",
+                                        stdin_text=decision)
+        self._assert_error(rc, out, err, 8,
+                           "rework_pending_verification")
+        data = self._json_one(out, err)
+        child_sid = data.get("shortid")
+        self.assertTrue(isinstance(child_sid, str) and len(child_sid) == 12,
+                        data)
+        prompts = self._prompt_count(w)
+        self.assertEqual(prompts, 2)
+        premade = captured.get("reservation")
+        self.assertIsInstance(premade, dict, captured)
+        self.assertEqual(premade.get("child_sid"), child_sid, premade)
+        self.assertIn(premade.get("delivery_state"),
+                      ("reserved", "maybe_sent"), premade)
+        child_rec = captured.get("child")
+        self.assertIsInstance(child_rec, dict, captured)
+        self.assertEqual(child_rec.get("shortid"), child_sid)
+        self.assertEqual(child_rec.get("status"), "running")
+        now_child = self._read_json(self._task_path(child_sid),
+                                    "child task record")
+        self.assertEqual(now_child.get("status"), "running")
+        self.assertEqual(now_child.get("delivery_state"),
+                         "pending_verification")
+        self.assertTrue(os.path.lexists(self._occ_path("w1:p2")),
+                        "unknown delivery must keep executor occupancy")
+        res_files = self._rework_reservations(sid)
+        self.assertEqual(len(res_files), 1, res_files)
+        res = self._read_json(os.path.join(root_dir, res_files[0]),
+                              "reservation")
+        self.assertEqual(res.get("status"), "pending_verification")
+        self.assertEqual(res.get("child_sid"), child_sid)
+        rc_h, out_h, err_h = self._review(w, sid, "show", "w1:p1")
+        self.assertEqual(rc_h, 0, (out_h, err_h))
+        self.assertEqual(self._json_one(out_h, err_h).get("review_state"),
+                         "pending_review")
+        files = self._task_files()
+        rc2, out2, err2 = self._review(w, sid, "rework", "w1:p1",
+                                       stdin_text=decision)
+        self._assert_error(rc2, out2, err2, 6,
+                           "rework_pending_verification",
+                           shortid=child_sid)
+        self.assertEqual(self._prompt_count(w), prompts)
+        self.assertEqual(self._task_files(), files)
+        self.assertTrue(os.path.lexists(self._occ_path("w1:p2")))
+        self._done(w, child_sid, "w1:p2", "recovered delivery evidence")
+        recovered = self._wait(w, child_sid, "w1:p2")
+        self.assertEqual(recovered.get("review_state"), "pending_review")
+        self.assertEqual(recovered.get("round"), 2)
+        rc_a, out_a, err_a = self._review(
+            w, child_sid, "accept", "w1:p1",
+            stdin_text=self._accept_json())
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        self.assertEqual(self._json_one(out_a, err_a).get("review_state"),
+                         "accepted")
+
+    def test_rework_same_decision_on_next_round_creates_new_child(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        decision = self._rework_json()
+        rc1, out1, err1 = self._review(
+            w, sid, "rework", "w1:p1", stdin_text=decision)
+        self.assertEqual(rc1, 0, (out1, err1))
+        child = self._json_one(out1, err1).get("new_shortid")
+        self._done(w, child, "w1:p2", "first rework evidence")
+        self._wait(w, child, "w1:p2")
+        rc2, out2, err2 = self._review(
+            w, child, "rework", "w1:p1", stdin_text=decision)
+        self.assertEqual(rc2, 0, (out2, err2))
+        second = self._json_one(out2, err2)
+        grand = second.get("new_shortid")
+        self.assertTrue(isinstance(grand, str) and len(grand) == 12,
+                        second)
+        self.assertNotEqual(grand, child)
+        self.assertEqual(second.get("round"), 3)
+        self.assertNotEqual(second.get("already"), True)
+        self.assertEqual(self._prompt_count(w), 3)
+        rc3, out3, err3 = self._review(
+            w, sid, "rework", "w1:p1", stdin_text=decision)
+        self.assertEqual(rc3, 0, (out3, err3))
+        replay = self._json_one(out3, err3)
+        self.assertIs(replay.get("already"), True, replay)
+        self.assertEqual(replay.get("new_shortid"), child)
+        self.assertEqual(replay.get("round"), 2)
+        self.assertEqual(self._prompt_count(w), 3)
+        state = self._state_record(sid)
+        self.assertEqual(state.get("latest_sid"), grand)
+        self.assertEqual(state.get("round"), 3)
+        self.assertGreaterEqual(len(self._rework_reservations(sid)), 2)
+        rc_s, out_s, err_s = self._review(w, child, "show", "w1:p1")
+        self.assertEqual(rc_s, 0, (out_s, err_s))
+        child_data = self._json_one(out_s, err_s)
+        self.assertEqual(child_data.get("review_state"), "rework_requested")
+        self.assertEqual(child_data.get("rework_shortid"), grand)
+
+    def test_rework_prompt_exception_treated_unknown_no_redispatch(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        decision = self._rework_json()
+        orig_fake = w.fake
+
+        def fake(args, machine=None):
+            result = orig_fake(args, machine)
+            if args[:2] == ["agent", "prompt"]:
+                raise RuntimeError("connection lost during prompt")
+            return result
+
+        with mock.patch.object(w, "fake", fake):
+            try:
+                rc, out, err = self._review(
+                    w, sid, "rework", "w1:p1", stdin_text=decision)
+            except Exception as exc:
+                self.fail(f"rework leaked exception: {exc!r}")
+        self._assert_error(rc, out, err, 8,
+                           "rework_pending_verification")
+        data = self._json_one(out, err)
+        child_sid = data.get("shortid")
+        self.assertTrue(isinstance(child_sid, str) and len(child_sid) == 12,
+                        data)
+        prompts = self._prompt_count(w)
+        self.assertEqual(prompts, 2)
+        files = self._task_files()
+        rc2, out2, err2 = self._review(w, sid, "rework", "w1:p1",
+                                       stdin_text=decision)
+        self._assert_error(rc2, out2, err2, 6,
+                           "rework_pending_verification",
+                           shortid=child_sid)
+        self.assertEqual(self._prompt_count(w), prompts)
+        self.assertEqual(self._task_files(), files)
+
+    def test_rework_completed_reservation_parent_write_failure_replay(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        decision = self._rework_json()
+        orig = led_mod.review_write_atomic
+        fired = []
+
+        def inject(path, obj):
+            if (os.path.basename(path) == f"round-{sid}.json"
+                    and obj.get("review_state") == "rework_requested"
+                    and not fired):
+                fired.append(True)
+                raise OSError("parent record write failed")
+            return orig(path, obj)
+
+        with mock.patch.object(led_mod, "review_write_atomic",
+                               side_effect=inject):
+            try:
+                rc, out, err = self._review(
+                    w, sid, "rework", "w1:p1", stdin_text=decision)
+            except Exception as exc:
+                self.fail(f"rework leaked exception: {exc!r}")
+        self._assert_error(rc, out, err, 8, "review_store_unavailable")
+        self.assertTrue(fired)
+        prompts = self._prompt_count(w)
+        self.assertEqual(prompts, 2)
+        res_files = self._rework_reservations(sid)
+        self.assertEqual(len(res_files), 1, res_files)
+        res_path = os.path.join(self._review_root(sid), res_files[0])
+        res = self._read_json(res_path, "reservation")
+        self.assertEqual(res.get("status"), "completed")
+        child_sid = res.get("child_sid")
+        self.assertTrue(isinstance(child_sid, str) and len(child_sid) == 12,
+                        res)
+        rc_old, out_old, err_old = self._review(
+            w, sid, "accept", "w1:p1", stdin_text=self._accept_json())
+        self._assert_error(rc_old, out_old, err_old, 6, "superseded_round")
+        self.assertEqual(self._prompt_count(w), prompts)
+        files = self._task_files()
+        rc2, out2, err2 = self._review(w, sid, "rework", "w1:p1",
+                                       stdin_text=decision)
+        self.assertEqual(rc2, 0, (out2, err2))
+        data = self._json_one(out2, err2)
+        self.assertIs(data.get("already"), True, data)
+        self.assertEqual(data.get("new_shortid"), child_sid)
+        self.assertEqual(self._prompt_count(w), prompts)
+        self.assertEqual(self._task_files(), files)
+        parent = self._review_record(sid)
+        self.assertEqual(parent.get("review_state"), "rework_requested")
+        self.assertEqual(parent.get("rework_shortid"), child_sid)
+        state = self._state_record(sid)
+        self.assertEqual(state.get("latest_sid"), child_sid)
+        self.assertEqual(state.get("round"), 2)
+        self.assertEqual(state.get("review_state"), "rework_requested")
+
+    def test_rework_rejects_changed_target_identity_auth_and_process(self):
+        with self.subTest(case="process-generation"):
+            w = self.fresh()
+            info = self._claim_payment(w)
+            sid = info["sid"]
+            self.case._proc_state["gen"]["w1:p2"]["start_a"] = "changed"
+            prompts = self._prompt_count(w)
+            for _ in range(2):
+                rc, out, err = self._review(
+                    w, sid, "rework", "w1:p1",
+                    stdin_text=self._rework_json())
+                self._assert_error(rc, out, err, 11, "policy_blocked")
+            self.assertEqual(self._prompt_count(w), prompts)
+            self.assertEqual(self._rework_reservations(sid), [])
+            rc_h, out_h, err_h = self._review(w, sid, "show", "w1:p1")
+            self.assertEqual(rc_h, 0, (out_h, err_h))
+            self.assertEqual(self._json_one(out_h, err_h).get("review_state"),
+                             "pending_review")
+        with self.subTest(case="changed-alias"):
+            w = self.fresh()
+            info = self._claim_payment(w)
+            sid = info["sid"]
+            w.pane("w1:p2")["label"] = "hao-alder-developer"
+            prompts = self._prompt_count(w)
+            rc, out, err = self._review(
+                w, sid, "rework", "w1:p1",
+                stdin_text=self._rework_json())
+            self._assert_error(rc, out, err, 11, "policy_blocked")
+            self.assertEqual(self._prompt_count(w), prompts)
+            self.assertEqual(self._rework_reservations(sid), [])
+        with self.subTest(case="revoked-target-grant"):
+            w = self.fresh()
+            info = self._claim_payment(w, target="w1:p3",
+                                       summary="peer delivery")
+            sid = info["sid"]
+            rec = self._review_record(sid)
+            gid = rec.get("target_grant_id")
+            self.assertRegex(gid or "", r"^[0-9a-f]{32}$")
+            with mock.patch.dict(os.environ, {
+                    "HAO_TRUST_DIR": self.case.trust_root,
+                    "HAO_TRUST_DOMAIN": "local"}, clear=False):
+                led_mod.record_revoked_grant(gid)
+            prompts = self._prompt_count(w)
+            rc, out, err = self._review(
+                w, sid, "rework", "w1:p1",
+                stdin_text=self._rework_json())
+            self._assert_error(rc, out, err, 11, "policy_blocked")
+            self.assertEqual(self._prompt_count(w), prompts)
+            self.assertEqual(self._rework_reservations(sid), [])
+
+    def test_rework_human_gate_preserves_reviewer_and_verified_evidence(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        hold_input = {
+            "checks": [
+                {"id": "A1", "state": "failed",
+                 "note": "缺差异行编号及带符号差额"},
+                {"id": "A2", "state": "verified",
+                 "evidence_ref": "recalc-net-v1"},
+            ],
+            "reviewer": "human-reviewer",
+            "reason": "需人类审核人确认",
+        }
+        rc_h, out_h, err_h = self._review(
+            w, sid, "hold", "w1:p1",
+            stdin_text=json.dumps(hold_input, ensure_ascii=False))
+        self.assertEqual(rc_h, 0, (out_h, err_h))
+        rc_r, out_r, err_r = self._review(
+            w, sid, "rework", "w1:p1", stdin_text=self._rework_json())
+        self.assertEqual(rc_r, 0, (out_r, err_r))
+        child = self._json_one(out_r, err_r).get("new_shortid")
+        self._done(w, child, "w1:p2", "synthetic evidence")
+        self._wait(w, child, "w1:p2")
+        child_rec = self._review_record(child, root_sid=sid)
+        self.assertEqual(child_rec.get("designated_reviewer"),
+                         "human-reviewer")
+        hist_raw = json.dumps(child_rec.get("history"),
+                              ensure_ascii=False)
+        self.assertIn("recalc-net-v1", hist_raw)
+        rc1, out1, err1 = self._review(
+            w, child, "accept", "w1:p1",
+            stdin_text=self._accept_json())
+        self._assert_error(rc1, out1, err1, 6, "review_incomplete")
+        rc2, out2, err2 = self._review(
+            w, child, "accept", "w1:p1",
+            stdin_text=self._accept_json(reviewer="intruder",
+                                         opinion_ref="op-1"))
+        self._assert_error(rc2, out2, err2, 6, "review_incomplete")
+        rc3, out3, err3 = self._review(
+            w, child, "accept", "w1:p1",
+            stdin_text=self._accept_json(reviewer="human-reviewer",
+                                         opinion_ref="human-ok-1"))
+        self.assertEqual(rc3, 0, (out3, err3))
+        accepted = self._json_one(out3, err3)
+        self.assertEqual(accepted.get("review_state"), "accepted")
+        child_rec = self._review_record(child, root_sid=sid)
+        hist_raw2 = json.dumps(child_rec.get("history"),
+                               ensure_ascii=False)
+        self.assertIn("recalc-net-v1", hist_raw2)
+        parent_rec = self._review_record(sid)
+        self.assertEqual(parent_rec.get("designated_reviewer"),
+                         "human-reviewer")
+        self.assertIn("recalc-net-v1",
+                      json.dumps(parent_rec.get("history"),
+                                 ensure_ascii=False))
+
+    def test_feedback_rejected_for_claimed_assignment_legacy_preserved(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        prompts = self._prompt_count(w)
+        files = self._task_files()
+        rc, out, err = self.run_env(
+            w, ["ask", "w1:p2", "accepted via feedback",
+                "--feedback", "res-" + sid, "--json"], "w1:p1")
+        self.assertEqual(rc, 11, (out, err))
+        data = self._json_one(out, err)
+        self.assertEqual(data.get("error_code"), "E_ROUTE_DENIED", data)
+        self.assertEqual(self._prompt_count(w), prompts)
+        self.assertEqual(self._task_files(), files)
+        w2 = self.fresh()
+        rc0, out0, err0 = self.run_env(
+            w2, ["ask", "w1:p2", "plain legacy subject", "--json"], "w1:p1")
+        self.assertEqual(rc0, 0, (out0, err0))
+        plain = self._json_one(out0, err0)
+        psid = plain.get("shortid")
+        self._done(w2, psid, "w1:p2", "plain legacy body")
+        self._wait(w2, psid, "w1:p2")
+        before = self._prompt_count(w2)
+        rc1, out1, err1 = self.run_env(
+            w2, ["ask", "w1:p2", "legacy feedback still works",
+                 "--feedback", "res-" + psid, "--json"], "w1:p1")
+        self.assertEqual(rc1, 0, (out1, err1))
+        self.assertEqual(self._prompt_count(w2), before + 1)
+        card, _body = _parse_card_block(self._last_prompt(w2, "w1:p2"))
+        self.assertEqual(card.get("type"), "feedback")
+        self.assertEqual(card.get("reply_to"), "res-" + psid)
+
+
 class TestReviewUnitAndGuards(_IssueBase):
     def test_review_pure_module_schema_digest_and_public_dict_no_secrets(self):
         try:
@@ -1769,6 +2484,16 @@ class TestReviewCrossMachine(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             return sum(1 for ln in fh if ln.strip())
 
+    def _read_json(self, path, label="json"):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception as exc:
+            self.fail(f"{label} unreadable at {path}: {exc!r}")
+        if not isinstance(data, dict):
+            self.fail(f"{label} is not an object: {data!r}")
+        return data
+
     def test_cross_machine_review_origin_only_no_rpc_r_side_no_reviews(self):
         spec = _copy_spec()
         raw = json.dumps(spec, ensure_ascii=False)
@@ -1856,6 +2581,69 @@ class TestReviewCrossMachine(unittest.TestCase):
         self.assertEqual(rc_ra, 3, (out_ra, err_ra))
         self.assertEqual(self._json_one(out_ra, err_ra).get("error"),
                          "not_found")
+        self.assertFalse(os.path.exists(r_reviews))
+
+    def test_cross_machine_claimed_write_failure_keeps_result_and_review(self):
+        spec = _copy_spec()
+        raw = json.dumps(spec, ensure_ascii=False)
+        rc, out, err = self.h.run_side(
+            "o", ["ask", RP.R_PANE, raw, "--task", "--machine", RP.M,
+                  "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        asked = self._json_one(out, err)
+        sid = asked.get("shortid")
+        summary = "cross claim answer marker-5522"
+        rc_d, out_d, err_d = self.h.r_done(sid, summary)
+        self.assertEqual(rc_d, 0, (out_d, err_d))
+        orig = led_mod.review_write_atomic
+
+        def inject(path, obj):
+            if (os.path.basename(path) == f"round-{sid}.json"
+                    and obj.get("claim_state") == "claimed"):
+                raise OSError("interrupted claimed write")
+            return orig(path, obj)
+
+        with mock.patch.object(led_mod, "review_write_atomic",
+                               side_effect=inject):
+            rc_w, out_w, err_w = self.h.o_wait(sid, timeout=5)
+        self.assertEqual(rc_w, 0, (out_w, err_w))
+        self.assertIn(summary, out_w)
+        o_rec = self.h.o_record(sid)
+        self.assertEqual(o_rec.get("status"), "consumed")
+        ev = o_rec.get("review_claim")
+        self.assertIsInstance(ev, dict, o_rec)
+        raw_ev = json.dumps(ev, ensure_ascii=False)
+        self.assertNotIn(summary, raw_ev)
+        self.assertNotIn("token", ev)
+        self.assertNotIn("receipt_ref", ev)
+        self.assertNotIn("summary", ev)
+        o_reviews = os.path.join(self.h.o_state, ".reviews")
+        r_reviews = os.path.join(self.h.r_state, ".reviews")
+        self.assertTrue(os.path.isdir(o_reviews))
+        self.assertFalse(os.path.exists(r_reviews))
+        rc_w2, out_w2, err_w2 = self.h.o_wait(sid, timeout=1)
+        self.assertEqual(rc_w2, 3, (out_w2, err_w2))
+        self.assertNotIn(summary, out_w2)
+        round_rec = self._read_json(
+            os.path.join(o_reviews, sid, f"round-{sid}.json"),
+            "remote review record")
+        self.assertEqual(round_rec.get("claim_state"), "pending")
+        rc_s, out_s, err_s = self._o_review(sid, "show")
+        self.assertEqual(rc_s, 0, (out_s, err_s))
+        self.assertEqual(self._json_one(out_s, err_s).get("review_state"),
+                         "pending_review")
+        o_log_before = self._log_count(self.h.o_log)
+        r_log_before = self._log_count(self.h.r_log)
+        accept_raw = json.dumps({"checks": [
+            {"id": "A1", "state": "verified", "evidence_ref": "e1"},
+            {"id": "A2", "state": "verified", "evidence_ref": "e2"},
+        ]})
+        rc_a, out_a, err_a = self._o_review(sid, "accept", accept_raw)
+        self.assertEqual(rc_a, 0, (out_a, err_a))
+        a_data = self._json_one(out_a, err_a)
+        self.assertEqual(a_data.get("review_state"), "accepted", a_data)
+        self.assertEqual(self._log_count(self.h.o_log), o_log_before)
+        self.assertEqual(self._log_count(self.h.r_log), r_log_before)
         self.assertFalse(os.path.exists(r_reviews))
 
 

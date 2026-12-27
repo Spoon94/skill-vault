@@ -1765,18 +1765,46 @@ def _assignment_review_timeout(rec):
     return 1800
 
 
-def _build_claim_review_record(rec, now):
+def _safe_review_token(value):
+    return (isinstance(value, str)
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", value) is not None)
+
+
+def _build_claim_review_record(rec, now, t_dir, parent_review=None):
+    led = _load_module("hao_ledger", "ledger.py")
     sid = rec.get("shortid")
     root_sid = rec.get("root_sid") or sid
     card_id = rec.get("card_id")
     spec = json.loads(json.dumps(rec.get("task_spec"), ensure_ascii=False))
-    anchor = rec.get("caller_anchor")
-    if isinstance(anchor, dict):
-        anchor = json.loads(json.dumps(anchor, ensure_ascii=False))
+    caller_anchor = rec.get("caller_anchor")
+    if isinstance(caller_anchor, dict):
+        caller_anchor = json.loads(json.dumps(caller_anchor,
+                                              ensure_ascii=False))
     else:
-        anchor = None
-    return {
+        caller_anchor = None
+    target_anchor = rec.get("target_anchor")
+    if isinstance(target_anchor, dict):
+        target_anchor = json.loads(json.dumps(target_anchor,
+                                              ensure_ascii=False))
+    else:
+        target_anchor = None
+    designated = None
+    reviewer = None
+    history = []
+    if isinstance(parent_review, dict):
+        parent_dr = parent_review.get("designated_reviewer")
+        if _safe_review_token(parent_dr):
+            designated = parent_dr
+        parent_rev = parent_review.get("reviewer")
+        if _safe_review_token(parent_rev):
+            reviewer = parent_rev
+        parent_hist = parent_review.get("history")
+        if isinstance(parent_hist, list):
+            history = json.loads(json.dumps(parent_hist,
+                                            ensure_ascii=False))
+    record = {
         "schema": "hao-review-v1",
+        "snapshot_version": 1,
         "sid": sid,
         "root_sid": root_sid,
         "card_id": card_id,
@@ -1785,23 +1813,40 @@ def _build_claim_review_record(rec, now):
         "parent_sid": rec.get("parent_sid"),
         "task_spec": spec,
         "domain_id": rec.get("domain_id"),
+        "t_dir_hash": led.review_t_dir_hash(t_dir),
         "caller_pane": rec.get("caller_pane"),
         "caller_grant_id": rec.get("caller_grant_id"),
-        "caller_anchor": anchor,
+        "caller_anchor": caller_anchor,
+        "caller_label": rec.get("caller_label"),
+        "caller_role": rec.get("caller_role"),
+        "caller_agent_name": rec.get("caller_agent_name"),
+        "caller_agent_kind": rec.get("caller_agent_kind"),
         "target_pane": rec.get("target_pane") or rec.get("target"),
         "target_label": rec.get("target_label"),
-        "machine": rec.get("machine"),
+        "target_grant_id": rec.get("target_grant_id"),
+        "target_agent_name": rec.get("target_agent_name"),
+        "target_agent_kind": rec.get("target_agent_kind"),
+        "target_anchor": target_anchor,
+        "target_session_digest": rec.get("target_session_digest"),
+        "target_terminal_id": rec.get("target_terminal_id"),
+        "target_workspace": rec.get("target_workspace"),
         "target_machine": rec.get("target_machine"),
-        "timeout_s": _assignment_review_timeout(rec),
+        "machine": rec.get("machine"),
+        "target_binding_key": rec.get("target_binding_key"),
+        "record_kind": rec.get("record_kind"),
+        "route_class": rec.get("route_class"),
         "result_policy": rec.get("result_policy") or "ordinary",
+        "card_type": rec.get("card_type"),
+        "timeout_s": _assignment_review_timeout(rec),
         "claim_state": "pending",
         "claimed_at": None,
         "review_state": "pending_review",
         "checks": None,
-        "reviewer": None,
+        "reviewer": reviewer,
         "opinion_ref": None,
         "reason": None,
-        "designated_reviewer": None,
+        "designated_reviewer": designated,
+        "history": history,
         "last_digest": None,
         "last_hold_digest": None,
         "last_decision_digest": None,
@@ -1811,11 +1856,13 @@ def _build_claim_review_record(rec, now):
         "created_at": now,
         "updated_at": now,
     }
+    record["snapshot_digest"] = led.review_snapshot_digest(record)
+    return record
 
 
-def _claim_review_snapshot(rec):
+def _prepare_claim_review(rec):
     if not _is_assignment_record(rec):
-        return None
+        return None, None
     try:
         led = _load_module("hao_ledger", "ledger.py")
         t_dir = led.state_dir()
@@ -1824,13 +1871,52 @@ def _claim_review_snapshot(rec):
         now = time.time()
         led.review_ensure_dirs(t_dir, root_sid)
         with led.review_root_lock(t_dir, root_sid):
+            parent_review = None
+            parent_sid = rec.get("parent_sid")
+            if parent_sid is not None:
+                if (not isinstance(parent_sid, str)
+                        or not re.fullmatch(r"[0-9a-f]{12}", parent_sid)):
+                    raise led.ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "review_store")
+                parent_review = led.review_read_json(
+                    led.review_round_path(t_dir, root_sid, parent_sid))
+                if (not isinstance(parent_review, dict)
+                        or parent_review.get("sid") != parent_sid
+                        or parent_review.get("root_sid") != root_sid):
+                    raise led.ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "review_store")
+            expected = _build_claim_review_record(
+                rec, now, t_dir, parent_review)
             rpath = led.review_round_path(t_dir, root_sid, sid)
-            if not os.path.lexists(rpath):
-                review_rec = _build_claim_review_record(rec, now)
+            if os.path.lexists(rpath):
+                review_rec = led.review_read_json(rpath)
+                if (not isinstance(review_rec, dict)
+                        or review_rec.get("schema") != "hao-review-v1"
+                        or isinstance(review_rec.get("snapshot_version"),
+                                     bool)
+                        or review_rec.get("snapshot_version") != 1
+                        or review_rec.get("sid") != sid
+                        or review_rec.get("root_sid") != root_sid
+                        or review_rec.get("t_dir_hash")
+                        != expected.get("t_dir_hash")
+                        or review_rec.get("snapshot_digest")
+                        != expected.get("snapshot_digest")
+                        or led.review_snapshot_digest(review_rec)
+                        != expected.get("snapshot_digest")):
+                    raise led.ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "review_store")
+            else:
+                review_rec = expected
                 led.review_write_atomic(rpath, review_rec)
-                led.review_write_atomic(
-                    led.review_by_sid_path(t_dir, sid),
-                    {"root_sid": root_sid, "sid": sid})
+            bpath = led.review_by_sid_path(t_dir, sid)
+            expected_ptr = {"root_sid": root_sid, "sid": sid}
+            if os.path.lexists(bpath):
+                ptr = led.review_read_json(bpath)
+                if ptr != expected_ptr:
+                    raise led.ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "review_store")
+            else:
+                led.review_write_atomic(bpath, expected_ptr)
             spath = led.review_state_path(t_dir, root_sid)
             st = led.review_read_json(spath) if os.path.lexists(spath) else None
             if st is None:
@@ -1842,15 +1928,53 @@ def _claim_review_snapshot(rec):
                   or st.get("root_sid") != root_sid):
                 raise led.ControlledTransitionError(
                     8, "E_ROUTE_DENIED", "review_store")
-            elif (st.get("latest_sid") == sid
-                  and st.get("review_state") != "pending_review"):
+            elif st.get("latest_sid") != sid:
+                repaired = False
+                parent_sid = rec.get("parent_sid")
+                if isinstance(parent_sid, str):
+                    try:
+                        names = os.listdir(
+                            led.review_root_dir(t_dir, root_sid))
+                    except OSError as exc:
+                        raise led.ControlledTransitionError(
+                            8, "E_ROUTE_DENIED", "review_store") from exc
+                    for fn in names:
+                        if not re.fullmatch(
+                                r"rework-([0-9a-f]{64})"
+                                r"(?:-[0-9a-f]{12})?\.json", fn):
+                            continue
+                        try:
+                            res = led.review_read_json(
+                                os.path.join(
+                                    led.review_root_dir(t_dir, root_sid),
+                                    fn))
+                        except Exception:
+                            continue
+                        if (isinstance(res, dict)
+                                and res.get("parent_sid") == parent_sid
+                                and res.get("child_sid") == sid
+                                and res.get("status") in (
+                                    "pending_verification", "completed")):
+                            st = dict(st)
+                            st["latest_sid"] = sid
+                            st["round"] = _assignment_round(rec)
+                            st["review_state"] = "pending_review"
+                            led.review_write_atomic(spath, st)
+                            repaired = True
+                            break
+                if not repaired:
+                    raise led.ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "review_store")
+            elif (st.get("review_state") != "pending_review"
+                  or st.get("round") != _assignment_round(rec)):
                 st = dict(st)
                 st["review_state"] = "pending_review"
                 st["round"] = _assignment_round(rec)
                 led.review_write_atomic(spath, st)
-        return None
+            evidence = led.review_claim_evidence(t_dir, review_rec)
+        return evidence, None
     except Exception:
-        return fail(8, "review store unavailable")
+        return None, fail(8, "review store unavailable")
 
 
 def _promote_claim_review(rec):
@@ -1869,21 +1993,16 @@ def _promote_claim_review(rec):
                     or review_rec.get("schema") != "hao-review-v1"
                     or review_rec.get("sid") != sid
                     or review_rec.get("root_sid") != root_sid):
-                raise led.ControlledTransitionError(
-                    8, "E_ROUTE_DENIED", "review_store")
+                return None
             if review_rec.get("claim_state") != "claimed":
                 review_rec = dict(review_rec)
                 review_rec["claim_state"] = "claimed"
                 review_rec["claimed_at"] = now
                 review_rec["updated_at"] = now
                 led.review_write_atomic(rpath, review_rec)
-            bpath = led.review_by_sid_path(t_dir, sid)
-            if not os.path.lexists(bpath):
-                led.review_write_atomic(
-                    bpath, {"root_sid": root_sid, "sid": sid})
         return None
     except Exception:
-        return fail(8, "review store unavailable")
+        return None
 
 
 def _assignment_wait_payload(out, rec):
@@ -2427,8 +2546,9 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
             terr = _controlled_target_recheck(rec, in_trust_lock=True)
             if terr is not None:
                 return terr
+            claim_ev = None
             if _is_assignment_record(rec):
-                rfail = _claim_review_snapshot(rec)
+                claim_ev, rfail = _prepare_claim_review(rec)
                 if rfail is not None:
                     return rfail
             try:
@@ -2443,7 +2563,8 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
                         "created": rec.get("created"),
                         "expires_at": rec.get("expires_at"),
                     },
-                    expected_reply_version=rec.get("reply_version"))
+                    expected_reply_version=rec.get("reply_version"),
+                    review_claim=claim_ev)
             except _led.ControlledTransitionError as exc:
                 if exc.exit_code == 3:
                     return fail(3, "task already consumed")
@@ -2451,9 +2572,7 @@ def _wait_controlled_task(pane_arg, sid, token_arg, timeout, machine):
                     return _policy_fail(exc.code or "E_ROUTE_DENIED")
                 return fail(exc.exit_code, "task ledger unavailable")
             if _is_assignment_record(rec):
-                rfail = _promote_claim_review(rec)
-                if rfail is not None:
-                    return rfail
+                _promote_claim_review(rec)
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
         return _trust_lock_fail(exc)
     out = {
@@ -2628,8 +2747,9 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
                 return _policy_fail(cerr)
             if not _remote_target_binding_ok(_led, rec):
                 return _policy_fail("E_TRUST_BINDING")
+            claim_ev = None
             if _is_assignment_record(rec):
-                rfail = _claim_review_snapshot(rec)
+                claim_ev, rfail = _prepare_claim_review(rec)
                 if rfail is not None:
                     return rfail
             try:
@@ -2646,7 +2766,8 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
                         "expires_at": rec.get("expires_at"),
                         "receipt_version": 1,
                     },
-                    expected_reply_version=rec.get("reply_version"))
+                    expected_reply_version=rec.get("reply_version"),
+                    review_claim=claim_ev)
             except _led.ControlledTransitionError as exc:
                 if exc.exit_code == 3:
                     return fail(3, "task already consumed")
@@ -2654,9 +2775,7 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
                     return _policy_fail(exc.code or "E_ROUTE_DENIED")
                 return fail(exc.exit_code, "task ledger unavailable")
             if _is_assignment_record(rec):
-                rfail = _promote_claim_review(rec)
-                if rfail is not None:
-                    return rfail
+                _promote_claim_review(rec)
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
         return _trust_lock_fail(exc)
     try:

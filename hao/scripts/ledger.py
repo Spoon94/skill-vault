@@ -2862,6 +2862,179 @@ def review_root_lock(t_dir, root_sid, timeout=None):
                 pass
 
 
+_REVIEW_SNAPSHOT_KEYS = (
+    "schema", "snapshot_version", "sid", "root_sid", "card_id",
+    "root_card_id", "round", "parent_sid", "task_spec", "domain_id",
+    "t_dir_hash", "caller_pane", "caller_grant_id", "caller_anchor",
+    "caller_label", "caller_role", "caller_agent_name",
+    "caller_agent_kind", "target_pane", "target_label", "target_grant_id",
+    "target_agent_name", "target_agent_kind", "target_anchor",
+    "target_session_digest", "target_terminal_id", "target_workspace",
+    "target_machine", "machine", "target_binding_key", "record_kind",
+    "route_class", "result_policy", "card_type", "timeout_s",
+)
+_REVIEW_CLAIM_FIELDS = (
+    "version", "schema", "sid", "t_dir_hash", "domain_id", "card_id",
+    "root_card_id", "root_sid", "round", "parent_sid", "caller_pane",
+    "caller_grant_id", "target_pane", "target_label", "target_grant_id",
+    "target_agent_name", "target_agent_kind", "target_session_digest",
+    "target_terminal_id", "target_machine", "machine", "snapshot_digest",
+)
+
+
+def _review_claim_bad():
+    return ControlledTransitionError(11, "E_ROUTE_DENIED", "review_claim")
+
+
+def review_t_dir_hash(t_dir):
+    if not isinstance(t_dir, str) or not t_dir:
+        raise _review_bad()
+    return hashlib.sha256(
+        os.path.realpath(t_dir).encode("utf-8")).hexdigest()
+
+
+def review_snapshot_payload(rec):
+    if not isinstance(rec, dict):
+        return {}
+    return {key: rec.get(key) for key in _REVIEW_SNAPSHOT_KEYS}
+
+
+def review_snapshot_digest(rec):
+    raw = json.dumps(review_snapshot_payload(rec), sort_keys=True,
+                     separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _review_claim_expected(t_dir, sid, source):
+    if not isinstance(source, dict):
+        raise _review_claim_bad()
+    return {
+        "t_dir_hash": review_t_dir_hash(t_dir),
+        "domain_id": source.get("domain_id"),
+        "card_id": source.get("card_id"),
+        "root_card_id": source.get("root_card_id") or source.get("card_id"),
+        "root_sid": source.get("root_sid") or sid,
+        "round": source.get("round", 1),
+        "parent_sid": source.get("parent_sid"),
+        "caller_pane": source.get("caller_pane"),
+        "caller_grant_id": source.get("caller_grant_id"),
+        "target_pane": source.get("target_pane") or source.get("target"),
+        "target_label": source.get("target_label"),
+        "target_grant_id": source.get("target_grant_id"),
+        "target_agent_name": source.get("target_agent_name"),
+        "target_agent_kind": source.get("target_agent_kind"),
+        "target_session_digest": source.get("target_session_digest"),
+        "target_terminal_id": source.get("target_terminal_id"),
+        "target_machine": source.get("target_machine"),
+        "machine": source.get("machine"),
+    }
+
+
+def review_claim_evidence(t_dir, review_rec):
+    if not isinstance(review_rec, dict):
+        raise _review_bad()
+    if review_rec.get("t_dir_hash") != review_t_dir_hash(t_dir):
+        raise _review_bad()
+    digest = review_rec.get("snapshot_digest")
+    if (not isinstance(digest, str)
+            or _REVIEW_DIGEST_RE.fullmatch(digest) is None
+            or digest != review_snapshot_digest(review_rec)):
+        raise _review_bad()
+    sid = review_rec.get("sid")
+    expected = _review_claim_expected(t_dir, sid, review_rec)
+    ev = {"version": 1, "schema": "hao-review-claim-v1", "sid": sid}
+    for key in ("t_dir_hash", "domain_id", "card_id", "root_card_id",
+                "root_sid", "round", "parent_sid", "caller_pane",
+                "caller_grant_id", "target_pane", "target_label",
+                "target_grant_id", "target_agent_name",
+                "target_agent_kind", "target_session_digest",
+                "target_terminal_id", "target_machine", "machine"):
+        ev[key] = expected[key]
+    ev["snapshot_digest"] = digest
+    return ev
+
+
+def review_claim_validate(ev, t_dir, sid, source, *, require_claimed_at=False,
+                          now=None):
+    if not isinstance(ev, dict):
+        raise _review_claim_bad()
+    required = set(_REVIEW_CLAIM_FIELDS)
+    allowed = required | {"claimed_at"}
+    keys = set(ev.keys())
+    if not required <= keys or not keys <= allowed:
+        raise _review_claim_bad()
+    if (isinstance(ev.get("version"), bool) or ev.get("version") != 1
+            or ev.get("schema") != "hao-review-claim-v1"
+            or ev.get("sid") != sid):
+        raise _review_claim_bad()
+    digest = ev.get("snapshot_digest")
+    if (not isinstance(digest, str)
+            or _REVIEW_DIGEST_RE.fullmatch(digest) is None):
+        raise _review_claim_bad()
+    expected = _review_claim_expected(t_dir, sid, source)
+    for key, value in expected.items():
+        if ev.get(key) != value:
+            raise _review_claim_bad()
+    out = {key: ev.get(key) for key in _REVIEW_CLAIM_FIELDS}
+    if now is not None:
+        out["claimed_at"] = now
+    elif require_claimed_at:
+        claimed_at = ev.get("claimed_at")
+        if (isinstance(claimed_at, bool)
+                or not isinstance(claimed_at, (int, float))):
+            raise _review_claim_bad()
+        out["claimed_at"] = claimed_at
+    elif "claimed_at" in ev:
+        out["claimed_at"] = ev.get("claimed_at")
+    return out
+
+
+def review_claim_verify_loaded(t_dir, sid, review_rec, o_rec):
+    if (not isinstance(o_rec, dict)
+            or o_rec.get("status") != "consumed"):
+        raise _review_claim_bad()
+    ev = o_rec.get("review_claim")
+    clean = review_claim_validate(ev, t_dir, sid, o_rec,
+                                  require_claimed_at=True)
+    clean_snap = review_claim_validate(ev, t_dir, sid, review_rec,
+                                       require_claimed_at=True)
+    if clean != clean_snap:
+        raise _review_claim_bad()
+    if (review_rec.get("snapshot_digest") != clean.get("snapshot_digest")
+            or review_snapshot_digest(review_rec)
+            != clean.get("snapshot_digest")):
+        raise _review_claim_bad()
+    return clean
+
+
+def _review_claim_snapshot_binding(t_dir, sid, rec, ev):
+    root_sid = rec.get("root_sid") or sid
+    if (not isinstance(root_sid, str)
+            or _REVIEW_HEX12_RE.fullmatch(root_sid) is None
+            or not review_validate_by_sid_dir(t_dir)
+            or not review_validate_root_dir(t_dir, root_sid)):
+        raise _review_claim_bad()
+    snap = review_read_json(review_round_path(t_dir, root_sid, sid))
+    ptr = review_read_json(review_by_sid_path(t_dir, sid))
+    if (not isinstance(snap, dict) or not isinstance(ptr, dict)
+            or ptr != {"root_sid": root_sid, "sid": sid}):
+        raise _review_claim_bad()
+    if (snap.get("schema") != "hao-review-v1"
+            or isinstance(snap.get("snapshot_version"), bool)
+            or snap.get("snapshot_version") != 1
+            or snap.get("sid") != sid or snap.get("root_sid") != root_sid
+            or snap.get("snapshot_digest") != ev.get("snapshot_digest")
+            or review_snapshot_digest(snap) != ev.get("snapshot_digest")):
+        raise _review_claim_bad()
+    expected_rec = _review_claim_expected(t_dir, sid, rec)
+    expected_snap = _review_claim_expected(t_dir, sid, snap)
+    for key in expected_rec:
+        if (expected_rec[key] != ev.get(key)
+                or expected_snap[key] != ev.get(key)):
+            raise _review_claim_bad()
+    return True
+
+
 class Ledger:
     def __init__(self):
         # Lazy on purpose: constructing a Ledger must not create anything.
@@ -3069,7 +3242,8 @@ class Ledger:
                                      expected_caller_grant_id,
                                      expected_target_grant_id,
                                      expected_snapshot,
-                                     expected_reply_version, now=None):
+                                     expected_reply_version, now=None,
+                                     review_claim=None):
         def mutate(rec, ts):
             if rec.get("record_kind") != expected_kind:
                 raise ControlledTransitionError(
@@ -3097,6 +3271,18 @@ class Ledger:
             if rec.get("reply_version") != expected_reply_version:
                 raise ControlledTransitionError(
                     11, "E_ROUTE_DENIED", "reply_version")
+            claim_copy = None
+            if review_claim is not None:
+                if (rec.get("task_version") != 2
+                        or rec.get("purpose") != "assignment"
+                        or not isinstance(rec.get("task_spec"), dict)):
+                    raise ControlledTransitionError(
+                        11, "E_ROUTE_DENIED", "review_claim")
+                t_dir = state_dir()
+                claim_copy = review_claim_validate(
+                    review_claim, t_dir, shortid, rec, now=ts)
+                _review_claim_snapshot_binding(
+                    t_dir, shortid, rec, claim_copy)
             out = {"shortid": shortid, "status": "done",
                    "summary": rec.get("summary"),
                    "reply_version": rec.get("reply_version")}
@@ -3105,9 +3291,14 @@ class Ledger:
                 "target_machine", "caller_pane", "caller_grant_id",
                 "target_grant_id", "target_label", "target_terminal_id",
                 "target_session_digest", "target_agent_name",
-                "target_role", "target_agent_kind", "target_anchor")}
+                "target_role", "target_agent_kind", "target_anchor",
+                "target_workspace", "target_binding_key", "domain_id",
+                "card_id", "root_card_id", "root_sid", "round",
+                "parent_sid", "task_version", "purpose", "route_class",
+                "card_type", "result_policy", "caller_label",
+                "caller_role", "caller_agent_name", "caller_agent_kind")}
             rec.clear()
-            rec.update({
+            tomb = {
                 "record_kind": saved["record_kind"],
                 "status": "consumed",
                 "shortid": shortid,
@@ -3127,7 +3318,18 @@ class Ledger:
                 "target_anchor": saved["target_anchor"],
                 "consumed_at": ts,
                 "updated": ts,
-            })
+            }
+            if claim_copy is not None:
+                for key in (
+                        "target_workspace", "target_binding_key",
+                        "domain_id", "card_id", "root_card_id", "root_sid",
+                        "round", "parent_sid", "task_version", "purpose",
+                        "route_class", "card_type", "result_policy",
+                        "caller_label", "caller_role", "caller_agent_name",
+                        "caller_agent_kind"):
+                    tomb[key] = saved.get(key)
+                tomb["review_claim"] = claim_copy
+            rec.update(tomb)
             return (out, True)
         return self._controlled_txn(shortid, mutate, now=now)
 
@@ -3938,7 +4140,10 @@ class Ledger:
                                and math.isfinite(expires_at)
                                and now >= expires_at)
                     if status == "consumed":
-                        remove = all_ or aged
+                        if rec.get("review_claim") is not None:
+                            remove = False
+                        else:
+                            remove = all_ or aged
                     elif status == "cancelled":
                         remove = (all_ or aged
                                   or now - _cancelled_ts(rec) > 3600)

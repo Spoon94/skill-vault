@@ -205,9 +205,13 @@ def public_review_dict(rec):
     out["scope"] = spec.get("scope")
     out["reviewer"] = rec.get("reviewer")
     out["opinion_ref"] = rec.get("opinion_ref")
+    out["designated_reviewer"] = rec.get("designated_reviewer")
     out["checks"] = checks_copy
     out["unverified_or_failed"] = failed
     out["requires_reply"] = False
+    history = rec.get("history")
+    if isinstance(history, list):
+        out["history"] = json.loads(json.dumps(history, ensure_ascii=False))
     child = rec.get("rework_shortid") or rec.get("child_shortid")
     if child:
         out["child_shortid"] = child
