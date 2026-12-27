@@ -98,6 +98,8 @@ For cross-machine structured tasks, the original trusted coordinator uses `--mac
 
 For local trusted peer assignments, `ask --task --protect-result` requires the executor to use `done SHORTID --summary-stdin` with a private file. `wait` verifies the body and returns a `result_handle` without printing the body. The authorized local verifier reads `.private-results/<result_handle>.body` in the original task directory using a private, non-echoing tool. Missing or changed files leave the task unclaimed. Cross-machine protected results are refused before dispatch.
 
+Private delivery requires an owner-only task directory and an owner-only `.private-results` directory if present (mode 0700, no symlinks). An unsafe directory stops dispatch before the prompt. The input limit is 4000 characters and 16384 UTF-8 bytes. `clean --all` removes private bodies for accepted or reworked rounds. `clean --ttl S` removes them after the retention period. Both preserve the review and claim records, pending reviews, and unexpired unclaimed results. Expired unclaimed bodies are removed with their task records. `clean --dry-run` makes no changes.
+
 ## Reviewing delivered assignments
 
 `hao review <shortid> show|hold|accept|rework [--json]` separates delivery, claim, and acceptance for explicit `--task` assignments. Only the original initiating active `trusted_coordinator` may review from the original task ledger directory and trust domain; write actions re-verify live identity and authorization inside the trust write lock and use only local read-only identity checks (no delivery or outbound RPC on acceptance).

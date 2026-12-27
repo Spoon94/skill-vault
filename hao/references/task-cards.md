@@ -48,10 +48,10 @@ Explicit structured tasks use `python3 "$CLAUDE_SKILL_DIR/scripts/hao" ask "$TAR
 
 Delivery, claim, and acceptance are separate steps:
 
-1. **Delivery (`done`)**: marks the round ready and releases executor seat occupancy immediately. The executor can take a new task without waiting for acceptance.
+1. **Delivery (`done`)**: marks the round ready. Local delivery releases the seat immediately. For a confirmed cross-machine task, the coordinator checks the original registration on the next dispatch. If the result is ready, the coordinator imports it without claiming it and releases the old seat. The executor can take a new task before the first claim or review. An uncertain delivery requires an explicit check of the original task.
 2. **Claim (`wait`)**: the original initiating coordinator claims the result once (a second `wait` returns exit `3`). A claimed `--task` assignment enters `review_state: "pending_review"` while keeping the task record consumed.
 3. **Review (`review <shortid> show|hold|accept|rework [--json]`)**:
-   - Only the original initiating active `trusted_coordinator` in the original task ledger directory and trust domain may review.
+   - Only the original active `trusted_coordinator` may review. Use the original trust domain and task directory. For a cross-machine assignment, a live private locator also lets the coordinator review from a different task directory in that domain. After the locator expires, use the original directory.
    - `show` is read-only (no stdin, no lock, no write).
    - `hold`, `accept`, and `rework` read one strict non-TTY JSON object from stdin (max 16384 bytes) containing `checks` covering every acceptance item `A1..An` exactly once (`state` in `verified|failed|unverified`, optional safe `evidence_ref` matching `^[A-Za-z0-9_.:-]{1,80}$`, optional `note` <=500 chars), plus optional `reviewer`, `opinion_ref` (safe tokens), and `reason` (<=1000 chars, required for `rework`).
    - **Self-check is not automatic acceptance**: an executor's self-check is input evidence only. If any criterion is `unverified` or lacks `evidence_ref`, `accept` refuses with exit `6` (`review_incomplete`) and leaves `review_state: "pending_review"`.
