@@ -37,6 +37,19 @@ import threading
 
 import time
 
+# Python 3.9 on macOS can expose a process-relative monotonic clock; normalize
+# it to the host-wide CLOCK_MONOTONIC used by cross-process wait probes.
+if (sys.version_info[:2] == (3, 9)
+        and hasattr(time, "clock_gettime")
+        and hasattr(time, "CLOCK_MONOTONIC")):
+    try:
+        if abs(time.monotonic()
+               - time.clock_gettime(time.CLOCK_MONOTONIC)) > 5.0:
+            time.monotonic = (
+                lambda: time.clock_gettime(time.CLOCK_MONOTONIC))
+    except Exception:
+        pass
+
 class _WaitBudgetExpired(BaseException):
     pass
 
@@ -72,7 +85,7 @@ def _arm_wait_alarm(end):
         old = signal.getsignal(signal.SIGALRM)
         signal.signal(signal.SIGALRM, _on_alarm)
         signal.setitimer(signal.ITIMER_REAL,
-                         max(0.001, end - time.monotonic() + 1.0))
+                         max(0.001, end - time.monotonic() + 1.5))
         return old
     except Exception:
         if old is not None:
