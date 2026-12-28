@@ -309,7 +309,7 @@ class TestPull(unittest.TestCase):
         self.assertFalse(self.events.exists())
         self.assertFalse(self.path.exists())
 
-    def test_private_pairing_and_adapter_identity(self):
+    def test_private_config_adapter_identity_and_legacy_key_rejected(self):
         path = Path(self.f.o_domain) / "herdr-pull.json"
         cfg = json.loads(path.read_bytes())
         path.chmod(0o644)

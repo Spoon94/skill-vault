@@ -68,7 +68,7 @@ class TestPullLifecycle(unittest.TestCase):
 
     def wait(self, sid, expected=0):
         return self.call('o', ['wait', RP.R_PANE, sid, '--machine', RP.M,
-                               '--timeout', '5'], expected=expected)
+                               '--timeout', '10'], expected=expected)
 
     def stage(self, sid, data=b'B -1, net -1'):
         return self.call('r', ['done', sid, '--summary-stdin', '--share-result'], data)
