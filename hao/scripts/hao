@@ -131,6 +131,11 @@ def _herdr_summary(args):
         clean.append(part[:60])
     return " ".join(clean)
 
+_INPUT_GUARD_PREFIX = "hao_input_guard:"
+_INPUT_GUARD_MESSAGES = ("input_not_empty", "approval_pending",
+                         "input_unverified")
+
+
 def _read_input_snapshot(pane, machine=None):
     """Read a bounded visible ANSI snapshot; failures return (8, None)."""
     try:
@@ -139,15 +144,59 @@ def _read_input_snapshot(pane, machine=None):
              "--format", "ansi", "--lines", "30"], machine)
         if rc != 0 or not isinstance(out, str):
             return 8, None
-        if len(out.encode("utf-8")) > 131072:
+        text = out
+        if out.lstrip().startswith("{"):
+            try:
+                obj = json.loads(out)
+            except Exception:
+                obj = None
+            if isinstance(obj, dict):
+                if "error" in obj:
+                    return 8, None
+                result = obj.get("result")
+                read = result.get("read") if isinstance(result, dict) else None
+                if isinstance(read, dict) and isinstance(read.get("text"), str):
+                    text = read["text"]
+        if len(text.encode("utf-8")) > 131072:
             return 8, None
-        return 0, out
+        return 0, text
     except Exception:
         return 8, None
 
 
+def _check_dispatch_input(pane, machine=None):
+    """Classify the visible input state and return (ok, rc, fixed_message)."""
+    rc, text = _read_input_snapshot(pane, machine)
+    if rc != 0 or not isinstance(text, str):
+        return False, 8, "input_unverified"
+    try:
+        mod = _load_module("pane_input", "pane_input.py")
+        state = mod.classify_visible_ansi(text)
+        kind = state.get("kind") if isinstance(state, dict) else "unknown"
+    except Exception:
+        kind = "unknown"
+    if kind == "draft":
+        return False, 6, "input_not_empty"
+    if kind == "approval":
+        return False, 5, "approval_pending"
+    if kind in ("empty", "placeholder"):
+        return True, 0, ""
+    return False, 8, "input_unverified"
+
+
+def _input_guard_message(err):
+    if isinstance(err, str) and err.startswith(_INPUT_GUARD_PREFIX):
+        msg = err[len(_INPUT_GUARD_PREFIX):]
+        if msg in _INPUT_GUARD_MESSAGES:
+            return msg
+    return None
+
+
 def _send_agent_prompt(pane, prompt, machine=None):
     """Send one agent prompt through the single prompt I/O seam."""
+    ok, rc, msg = _check_dispatch_input(pane, machine)
+    if not ok:
+        return rc, "", _INPUT_GUARD_PREFIX + msg
     return run_herdr(["agent", "prompt", pane, prompt], machine)
 
 
@@ -5136,6 +5185,13 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
     except Exception:
         return fail(8, "protected ledger reservation failed")
     rc, _, err = _send_agent_prompt(pane, prompt, machine)
+    _guard_msg = _input_guard_message(err)
+    if _guard_msg is not None:
+        try:
+            l.mark_protected_delivery(shortid, "failed")
+        except Exception:
+            pass
+        return fail(rc, _guard_msg)
     if rc == 0:
         try:
             l.mark_protected_delivery(shortid, "sent")
@@ -5241,6 +5297,9 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
         prompt = build_prompt(text, token, None, text_only=True, tier=tier,
                               max_lines=max_lines, role=role)
         rc, _, err = _send_agent_prompt(pane, prompt, machine)
+        _guard_msg = _input_guard_message(err)
+        if _guard_msg is not None:
+            return fail(rc, _guard_msg)
         if rc != 0:
             if "timed out" in (err or "").lower():
                 return fail(8, "herdr agent prompt timed out; delivery "
@@ -5289,6 +5348,13 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
     except Exception:
         return fail(8, "protected ledger reservation failed")
     rc, _, err = _send_agent_prompt(pane, prompt, machine)
+    _guard_msg = _input_guard_message(err)
+    if _guard_msg is not None:
+        try:
+            l.mark_protected_delivery(shortid, "failed")
+        except Exception:
+            pass
+        return fail(rc, _guard_msg)
     if rc != 0:
         timed_out = "timed out" in (err or "").lower()
         try:
@@ -6169,6 +6235,14 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
             ledger, rec, timeout, preprompt_error)
     try:
         rc, out, err = _send_agent_prompt(pane, prompt, machine)
+        _guard_msg = _input_guard_message(err)
+        if _guard_msg is not None:
+            try:
+                pull.exchange(ctx, machine, "cancel", rec, timeout_s=5)
+            except Exception:
+                pass
+            _pull_mark_failed_release(led, ledger, rec)
+            return fail(rc, _guard_msg)
         if type(rc) is not int or rc != 0:
             if _remote_prompt_definitely_not_delivered(err, out, rc):
                 return _pull_compensate_preprompt(
@@ -6516,6 +6590,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     unknown_delivery = False
     def_nondel_code = None
     prompt_rc = 0
+    _guard_msg = None
     prompt_out = ""
     prompt_err = ""
     prompt_exc_unknown = False
@@ -6627,7 +6702,13 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                         prompt_out = ""
                         prompt_err = ""
                         prompt_exc_unknown = True
-                    if prompt_rc != 0:
+                    _guard_msg = _input_guard_message(prompt_err)
+                    if _guard_msg is not None:
+                        try:
+                            l.mark_controlled_failed(csid, ctoken)
+                        except Exception:
+                            pass
+                    elif prompt_rc != 0:
                         try:
                             is_def_nondel = (
                                 False if prompt_exc_unknown else
@@ -6663,6 +6744,9 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         if early is not None:
             _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
             return early
+        if prompt_rc != 0 and _guard_msg is not None:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return fail(prompt_rc, _guard_msg)
         if prompt_rc != 0:
             if unknown_delivery:
                 dispatch_ok = True
@@ -7199,6 +7283,13 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     _out_p = ""
                     err_p = ""
                     prompt_exc_unknown = True
+                _guard_msg = _input_guard_message(err_p)
+                if _guard_msg is not None:
+                    try:
+                        l.mark_controlled_failed(csid, ctoken)
+                    except Exception:
+                        pass
+                    return fail(rc_p, _guard_msg)
                 if rc_p != 0:
                     try:
                         is_def = (
@@ -7852,6 +7943,19 @@ def _check_card_live_identity(recipient, pane, machine, snapshot=None,
 def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
                  action, route_class, policy_version):
     rc, _, err = _send_agent_prompt(pane, prompt, machine)
+    _guard_msg = _input_guard_message(err)
+    if _guard_msg is not None:
+        try:
+            l.egress_mark(shortid, "unknown", delivery="failed",
+                          ticket_id=ticket_id)
+        except Exception:
+            pass
+        try:
+            audit.write_result("failed", policy_version, route_class, action,
+                               "send_failed")
+        except Exception:
+            pass
+        return fail(rc, _guard_msg)
     if rc == 0:
         try:
             l.egress_mark(shortid, "sent", delivery="sent",
@@ -8920,6 +9024,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 return _policy_fail("E_ROUTE_DENIED")
             if classification is not None and classification != "ordinary":
                 return _policy_fail("E_ROUTE_DENIED")
+            if rework_meta is None:
+                _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+                if not _ok_in:
+                    return fail(_rc_in, _msg_in)
             return _dispatch_egress_card(
                 pane, label, machine, role, tier, token, shortid, card,
                 card_fields, card_stdin, thread, wait, timeout, max_lines,
@@ -8961,6 +9069,12 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             if isinstance(task_spec, dict)
             and isinstance(task_spec.get("objective"), str)
             else text)
+        if (rework_meta is None
+                and route_class in ("trusted_to_trusted_free",
+                                    "trusted_to_untrusted_default")):
+            _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+            if not _ok_in:
+                return fail(_rc_in, _msg_in)
         if route_class == "trusted_to_trusted_free":
             return _dispatch_trusted_peer_controlled(
                 pane, label, machine, role, tier, token, shortid,
@@ -9007,6 +9121,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                 if not _trusted_caller_allowed(
                         caller, ("trusted_coordinator", "trusted_handler")):
                     return _policy_fail("E_TRUST_AUTHORITY")
+            if rework_meta is None:
+                _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+                if not _ok_in:
+                    return fail(_rc_in, _msg_in)
             return _dispatch_sensitive_ask(
                 pane, label, machine, role, tier, token, shortid, caller,
                 intent, ref, wait, timeout, max_lines, as_human,
@@ -9017,6 +9135,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         if classification == "ordinary" and target_trusted:
             if wake:
                 return _policy_fail("E_ROUTE_DENIED")
+            if rework_meta is None:
+                _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+                if not _ok_in:
+                    return fail(_rc_in, _msg_in)
             return _dispatch_trusted_ordinary_ask(
                 pane, label, machine, role, tier, token, shortid, text,
                 caller, wait, timeout, max_lines, as_human,
@@ -9081,6 +9203,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return snapshot_rc
     if mode == "lifecycle" and st in ("working", "blocked", "unknown"):
         return fail(6, f"lifecycle mode needs an idle agent; {pane} is {st}")
+    if rework_meta is None:
+        _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+        if not _ok_in:
+            return fail(_rc_in, _msg_in)
     # SG1-F1: one in-flight task per pane — cancel stale running records so
     # old waiters get rc10 and late done/file writes cannot cross tasks. Each
     # superseded record is tagged with the new shortid so `hao done` can tell
@@ -9143,6 +9269,15 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         # B6: non-strict still dispatches, but the token must survive.
         _ledger_warn(e)
     rc, _, err = _send_agent_prompt(pane, prompt, machine)
+    _guard_msg = _input_guard_message(err)
+    if _guard_msg is not None:
+        if wrote:
+            try:
+                l.cancel(shortid)
+                l.consume(shortid)
+            except Exception as ce:
+                _ledger_warn(ce)
+        return fail(rc, _guard_msg)
     if rc != 0:
         if wrote:
             try:
@@ -11703,6 +11838,9 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                     lf = None
                     rc_p, _out_p, err_p = _send_agent_prompt(
                         pane, msg_text, machine)
+                    _guard_msg = _input_guard_message(err_p)
+                    if _guard_msg is not None:
+                        return fail(rc_p, _guard_msg)
             except (_TrustLockBusy, _TrustLockUnavailable) as exc:
                 return _trust_lock_fail(exc)
         finally:
@@ -11729,6 +11867,9 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         except ValueError:
             return _ask_usage_error()
     rc, _, err = _send_agent_prompt(pane, text, machine)
+    _guard_msg = _input_guard_message(err)
+    if _guard_msg is not None:
+        return fail(rc, _guard_msg)
     if rc != 0:
         return herdr_error_rc(err, 8)
     if _JSON_OUTPUT:
@@ -12996,6 +13137,12 @@ def _review_rework_target_reject(rec):
 def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
     led = _load_module("hao_ledger", "ledger.py")
     rv = _review_mod()
+    _target = rec0.get("target_pane") or rec0.get("target")
+    _machine = rec0.get("machine") or rec0.get("target_machine")
+    if isinstance(_target, str) and _target:
+        _ok_in, _rc_in, _msg_in = _check_dispatch_input(_target, _machine)
+        if not _ok_in:
+            return _review_error(_rc_in, _msg_in)
     phase1 = None
     try:
         with _trust_mutation_lock():
@@ -13204,6 +13351,7 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
     buf = _io.StringIO()
     ebuf = _io.StringIO()
     nested_result = None
+    _guard_msg = None
     try:
         with contextlib.redirect_stdout(buf), \
                 contextlib.redirect_stderr(ebuf):
@@ -13217,6 +13365,10 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
                 card_stdin=False, thread=None, feedback=None,
                 task=True, task_spec=spec, task_explicit=True,
                 rework_meta=rework_meta)
+            if isinstance(nested_result, int) and nested_result in (5, 6, 8):
+                _detail = globals().get("_ERROR_DETAIL")
+                if _detail in _INPUT_GUARD_MESSAGES:
+                    _guard_msg = _detail
     except Exception:
         nested_result = None
     finally:
@@ -13424,7 +13576,7 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
         return _review_error(8, "rework_pending_verification",
                              shortid=attempted_sid)
     rc_out = (rc_child if rc_child in (2, 3, 4, 6, 7, 8, 11) else 11)
-    return _review_error(rc_out, "rework_dispatch_failed")
+    return _review_error(rc_out, _guard_msg or "rework_dispatch_failed")
 
 
 def _review_resolve_t_dir(sid):

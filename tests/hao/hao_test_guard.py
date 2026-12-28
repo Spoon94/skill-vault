@@ -19,6 +19,8 @@ def install_offline_guard(module):
     module._TEST_REAL_RUN_HERDR = real
     module._TEST_HERDR_CALLS = calls
     module.run_herdr = offline
+    module._read_input_snapshot = lambda pane, machine=None: (
+        0, "\x1b[0m❯\xa0\x1b[0m\n")
     return module
 
 

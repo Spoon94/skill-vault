@@ -181,6 +181,10 @@ def child():
                     reply = reply[:-6] + "AAAA\n"
                 screen = a[-1] + "\n" + reply
                 return 0, "{}", ""
+            if (a[:2] == ["pane", "read"] and len(a) > 2
+                    and a[2] != ADAPTER and "--source" in a
+                    and a[a.index("--source") + 1] == "visible"):
+                return 0, "\u276f\n", ""
             if a[:5] == ["pane", "read", ADAPTER, "--source", "recent-unwrapped"]:
                 slow_hit("readback")
                 event("read")

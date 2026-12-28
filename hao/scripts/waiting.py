@@ -2355,7 +2355,7 @@ def _done_controlled(rec, sid, raw_token, summary, final, summary_stdin=False):
                     rw, _ow, _ew = _send_agent_prompt(
                         rec.get("wake_pane"),
                         f"[HAO_WAKE] {sid} done")
-                    if rw != 0:
+                    if rw != 0 and _input_guard_message(_ew) is None:
                         print("hao done: wake notification failed",
                               file=sys.stderr)
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
@@ -3893,7 +3893,7 @@ def cmd_done(token, summary, final=False, _ledger_pinned=False,
                 if mode and mode != "sentinel":
                     wake_msg += f" --mode {mode}"
             rw, _, ew = _send_agent_prompt(wake_pane, wake_msg)
-            if rw != 0:
+            if rw != 0 and _input_guard_message(ew) is None:
                 wake_rc = herdr_error_rc(ew, 8)
     token_out = rec.get("token", token) if rec else token
     if release_failed:

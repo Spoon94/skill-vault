@@ -17,15 +17,20 @@ _loader = SourceFileLoader("hao", os.path.join(SKILL, "scripts", "hao"))
 hao = types.ModuleType("hao")
 _loader.exec_module(hao)
 from hao_test_guard import install_offline_guard  # noqa: E402
+REAL_READ_INPUT_SNAPSHOT = hao._read_input_snapshot
 install_offline_guard(hao)
 import pane_input  # noqa: E402
 
-EMPTY = "\x1b[0m\x1b[38;2;168;168;168m❯\xa0\x1b[0m\n"
-DRAFT = EMPTY + "\x1b[38;2;248;248;242mUNSENT-DRAFT-MARKER\x1b[0m"
+EMPTY_LINE = "\x1b[0m\x1b[38;2;168;168;168m❯\xa0\x1b[0m"
+EMPTY = EMPTY_LINE + "\n"
+DRAFT = (EMPTY_LINE
+         + "\x1b[38;2;248;248;242mUNSENT-DRAFT-MARKER\x1b[0m\n")
 APPROVAL = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
 PLACEHOLDER = (
-    "\x1b[0m\x1b[2m\x1b[38;2;248;248;242m"
-    "Ask Codex to do anything\x1b[0m\n")
+    "\x1b[0m\x1b[1m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m›"
+    "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m \x1b[0m"
+    "\x1b[2m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+    "Ask Codex to do anything\x1b[0m...\n")
 UNKNOWN = "just log output\nno input prompt here\n"
 
 
@@ -220,7 +225,7 @@ class InputGuardCase(unittest.TestCase):
             return 8, "", "unexpected"
 
         with mock.patch.object(hao, "run_herdr", side_effect=herdr):
-            rc, text = hao._read_input_snapshot("w2:p9")
+            rc, text = REAL_READ_INPUT_SNAPSHOT("w2:p9")
         self.assertEqual((rc, text), (0, expected))
         self.assertEqual(reads, [
             (["pane", "read", "w2:p9", "--source", "visible",
@@ -239,7 +244,7 @@ class InputGuardCase(unittest.TestCase):
         ]
         for stub, expected in cases:
             with mock.patch.object(hao, "run_herdr", side_effect=stub):
-                self.assertEqual(hao._read_input_snapshot("w2:p9"), expected)
+                self.assertEqual(REAL_READ_INPUT_SNAPSHOT("w2:p9"), expected)
 
 
 if __name__ == "__main__":
