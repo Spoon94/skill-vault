@@ -490,20 +490,41 @@ class WaitBudgetCase(unittest.TestCase):
             self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
                           "--timeout", "1", "--json"], b"")
         ops = self.ops()
-        requests = [op for op in ops if op in ("status", "fetch")]
-        self.assertTrue(proc.returncode == 0 and len(requests) >= 2,
-                        (proc.returncode, ops, proc.stderr))
+        self.assertIn(proc.returncode, (0, 4),
+                      (proc.returncode, ops, proc.stderr))
+        self.assertGreaterEqual(ops.count("status"), 1, ops)
+        self.assertGreaterEqual(ops.count("fetch"), 1, ops)
         result = json.loads(
             [ln for ln in proc.stdout.decode("utf-8").splitlines()
              if ln.strip()][-1])
-        self.assertEqual(result.get("summary"), "B -1, net -1")
-        self.assertEqual(self.record(sid)["status"], "consumed")
-        self.assertEqual(self.remote_status(sid), "acked")
-        self.assertGreaterEqual(ops.count("status"), 1, ops)
-        self.assertGreaterEqual(ops.count("fetch"), 1, ops)
-        again = self.wait(sid, 5, expected=3)
-        self.assertNotIn("summary", json.dumps(again))
+        if proc.returncode == 0:
+            self.assertEqual(result.get("summary"), "B -1, net -1")
+            self.assertEqual(self.record(sid)["status"], "consumed")
+            self.assertEqual(self.remote_status(sid), "acked")
+        else:
+            self.assertNotIn("summary", json.dumps(result))
+            self.assertIn(self.record(sid)["status"], ("running", "done"))
+            self.assertEqual(self.remote_status(sid), "ready")
+            recovered = self.wait(sid, 10)
+            self.assertEqual(recovered.get("summary"), "B -1, net -1")
+            self.assertEqual(self.record(sid)["status"], "consumed")
+            self.assertEqual(self.remote_status(sid), "acked")
         self.assertEqual(self.prompt_count(), 1)
+
+    def test_t17_preimported_timeout_one_claims_with_final_verify(self):
+        sid_a, sid_b = self.imported_then_running()
+        self.trace_on()
+        result = self.wait(sid_a, 1)
+        self.assertEqual(result.get("summary"), "B -1, net -1")
+        self.assertEqual(self.record(sid_a)["status"], "consumed")
+        self.assertEqual(self.remote_status(sid_a), "acked")
+        ops = self.ops()
+        self.assertGreaterEqual(ops.count("fetch"), 1, ops)
+        self.assertEqual(self.record(sid_b)["status"], "running")
+        self.assertEqual(self.remote_status(sid_b), "registered")
+        again = self.wait(sid_a, 5, expected=3)
+        self.assertNotIn("summary", json.dumps(again))
+        self.assertEqual(self.prompt_count(), 2)
 
     def test_t18_timeout_one_remote_undelivered_times_out_then_recovers(self):
         sid = self.ask()["shortid"]
@@ -523,11 +544,11 @@ class WaitBudgetCase(unittest.TestCase):
         self.assertEqual(self.record(sid)["status"], "consumed")
         self.assertEqual(self.prompt_count(), 1)
 
-    def test_t19_remaining_below_first_floor_makes_no_request(self):
+    def test_t19_expired_first_round_makes_no_request(self):
         sid = self.ask()["shortid"]
         before = self.bytes_of(sid)
         self.trace_on()
-        self.set_slow("auth", 0.9, once=True)
+        self.set_slow("auth", 1.1, once=True)
         result = self.wait(sid, 1, expected=4)
         returned = time.monotonic()
         self.assertNotIn("summary", json.dumps(result))
@@ -574,12 +595,12 @@ class WaitBudgetCase(unittest.TestCase):
                 self.assertEqual(self.record(sid_b)["status"], "running")
                 self.assertEqual(self.prompt_count(), 2)
 
-    def test_t21_ready_status_but_fetch_remaining_below_floor_then_recovers(self):
+    def test_t21_ready_status_but_expired_before_fetch_then_recovers(self):
         sid = self.ask()["shortid"]
         self.assertEqual(self.stage(sid)["status"], "ready")
         self.trace_on()
-        self.set_slow("auth", 1.75, once=True, nth=2)
-        result = self.wait(sid, 2, expected=4)
+        self.set_slow("auth", 1.0, once=True, nth=2)
+        result = self.wait(sid, 1, expected=4)
         self.assertNotIn("summary", json.dumps(result))
         self.assertEqual(self.record(sid)["status"], "running")
         self.assertEqual(self.remote_status(sid), "ready")

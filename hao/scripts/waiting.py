@@ -2710,7 +2710,6 @@ def _pull_fetch_result_ok(rec, result):
     return True
 
 
-_PULL_FIRST_PROBE_MIN = 0.2
 _PULL_RETRY_PROBE_MIN = 1.0
 _PULL_BUDGET_BACKOFFS = (0.5, 1.0, 2.0)
 
@@ -2719,9 +2718,11 @@ def _pull_probe_remaining(deadline, first_round):
     if deadline is None:
         return 5
     remaining = deadline - time.time()
-    minimum = (_PULL_FIRST_PROBE_MIN if first_round
-               else _PULL_RETRY_PROBE_MIN)
-    if remaining < minimum:
+    if first_round:
+        if remaining <= 0:
+            return None
+        return min(5, remaining)
+    if remaining < _PULL_RETRY_PROBE_MIN:
         return None
     return min(5, remaining)
 
@@ -2832,7 +2833,7 @@ def _pull_import_probe(rec, deadline=None, state=None):
             return "pending", None, None
         if status["status"] != "ready" or not _pull_authorized(rec):
             return "error", _policy_fail("E_ROUTE_DENIED"), None
-        remaining = _pull_probe_remaining(deadline, True)
+        remaining = _pull_probe_remaining(deadline, first_round)
         if remaining is None:
             return "no_call", None, None
         state["probed"] = True
