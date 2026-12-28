@@ -476,6 +476,24 @@ existing pull operations.
   `stub-verified only`; real two-machine profile, OS isolation, and
   human-accepted runtime checks remain required before production use.
 
+## Wait budget stages and evidence
+
+Wait accounting has five externally visible stages: startup (from CLI entry
+to command setup), query (authorization/metadata/exchange/readiness probes),
+claim (final proof and one-shot consume), ack (bounded confirmation after
+claim), and cleanup (process-group termination and pipe reclamation). All
+stages draw from the same monotonic overall budget (default 1800s, `0` means
+no overall deadline); a single probe is bounded to remaining budget or 5s,
+later rounds require at least 1s, backoffs are `(0.5, 1.0)` seconds, and the
+third consecutive no-response timeout returns 8 without an extra sleep.
+Already claimed success is never converted to exit 4 by a later ACK timeout;
+the body-free pending-ACK marker remains and a later `wait` returns 3 after
+retrying the ACK within its own budget. Real Herdr calls receive the remaining
+budget through `run_herdr`'s ContextVar and timed-out process groups are
+reaped; late duplicate or malformed frames keep exit 8 and genuine policy
+rejections keep exit 11. These results are `stub-verified only`; physical
+two-machine timing and OS isolation require real-machine acceptance.
+
 ## Legacy sensitive frames across machines
 
 This enhanced-mode path carries plaintext in the executor terminal. Keep it separate from v2. It cannot provide private delivery or serve as a fallback for task cards.

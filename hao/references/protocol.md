@@ -210,3 +210,34 @@ Full normative specification: `references/boundary.md`. The core rules are:
 - **Paired R local `done`**: non-JSON success is silent (no summary/sentinel/ref echo); `--json` prints minimal `{"ok":true,"status":"done","type":"result","card_id":"res-<sid>","reply_to":"<card_id>"}` with no token/ref. Failure exits non-zero with a fixed policy code; an O-side local `done` on a remote task exits 11 `E_ROUTE_DENIED`.
 - **Paired O remote `wait` result**: `{"ok":true,"shortid":sid,"status":"done","type":"result","card_id":"res-<sid>","reply_to":<card_id>,"created_at":<ISO>,"summary":<clean>,"reply_trust":"trusted","via":"ledger","mode":"ledger","role":...,"tier":...,"max_lines":...}` (no token/ref). Exit `0` on claim, `3` already consumed/missing, `4` timeout (record unconsumed), `11` policy refusal (`E_CHANNEL_DENIED` unpaired/invalid channel, `E_TRUST_BINDING` live target/verify/revoked mismatch, `E_ROUTE_DENIED` wrong domain/mode/state/ref, `E_SECRET_REF_ONLY` secret scan, `E_CONTRACT_INVALID` non-default mode). Verification/claim failures never print summary and leave O's done record recoverable.
 - **Pairing config/registry**: `receipt-pairings.json` schema `{version:1,self_peer,remotes:{M:{peer,command,timeout_s}},origins:{peer:{peer,command,timeout_s}}}` with strict 0600/0700 ownership/no-symlink checks and exact keys; `receipts/<sid>.json` dir 0700 file 0600 stores `{version,sid,ref,origin_peer,card_id,target_pane,target_label,target_name,target_agent_name,target_process,target_session_digest,target_terminal_id,created,expires_at,status,updated}` and never summary; `receipt-origins/<sid>.json` (dir 0700, file 0600) stores `{version,sid,ledger_dir,expires_at}` until claim/cancel/expiry. RPC frames are private stdin/stdout lines (<=64KiB strict JSON, no duplicate keys, `req_id` nonce, version/type, strict per-op response schemas; bounded streaming reads kill and reap the process group on frame, stderr, or timeout breach) with fixed error codes/exit values and no raw payload/paths.
+
+
+## Read-only task list (`status --tasks`)
+
+`hao status --tasks [--machine M] [--json]` is a read-only coordinator view.
+It is mutually exclusive with a positional target or `--show-trust` (exit 2).
+Only the active trusted coordinator sees its controlled records (never body,
+`receipt_ref`, `token`, `task_spec`, `result_path`, or raw prompts); a
+`#trusted` caller with an inactive/revoked binding fails closed with exit 11,
+and low-trust callers see only their own non-controlled ordinary tasks.
+Rows contain exactly 15 whitelist keys and states are evaluated in order:
+`unknown` (`verify_original`), `awaiting_claim` (`claim_result`),
+`awaiting_review` (`review_result`; a residual `pull_ack` never hides it),
+`reworking` (`wait_rework`), and `running` (`wait_result`). JSON output is
+`{"ok": true, "read_only": true, "tasks": [...]}`; text prints one line per
+task or `no active tasks`. Refreshing uses only read-only file reads and never
+creates locks, claims, consumes, ACKs, or calls Herdr.
+
+## Wait budget and Herdr propagation
+
+`wait` uses one `WaitBudget` policy shared by status, fetch import, and final
+verify probes: first round only needs positive remaining time, later rounds
+need at least 1 second, each probe is capped at 5 seconds, backoffs are
+`(0.5, 1.0)` seconds, the third consecutive timeout returns 8 immediately,
+overall exhaustion returns 4, and real rejections/bad frames keep 11/8.
+A `ContextVar` carries the monotonic overall deadline into `run_herdr` without
+changing its two-argument signature; remaining budget bounds Popen calls,
+kills and reaps the process group at the deadline, and never becomes a stored
+timeout after the wait ends. `--timeout 0` leaves the native three-strike 8
+rule without an overall ContextVar deadline. Verification is `stub-verified
+only` against the local fixture unless real-machine acceptance is recorded.
