@@ -13936,7 +13936,7 @@ def _status_review_summary(led):
     if (not isinstance(cpane, str) or not cpane
             or not isinstance(cgrant, str) or not cgrant):
         return None
-    counts = {}
+    states = []
     try:
         names = os.listdir(os.path.join(base, ".reviews", "by-sid"))
     except OSError:
@@ -13971,10 +13971,11 @@ def _status_review_summary(led):
                 continue
             state = rec.get("review_state")
             if state in _REVIEW_STATES:
-                counts[state] = counts.get(state, 0) + 1
+                states.append(state)
         except Exception:
             continue
-    nonzero = {k: v for k, v in counts.items() if v > 0}
+    nonzero = _load_module("task_view", "task_view.py").summarize_review_states(
+        states)
     return nonzero or None
 
 
