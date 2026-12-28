@@ -143,6 +143,75 @@ def config_mode(h):
     return "executor" if cfg["executor_only"] else "origin"
 
 
+def diagnostic_config(h):
+    """Read-only task-pull config classification; never raises or writes.
+
+    Returns ``(mode, cfg)`` where mode is ``absent``, ``invalid``,
+    ``executor``, or ``origin``.  The raw cfg is internal to diagnostics and
+    must never be printed or returned directly.
+    """
+    try:
+        if isinstance(h, dict):
+            h = SimpleNamespace(**h)
+        led, _rc = _modules(h)
+        try:
+            base = led.trust_dir()
+            state = led._trust_dir_lstat(base)
+        except Exception:
+            return "invalid", None
+        if state is None:
+            return "absent", None
+        path = os.path.join(base, "herdr-pull.json")
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return "absent", None
+        except Exception:
+            return "invalid", None
+        cfg = _config(h)
+    except Exception:
+        return "invalid", None
+    if cfg is None:
+        return "absent", None
+    if not isinstance(cfg, dict):
+        return "invalid", None
+    if cfg.get("executor_only") is True:
+        return "executor", cfg
+    return "origin", cfg
+
+
+def _config_summary(state, configured, reason):
+    return {"state": state, "configured": bool(configured),
+            "end_to_end": "unverified", "reason": reason}
+
+
+def local_config_summary(h, machine=None):
+    """Return the status --show-trust task_pull summary without side effects."""
+    try:
+        mode, cfg = diagnostic_config(h)
+    except Exception:
+        mode, cfg = "invalid", None
+    if mode == "absent":
+        return _config_summary("not_configured", False, "no_pull_config")
+    if mode != "executor" and mode != "origin":
+        return _config_summary("invalid", False, "invalid_pull_config")
+    try:
+        if mode == "executor":
+            return _config_summary("configured_unverified", True,
+                                   "executor_config_unprobed")
+        remotes = cfg.get("remotes") if isinstance(cfg, dict) else None
+        if not isinstance(remotes, dict):
+            return _config_summary("invalid", False,
+                                   "invalid_pull_config")
+        if machine is not None and machine not in remotes:
+            return _config_summary("not_configured", False,
+                                   "target_not_paired")
+        return _config_summary("configured_unverified", True,
+                               "local_config_unprobed")
+    except Exception:
+        return _config_summary("invalid", False, "invalid_pull_config")
+
+
 @_public
 def executor_only(h):
     cfg = _config(h)

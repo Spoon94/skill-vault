@@ -1,0 +1,457 @@
+"""Focused regressions for task-pull status and read-only doctor preflight."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import types
+import unittest
+from importlib.machinery import SourceFileLoader
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL_DIR = os.path.join(HERE, "..", "..", "hao")
+SCRIPTS_DIR = os.path.join(SKILL_DIR, "scripts")
+_loader = SourceFileLoader("hao_diag_extra", os.path.join(SCRIPTS_DIR, "hao"))
+hao = types.ModuleType(_loader.name)
+_loader.exec_module(hao)
+from hao_test_guard import install_offline_guard  # noqa: E402
+install_offline_guard(hao)
+
+M = "lab"
+O_PANE = "w1:p1"
+R_PANE = "w9:p2"
+ADAPTER = "w9:p8"
+O_LABEL = "hao-cedar-techlead-#trusted"
+R_LABEL = "hao-raven-analyst-#trusted"
+KEY = "1" * 64
+DOMAIN_ID = "0" * 31 + "1"
+SALT = "2" * 64
+SCRIPT = "/opt/hao/scripts/pull.py"
+REASON_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+STATUS_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
+
+
+def _digest(salt, key, value):
+    raw = (salt + "\0" + "hao-trust-binding\0" + "v1" + "\0" + key
+           + "\0session.value.id\0" + value)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _pane(pane, label, name, session):
+    return {"pane_id": pane, "label": label, "agent": "claude",
+            "workspace_id": "w1", "terminal_id": "term-" + pane,
+            "agent_session": {"source": "herdr:claude", "agent": "claude",
+                              "kind": "id", "value": session}}
+
+
+def _agent(pane, name, session):
+    return {"pane_id": pane, "name": name, "agent": "claude",
+            "agent_status": "idle", "workspace_id": "w1",
+            "terminal_id": "term-" + pane,
+            "agent_session": {"source": "herdr:claude", "agent": "claude",
+                              "kind": "id", "value": session}}
+
+
+class PullDiagnosticsCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = self.tmp.name
+        os.chmod(root, 0o700)
+        self.root = root
+        self.trust_root = os.path.join(root, "trust")
+        self.domain = os.path.join(self.trust_root, "local")
+        self.state = os.path.join(root, "state")
+        self.home = os.path.join(root, "home")
+        for path in (self.trust_root, self.domain, self.home):
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
+        self.write_json(os.path.join(self.domain, ".domain"), {
+            "version": 1, "domain_id": DOMAIN_ID, "name": "local"})
+        self.env = mock.patch.dict(os.environ, {
+            "HOME": self.home, "TMPDIR": os.path.join(root, "tmp"),
+            "XDG_STATE_HOME": os.path.join(root, "xdg"),
+            "HAO_STATE_DIR": self.state, "HAO_TRUST_DIR": self.trust_root,
+            "HAO_TRUST_DOMAIN": "local", "HERDR_PANE_ID": "",
+            "HERDR_ENV": "", "HERDR_WORKSPACE_ID": "",
+            "HAO_EGRESS_CONFIG": "", "HAO_ABORT_ALLOW": "",
+        })
+        self.env.start()
+        os.environ.pop("HERDR_PANE_ID", None)
+        self.addCleanup(self.env.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.calls = []
+        self.panes = {
+            O_PANE: _pane(O_PANE, O_LABEL, "cedar", "sess-o"),
+            R_PANE: _pane(R_PANE, R_LABEL, "raven", "sess-r"),
+            ADAPTER: {"pane_id": ADAPTER, "label": "",
+                      "terminal_id": "term-helper"},
+        }
+        self.agents = {
+            O_PANE: _agent(O_PANE, "cedar", "sess-o"),
+            R_PANE: _agent(R_PANE, "raven", "sess-r"),
+        }
+
+    def write_json(self, path, obj):
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh)
+        os.chmod(path, 0o600)
+
+    def origin_config(self, remotes=None):
+        if remotes is None:
+            remotes = {M: {"peer": "target-r", "script": SCRIPT,
+                           "adapter_pane": ADAPTER,
+                           "adapter_terminal_id": "term-helper",
+                           "key": KEY}}
+        self.write_json(os.path.join(self.domain, "herdr-pull.json"), {
+            "version": 2, "self_peer": "origin-a", "executor_only": False,
+            "remotes": remotes})
+
+    def executor_config(self):
+        self.write_json(os.path.join(self.domain, "herdr-pull.json"), {
+            "version": 2, "self_peer": "target-r", "executor_only": True,
+            "origins": {"origin-a": {
+                "machine": M, "targets": [R_PANE],
+                "adapter_pane": ADAPTER,
+                "adapter_terminal_id": "term-helper", "key": KEY}}})
+
+    def question_config(self):
+        self.write_json(os.path.join(self.domain, "receipt-pairings.json"), {
+            "version": 1, "self_peer": "origin-a",
+            "remotes": {M: {"peer": "target-r",
+                            "command": ["python3", "receipt.py"],
+                            "timeout_s": 5}},
+            "origins": {}})
+
+    def write_bindings(self):
+        table = {
+            "schema_version": 1, "salt": SALT,
+            "bindings": {
+                "local|" + O_PANE: {
+                    "grant_id": "a" * 32, "machine": "local",
+                    "pane_id": O_PANE, "name": "cedar", "role": "techlead",
+                    "agent_kind": "claude", "anchor_kind": "session",
+                    "session": {"agent": "claude", "kind": "id",
+                                "source": "herdr:claude",
+                                "value": _digest(SALT, "local|" + O_PANE,
+                                                 "sess-o")},
+                    "terminal": None, "granted_by": "human",
+                    "granted_at": "2026-12-25T00:00:00Z"},
+                "machine:" + M + "|" + R_PANE: {
+                    "grant_id": "b" * 32, "machine": "machine:" + M,
+                    "pane_id": R_PANE, "name": "raven", "role": "analyst",
+                    "agent_kind": "claude", "anchor_kind": "session",
+                    "session": {"agent": "claude", "kind": "id",
+                                "source": "herdr:claude",
+                                "value": _digest(
+                                    SALT, "machine:" + M + "|" + R_PANE,
+                                    "sess-r")},
+                    "terminal": None, "granted_by": "human",
+                    "granted_at": "2026-12-25T00:00:00Z"},
+            },
+        }
+        ledger = hao._load_module("hao_ledger", "ledger.py")
+        ledger.write_trust_bindings(table)
+
+    def fake_herdr(self, args, machine=None):
+        a = list(args)
+        self.calls.append((machine, tuple(a)))
+        if a[:3] == ["machine", "list", "--json"]:
+            return 0, json.dumps({"result": {"machines": [
+                {"id": M, "label": M, "enabled": True}]}}), ""
+        if a[:2] == ["machine", "status"]:
+            return 0, "{}", ""
+        if a[:2] == ["pane", "get"]:
+            pane = self.panes.get(a[2])
+            if pane is None:
+                return 1, "", '{"error":{"code":"pane_not_found"}}'
+            return 0, json.dumps({"result": {"pane": pane}}), ""
+        if a[:2] == ["agent", "get"]:
+            agent = self.agents.get(a[2])
+            if agent is None:
+                return 1, "", '{"error":{"code":"agent_not_found"}}'
+            return 0, json.dumps({"result": {"agent": agent}}), ""
+        if a[:2] == ["pane", "read"] and a[2:] == ["--help"]:
+            return 0, "Usage: pane read --source recent-unwrapped\n", ""
+        return 1, "", '{"error":{"code":"not_found"}}'
+
+    def run_cli(self, argv, env=None):
+        saved = {k: os.environ.get(k) for k in os.environ}
+        if env:
+            for k, v in env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with mock.patch.object(hao, "run_herdr",
+                                   side_effect=self.fake_herdr), \
+                    mock.patch.object(hao.subprocess, "run",
+                                      return_value=mock.Mock(
+                                          returncode=0, stdout="ok\n",
+                                          stderr="")) as sub:
+                self.last_subprocess = sub
+                with contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(err):
+                    try:
+                        rc = hao.main(argv)
+                    except SystemExit as exc:
+                        rc = exc.code
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            hao._JSON_HANDLED = False
+            hao._POLICY_ERROR = None
+            hao._ERROR_DETAIL = None
+            hao._JSON_OUTPUT = False
+        return rc, out.getvalue(), err.getvalue()
+
+    def snapshot(self):
+        result = {}
+        for base, dirs, files in os.walk(self.root):
+            for name in sorted(dirs) + sorted(files):
+                path = os.path.join(base, name)
+                st = os.lstat(path)
+                result[path] = (stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode),
+                                st.st_size, st.st_mtime_ns)
+        return result
+
+    def json_lines(self, out, err=""):
+        lines = [x for x in (out or "").splitlines() if x.strip()]
+        self.assertEqual(len(lines), 1, (out, err))
+        return json.loads(lines[0])
+
+    def task_pull_keys(self):
+        return {"state", "configured", "end_to_end", "reason"}
+
+
+class TestStatusTaskPull(PullDiagnosticsCase):
+    def status(self, *extra):
+        return self.run_cli(["status", O_PANE, "--show-trust", "--json", *extra])
+
+    def test_status_task_pull_states_and_visibility(self):
+        rc, out, err = self.status()
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(set(data["task_pull"]), self.task_pull_keys())
+        self.assertEqual(data["task_pull"]["state"], "not_configured")
+        self.assertIs(data["task_pull"]["configured"], False)
+        self.assertEqual(data["task_pull"]["end_to_end"], "unverified")
+        self.assertEqual(data["task_pull"]["reason"], "no_pull_config")
+
+        normal = self.run_cli(["status", O_PANE, "--json"])
+        self.assertEqual(normal[0], 0, normal)
+        self.assertNotIn("task_pull", self.json_lines(normal[1], normal[2]))
+
+        self.origin_config()
+        rc, out, err = self.status("--machine", M)
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"], {
+            "state": "configured_unverified", "configured": True,
+            "end_to_end": "unverified", "reason": "local_config_unprobed"})
+
+        self.origin_config(remotes={"other": {
+            "peer": "target-r", "script": SCRIPT,
+            "adapter_pane": ADAPTER, "adapter_terminal_id": "term-helper",
+            "key": KEY}})
+        rc, out, err = self.status("--machine", M)
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"], {
+            "state": "not_configured", "configured": False,
+            "end_to_end": "unverified", "reason": "target_not_paired"})
+
+        self.executor_config()
+        rc, out, err = self.status()
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"], {
+            "state": "configured_unverified", "configured": True,
+            "end_to_end": "unverified", "reason": "executor_config_unprobed"})
+
+        bad = os.path.join(self.domain, "herdr-pull.json")
+        self.write_json(bad, {"version": 2, "self_peer": "origin-a",
+                              "executor_only": False,
+                              "remotes": {}, "command": ["bad"]})
+        rc, out, err = self.status()
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"], {
+            "state": "invalid", "configured": False,
+            "end_to_end": "unverified", "reason": "invalid_pull_config"})
+
+        rc, out, err = self.run_cli(["status", O_PANE, "--show-trust",
+                                     "--text"])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertIn("task_pull:", out)
+
+        self.write_json(bad, {"version": 2, "self_peer": "origin-a",
+                              "executor_only": False,
+                              "remotes": {}, "extra": True})
+        rc, out, err = self.status("--machine", M)
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"]["state"], "invalid")
+        self.assertEqual(data["task_pull"]["reason"], "invalid_pull_config")
+
+
+class TestDoctorTaskPull(PullDiagnosticsCase):
+    def doctor(self, *extra):
+        return self.run_cli(["doctor", "--task-pull", "--json", *extra])
+
+    def assert_items(self, items):
+        expected = {
+            ("origin", "component_version"),
+            ("origin", "trust_binding"),
+            ("origin", "pairing_config"),
+            ("origin", "question_pairing_config"),
+            ("executor", "component_version"),
+            ("executor", "trust_binding"),
+            ("executor", "pairing_config"),
+            ("adapter", "adapter_pane"),
+            ("adapter", "readback_source"),
+            ("adapter", "readback_capacity"),
+        }
+        self.assertEqual(len(items), len(expected))
+        seen = set()
+        for item in items:
+            self.assertEqual(set(item), {"side", "check", "status",
+                                         "reason", "next"})
+            self.assertIn(item["side"], {"origin", "executor", "adapter"})
+            self.assertIn(item["status"], {"pass", "fail", "unverified"})
+            self.assertRegex(item["reason"], REASON_RE)
+            self.assertTrue(item["next"])
+            self.assertLessEqual(len(item["next"]), 120)
+            key = (item["side"], item["check"])
+            self.assertNotIn(key, seen)
+            seen.add(key)
+        self.assertEqual(seen, expected)
+
+    def item(self, data, side, check):
+        return next(x for x in data["items"]
+                    if x["side"] == side and x["check"] == check)
+
+    def test_missing_config_shape_and_read_only(self):
+        before = self.snapshot()
+        rc, out, err = self.doctor()
+        after = self.snapshot()
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(set(data), {"ok", "task_pull", "items"})
+        self.assertIs(data["ok"], True)
+        self.assertEqual(set(data["task_pull"]), {
+            "state", "configured", "end_to_end", "reason",
+            "ready_for_dispatch"})
+        self.assertEqual(data["task_pull"], {
+            "state": "not_configured", "configured": False,
+            "end_to_end": "unverified", "reason": "no_pull_config",
+            "ready_for_dispatch": False})
+        self.assert_items(data["items"])
+        self.assertEqual(
+            self.item(data, "origin", "pairing_config")["status"], "fail")
+        self.assertEqual(
+            self.item(data, "origin", "pairing_config")["reason"],
+            "not_configured")
+        self.assertEqual(
+            self.item(data, "adapter", "adapter_pane")["status"],
+            "unverified")
+        self.assertEqual(
+            self.item(data, "adapter", "readback_capacity")["status"],
+            "unverified")
+        self.assertEqual(before, after)
+        for _machine, args in self.calls:
+            self.assertIn(args[:2], {
+                ("machine", "list"), ("pane", "get"), ("agent", "get"),
+                ("pane", "read"), ("pane", "layout")})
+
+    def test_valid_origin_remote_preflight_and_privacy(self):
+        self.origin_config()
+        self.question_config()
+        self.write_bindings()
+        self.panes[ADAPTER]["terminal_id"] = "term-helper"
+        before = self.snapshot()
+        rc, out, err = self.doctor("--machine", M, "--target", R_PANE)
+        after = self.snapshot()
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"]["state"], "configured_unverified")
+        self.assertEqual(data["task_pull"]["reason"],
+                         "local_config_unprobed")
+        self.assert_items(data["items"])
+        for side, check in (
+                ("origin", "component_version"),
+                ("origin", "pairing_config"),
+                ("origin", "question_pairing_config"),
+                ("executor", "trust_binding"),
+                ("adapter", "adapter_pane"),
+                ("adapter", "readback_source")):
+            self.assertEqual(self.item(data, side, check)["status"], "pass",
+                             (side, check, data["items"]))
+        self.assertEqual(
+            self.item(data, "origin", "pairing_config")["reason"],
+            "local_config_valid")
+        self.assertEqual(
+            self.item(data, "executor", "component_version")["reason"],
+            "remote_version_requires_local_check")
+        self.assertEqual(
+            self.item(data, "executor", "pairing_config")["reason"],
+            "executor_local_config_unverified")
+        text = out + err
+        for secret in (KEY, SCRIPT, "origin-a", "target-r", "term-helper",
+                       R_LABEL):
+            self.assertNotIn(secret, text)
+        self.assertIn((M, ("pane", "layout", "--pane", ADAPTER)),
+                      self.calls)
+        self.assertEqual(before, after)
+        for _machine, args in self.calls:
+            self.assertNotEqual(args[:2], ("machine", "status"))
+            self.assertNotIn(args[:2], {("pane", "run"),
+                                        ("agent", "prompt")})
+
+    def test_invalid_config_reports_invalid(self):
+        self.write_json(os.path.join(self.domain, "herdr-pull.json"), {
+            "version": 2, "self_peer": "origin-a", "executor_only": False,
+            "remotes": {}, "extra": True})
+        before = self.snapshot()
+        rc, out, err = self.doctor()
+        after = self.snapshot()
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"]["state"], "invalid")
+        self.assertEqual(data["task_pull"]["reason"], "invalid_pull_config")
+        self.assertEqual(
+            self.item(data, "origin", "pairing_config")["reason"],
+            "config_invalid")
+        self.assertEqual(
+            self.item(data, "adapter", "adapter_pane")["reason"],
+            "config_invalid")
+        self.assertEqual(before, after)
+
+    def test_remote_checklist_without_target(self):
+        self.origin_config()
+        rc, out, err = self.doctor("--machine", M)
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assert_items(data["items"])
+        self.assertEqual(
+            self.item(data, "executor", "trust_binding")["status"],
+            "unverified")
+        self.assertEqual(
+            self.item(data, "executor", "trust_binding")["reason"],
+            "target_pane_required")
+        self.assertEqual(
+            self.item(data, "executor", "pairing_config")["reason"],
+            "executor_local_config_unverified")
+
+
+if __name__ == "__main__":
+    unittest.main()

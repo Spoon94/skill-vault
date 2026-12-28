@@ -11087,6 +11087,28 @@ def _sanitize_status_trust_info(info):
     return _sanitize_status_trust_value(info)
 
 
+def _task_pull_status_summary(machine=None):
+    try:
+        summary = _pull_module().local_config_summary(globals(), machine)
+    except Exception:
+        summary = None
+    if not isinstance(summary, dict):
+        return {"state": "invalid", "configured": False,
+                "end_to_end": "unverified", "reason": "invalid_pull_config"}
+    state = summary.get("state")
+    reason = summary.get("reason")
+    if state not in ("not_configured", "invalid", "configured_unverified"):
+        state, reason = "invalid", "invalid_pull_config"
+    if (not isinstance(reason, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", reason)):
+        reason = {"not_configured": "no_pull_config",
+                  "configured_unverified": "local_config_unprobed"}.get(
+                      state, "invalid_pull_config")
+    return {"state": state,
+            "configured": state == "configured_unverified",
+            "end_to_end": "unverified", "reason": reason}
+
+
 def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     if not target and machine:
         return fail(2, "target required when --machine is set")
@@ -11289,6 +11311,7 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
             info["communication"] = _status_communication(
                 pane, label, machine, diag_probe, info.get("binding"),
                 pane_obj=pane_obj, agent_obj=ag)
+            info["task_pull"] = _task_pull_status_summary(machine)
         else:
             clabel = (diag_probe.get("label")
                       if isinstance(diag_probe, dict) else "")
@@ -11301,6 +11324,7 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                 info["communication"] = _status_communication(
                     pane, label, machine, diag_probe, None,
                     pane_obj=pane_obj, agent_obj=ag)
+                info["task_pull"] = _task_pull_status_summary(machine)
     s_info = info
     if show_trust:
         s_info = _sanitize_status_trust_info(info)
@@ -11351,6 +11375,10 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                     f"ask={str(c['can_ask']).lower()} ({c['ask_reason']}) "
                     f"repair_side={c['repair_side']} "
                     f"mode={c['mode']} route={c['route']}")
+            if "task_pull" in s_info:
+                t = s_info["task_pull"]
+                print(f"task_pull: {t['state']} ({t['reason']}) "
+                      f"end_to_end={t['end_to_end']}")
             if "legacy_review" in s_info:
                 print(f"legacy_review: {s_info['legacy_review']}")
             tasks = s_info.get("tasks") or {
@@ -13785,8 +13813,460 @@ def _print_doctor_boundary(boundary):
         print(f"  {check['name']}: {check['status']}")
 
 
-def cmd_doctor(machine=None, boundary=False):
+_NEXT_NONE = "No action needed."
+_NEXT_VERSION = "Install the required Python and Herdr versions, then rerun the preflight."
+_NEXT_INTERFACE = "Restore the pull interface functions exchange, stage, and main, then rerun."
+_NEXT_CALLER_PANE = "Run this preflight inside the trusted coordinator pane with HERDR_PANE_ID set."
+_NEXT_CALLER = "Run this preflight as an active trusted coordinator on the origin host."
+_NEXT_CALLER_READ = "Verify the caller binding and trust files on this host, then retry."
+_NEXT_CALLER_REVOKED = "Run this preflight as an active, non-revoked trusted coordinator."
+_NEXT_PAIR_MISSING = "Configure the v2 task pull pairing file on the origin host."
+_NEXT_PAIR_INVALID = "Repair the local v2 task pull pairing configuration, then rerun."
+_NEXT_TARGET_NOT_PAIRED = "Pair the requested target machine in the origin task pull configuration."
+_NEXT_QUESTION_MISSING = "Question pairing is optional; configure it only if plain questions are needed."
+_NEXT_QUESTION_INVALID = "Repair the local question pairing configuration, then rerun the preflight."
+_NEXT_REMOTE_VERSION = "Run hao doctor --task-pull on the executor host to check its local components."
+_NEXT_TARGET_REQUIRED = "Provide --target with the executor pane or run this preflight on the executor host."
+_NEXT_TARGET_READ = "Check read-only executor pane metadata with Herdr, then retry."
+_NEXT_TARGET_BINDING = "Ask the human administrator to review the target trust binding on the executor host."
+_NEXT_TRUST_READ = "Verify the trust domain files on this host, then retry the read-only preflight."
+_NEXT_EXECUTOR_REMOTE = "Run hao doctor --task-pull on the executor host to check its local pull config."
+_NEXT_EXECUTOR_INVALID = "Repair the executor-side v2 task pull configuration on this host."
+_NEXT_ADAPTER_UNCONFIGURED = "Configure a paired origin-side adapter pane before dispatching tasks."
+_NEXT_ADAPTER_MACHINE = "Pass --machine to select which paired executor adapter to check."
+_NEXT_ADAPTER_READ = "Check the paired adapter pane metadata with Herdr, then retry."
+_NEXT_ADAPTER_MISMATCH = "Restore the paired adapter pane to a clean unlabeled terminal, then retry."
+_NEXT_READBACK_FAIL = "Update Herdr to a version that supports recent-unwrapped pane reads."
+_NEXT_READBACK_UNVERIFIED = "Check Herdr pane read help support, then retry the preflight."
+_NEXT_CAPACITY = "Verify full-length synthetic frames in the real adapter pane before relying on readback."
+
+
+def _doctor_pull_item(side, check, result):
+    status, reason, next_text = result
+    return {"side": side, "check": check, "status": status,
+            "reason": reason, "next": next_text}
+
+
+def _doctor_task_pull_config_state():
+    try:
+        pull = _pull_module()
+        res = pull.diagnostic_config(globals())
+        if isinstance(res, tuple) and len(res) == 2:
+            mode, cfg = res
+            if mode in ("absent", "invalid", "origin", "executor"):
+                return mode, cfg
+    except Exception:
+        pass
+    return "invalid", None
+
+
+def _doctor_command_ok(cmd):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        return bool(p.returncode == 0
+                    and ((p.stdout or "") + (p.stderr or "")).strip())
+    except Exception:
+        return False
+
+
+def _doctor_pull_interface_ok():
+    try:
+        pull = _pull_module()
+        return all(callable(getattr(pull, name, None))
+                   for name in ("exchange", "stage", "main"))
+    except Exception:
+        return False
+
+
+def _doctor_origin_trust_item():
+    pane = os.environ.get("HERDR_PANE_ID")
+    if not pane:
+        return ("unverified", "caller_pane_unknown", _NEXT_CALLER_PANE)
+    try:
+        actor = _caller_actor(read_only=True)
+    except Exception:
+        return ("unverified", "caller_binding_unverified", _NEXT_CALLER_READ)
+    if not isinstance(actor, dict):
+        return ("unverified", "caller_binding_unverified", _NEXT_CALLER_READ)
+    if actor.get("unverified") is True and not actor.get("label"):
+        return ("unverified", "caller_binding_unverified", _NEXT_CALLER_READ)
+    if actor.get("kind") != "trusted_coordinator":
+        return ("fail", "caller_not_coordinator", _NEXT_CALLER)
+    if actor.get("binding") != "active":
+        return ("fail", "caller_binding_inactive", _NEXT_CALLER)
+    grant = actor.get("grant_id")
+    if not isinstance(grant, str) or not grant:
+        return ("fail", "caller_grant_missing", _NEXT_CALLER)
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        base = led.trust_dir()
+        if led._trust_dir_lstat(base) is None:
+            return ("unverified", "caller_revocation_unverified",
+                    _NEXT_CALLER_READ)
+        revoked = led.revoked_grant_ids()
+    except Exception:
+        return ("unverified", "caller_revocation_unverified",
+                _NEXT_CALLER_READ)
+    try:
+        if grant in set(revoked):
+            return ("fail", "caller_grant_revoked", _NEXT_CALLER_REVOKED)
+    except Exception:
+        return ("unverified", "caller_revocation_unverified",
+                _NEXT_CALLER_READ)
+    return ("pass", "caller_binding_active", _NEXT_NONE)
+
+
+def _doctor_question_pairing_item():
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        rcpt = _load_module("hao_receipt", "receipt.py")
+        base = led.trust_dir()
+        try:
+            if led._trust_dir_lstat(base) is None:
+                return ("unverified", "no_question_pairing",
+                        _NEXT_QUESTION_MISSING)
+        except Exception:
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        path = os.path.join(base, rcpt.PAIRINGS_NAME)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return ("unverified", "no_question_pairing",
+                    _NEXT_QUESTION_MISSING)
+        except Exception:
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        try:
+            cfg = rcpt.load_pairings(base)
+        except Exception:
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        if not isinstance(cfg, dict):
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        remotes = cfg.get("remotes")
+        origins = cfg.get("origins")
+        if ((isinstance(remotes, dict) and remotes)
+                or (isinstance(origins, dict) and origins)):
+            return ("pass", "question_pairing_configured", _NEXT_NONE)
+        return ("unverified", "no_question_pairing", _NEXT_QUESTION_MISSING)
+    except Exception:
+        return ("fail", "question_pairing_invalid", _NEXT_QUESTION_INVALID)
+
+
+def _doctor_target_binding_item(pane, machine_id):
+    try:
+        rc, out, _ = run_herdr(["pane", "get", pane], machine_id)
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    if rc != 0 or not out:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    try:
+        pobj = json.loads(out)["result"]["pane"]
+        if not isinstance(pobj, dict):
+            raise ValueError("pane")
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    try:
+        rc2, out2, _ = run_herdr(["agent", "get", pane], machine_id)
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    if rc2 != 0 or not out2:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    try:
+        ag = json.loads(out2)["result"]["agent"]
+        if not isinstance(ag, dict):
+            raise ValueError("agent")
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    if pobj.get("pane_id") != pane or (
+            ag.get("pane_id") not in (None, pane)):
+        return ("fail", "target_identity_mismatch", _NEXT_TARGET_BINDING)
+    if (pobj.get("workspace_id") is not None
+            and ag.get("workspace_id") is not None
+            and pobj.get("workspace_id") != ag.get("workspace_id")):
+        return ("fail", "target_identity_mismatch", _NEXT_TARGET_BINDING)
+    label = pobj.get("label")
+    parsed = _parse_label(label) if isinstance(label, str) else {}
+    if (not isinstance(label, str)
+            or parsed.get("trusted") is not True
+            or parsed.get("trust_state") != "active"
+            or parsed.get("trust_marker") != "trusted"
+            or not isinstance(parsed.get("name"), str)
+            or not parsed.get("name")
+            or _presence_for_boundary(label, ag) != "online"):
+        return ("fail", "target_label_mismatch", _NEXT_TARGET_BINDING)
+    record_machine = _trust_binding_record_machine(machine_id)
+    key = _trust_binding_key(record_machine, pane)
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        base = led.trust_dir()
+        if led._trust_dir_lstat(base) is None:
+            return ("fail", "target_binding_missing", _NEXT_TARGET_BINDING)
+        table = led.load_trust_bindings()
+        revoked = led.revoked_grant_ids()
+    except Exception:
+        return ("unverified", "target_binding_unreadable", _NEXT_TRUST_READ)
+    if not isinstance(table, dict):
+        return ("fail", "target_binding_missing", _NEXT_TARGET_BINDING)
+    bindings = table.get("bindings")
+    if not isinstance(bindings, dict) or key not in bindings:
+        return ("fail", "target_binding_missing", _NEXT_TARGET_BINDING)
+    record = bindings.get(key)
+    if (not isinstance(record, dict)
+            or record.get("machine") != record_machine
+            or record.get("pane_id") != pane):
+        return ("fail", "target_binding_invalid", _NEXT_TARGET_BINDING)
+    grant = record.get("grant_id")
+    if not isinstance(grant, str) or not grant:
+        return ("fail", "target_binding_invalid", _NEXT_TARGET_BINDING)
+    if grant in revoked:
+        return ("fail", "target_binding_revoked", _NEXT_TARGET_BINDING)
+    try:
+        if (record.get("pending_cleanup") is True
+                or led.trust_pending_marker_exists(grant)):
+            return ("fail", "target_binding_cleanup",
+                    _NEXT_TARGET_BINDING)
+        status, _rec = _verify_trust_binding_record(
+            machine_id, pane, pobj, ag, _roles(),
+            record_machine=record_machine, read_only=True)
+    except Exception:
+        return ("unverified", "target_binding_unreadable", _NEXT_TRUST_READ)
+    if status == "active":
+        return ("pass", "target_binding_active", _NEXT_NONE)
+    return ("fail", "target_binding_mismatch", _NEXT_TARGET_BINDING)
+
+
+def _doctor_executor_trust_item(mode, machine_id, target):
+    if machine_id is not None:
+        if not isinstance(target, str) or not target:
+            return ("unverified", "target_pane_required",
+                    _NEXT_TARGET_REQUIRED)
+        return _doctor_target_binding_item(target, machine_id)
+    if mode == "executor":
+        pane = target if isinstance(target, str) and target else \
+            os.environ.get("HERDR_PANE_ID")
+        if not pane:
+            return ("unverified", "target_pane_required",
+                    _NEXT_TARGET_REQUIRED)
+        return _doctor_target_binding_item(pane, None)
+    if isinstance(target, str) and target:
+        return _doctor_target_binding_item(target, None)
+    return ("unverified", "target_pane_required", _NEXT_TARGET_REQUIRED)
+
+
+def _doctor_origin_pairing_item(mode, cfg, machine_id):
+    if mode == "absent":
+        return ("fail", "not_configured", _NEXT_PAIR_MISSING)
+    if mode == "invalid":
+        return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+    try:
+        if mode == "origin":
+            remotes = cfg.get("remotes") if isinstance(cfg, dict) else None
+            if not isinstance(remotes, dict):
+                return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+            if machine_id is not None and machine_id not in remotes:
+                return ("fail", "target_not_paired",
+                        _NEXT_TARGET_NOT_PAIRED)
+            return ("pass", "local_config_valid", _NEXT_NONE)
+        if mode == "executor":
+            if machine_id is not None:
+                return ("fail", "target_not_paired",
+                        _NEXT_TARGET_NOT_PAIRED)
+            return ("pass", "local_config_valid", _NEXT_NONE)
+    except Exception:
+        return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+    return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+
+
+def _doctor_executor_pairing_item(mode, machine_id):
+    if machine_id is not None:
+        return ("unverified", "executor_local_config_unverified",
+                _NEXT_EXECUTOR_REMOTE)
+    if mode == "executor":
+        return ("pass", "executor_config_valid", _NEXT_NONE)
+    if mode == "invalid":
+        return ("fail", "executor_config_invalid", _NEXT_EXECUTOR_INVALID)
+    return ("unverified", "executor_local_config_unverified",
+            _NEXT_EXECUTOR_REMOTE)
+
+
+def _doctor_adapter_pane_item(mode, cfg, machine_id, target):
+    if mode == "absent":
+        return ("unverified", "adapter_unconfigured",
+                _NEXT_ADAPTER_UNCONFIGURED)
+    if mode == "invalid":
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    if mode == "executor":
+        return ("unverified", "adapter_unconfigured",
+                _NEXT_ADAPTER_UNCONFIGURED)
+    if mode != "origin" or not isinstance(cfg, dict):
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    remotes = cfg.get("remotes")
+    if not isinstance(remotes, dict) or not remotes:
+        return ("unverified", "adapter_unconfigured",
+                _NEXT_ADAPTER_UNCONFIGURED)
+    if machine_id is not None:
+        if machine_id not in remotes:
+            return ("unverified", "target_not_paired",
+                    _NEXT_TARGET_NOT_PAIRED)
+        ad_machine = machine_id
+        entry = remotes[machine_id]
+    else:
+        if len(remotes) != 1:
+            return ("unverified", "machine_required", _NEXT_ADAPTER_MACHINE)
+        ad_machine, entry = next(iter(remotes.items()))
+    if not isinstance(entry, dict):
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    pane_id = entry.get("adapter_pane")
+    terminal = entry.get("adapter_terminal_id")
+    if not isinstance(pane_id, str) or not pane_id:
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    if isinstance(target, str) and target and pane_id == target:
+        return ("fail", "adapter_metadata_mismatch",
+                _NEXT_ADAPTER_MISMATCH)
+    try:
+        rc, out, _ = run_herdr(["pane", "get", pane_id], ad_machine)
+    except Exception:
+        return ("unverified", "adapter_read_unavailable",
+                _NEXT_ADAPTER_READ)
+    if rc != 0 or not out:
+        return ("unverified", "adapter_read_unavailable",
+                _NEXT_ADAPTER_READ)
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict):
+            raise ValueError("pane")
+    except Exception:
+        return ("unverified", "adapter_read_unavailable",
+                _NEXT_ADAPTER_READ)
+    if (pane_obj.get("pane_id") != pane_id
+            or pane_obj.get("terminal_id") != terminal
+            or pane_obj.get("label") not in ("", None)
+            or pane_obj.get("agent")
+            or pane_obj.get("agent_session")):
+        return ("fail", "adapter_metadata_mismatch",
+                _NEXT_ADAPTER_MISMATCH)
+    return ("pass", "adapter_pane_ready", _NEXT_NONE)
+
+
+def _doctor_adapter_capacity_item(mode, cfg, machine_id):
+    try:
+        if mode == "origin" and isinstance(cfg, dict):
+            remotes = cfg.get("remotes")
+            if isinstance(remotes, dict) and remotes:
+                entry = None
+                ad_machine = None
+                if machine_id is not None:
+                    if machine_id in remotes:
+                        entry = remotes[machine_id]
+                        ad_machine = machine_id
+                elif len(remotes) == 1:
+                    ad_machine, entry = next(iter(remotes.items()))
+                if isinstance(entry, dict):
+                    pane_id = entry.get("adapter_pane")
+                    if isinstance(pane_id, str) and pane_id:
+                        pane_width(pane_id, ad_machine)
+    except Exception:
+        pass
+    return ("unverified", "scrollback_retention_unproven", _NEXT_CAPACITY)
+
+
+def _doctor_read_source_item(machine_id):
+    status = _doctor_read_source_check(machine_id)
+    if status == "pass":
+        return ("pass", "readback_source_available", _NEXT_NONE)
+    if status == "fail":
+        return ("fail", "readback_source_unsupported", _NEXT_READBACK_FAIL)
+    return ("unverified", "readback_source_unavailable",
+            _NEXT_READBACK_UNVERIFIED)
+
+
+def _doctor_task_pull_report(machine=None, target=None):
+    machine_id = None
+    if machine is not None:
+        try:
+            resolved, _rc, _entries = _resolve_canonical_machine_context(
+                machine, strict=False)
+            machine_id = (resolved if isinstance(resolved, str) and resolved
+                          else machine)
+        except Exception:
+            machine_id = machine if isinstance(machine, str) else None
+    if not isinstance(machine_id, str):
+        machine_id = None
+    mode, cfg = _doctor_task_pull_config_state()
+    python_ok = _doctor_command_ok(["python3", "--version"])
+    herdr_ok = _doctor_command_ok(["herdr", "--version"])
+    if not (python_ok and herdr_ok):
+        local_component = ("fail", "component_version_unavailable",
+                           _NEXT_VERSION)
+    elif not _doctor_pull_interface_ok():
+        local_component = ("fail", "pull_interface_missing",
+                           _NEXT_INTERFACE)
+    else:
+        local_component = ("pass", "component_interface_present",
+                           _NEXT_NONE)
+    summary = dict(_task_pull_status_summary(machine_id))
+    summary["ready_for_dispatch"] = False
+    items = [
+        _doctor_pull_item("origin", "component_version", local_component),
+        _doctor_pull_item("origin", "trust_binding",
+                          _doctor_origin_trust_item()),
+        _doctor_pull_item("origin", "pairing_config",
+                          _doctor_origin_pairing_item(mode, cfg, machine_id)),
+        _doctor_pull_item("origin", "question_pairing_config",
+                          _doctor_question_pairing_item()),
+        _doctor_pull_item(
+            "executor", "component_version",
+            (("unverified", "remote_version_requires_local_check",
+              _NEXT_REMOTE_VERSION) if machine_id is not None
+             else local_component)),
+        _doctor_pull_item(
+            "executor", "trust_binding",
+            _doctor_executor_trust_item(mode, machine_id, target)),
+        _doctor_pull_item("executor", "pairing_config",
+                          _doctor_executor_pairing_item(mode, machine_id)),
+        _doctor_pull_item("adapter", "adapter_pane",
+                          _doctor_adapter_pane_item(mode, cfg, machine_id,
+                                                    target)),
+        _doctor_pull_item("adapter", "readback_source",
+                          _doctor_read_source_item(machine_id)),
+        _doctor_pull_item(
+            "adapter", "readback_capacity",
+            _doctor_adapter_capacity_item(mode, cfg, machine_id)),
+    ]
+    return {"ok": True, "task_pull": summary, "items": items}
+
+
+def _cmd_doctor_task_pull(machine=None, target=None):
+    payload = _doctor_task_pull_report(machine, target)
+    if _JSON_OUTPUT:
+        _json_out(payload)
+        globals()["_JSON_HANDLED"] = True
+    else:
+        t = payload["task_pull"]
+        print(
+            f"task_pull: {t['state']} configured="
+            f"{str(t['configured']).lower()} reason={t['reason']} "
+            f"end_to_end={t['end_to_end']} ready_for_dispatch="
+            f"{str(t['ready_for_dispatch']).lower()}")
+        for it in payload["items"]:
+            print(f"{it['side']} {it['check']}: {it['status']} "
+                  f"({it['reason']}) -> {it['next']}")
+    return 0
+
+
+def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None):
     global _JSON_HANDLED
+    if task_pull:
+        return _cmd_doctor_task_pull(machine, target)
     remote_machines = _enabled_remote_machines()
     ledger_stats = {"removed": 0, "kept_running": 0}
     ledger_ok = True
@@ -14211,11 +14691,16 @@ def build_parser():
     sp.add_argument("--dry-run", action="store_true", help="show what would be removed")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
-    sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary), [],
+    sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary,
+                                            a.task_pull, a.target), [],
              "Check python3, herdr, HERDR_ENV, XDG state, and optional machine.")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--boundary", action="store_true",
                     help="read-only information-boundary self-check")
+    sp.add_argument("--task-pull", dest="task_pull", action="store_true",
+                    help="read-only v2 task pull preflight")
+    sp.add_argument("--target", metavar="PANE",
+                    help="optional executor pane for task-pull preflight")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
 
     return p
@@ -14343,10 +14828,16 @@ def main(argv=None):
     try:
         globals()["_DONE_RELOCATED_SKIP_TIDY"] = False
         result = None
+        task_pull_doctor = bool(
+            cmd == "doctor" and getattr(args, "task_pull", False))
+        show_trust_diagnostic = bool(
+            cmd == "status" and getattr(args, "show_trust", False))
         pull_state = _pull_policy_state()
-        if cmd != "ask" and pull_state not in ("absent", "origin") and (
-                cmd not in ("done", "status", "doctor")
-                or getattr(args, "machine", None)):
+        if (cmd != "ask" and not task_pull_doctor
+                and not show_trust_diagnostic
+                and pull_state not in ("absent", "origin") and (
+                    cmd not in ("done", "status", "doctor")
+                    or getattr(args, "machine", None))):
             result = _policy_fail(
                 "E_TRUST_BINDING" if pull_state == "trust_invalid"
                 else "E_ROUTE_DENIED")
