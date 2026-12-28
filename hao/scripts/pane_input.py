@@ -22,9 +22,14 @@ _BORDER_CHARS = "│─┌┐└┘╭╮╰╯ "
 _BOX_EDGE_CHARS = "│┃║"
 _BORDER_LINE_CHARS = frozenset("─═━┌┐└┘╭╮╰╯├┤┬┴┼")
 _STATUS_LINE_RE = re.compile(
-    r"^(?:⏵⏵\s+bypass permissions on|·\s+esc to interrupt|"
-    r".*shift\+tab to cycle|.*\? for shortcuts|"
-    r".*auto-accept edits on|.*plan mode on)", re.I)
+    r"^(?:"
+    r"⏵⏵\s+(?:bypass permissions on|auto-accept edits on|plan mode on)"
+    r"(?:\s*\(shift\+tab to cycle\))?"
+    r"|·\s+esc to interrupt"
+    r"|(?:[^|]*\|\s*)?(?:for agents\b.*\? for shortcuts"
+    r"|esc to (?:interrupt|cancel)|Update available\b.*)"
+    r"|~?/[^|]*\|\s*(?:main|master|[a-z][a-z0-9._-]*)\b[^|]*(?:\|[^|]*)?"
+    r")$", re.I)
 
 
 def _valid_text(text):
@@ -355,9 +360,9 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
         if _is_horizontal_border(plain):
             bottom_idx = idx
             break
-        if _is_known_status_line(plain):
-            break
         if not plain.strip(" \xa0"):
+            continue
+        if _is_known_status_line(plain):
             continue
         below_lines.append((idx, plain))
     boxed = bool(top_idx is not None or bottom_idx is not None

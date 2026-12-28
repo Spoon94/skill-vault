@@ -183,6 +183,8 @@ def evaluate_release(lease, actor_pane, actor_grant_id, pane_meta, proc_info,
         parsed = proc_info
     else:
         parsed = parse_process_info(proc_info)
+    if not isinstance(parsed, dict) or not parsed.get("known"):
+        return _release_result(False, 8, "unknown", "recheck_lease")
     if (lease.get("foreground_pgid") is not None
             and parsed.get("foreground_pgid") is not None
             and parsed.get("foreground_pgid") != lease.get("foreground_pgid")):
@@ -193,6 +195,19 @@ def evaluate_release(lease, actor_pane, actor_grant_id, pane_meta, proc_info,
             and ping_result.get("loop_pid") != lease.get("loop_pid")):
         return _release_result(False, 11, "identity_changed",
                                "revalidate_route")
+    loop_pid = lease.get("loop_pid")
+    shell_pid = parsed.get("shell_pid")
+    if (type(loop_pid) is not int or loop_pid <= 0
+            or loop_pid == shell_pid):
+        return _release_result(False, 8, "unknown", "recheck_lease")
+    pids = parsed.get("foreground_pids") or []
+    fg = parsed.get("foreground_pgid")
+    if pids:
+        if loop_pid not in pids:
+            return _release_result(False, 11, "identity_changed",
+                                   "revalidate_route")
+    elif fg is None or fg != loop_pid:
+        return _release_result(False, 8, "unknown", "recheck_lease")
     pending_count = (ping_result.get("pending_count")
                      if isinstance(ping_result, dict) else None)
     if pending_count != 0 or local_pending is True \
