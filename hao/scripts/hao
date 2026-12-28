@@ -224,6 +224,8 @@ def _check_dispatch_input(pane, machine=None, agent_status=None,
 
 
 def _input_guard_message(result):
+    if result is None:
+        return None
     if isinstance(result, _InputGuardRefusal):
         msg = getattr(result, "guard_message", None)
         if msg in _INPUT_GUARD_MESSAGES:
@@ -6456,6 +6458,7 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
     if preprompt_error is not None:
         return _pull_compensate_preprompt(
             ledger, rec, timeout, preprompt_error)
+    _send_res = None
     try:
         _send_res = _send_agent_prompt(pane, prompt, machine)
         rc, out, err = _send_res
@@ -6910,6 +6913,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                 if early is None:
                     led_mod._unlock(lf)
                     lf = None
+                    _prompt_res = None
                     try:
                         _prompt_res = _send_agent_prompt(
                             pane, cprompt, M)
@@ -7492,6 +7496,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 led_mod._unlock(lf)
                 lf = None
                 prompt_exc_unknown = False
+                _prompt_res_p = None
                 try:
                     _prompt_res_p = _send_agent_prompt(
                         pane, cprompt, machine)
