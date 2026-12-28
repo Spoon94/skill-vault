@@ -85,6 +85,9 @@ class PullDiagnosticsCase(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.addCleanup(self.tmp.cleanup)
         self.calls = []
+        self.subprocess_calls = []
+        self.python_version_text = "Python 3.11.0\n"
+        self.herdr_version_text = "herdr 0.9.5\n"
         self.panes = {
             O_PANE: _pane(O_PANE, O_LABEL, "cedar", "sess-o"),
             R_PANE: _pane(R_PANE, R_LABEL, "raven", "sess-r"),
@@ -157,6 +160,16 @@ class PullDiagnosticsCase(unittest.TestCase):
         ledger = hao._load_module("hao_ledger", "ledger.py")
         ledger.write_trust_bindings(table)
 
+    def fake_subprocess(self, cmd, *args, **kwargs):
+        self.subprocess_calls.append((list(cmd), dict(kwargs)))
+        if list(cmd) == ["python3", "--version"]:
+            return mock.Mock(returncode=0,
+                             stdout=self.python_version_text, stderr="")
+        if list(cmd) == ["herdr", "--version"]:
+            return mock.Mock(returncode=0,
+                             stdout=self.herdr_version_text, stderr="")
+        raise AssertionError("unexpected subprocess: %r" % (cmd,))
+
     def fake_herdr(self, args, machine=None):
         a = list(args)
         self.calls.append((machine, tuple(a)))
@@ -192,10 +205,7 @@ class PullDiagnosticsCase(unittest.TestCase):
             with mock.patch.object(hao, "run_herdr",
                                    side_effect=self.fake_herdr), \
                     mock.patch.object(hao.subprocess, "run",
-                                      return_value=mock.Mock(
-                                          returncode=0, stdout="ok\n",
-                                          stderr="")) as sub:
-                self.last_subprocess = sub
+                                      side_effect=self.fake_subprocess):
                 with contextlib.redirect_stdout(out), \
                         contextlib.redirect_stderr(err):
                     try:
@@ -305,8 +315,9 @@ class TestStatusTaskPull(PullDiagnosticsCase):
 
 
 class TestDoctorTaskPull(PullDiagnosticsCase):
-    def doctor(self, *extra):
-        return self.run_cli(["doctor", "--task-pull", "--json", *extra])
+    def doctor(self, *extra, env=None):
+        return self.run_cli(["doctor", "--task-pull", "--json", *extra],
+                            env=env)
 
     def assert_items(self, items):
         expected = {
@@ -451,6 +462,160 @@ class TestDoctorTaskPull(PullDiagnosticsCase):
         self.assertEqual(
             self.item(data, "executor", "pairing_config")["reason"],
             "executor_local_config_unverified")
+
+
+class TestExecutorBoundary(PullDiagnosticsCase):
+    def doctor(self, *extra, env=None):
+        return self.run_cli(["doctor", "--task-pull", "--json", *extra],
+                            env=env)
+
+    def test_executor_rejects_remote_diagnostics_and_allows_local(self):
+        self.executor_config()
+        self.calls.clear()
+        rc, out, err = self.run_cli(
+            ["status", O_PANE, "--show-trust", "--json", "--machine", M])
+        self.assertEqual(rc, 11, (out, err))
+        self.assertIn("E_ROUTE_DENIED", out)
+        self.assertEqual(self.calls, [])
+
+        rc, out, err = self.run_cli(
+            ["doctor", "--task-pull", "--json", "--machine", M])
+        self.assertEqual(rc, 11, (out, err))
+        self.assertIn("E_ROUTE_DENIED", out)
+        self.assertEqual(self.calls, [])
+
+        rc, out, err = self.run_cli(
+            ["status", O_PANE, "--show-trust", "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        self.assertEqual(data["task_pull"]["state"], "configured_unverified")
+        self.assertEqual(data["task_pull"]["reason"],
+                         "executor_config_unprobed")
+        self.assertTrue(self.calls)
+        self.assertTrue(all(machine is None for machine, _ in self.calls))
+
+        rc, out, err = self.run_cli(
+            ["doctor", "--task-pull", "--json"],
+            env={"HERDR_PANE_ID": R_PANE})
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out, err)
+        items = {(x["side"], x["check"]): x for x in data["items"]}
+        self.assertEqual(items["origin", "trust_binding"]["status"],
+                         "unverified")
+        self.assertEqual(items["origin", "trust_binding"]["reason"],
+                         "origin_side_check_required")
+        self.assertEqual(items["origin", "pairing_config"]["status"],
+                         "unverified")
+        self.assertEqual(items["origin", "pairing_config"]["reason"],
+                         "origin_pairing_on_origin_host")
+        self.assertEqual(items["executor", "trust_binding"]["status"], "pass")
+        self.assertEqual(items["executor", "trust_binding"]["reason"],
+                         "local_target_allowed")
+        self.assertEqual(items["executor", "pairing_config"]["status"],
+                         "pass")
+        self.assertEqual(items["executor", "pairing_config"]["reason"],
+                         "executor_config_valid")
+        self.assertTrue(all(machine is None for machine, _ in self.calls))
+
+    def test_executor_local_preflight_role_report(self):
+        self.executor_config()
+        self.calls.clear()
+        rc, out, err = self.doctor(env={"HERDR_PANE_ID": R_PANE})
+        self.assertEqual(rc, 0, (out, err))
+        self.assertTrue(all(machine is None for machine, _ in self.calls))
+        items = {(x["side"], x["check"]): x for x in self.json_lines(out)["items"]}
+        expected = {
+            ("origin", "trust_binding"): (
+                "unverified", "origin_side_check_required",
+                "Run hao doctor --task-pull on the origin host to verify origin trust."),
+            ("origin", "pairing_config"): (
+                "unverified", "origin_pairing_on_origin_host",
+                "Run hao doctor --task-pull on the origin host to verify origin pairing."),
+            ("executor", "trust_binding"): (
+                "pass", "local_target_allowed", "No action needed."),
+            ("executor", "pairing_config"): (
+                "pass", "executor_config_valid", "No action needed."),
+            ("origin", "component_version"): (
+                "pass", "versions_meet_minimum", "No action needed."),
+            ("executor", "component_version"): (
+                "pass", "versions_meet_minimum", "No action needed."),
+            ("adapter", "adapter_pane"): (
+                "unverified", "adapter_unconfigured",
+                "Configure a paired origin-side adapter pane before dispatching tasks."),
+            ("adapter", "readback_capacity"): (
+                "unverified", "scrollback_retention_unproven",
+                "Verify full-length synthetic frames in the real adapter pane before relying on readback."),
+        }
+        for key, (status, reason, next_text) in expected.items():
+            item = items[key]
+            self.assertEqual((item["status"], item["reason"], item["next"]),
+                             (status, reason, next_text), key)
+        rev_low = (out + err).lower()
+        self.assertNotRegex(rev_low, r"grant|authoriz|authoris")
+        self.assertNotIn("caller_not_coordinator", out + err)
+        self.assertNotIn("target_binding_missing", out + err)
+        gets = [a for _, a in self.calls
+                if a[:2] in (("pane", "get"), ("agent", "get"))]
+        self.assertEqual(gets, [("pane", "get", R_PANE)])
+        self.assertIn((None, ("pane", "read", "--help")), self.calls)
+
+        self.calls.clear()
+        rc, out, err = self.doctor(env={"HERDR_PANE_ID": O_PANE})
+        self.assertEqual(rc, 0, (out, err))
+        items = {(x["side"], x["check"]): x for x in self.json_lines(out)["items"]}
+        item = items["executor", "trust_binding"]
+        self.assertEqual((item["status"], item["reason"], item["next"]), (
+            "fail", "target_not_allowed",
+            "Check allowed target panes in local pull origins config, then rerun."))
+        gets = [a for _, a in self.calls
+                if a[:2] in (("pane", "get"), ("agent", "get"))]
+        self.assertEqual(gets, [])
+        self.assertTrue(all(machine is None for machine, _ in self.calls))
+
+        self.calls.clear()
+        rc, out, err = self.doctor(env={"HERDR_PANE_ID": None})
+        self.assertEqual(rc, 0, (out, err))
+        items = {(x["side"], x["check"]): x for x in self.json_lines(out)["items"]}
+        item = items["executor", "trust_binding"]
+        self.assertEqual((item["status"], item["reason"], item["next"]), (
+            "unverified", "target_pane_required",
+            "Provide --target with an allowed local executor pane or set HERDR_PANE_ID."))
+        gets = [a for _, a in self.calls
+                if a[:2] in (("pane", "get"), ("agent", "get"))]
+        self.assertEqual(gets, [])
+
+    def test_version_checks_fail_and_unrecognized(self):
+        self.origin_config()
+        self.subprocess_calls.clear()
+        self.herdr_version_text = "herdr 0.9 (also 0.9.10)\n"
+        rc, out, err = self.doctor()
+        self.assertEqual(rc, 0, (out, err))
+        items = {(x["side"], x["check"]): x for x in self.json_lines(out)["items"]}
+        for side in ("origin", "executor"):
+            item = items[side, "component_version"]
+            self.assertEqual(item["status"], "fail")
+            self.assertEqual(item["reason"], "version_below_minimum")
+            self.assertEqual(item["next"],
+                             "Upgrade to python3>=3.9 and herdr>=0.9.5, then rerun.")
+        self.assertEqual(len(self.subprocess_calls), 2)
+        for cmd, kwargs in self.subprocess_calls:
+            self.assertEqual(kwargs, {"capture_output": True, "text": True,
+                                      "timeout": 5})
+        self.assertCountEqual([cmd for cmd, _ in self.subprocess_calls],
+                              [["python3", "--version"],
+                               ["herdr", "--version"]])
+
+        self.herdr_version_text = "ok\n"
+        rc, out, err = self.doctor()
+        self.assertEqual(rc, 0, (out, err))
+        items = {(x["side"], x["check"]): x for x in self.json_lines(out)["items"]}
+        for side in ("origin", "executor"):
+            item = items[side, "component_version"]
+            self.assertEqual(item["status"], "unverified")
+            self.assertEqual(item["reason"], "version_format_unrecognized")
+            self.assertEqual(
+                item["next"],
+                "Check python3>=3.9 and herdr>=0.9.5 versions manually, then rerun.")
 
 
 if __name__ == "__main__":

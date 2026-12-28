@@ -13814,8 +13814,6 @@ def _print_doctor_boundary(boundary):
 
 
 _NEXT_NONE = "No action needed."
-_NEXT_VERSION = "Install the required Python and Herdr versions, then rerun the preflight."
-_NEXT_INTERFACE = "Restore the pull interface functions exchange, stage, and main, then rerun."
 _NEXT_CALLER_PANE = "Run this preflight inside the trusted coordinator pane with HERDR_PANE_ID set."
 _NEXT_CALLER = "Run this preflight as an active trusted coordinator on the origin host."
 _NEXT_CALLER_READ = "Verify the caller binding and trust files on this host, then retry."
@@ -13860,13 +13858,48 @@ def _doctor_task_pull_config_state():
     return "invalid", None
 
 
-def _doctor_command_ok(cmd):
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        return bool(p.returncode == 0
-                    and ((p.stdout or "") + (p.stderr or "")).strip())
-    except Exception:
-        return False
+_DOCTOR_VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def _doctor_parse_version(text):
+    match = _DOCTOR_VERSION_RE.search(text or "")
+    if match is None:
+        return None
+    return (int(match.group(1)), int(match.group(2)),
+            int(match.group(3) or 0))
+
+
+def _doctor_local_version_item():
+    texts = []
+    for argv in (["python3", "--version"], ["herdr", "--version"]):
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True,
+                                  timeout=5)
+        except Exception:
+            texts.append(None)
+            continue
+        if proc.returncode != 0:
+            texts.append(None)
+            continue
+        texts.append((proc.stdout or "") + "\n" + (proc.stderr or ""))
+    if any(text is None for text in texts):
+        return ("unverified", "version_check_unverified",
+                "Verify python3 and herdr version commands run successfully, "
+                "then rerun.")
+    versions = [_doctor_parse_version(text) for text in texts]
+    if any(version is None for version in versions):
+        return ("unverified", "version_format_unrecognized",
+                "Check python3>=3.9 and herdr>=0.9.5 versions manually, "
+                "then rerun.")
+    python_version, herdr_version = versions
+    if python_version < (3, 9, 0) or herdr_version < (0, 9, 5):
+        return ("fail", "version_below_minimum",
+                "Upgrade to python3>=3.9 and herdr>=0.9.5, then rerun.")
+    if not _doctor_pull_interface_ok():
+        return ("fail", "pull_interface_missing",
+                "Restore the pull interface functions exchange, stage, "
+                "and main, then rerun.")
+    return ("pass", "versions_meet_minimum", "No action needed.")
 
 
 def _doctor_pull_interface_ok():
@@ -13878,7 +13911,11 @@ def _doctor_pull_interface_ok():
         return False
 
 
-def _doctor_origin_trust_item():
+def _doctor_origin_trust_item(mode=None):
+    if mode == "executor":
+        return ("unverified", "origin_side_check_required",
+                "Run hao doctor --task-pull on the origin host to verify "
+                "origin trust.")
     pane = os.environ.get("HERDR_PANE_ID")
     if not pane:
         return ("unverified", "caller_pane_unknown", _NEXT_CALLER_PANE)
@@ -14044,6 +14081,52 @@ def _doctor_target_binding_item(pane, machine_id):
     return ("fail", "target_binding_mismatch", _NEXT_TARGET_BINDING)
 
 
+def _doctor_executor_local_target_item(cfg, target):
+    local_pane = (target if isinstance(target, str) and target
+                  else os.environ.get("HERDR_PANE_ID"))
+    if not local_pane:
+        return ("unverified", "target_pane_required",
+                "Provide --target with an allowed local executor pane or "
+                "set HERDR_PANE_ID.")
+    allowed = False
+    try:
+        origins = cfg.get("origins") if isinstance(cfg, dict) else None
+        if isinstance(origins, dict):
+            for entry in origins.values():
+                if not isinstance(entry, dict):
+                    continue
+                targets = entry.get("targets")
+                if isinstance(targets, list) and local_pane in targets:
+                    allowed = True
+                    break
+    except Exception:
+        allowed = False
+    if not allowed:
+        return ("fail", "target_not_allowed",
+                "Check allowed target panes in local pull origins config, "
+                "then rerun.")
+    try:
+        rc, out, _ = run_herdr(["pane", "get", local_pane], None)
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                "Check local Herdr pane metadata with read-only pane get, "
+                "then retry.")
+    if rc != 0 or not out:
+        return ("unverified", "herdr_target_read_unavailable",
+                "Check local Herdr pane metadata with read-only pane get, "
+                "then retry.")
+    try:
+        pane = json.loads(out)["result"]["pane"]
+        ok = isinstance(pane, dict) and pane.get("pane_id") == local_pane
+    except Exception:
+        ok = False
+    if ok:
+        return ("pass", "local_target_allowed", "No action needed.")
+    return ("unverified", "herdr_target_read_unavailable",
+            "Check local Herdr pane metadata with read-only pane get, "
+            "then retry.")
+
+
 def _doctor_executor_trust_item(mode, machine_id, target):
     if machine_id is not None:
         if not isinstance(target, str) or not target:
@@ -14063,6 +14146,10 @@ def _doctor_executor_trust_item(mode, machine_id, target):
 
 
 def _doctor_origin_pairing_item(mode, cfg, machine_id):
+    if mode == "executor" and machine_id is None:
+        return ("unverified", "origin_pairing_on_origin_host",
+                "Run hao doctor --task-pull on the origin host to verify "
+                "origin pairing.")
     if mode == "absent":
         return ("fail", "not_configured", _NEXT_PAIR_MISSING)
     if mode == "invalid":
@@ -14190,8 +14277,9 @@ def _doctor_read_source_item(machine_id):
 
 
 def _doctor_task_pull_report(machine=None, target=None):
+    mode, cfg = _doctor_task_pull_config_state()
     machine_id = None
-    if machine is not None:
+    if mode != "executor" and machine is not None:
         try:
             resolved, _rc, _entries = _resolve_canonical_machine_context(
                 machine, strict=False)
@@ -14201,24 +14289,17 @@ def _doctor_task_pull_report(machine=None, target=None):
             machine_id = machine if isinstance(machine, str) else None
     if not isinstance(machine_id, str):
         machine_id = None
-    mode, cfg = _doctor_task_pull_config_state()
-    python_ok = _doctor_command_ok(["python3", "--version"])
-    herdr_ok = _doctor_command_ok(["herdr", "--version"])
-    if not (python_ok and herdr_ok):
-        local_component = ("fail", "component_version_unavailable",
-                           _NEXT_VERSION)
-    elif not _doctor_pull_interface_ok():
-        local_component = ("fail", "pull_interface_missing",
-                           _NEXT_INTERFACE)
-    else:
-        local_component = ("pass", "component_interface_present",
-                           _NEXT_NONE)
+    local_component = _doctor_local_version_item()
     summary = dict(_task_pull_status_summary(machine_id))
     summary["ready_for_dispatch"] = False
+    executor_trust = (
+        _doctor_executor_local_target_item(cfg, target)
+        if mode == "executor" and machine_id is None
+        else _doctor_executor_trust_item(mode, machine_id, target))
     items = [
         _doctor_pull_item("origin", "component_version", local_component),
         _doctor_pull_item("origin", "trust_binding",
-                          _doctor_origin_trust_item()),
+                          _doctor_origin_trust_item(mode)),
         _doctor_pull_item("origin", "pairing_config",
                           _doctor_origin_pairing_item(mode, cfg, machine_id)),
         _doctor_pull_item("origin", "question_pairing_config",
@@ -14228,9 +14309,7 @@ def _doctor_task_pull_report(machine=None, target=None):
             (("unverified", "remote_version_requires_local_check",
               _NEXT_REMOTE_VERSION) if machine_id is not None
              else local_component)),
-        _doctor_pull_item(
-            "executor", "trust_binding",
-            _doctor_executor_trust_item(mode, machine_id, target)),
+        _doctor_pull_item("executor", "trust_binding", executor_trust),
         _doctor_pull_item("executor", "pairing_config",
                           _doctor_executor_pairing_item(mode, machine_id)),
         _doctor_pull_item("adapter", "adapter_pane",
@@ -14266,6 +14345,9 @@ def _cmd_doctor_task_pull(machine=None, target=None):
 def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None):
     global _JSON_HANDLED
     if task_pull:
+        if (isinstance(machine, str) and machine
+                and _doctor_task_pull_config_state()[0] == "executor"):
+            return _policy_fail("E_ROUTE_DENIED")
         return _cmd_doctor_task_pull(machine, target)
     remote_machines = _enabled_remote_machines()
     ledger_stats = {"removed": 0, "kept_running": 0}
@@ -14828,11 +14910,17 @@ def main(argv=None):
     try:
         globals()["_DONE_RELOCATED_SKIP_TIDY"] = False
         result = None
-        task_pull_doctor = bool(
-            cmd == "doctor" and getattr(args, "task_pull", False))
-        show_trust_diagnostic = bool(
-            cmd == "status" and getattr(args, "show_trust", False))
         pull_state = _pull_policy_state()
+        machine_arg = getattr(args, "machine", None)
+        remote_executor_diag = bool(
+            pull_state == "executor" and isinstance(machine_arg, str)
+            and machine_arg)
+        task_pull_doctor = bool(
+            cmd == "doctor" and getattr(args, "task_pull", False)
+            and not remote_executor_diag)
+        show_trust_diagnostic = bool(
+            cmd == "status" and getattr(args, "show_trust", False)
+            and not remote_executor_diag)
         if (cmd != "ask" and not task_pull_doctor
                 and not show_trust_diagnostic
                 and pull_state not in ("absent", "origin") and (

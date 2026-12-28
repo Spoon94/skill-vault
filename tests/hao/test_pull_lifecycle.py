@@ -143,3 +143,92 @@ class TestPullLifecycle(unittest.TestCase):
         self.assertEqual(result['round'], 2)
         self.assertEqual(result['root_card_id'], task['card_id'])
         self.assertEqual(len(Path(self.f.o_log).read_text().splitlines()), 2)
+
+    def test_both_role_preflights_then_synthetic_pull(self):
+        def snapshot():
+            root = Path(self.f.tmp.name)
+            state = {}
+            for path in sorted(root.rglob('*')):
+                st = path.lstat()
+                data = None
+                if path.is_file() and not path.is_symlink():
+                    data = path.read_bytes()
+                state[str(path.relative_to(root))] = (
+                    st.st_mode, st.st_size, st.st_mtime_ns, data)
+            return state
+
+        def preflight(side, argv):
+            original_fake = self.f._fake
+            machines = []
+
+            def wrapped_fake(which, args, machine=None):
+                machines.append(machine)
+                if tuple(args) == ('pane', 'read', '--help'):
+                    return (0, 'Options: --source recent-unwrapped --lines N', '')
+                return original_fake(which, args, machine)
+
+            def fake_subprocess(cmd, *args, **kwargs):
+                self.assertEqual(kwargs, {
+                    'capture_output': True, 'text': True, 'timeout': 5})
+                replies = {
+                    ('python3', '--version'): 'Python 3.9.6\n',
+                    ('herdr', '--version'): 'herdr 0.9.5\n',
+                }
+                key = tuple(cmd)
+                self.assertIn(key, replies)
+                return mock.Mock(returncode=0, stdout=replies[key], stderr='')
+
+            with mock.patch.object(self.f, '_fake',
+                                   side_effect=wrapped_fake), \
+                    mock.patch.object(RP.hao.subprocess, 'run',
+                                      side_effect=fake_subprocess):
+                rc, out, err = self.f.run_side(side, argv)
+            return rc, out, err, machines
+
+        before = snapshot()
+        rc, out, err, origin_machines = preflight(
+            'o', ['doctor', '--task-pull', '--machine', RP.M,
+                  '--target', RP.R_PANE, '--json'])
+        self.assertEqual(rc, 0, (out, err))
+        payload = json.loads(out.strip().splitlines()[-1])
+        self.assertIs(payload.get('ok'), True)
+        origin_items = {(x['side'], x['check']): x for x in payload['items']}
+        for key in (('origin', 'trust_binding'), ('origin', 'pairing_config'),
+                    ('executor', 'trust_binding'),
+                    ('origin', 'component_version')):
+            self.assertEqual(origin_items[key]['status'], 'pass', key)
+        self.assertEqual(origin_items['executor', 'component_version']['status'],
+                         'unverified')
+        self.assertEqual(
+            origin_items['executor', 'component_version']['reason'],
+            'remote_version_requires_local_check')
+        self.assertEqual(before, snapshot())
+
+        rc, out, err, executor_machines = preflight(
+            'r', ['doctor', '--task-pull', '--json'])
+        self.assertEqual(rc, 0, (out, err))
+        payload = json.loads(out.strip().splitlines()[-1])
+        self.assertIs(payload.get('ok'), True)
+        executor_items = {(x['side'], x['check']): x for x in payload['items']}
+        self.assertEqual(executor_items['origin', 'trust_binding']['status'],
+                         'unverified')
+        self.assertEqual(executor_items['origin', 'pairing_config']['status'],
+                         'unverified')
+        self.assertEqual(executor_items['executor', 'pairing_config']['status'],
+                         'pass')
+        self.assertEqual(executor_items['executor', 'trust_binding']['status'],
+                         'pass')
+        self.assertEqual(executor_items['origin', 'component_version']['status'],
+                         'pass')
+        self.assertEqual(executor_items['executor', 'component_version']['status'],
+                         'pass')
+        self.assertTrue(all(m is None for m in executor_machines),
+                        executor_machines)
+        self.assertTrue(origin_machines)
+        self.assertEqual(before, snapshot())
+
+        task = self.ask('--task')
+        sid = task['shortid']
+        self.assertEqual(self.stage(sid)['status'], 'ready')
+        result = self.wait(sid)
+        self.assertEqual(result['summary'], 'B -1, net -1')
