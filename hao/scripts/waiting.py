@@ -2710,7 +2710,49 @@ def _pull_fetch_result_ok(rec, result):
     return True
 
 
-def _pull_remote_verify_done(rec, deadline=None):
+_PULL_FIRST_PROBE_MIN = 0.2
+_PULL_RETRY_PROBE_MIN = 1.0
+_PULL_BUDGET_BACKOFFS = (0.5, 1.0, 2.0)
+
+
+def _pull_probe_remaining(deadline, first_round):
+    if deadline is None:
+        return 5
+    remaining = deadline - time.time()
+    minimum = (_PULL_FIRST_PROBE_MIN if first_round
+               else _PULL_RETRY_PROBE_MIN)
+    if remaining < minimum:
+        return None
+    return min(5, remaining)
+
+
+def _pull_budget_exhausted(deadline, state, attempted=True):
+    """Apply shared overall-deadline and consecutive-timeout rules."""
+    if not attempted:
+        if deadline is not None:
+            remaining = deadline - time.time()
+            if remaining > 0:
+                time.sleep(remaining)
+        return fail(4, "wait timed out")
+    if deadline is not None and time.time() >= deadline:
+        return fail(4, "wait timed out")
+    count = int(state.get("budget_count", 0)) + 1
+    state["budget_count"] = count
+    if count >= 3:
+        return fail(8, "remote task confirmation unavailable")
+    delay = _PULL_BUDGET_BACKOFFS[min(count, 3) - 1]
+    if deadline is not None:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return fail(4, "wait timed out")
+        delay = min(delay, remaining)
+    time.sleep(max(0.0, delay))
+    if deadline is not None and time.time() >= deadline:
+        return fail(4, "wait timed out")
+    return None
+
+
+def _pull_remote_verify_done(rec, deadline=None, state=None):
     """Revalidate one imported O done record against signed R proof."""
     if rec.get("receipt_version") != 2:
         return None
@@ -2720,22 +2762,36 @@ def _pull_remote_verify_done(rec, deadline=None):
         return _policy_fail("E_ROUTE_DENIED")
     if not _pull_target_anchor_ok(rec):
         return _policy_fail("E_TRUST_BINDING")
+    legacy = state is None
+    if not isinstance(state, dict):
+        state = {}
+    first_round = not state.get("verify_probed")
     pull = _pull_module()
     machine = rec["machine"]
     ctx = globals()
     try:
         if not _pull_authorized(rec):
             return _policy_fail("E_TRUST_AUTHORITY")
-        remaining = min(5, deadline - time.time()) if deadline else 5
-        if remaining <= 0:
-            return fail(4, "wait timed out")
+        if legacy:
+            remaining = min(5, deadline - time.time()) if deadline else 5
+            if remaining <= 0:
+                return fail(4, "wait timed out")
+        else:
+            remaining = _pull_probe_remaining(deadline, first_round)
+            if remaining is None:
+                return "no_call"
+            state["verify_probed"] = True
         result = pull.exchange(ctx, machine, "fetch", rec,
                                timeout_s=remaining, require_anchor=True)
+        if not legacy:
+            state["budget_count"] = 0
         if not _pull_authorized(rec):
             return _policy_fail("E_TRUST_AUTHORITY")
         if deadline and time.time() >= deadline:
             return fail(4, "wait timed out")
     except pull.PullError as exc:
+        if exc.code == "E_WAIT_TIMEOUT" and not legacy:
+            return "budget"
         return _pull_error(exc)
     except Exception:
         return fail(8, "remote result unavailable")
@@ -2758,43 +2814,31 @@ def _pull_import_probe(rec, deadline=None, state=None):
             8, "registration unverified; no task prompt was confirmed"), None
     if not isinstance(state, dict):
         state = {}
-
-    def _probe_remaining():
-        if deadline is None:
-            return 5
-        remaining = min(5, deadline - time.time())
-        if remaining < 1.0:
-            total = state.get("total_timeout")
-            if (not state.get("probed")
-                    and isinstance(total, (int, float))
-                    and not isinstance(total, bool)
-                    and 0 < total < 1.0):
-                return min(1.0, total)
-            return None
-        return remaining
-
+    first_round = not state.get("probed")
     ctx = globals()
     try:
         if not _pull_authorized(rec):
             return "error", _policy_fail("E_TRUST_AUTHORITY"), None
         if not _pull_target_anchor_ok(rec):
             return "error", _policy_fail("E_TRUST_BINDING"), None
-        remaining = _probe_remaining()
+        remaining = _pull_probe_remaining(deadline, first_round)
         if remaining is None:
-            return "budget", None, None
+            return "no_call", None, None
         state["probed"] = True
         status = pull.exchange(ctx, machine, "status", rec,
                                timeout_s=remaining, require_anchor=True)
+        state["budget_count"] = 0
         if status["status"] == "registered":
             return "pending", None, None
         if status["status"] != "ready" or not _pull_authorized(rec):
             return "error", _policy_fail("E_ROUTE_DENIED"), None
-        remaining = _probe_remaining()
+        remaining = _pull_probe_remaining(deadline, True)
         if remaining is None:
-            return "budget", None, None
+            return "no_call", None, None
         state["probed"] = True
         result = pull.exchange(ctx, machine, "fetch", rec,
                                timeout_s=remaining, require_anchor=True)
+        state["budget_count"] = 0
         if not _pull_authorized(rec):
             return "error", _policy_fail("E_TRUST_AUTHORITY"), None
         if deadline and time.time() >= deadline:
@@ -2844,23 +2888,10 @@ def _pull_import(rec, deadline, state=None):
             return fail(4, "wait timed out")
         time.sleep(min(0.25, remaining))
         return None
+    if kind == "no_call":
+        return _pull_budget_exhausted(deadline, state, attempted=False)
     if kind == "budget":
-        if deadline is not None and time.time() >= deadline:
-            return fail(4, "wait timed out")
-        count = int(state.get("budget_count", 0)) + 1
-        state["budget_count"] = count
-        delay = (0.5, 1.0, 2.0)[min(count, 3) - 1]
-        if deadline is not None:
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                return fail(4, "wait timed out")
-            delay = min(delay, remaining)
-        time.sleep(max(0.0, delay))
-        if deadline is not None and time.time() >= deadline:
-            return fail(4, "wait timed out")
-        if count >= 3:
-            return fail(8, "remote task confirmation unavailable")
-        return None
+        return _pull_budget_exhausted(deadline, state)
     state["budget_count"] = 0
     if kind == "imported":
         return None
@@ -2948,7 +2979,7 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
     if timeout:
         deadline = time.time() + timeout
     wait_state = {"budget_count": 0, "probed": False,
-                  "total_timeout": timeout if timeout else None}
+                  "verify_probed": False}
     rec = rec0
     last_caller_check = 0.0
     while True:
@@ -2970,6 +3001,36 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
                 or now >= exp):
             return _policy_fail("E_ROUTE_DENIED")
         if status == "done":
+            if pull:
+                for _key in ("token", "receipt_ref", "card_id",
+                             "target_pane", "machine",
+                             "caller_grant_id", "target_grant_id"):
+                    if rec.get(_key) != rec0.get(_key):
+                        return _policy_fail("E_ROUTE_DENIED")
+            summary = rec.get("summary")
+            if not isinstance(summary, str):
+                return _policy_fail("E_ROUTE_DENIED")
+            clean = b.sanitize_untrusted_reply(summary)
+            try:
+                if b.scan_root_secrets(summary) or b.scan_root_secrets(clean):
+                    return _policy_fail("E_SECRET_REF_ONLY")
+            except Exception:
+                return _policy_fail("E_SECRET_REF_ONLY")
+            if not clean.strip():
+                return _policy_fail("E_ROUTE_DENIED")
+            if pull:
+                rc_proof = _pull_remote_verify_done(
+                    rec, deadline, wait_state)
+                if rc_proof == "no_call":
+                    return _pull_budget_exhausted(
+                        deadline, wait_state, attempted=False)
+                if rc_proof == "budget":
+                    rc_budget = _pull_budget_exhausted(deadline, wait_state)
+                    if rc_budget is not None:
+                        return rc_budget
+                    continue
+                if rc_proof is not None:
+                    return rc_proof
             break
         if deadline is not None and now >= deadline:
             _set_error(f"timeout after {timeout}s")
@@ -2988,22 +3049,7 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
             time.sleep(0.5)
         except Exception:
             pass
-    summary = rec.get("summary")
-    if not isinstance(summary, str):
-        return _policy_fail("E_ROUTE_DENIED")
-    clean = b.sanitize_untrusted_reply(summary)
-    try:
-        if b.scan_root_secrets(summary) or b.scan_root_secrets(clean):
-            return _policy_fail("E_SECRET_REF_ONLY")
-    except Exception:
-        return _policy_fail("E_SECRET_REF_ONLY")
-    if not clean.strip():
-        return _policy_fail("E_ROUTE_DENIED")
-    if pull:
-        rc_proof = _pull_remote_verify_done(rec, deadline)
-        if rc_proof is not None:
-            return rc_proof
-    else:
+    if not pull:
         rcpt = _load_module("hao_receipt", "receipt.py")
         try:
             cfg = rcpt.load_pairings(_led.trust_dir())
