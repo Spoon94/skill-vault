@@ -109,7 +109,8 @@ def child():
         a = list(args)
         op = tuple(a[:2])
         if machine is None or (role == "o" and machine == RP.M):
-            if op in {("pane", "get"), ("agent", "get"), ("pane", "layout")} or (
+            if op in {("pane", "get"), ("agent", "get"), ("pane", "layout"),
+                      ("pane", "process-info")} or (
                     role == "o" and op in {("machine", "list"), ("machine", "status"),
                                             ("agent", "list"), ("pane", "list")}):
                 if (role == "o" and op == ("pane", "get")
@@ -229,6 +230,8 @@ def child():
             result = pull.stage(vars(h), argv[1], Unreadable(), share=True)
         elif argv[0] == "@stage":
             result = pull.stage(h, argv[1], sys.stdin.buffer, share=argv[2] == "yes")
+        elif argv[0] == "@probe":
+            result = pull.probe(vars(h), RP.M, RP.R_PANE, timeout_s=2)
         else:
             result = pull.exchange(vars(h), RP.M, argv[0][1:], json.load(sys.stdin),
                                    timeout_s=2)

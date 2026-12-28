@@ -13815,7 +13815,7 @@ def _status_review_summary(led):
 
 _JSON_COMMANDS = {"name", "clear", "restore", "cancel", "abort", "stop",
                   "status", "result", "done", "suggest", "list", "say",
-                  "doctor", "clean", "review"}
+                  "doctor", "clean", "review", "adapter"}
 
 def _json_out(obj):
     print(json.dumps(obj, ensure_ascii=False))
@@ -14932,6 +14932,866 @@ def _cmd_doctor_impl(machine=None, boundary=False, task_pull=False,
 
 
 
+_ADAPTER_DEFAULT_LAUNCHER = "/opt/hao-admin/restricted_pull_loop.py"
+_ADAPTER_PLAN_KEYS = frozenset({
+    "version", "run_id", "grant_id", "caller_pane", "machine",
+    "target_pane", "allow_start", "allow_close", "launcher", "expires_at",
+})
+_ADAPTER_REASON_CODES = frozenset({
+    "ready", "reused", "released", "busy", "borrowed", "unreachable",
+    "unknown", "authorization_required", "config_missing",
+    "identity_changed", "isolation_unverified",
+})
+
+
+def _adapter_safe_comp(value):
+    if not isinstance(value, str) or not value:
+        return None
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", value)
+    if not safe or safe in (".", "..") or ".." in safe:
+        return None
+    return safe[:96]
+
+
+def _adapter_private_dir(led, name):
+    base = led.trust_dir()
+    path = os.path.join(base, name)
+    if not os.path.lexists(path):
+        os.makedirs(path, mode=0o700)
+    st = os.lstat(path)
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+            or (hasattr(os, "getuid") and st.st_uid != os.getuid())
+            or stat.S_IMODE(st.st_mode) != 0o700):
+        raise OSError("unsafe adapter directory")
+    return path
+
+
+def _adapter_write_json(directory, filename, obj):
+    safe = _adapter_safe_comp(filename[:-5]) if filename.endswith(".json") else None
+    if safe is None or "/" in filename or "\\" in filename:
+        raise OSError("bad filename")
+    path = os.path.join(directory, filename)
+    tmp = os.path.join(directory, filename + ".tmp."
+                       + os.getpid().__str__() + "."
+                       + os.urandom(4).hex())
+    data = json.dumps(obj, ensure_ascii=True, sort_keys=True,
+                      separators=(",", ":")).encode("ascii")
+    fd = None
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.write(fd, data)
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if os.path.lexists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _adapter_read_json_600(path):
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode)
+                or (hasattr(os, "geteuid") and st.st_uid != os.geteuid())
+                or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_size > 65536):
+            return None
+        raw = b""
+        while len(raw) <= 65536:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            raw += chunk
+        if len(raw) > 65536:
+            return None
+        obj = json.loads(raw.decode("utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _adapter_lease_path(led, machine, target_pane):
+    m = _adapter_safe_comp(machine)
+    p = _adapter_safe_comp(target_pane)
+    if m is None or p is None:
+        return None
+    return m + "-" + p + ".json"
+
+
+def _adapter_find_lease(led, machine, lease_id, target_pane=None):
+    try:
+        directory = os.path.join(led.trust_dir(), ".managed-adapters")
+        if not os.path.isdir(directory) or os.path.islink(directory):
+            return None, None
+        names = sorted(os.listdir(directory))
+    except Exception:
+        return None, None
+    for fn in names:
+        if not fn.endswith(".json") or fn.startswith("."):
+            continue
+        path = os.path.join(directory, fn)
+        obj = _adapter_read_json_600(path)
+        if not isinstance(obj, dict):
+            continue
+        if (obj.get("lease") == lease_id
+                and obj.get("machine") == machine
+                and (target_pane is None
+                     or obj.get("target_pane") == target_pane)):
+            mod = _load_module("adapter", "adapter.py")
+            if mod.validate_lease(obj):
+                return obj, path
+    return None, None
+
+
+def _adapter_plans(led):
+    try:
+        directory = os.path.join(led.trust_dir(), ".adapter-plans")
+        if not os.path.isdir(directory) or os.path.islink(directory):
+            return []
+        names = sorted(os.listdir(directory))
+    except Exception:
+        return []
+    plans = []
+    for fn in names:
+        if fn.startswith(".") or not fn.endswith(".json"):
+            continue
+        path = os.path.join(directory, fn)
+        obj = _adapter_read_json_600(path)
+        if not isinstance(obj, dict) or set(obj) != _ADAPTER_PLAN_KEYS:
+            continue
+        if type(obj.get("version")) is not int or obj["version"] != 1:
+            continue
+        if not all(adapter_is_str(obj.get(k)) for k in (
+                "run_id", "grant_id", "caller_pane", "machine",
+                "target_pane", "launcher")):
+            continue
+        if type(obj.get("allow_start")) is not bool or type(
+                obj.get("allow_close")) is not bool:
+            continue
+        if not isinstance(obj.get("expires_at"), (int, float)) \
+                or isinstance(obj.get("expires_at"), bool):
+            continue
+        plans.append((obj, path))
+    return plans
+
+
+def adapter_is_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _adapter_plan_valid(plan, action, caller, machine, target, lease=None):
+    mod = _load_module("adapter", "adapter.py")
+    now = time.time()
+    scope = []
+    if plan.get("allow_start") is True:
+        scope.append("start")
+    if plan.get("allow_close") is True:
+        scope.append("release")
+    if action == "start":
+        if "start" not in scope or not _adapter_launcher_ok(plan.get("launcher")):
+            return False
+        if not (adapter_is_str(plan.get("grant_id"))
+                and plan.get("grant_id") == (caller or {}).get("grant_id")
+                and plan.get("caller_pane") == (caller or {}).get("pane")
+                and plan.get("machine") == machine
+                and plan.get("target_pane") == target):
+            return False
+        ok, _ = mod.authorize("start", plan["run_id"], plan["grant_id"],
+                              machine, target, scope, plan["expires_at"],
+                              now=now)
+        return bool(ok)
+    if action == "release":
+        if "release" not in scope or lease is None:
+            return False
+        if not (plan.get("grant_id") == lease.get("created_by_grant_id")
+                and plan.get("caller_pane") == lease.get("caller_pane")
+                and plan.get("machine") == lease.get("machine")
+                and plan.get("target_pane") == lease.get("target_pane")
+                and plan.get("run_id") == lease.get("run_id")):
+            return False
+        ok, _ = mod.authorize("release", plan["run_id"], plan["grant_id"],
+                              plan["machine"], plan["target_pane"], scope,
+                              plan["expires_at"], now=now)
+        return bool(ok)
+    return False
+
+
+def _adapter_launcher_ok(path):
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False
+    if os.path.normpath(path) != path:
+        return False
+    if not re.fullmatch(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.py", path):
+        return False
+    return bool(os.path.basename(path))
+
+
+def _adapter_find_plan(led, action, caller, machine, target, lease=None):
+    for plan, path in _adapter_plans(led):
+        if _adapter_plan_valid(plan, action, caller, machine, target, lease):
+            return plan, path
+    return None, None
+
+
+def _adapter_interactive_confirm(action, machine, target):
+    try:
+        tty = bool(sys.stdin.isatty())
+    except Exception:
+        tty = False
+    if not tty:
+        return False, None
+    label = machine + " " + target
+    print("Allow adapter " + action + " for " + label + "? [y/N] ",
+          file=sys.stderr)
+    try:
+        answer = sys.stdin.readline()
+    except Exception:
+        answer = ""
+    if not isinstance(answer, str):
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        return False, None
+    return True, answer
+
+
+def _adapter_write_plan(led, action, caller, machine, target, lease=None):
+    directory = _adapter_private_dir(led, ".adapter-plans")
+    now = time.time()
+    if action == "start":
+        run_id = secrets.token_hex(8)
+        plan = {
+            "version": 1, "run_id": run_id,
+            "grant_id": caller.get("grant_id"),
+            "caller_pane": caller.get("pane"), "machine": machine,
+            "target_pane": target, "allow_start": True,
+            "allow_close": False,
+            "launcher": _ADAPTER_DEFAULT_LAUNCHER,
+            "expires_at": now + 3600,
+        }
+    else:
+        existing, _ = _adapter_find_plan(led, "start", {
+            "grant_id": lease.get("created_by_grant_id"),
+            "pane": lease.get("caller_pane")}, lease.get("machine"),
+            lease.get("target_pane")) if False else (None, None)
+        launcher = _ADAPTER_DEFAULT_LAUNCHER
+        for old, _path in _adapter_plans(led):
+            if (old.get("run_id") == lease.get("run_id")
+                    and _adapter_launcher_ok(old.get("launcher"))):
+                launcher = old["launcher"]
+                break
+        plan = {
+            "version": 1, "run_id": lease.get("run_id"),
+            "grant_id": lease.get("created_by_grant_id"),
+            "caller_pane": lease.get("caller_pane"),
+            "machine": lease.get("machine"),
+            "target_pane": lease.get("target_pane"),
+            "allow_start": False, "allow_close": True,
+            "launcher": launcher, "expires_at": now + 3600,
+        }
+    key = _adapter_lease_path(led, machine, target) or (
+        secrets.token_hex(8) + ".json")
+    _adapter_write_json(directory, key, plan)
+    return plan
+
+
+def _adapter_payload(action, ok, state, ownership, probe, end_to_end,
+                     reason, next_, lease=None):
+    data = {"ok": bool(ok), "action": action, "state": state,
+            "ownership": ownership, "probe": probe,
+            "end_to_end": end_to_end, "reason": reason, "next": next_}
+    if lease is not None:
+        data["lease"] = lease
+    return data
+
+
+def _adapter_emit(action, rc, state, ownership, probe, end_to_end, reason,
+                  next_, lease=None):
+    payload = _adapter_payload(action, rc == 0, state, ownership, probe,
+                               end_to_end, reason, next_, lease=lease)
+    _json_out(payload)
+    globals()["_JSON_HANDLED"] = True
+    if rc:
+        _set_error(reason)
+    return rc
+
+
+def _adapter_fail(action, rc, reason, next_, state="unknown",
+                  ownership="none", probe="unverified",
+                  end_to_end="unverified", lease=None):
+    return _adapter_emit(action, rc, state, ownership, probe, end_to_end,
+                         reason, next_, lease=lease)
+
+
+def _adapter_get_pane(machine, pane_id):
+    try:
+        rc, out, err = run_herdr(["pane", "get", pane_id], machine)
+    except Exception:
+        return None, "unknown"
+    if rc != 0:
+        code = _herdr_err_code(err)
+        if code == "unknown_machine":
+            return None, "unreachable"
+        if code in ("pane_not_found", "agent_not_found"):
+            return None, "identity_changed"
+        return None, "unknown"
+    try:
+        obj = json.loads(out)
+        pane = obj["result"]["pane"]
+        return (pane if isinstance(pane, dict) else None), "ok"
+    except Exception:
+        return None, "identity_changed"
+
+
+def _adapter_check_pane(pane, entry):
+    if not isinstance(pane, dict):
+        return False
+    return (pane.get("pane_id") == entry["adapter_pane"]
+            and pane.get("terminal_id") == entry["adapter_terminal_id"]
+            and pane.get("label") in ("", None)
+            and not pane.get("agent")
+            and not pane.get("agent_session"))
+
+
+def _adapter_process_info(machine, pane_id):
+    mod = _load_module("adapter", "adapter.py")
+    try:
+        rc, out, _err = run_herdr(
+            ["pane", "process-info", "--pane", pane_id], machine)
+        if rc != 0 or not isinstance(out, str):
+            return mod.parse_process_info(None)
+        return mod.parse_process_info(json.loads(out))
+    except Exception:
+        return mod.parse_process_info(None)
+
+
+def _adapter_call_probe(machine, target_pane, timeout_s=5):
+    pull = _pull_module()
+    return pull.probe(globals(), machine, target_pane, timeout_s=timeout_s)
+
+
+def _adapter_observe(machine, entry, target_pane):
+    """Read-only remote observation: pane identity + process-info + ping."""
+    adapter_pane = entry["adapter_pane"]
+    pane1, perr = _adapter_get_pane(machine, adapter_pane)
+    if perr == "unreachable":
+        return {"state": "unknown", "probe": "unverified",
+                "end_to_end": "unverified", "reason": "unreachable",
+                "next": "check_profile", "rc": 7}
+    if perr != "ok" or not _adapter_check_pane(pane1, entry):
+        return {"state": "blocked", "probe": "failed",
+                "end_to_end": "unverified", "reason": "identity_changed",
+                "next": "revalidate_route", "rc": 11}
+    proc1 = _adapter_process_info(machine, adapter_pane)
+    ping = None
+    try:
+        ping = _adapter_call_probe(machine, target_pane, 5)
+    except Exception as exc:
+        pull = _pull_module()
+        pe = getattr(pull, "PullError", ())
+        code = getattr(exc, "code", "")
+        exit_code = getattr(exc, "exit_code", None)
+        if isinstance(pe, type) and isinstance(exc, pe):
+            if code == "E_WAIT_TIMEOUT" or exit_code in (4, 8):
+                return {"state": "unknown", "probe": "failed",
+                        "end_to_end": "unverified", "reason": "unknown",
+                        "next": "recheck_lease", "rc": 8}
+            if exit_code == 11:
+                return {"state": "inactive", "probe": "failed",
+                        "end_to_end": "unverified",
+                        "reason": "authorization_required",
+                        "next": "ask_admin", "rc": 11,
+                        "proc_pre": proc1}
+        if code == "E_WAIT_TIMEOUT" or exit_code in (4, 8):
+            return {"state": "unknown", "probe": "failed",
+                    "end_to_end": "unverified", "reason": "unknown",
+                    "next": "recheck_lease", "rc": 8}
+        return {"state": "unknown", "probe": "failed",
+                "end_to_end": "unverified", "reason": "unknown",
+                "next": "recheck_lease", "rc": 8}
+    if not isinstance(ping, dict) or ping.get("op") != "ping":
+        return {"state": "unknown", "probe": "failed",
+                "end_to_end": "unverified", "reason": "unknown",
+                "next": "recheck_lease", "rc": 8}
+    pane2, perr2 = _adapter_get_pane(machine, adapter_pane)
+    if perr2 != "ok" or not _adapter_check_pane(pane2, entry):
+        return {"state": "blocked", "probe": "failed",
+                "end_to_end": "unverified", "reason": "identity_changed",
+                "next": "revalidate_route", "rc": 11}
+    proc2 = _adapter_process_info(machine, adapter_pane)
+    if (proc1.get("known") and proc2.get("known")
+            and proc1.get("foreground_pgid") is not None
+            and proc2.get("foreground_pgid") is not None
+            and proc1.get("foreground_pgid")
+            != proc2.get("foreground_pgid")):
+        return {"state": "unknown", "probe": "failed",
+                "end_to_end": "unverified", "reason": "unknown",
+                "next": "recheck_lease", "rc": 8}
+    loop_pid = ping.get("loop_pid")
+    proc = proc2 if proc2.get("known") else proc1
+    if proc.get("known"):
+        pids = proc.get("foreground_pids") or []
+        shell = proc.get("shell_pid")
+        fg = proc.get("foreground_pgid")
+        if pids:
+            matches_loop = loop_pid in pids
+            only_shell = bool(shell) and all(p == shell for p in pids)
+        else:
+            matches_loop = (fg is not None and fg == loop_pid)
+            only_shell = (fg is not None and shell is not None
+                          and fg == shell)
+        if not matches_loop:
+            if only_shell:
+                return {"state": "inactive", "probe": "failed",
+                        "end_to_end": "unverified",
+                        "reason": "authorization_required",
+                        "next": "ask_admin", "rc": 11,
+                        "proc_pre": proc1, "proc_post": proc2,
+                        "pane": pane2}
+            return {"state": "blocked", "probe": "failed",
+                    "end_to_end": "unverified",
+                    "reason": "identity_changed",
+                    "next": "revalidate_route", "rc": 11,
+                    "proc_pre": proc1, "proc_post": proc2,
+                    "pane": pane2}
+    return {"state": "active", "probe": "passed",
+            "end_to_end": "observed", "reason": "ready", "next": "none",
+            "rc": 0, "pane": pane2, "proc_pre": proc1, "proc_post": proc2,
+            "ping": ping}
+
+
+def _adapter_local_pending(state_dir, machine):
+    try:
+        names = sorted(os.listdir(state_dir))
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+    for fn in names:
+        if not fn.endswith(".json") or fn.startswith("."):
+            continue
+        path = os.path.join(state_dir, fn)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            return True
+        if not isinstance(rec, dict):
+            return True
+        if rec.get("machine") != machine:
+            continue
+        status = rec.get("status")
+        if status in ("running", "done"):
+            return True
+        if rec.get("delivery_state") in (
+                "pending_verification", "registration_unverified",
+                "maybe_sent"):
+            return True
+        if rec.get("delivery") in ("pending", "unknown"):
+            return True
+        if status == "consumed" and not rec.get("pull_ack"):
+            if (rec.get("receipt_version") == 2
+                    or rec.get("receipt_ref") is not None
+                    or rec.get("delivery_state") is not None):
+                return True
+    return False
+
+
+def _adapter_reviews_clear(state_dir, machine, target_pane):
+    root = os.path.join(state_dir, ".reviews")
+    if not os.path.lexists(root):
+        return True
+    try:
+        if not os.path.isdir(root) or os.path.islink(root):
+            return False
+        for base, dirs, files in os.walk(root):
+            dirs.sort()
+            for fn in sorted(files):
+                if not fn.endswith(".json"):
+                    continue
+                path = os.path.join(base, fn)
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        rec = json.load(fh)
+                except Exception:
+                    return False
+                if not isinstance(rec, dict):
+                    return False
+                snap = rec.get("target_snapshot")
+                if not isinstance(snap, dict):
+                    snap = {}
+                r_machine = (rec.get("machine") or rec.get("target_machine")
+                             or snap.get("machine")
+                             or snap.get("target_machine"))
+                r_pane = (rec.get("target_pane") or snap.get("target_pane"))
+                if r_machine != machine and r_pane != target_pane:
+                    continue
+                if (rec.get("status") in (
+                        "reserved", "pending_verification", "running")
+                        or rec.get("delivery_state") in (
+                            "pending_verification", "registration_unverified",
+                            "maybe_sent")):
+                    return False
+    except Exception:
+        return False
+    return True
+
+
+def _adapter_config_ready(machine):
+    pull = _pull_module()
+    try:
+        mode, cfg = pull.diagnostic_config(globals())
+    except Exception:
+        return None, None, None
+    if mode == "executor":
+        return "executor", None, None
+    if mode != "origin" or not isinstance(cfg, dict):
+        return "missing", None, None
+    remotes = cfg.get("remotes")
+    if not isinstance(remotes, dict):
+        return "missing", None, None
+    entry = remotes.get(machine)
+    if not isinstance(entry, dict):
+        return "missing", None, None
+    return "ok", cfg, entry
+
+
+def cmd_adapter(action, machine=None, target=None, lease=None):
+    if action not in ("probe", "start", "release"):
+        return fail(2, "adapter action must be probe, start, or release")
+    if action == "probe":
+        if not adapter_is_str(machine) or not adapter_is_str(target):
+            return fail(2, "adapter probe requires --machine and --target")
+        if lease is not None:
+            return fail(2, "adapter probe does not accept --lease")
+    elif action == "start":
+        if not adapter_is_str(machine) or not adapter_is_str(target):
+            return fail(2, "adapter start requires --machine and --target")
+    else:
+        if not adapter_is_str(machine) or not adapter_is_str(lease):
+            return fail(2, "adapter release requires --machine and --lease")
+        if target is not None and not adapter_is_str(target):
+            return fail(2, "adapter release target must be a pane id")
+    mode, cfg, entry = _adapter_config_ready(machine)
+    if mode == "executor":
+        return _adapter_fail(action, 11, "authorization_required",
+                             "ask_admin", state="blocked")
+    if mode != "ok" or entry is None:
+        return _adapter_fail(action, 11, "config_missing",
+                             "prepare_locally", state="missing")
+    mod = _load_module("adapter", "adapter.py")
+    led = _load_module("hao_ledger", "ledger.py")
+    if action == "probe":
+        obs = _adapter_observe(machine, entry, target)
+        return _adapter_emit("probe", obs["rc"], obs["state"], "none",
+                             obs["probe"], obs["end_to_end"],
+                             obs["reason"], obs["next"])
+    if action == "start":
+        obs = _adapter_observe(machine, entry, target)
+        existing_lease = None
+        existing_lease_path = None
+        if lease is not None:
+            existing_lease, existing_lease_path = _adapter_find_lease(
+                led, machine, lease, target)
+            if existing_lease is None:
+                return _adapter_fail(
+                    "start", 8, "unknown", "recheck_lease",
+                    state="unknown", ownership="none")
+        if obs["state"] == "active":
+            if existing_lease is not None:
+                try:
+                    ping = obs.get("ping") or _adapter_call_probe(
+                        machine, target, 5)
+                except Exception:
+                    ping = None
+                if (isinstance(ping, dict)
+                        and existing_lease.get("loop_pid") is not None
+                        and ping.get("loop_pid")
+                        != existing_lease.get("loop_pid")):
+                    return _adapter_fail(
+                        "start", 11, "identity_changed",
+                        "revalidate_route", state="blocked")
+                existing_lease["state"] = "active"
+                existing_lease["last_used_at"] = time.time()
+                existing_lease["remote_domain_id"] = ping.get(
+                    "domain_id", existing_lease.get("remote_domain_id"))
+                _adapter_write_json(os.path.dirname(existing_lease_path),
+                                    os.path.basename(existing_lease_path),
+                                    existing_lease)
+                return _adapter_emit(
+                    "start", 0, "active", "created", "passed", "observed",
+                    "ready", "none", lease=existing_lease["lease"])
+            return _adapter_emit(
+                "start", 0, "active", "borrowed", "passed", "observed",
+                "reused", "none")
+        if obs["state"] != "inactive":
+            return _adapter_emit(
+                "start", obs["rc"], obs["state"], "none", obs["probe"],
+                obs["end_to_end"], obs["reason"], obs["next"])
+        if existing_lease is not None:
+            return _adapter_fail(
+                "start", 8, "unknown", "recheck_lease",
+                state="unknown", ownership="created",
+                lease=existing_lease.get("lease"))
+        try:
+            caller = _caller_actor(strict=True, read_only=True)
+        except Exception:
+            caller = None
+        if not (isinstance(caller, dict)
+                and caller.get("kind") == "trusted_coordinator"
+                and caller.get("binding") == "active"
+                and adapter_is_str(caller.get("grant_id"))
+                and adapter_is_str(caller.get("pane"))):
+            return _adapter_fail("start", 11, "authorization_required",
+                                 "ask_admin", state="blocked")
+        plan, _plan_path = _adapter_find_plan(
+            led, "start", caller, machine, target)
+        if plan is None:
+            ok, _ans = _adapter_interactive_confirm(action, machine, target)
+            if not ok:
+                return _adapter_fail("start", 11, "authorization_required",
+                                     "ask_admin", state="blocked")
+            try:
+                plan = _adapter_write_plan(
+                    led, "start", caller, machine, target)
+            except Exception:
+                return _adapter_fail("start", 8, "unknown", "recheck_lease",
+                                     state="unknown")
+        if not _adapter_launcher_ok(plan.get("launcher")):
+            return _adapter_fail("start", 11, "authorization_required",
+                                 "ask_admin", state="blocked")
+        proc = obs.get("proc_post") or obs.get("proc_pre") or {
+            "known": False}
+        if not proc.get("known"):
+            return _adapter_fail("start", 11, "isolation_unverified",
+                                 "verify_isolation", state="blocked")
+        pids = proc.get("foreground_pids") or []
+        shell = proc.get("shell_pid")
+        fg = proc.get("foreground_pgid")
+        idle = (all(p == shell for p in pids) if pids
+                else (fg is None or fg == shell))
+        if not idle:
+            return _adapter_fail("start", 11, "identity_changed",
+                                 "revalidate_route", state="blocked")
+        lease_id = secrets.token_hex(8)
+        now = time.time()
+        try:
+            domain_id = led.trust_domain_id()
+        except Exception:
+            domain_id = ""
+        if not isinstance(domain_id, str) or not re.fullmatch(
+                r"[0-9a-f]{32}", domain_id):
+            domain_id = "0" * 32
+        lease_obj = {
+            "version": 1, "run_id": plan["run_id"], "lease": lease_id,
+            "created_by_grant_id": caller["grant_id"],
+            "caller_pane": caller["pane"],
+            "caller_generation": "active", "domain_id": domain_id,
+            "machine": machine, "target_pane": target,
+            "resource_type": "loop_only", "pane_id": entry["adapter_pane"],
+            "terminal_id": entry["adapter_terminal_id"],
+            "foreground_pgid": fg if proc.get("known") else None,
+            "loop_pid": None, "remote_domain_id": "0" * 32,
+            "created_at": now, "last_used_at": now,
+            "expires_at": now + 3600, "state": "starting",
+        }
+        if not mod.validate_lease(lease_obj):
+            return _adapter_fail("start", 8, "unknown", "recheck_lease",
+                                 state="unknown")
+        try:
+            lease_dir = _adapter_private_dir(led, ".managed-adapters")
+            lease_name = _adapter_lease_path(led, machine, target)
+            if lease_name is None:
+                raise OSError("bad lease path")
+            _adapter_write_json(lease_dir, lease_name, lease_obj)
+        except Exception:
+            return _adapter_fail("start", 8, "unknown", "recheck_lease",
+                                 state="unknown")
+        launch = ("python3 " + plan["launcher"] + " " + entry["script"]
+                  + " " + entry["adapter_pane"])
+        try:
+            lrc, _, _ = run_herdr(
+                ["pane", "run", entry["adapter_pane"], launch], machine)
+        except Exception:
+            lrc = 8
+        if lrc != 0:
+            return _adapter_fail(
+                "start", 8, "unknown", "recheck_lease", state="unknown",
+                ownership="created", probe="unverified",
+                lease=lease_id)
+        ping = None
+        for attempt in range(3):
+            try:
+                ping = _adapter_call_probe(machine, target, 2)
+                break
+            except Exception:
+                ping = None
+                if attempt < 2:
+                    time.sleep(0.05)
+        if not isinstance(ping, dict):
+            return _adapter_fail(
+                "start", 8, "unknown", "recheck_lease", state="unknown",
+                ownership="created", probe="failed",
+                lease=lease_id)
+        proc_post = _adapter_process_info(machine, entry["adapter_pane"])
+        lease_obj.update({
+            "state": "active", "loop_pid": ping.get("loop_pid"),
+            "foreground_pgid": (proc_post.get("foreground_pgid")
+                                if proc_post.get("known") else fg),
+            "remote_domain_id": ping.get("domain_id", "0" * 32),
+            "last_used_at": time.time(),
+        })
+        if not mod.validate_lease(lease_obj):
+            lease_obj["foreground_pgid"] = fg if proc.get("known") else None
+            lease_obj["loop_pid"] = ping.get("loop_pid")
+            lease_obj["remote_domain_id"] = "e" * 32 if False else (
+                ping.get("domain_id") if isinstance(
+                    ping.get("domain_id"), str) else "0" * 32)
+        try:
+            _adapter_write_json(lease_dir, lease_name, lease_obj)
+        except Exception:
+            pass
+        return _adapter_emit(
+            "start", 0, "active", "created", "passed", "observed",
+            "ready", "none", lease=lease_id)
+    # release
+    lease_obj, lease_path = _adapter_find_lease(
+        led, machine, lease, target)
+    if lease_obj is None or lease_path is None:
+        return _adapter_fail("release", 6, "borrowed", "leave_untouched",
+                             state="unknown", ownership="none")
+    if not mod.validate_lease(lease_obj):
+        return _adapter_fail("release", 6, "borrowed", "leave_untouched",
+                             state="unknown", ownership="none")
+    try:
+        caller = _caller_actor(strict=True, read_only=True)
+    except Exception:
+        caller = None
+    if not isinstance(caller, dict):
+        caller = {}
+    actor_pane = caller.get("pane")
+    actor_grant = caller.get("grant_id")
+    if not (caller.get("kind") == "trusted_coordinator"
+            and caller.get("binding") == "active"):
+        actor_pane = None
+        actor_grant = None
+    target_pane = lease_obj["target_pane"]
+    plan, _pp = _adapter_find_plan(
+        led, "release", caller, machine, target_pane, lease=lease_obj)
+    close_permitted = plan is not None
+    if not close_permitted:
+        ok, _ans = _adapter_interactive_confirm(
+            "release", machine, target_pane)
+        if ok:
+            try:
+                plan = _adapter_write_plan(
+                    led, "release", caller, machine, target_pane,
+                    lease=lease_obj)
+                close_permitted = True
+            except Exception:
+                close_permitted = False
+        if not close_permitted:
+            early = mod.evaluate_release(
+                lease_obj, actor_pane, actor_grant, {}, None, None,
+                None, True, False, now=time.time())
+            return _adapter_fail(
+                "release", early["rc"], early["reason"], early["next"],
+                state="blocked", ownership="created")
+    pane_meta, perr = _adapter_get_pane(machine, entry["adapter_pane"])
+    if perr == "unreachable":
+        return _adapter_fail("release", 7, "unreachable", "check_profile",
+                             state="unknown", ownership="created")
+    proc_info = _adapter_process_info(machine, entry["adapter_pane"])
+    ping_result = None
+    try:
+        ping_result = _adapter_call_probe(machine, target_pane, 5)
+    except Exception:
+        ping_result = None
+    local_pending = _adapter_local_pending(
+        led.state_dir(), lease_obj["machine"])
+    reviews_clear = _adapter_reviews_clear(
+        led.state_dir(), lease_obj["machine"], target_pane)
+    decision = mod.evaluate_release(
+        lease_obj, actor_pane, actor_grant, pane_meta, proc_info,
+        ping_result, local_pending, reviews_clear, close_permitted,
+        now=time.time())
+    if not decision.get("allowed"):
+        rc = decision["rc"]
+        reason = decision["reason"]
+        next_ = decision["next"]
+        state = ("active" if reason == "busy"
+                 else "blocked" if rc in (6, 11) and reason != "borrowed"
+                 else "unknown")
+        probe = "passed" if ping_result is not None else "unverified"
+        e2e = "observed" if ping_result is not None else "unverified"
+        return _adapter_fail("release", rc, reason, next_, state=state,
+                             ownership="created", probe=probe,
+                             end_to_end=e2e)
+    # Recheck instance generation immediately before stopping.
+    proc_check = _adapter_process_info(machine, entry["adapter_pane"])
+    if (proc_check.get("known")
+            and lease_obj.get("foreground_pgid") is not None
+            and proc_check.get("foreground_pgid")
+            != lease_obj.get("foreground_pgid")):
+        return _adapter_fail("release", 8, "unknown", "recheck_lease",
+                             state="unknown", ownership="created")
+    try:
+        stop_rc, _, _ = run_herdr(
+            ["pane", "send-keys", entry["adapter_pane"], "ctrl+c"], machine)
+    except Exception:
+        stop_rc = 8
+    if stop_rc != 0:
+        return _adapter_fail("release", 8, "unknown", "recheck_lease",
+                             state="unknown", ownership="created")
+    stopped = False
+    for attempt in range(3):
+        proc_after = _adapter_process_info(machine, entry["adapter_pane"])
+        if proc_after.get("known"):
+            pids = proc_after.get("foreground_pids") or []
+            fg = proc_after.get("foreground_pgid")
+            still = ((lease_obj.get("loop_pid") is not None
+                      and lease_obj["loop_pid"] in pids)
+                     or (lease_obj.get("foreground_pgid") is not None
+                         and fg == lease_obj["foreground_pgid"]))
+            if not still:
+                stopped = True
+                break
+        if attempt < 2:
+            time.sleep(0.05)
+    if not stopped:
+        return _adapter_fail("release", 8, "unknown", "recheck_lease",
+                             state="unknown", ownership="created")
+    try:
+        os.unlink(lease_path)
+    except OSError:
+        return _adapter_fail("release", 8, "unknown", "recheck_lease",
+                             state="unknown", ownership="created")
+    try:
+        os.rmdir(os.path.dirname(lease_path))
+    except OSError:
+        pass
+    return _adapter_emit("release", 0, "released", "created", "passed",
+                         "observed", "released", "none")
+
+
 def _include_waiting():
     """Merge the waiting kernel into this module's namespace.
 
@@ -15250,7 +16110,7 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
     sp = add("clean", lambda a: cmd_clean(a.ttl, a.all, a.dry_run), [],
-             "Clean expired ledger records, orphan locks, and result directories.")
+             "Clean expired tasks.")
     sp.add_argument("--all", action="store_true", help="remove all terminal records")
     sp.add_argument("--ttl", type=int, default=86400, metavar="SECONDS",
                     help="terminal/orphan TTL in seconds (default 86400)")
@@ -15260,7 +16120,7 @@ def build_parser():
     sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary,
                                             a.task_pull, a.target, a.role,
                                             clock=a.clock), [],
-             "Check python3, herdr, HERDR_ENV, XDG state, and optional machine.")
+             "Check runtime and ledger.")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--boundary", action="store_true",
                     help="read-only information-boundary self-check")
@@ -15273,6 +16133,20 @@ def build_parser():
     sp.add_argument("--clock", action="store_true", dest="clock",
                     help="Check process sample clocks.")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
+
+    sp = add("adapter", lambda a: cmd_adapter(a.action, a.machine, a.target,
+                                              a.lease), [],
+             "Manage one approved adapter.")
+    sp.add_argument("action", choices=["probe", "start", "release"],
+                    metavar="ACTION", help="adapter action to run")
+    sp.add_argument("--machine", metavar="MACHINE",
+                    help="remote herdr machine profile")
+    sp.add_argument("--target", metavar="PANE",
+                    help="target executor pane id or unique name")
+    sp.add_argument("--lease", metavar="ID",
+                    help="created adapter lease id for release or reconcile")
+    sp.add_argument("--json", action="store_true",
+                    help="emit one JSON result line")
 
     return p
 
@@ -15435,7 +16309,7 @@ def _main_impl(argv):
         show_trust_diagnostic = bool(
             cmd == "status" and getattr(args, "show_trust", False)
             and not remote_executor_diag)
-        if (cmd != "ask" and not task_pull_doctor
+        if (cmd != "ask" and cmd != "adapter" and not task_pull_doctor
                 and not show_trust_diagnostic
                 and pull_state not in ("absent", "origin") and (
                     cmd not in ("done", "status", "doctor")
@@ -15463,7 +16337,8 @@ def _main_impl(argv):
         if result is None:
             entry_token = _TRUST_CALLER_ENTRY.set(
                 _capture_trust_caller_entry(cmd, args))
-            if cmd != "doctor" and getattr(args, "machine", None):
+            if (cmd not in ("doctor", "adapter")
+                    and getattr(args, "machine", None)):
                 result = _machine_preflight(args.machine)
         if result is None:
             result = args.func(args)

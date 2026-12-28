@@ -502,6 +502,15 @@ class RemotePeerCase(unittest.TestCase):
                      else widths.get(pane, 120))
             return 0, json.dumps({"result": {"layout": {"panes": [
                 {"pane_id": pane, "rect": {"width": int(width)}}]}}}), ""
+        if a[:2] == ["pane", "process-info"]:
+            pane = (a[a.index("--pane") + 1]
+                    if "--pane" in a and len(a) > a.index("--pane") + 1
+                    else None)
+            info = (world.get("process_info") or {}).get(pane)
+            if isinstance(info, dict):
+                return 0, json.dumps({"result": {
+                    "process_info": info}}), ""
+            return 0, json.dumps({"result": {}}), ""
         if (a[:2] == ["pane", "read"] and "--source" in a
                 and a[a.index("--source") + 1] == "visible"):
             return 0, "\u276f\n", ""
