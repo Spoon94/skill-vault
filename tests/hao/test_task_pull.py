@@ -108,6 +108,24 @@ def child():
                     return 8, "", "adapter rejected"
                 reply = p.stdout.decode("ascii")
                 fault = w.get("fault")
+                if fault in ("wrong_hash", "noncanonical"):
+                    head, nonce_part, frame_part = reply.strip().split(":", 2)
+                    raw = base64.b64decode(frame_part, altchars=b"-_")
+                    obj = json.loads(raw.decode("utf-8"))
+                    if fault == "wrong_hash":
+                        obj["request_hash"] = "0" * 64
+                        raw = json.dumps(
+                            obj, sort_keys=True, ensure_ascii=False,
+                            allow_nan=False, separators=(",", ":")).encode(
+                                "utf-8")
+                    else:
+                        raw = json.dumps(
+                            obj, sort_keys=False, ensure_ascii=False,
+                            allow_nan=False, separators=(", ", ": ")).encode(
+                                "utf-8")
+                    reply = (head + ":" + nonce_part + ":"
+                             + base64.urlsafe_b64encode(raw).decode("ascii")
+                             + "\n")
                 if fault == "lost":
                     return 8, "", "unverified"
                 if fault == "duplicate":
@@ -121,6 +139,9 @@ def child():
             if a[:5] == ["pane", "read", ADAPTER, "--source", "recent-unwrapped"]:
                 event("read")
                 return 0, screen, ""
+            if a[:2] == ["pane", "read"] and w.get("decoy_read"):
+                event("decoy-read")
+                return 0, w.get("decoy_screen", ""), ""
         event("blocked")
 
     sys.addaudithook(audit)
