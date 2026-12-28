@@ -1,8 +1,11 @@
 """Pure ANSI SGR/text span parsing and visible input state classification."""
 import re
+import unicodedata
 
 MAX_SNAPSHOT_CHARS = 131072
 _PROMPTS = ("❯", "›", ">")
+_PLACEHOLDER_TEXTS = frozenset({"ask anything", "ask codex to do anything"})
+_PLACEHOLDER_SUFFIXES = ("...", "…")
 _APPROVAL_PATTERNS = (
     re.compile(r"\bdo you want to\b", re.I | re.S),
     re.compile(r"\bapproval\b", re.I | re.S),
@@ -14,12 +17,14 @@ _APPROVAL_PATTERNS = (
     re.compile(r"❯\s*1[.)]\s*(yes|allow)\b", re.I | re.S),
     re.compile(r"\b1\.\s*yes\b.*\b2\.\s*no\b", re.I | re.S),
 )
-_PLACEHOLDER_RE = re.compile(
-    r"^(?:ask\b.*|try\b.*|type\b.*|input\b.*|message\b.*|press\b.*|"
-    r"(?:输入|提问|请输入).*)$", re.I | re.S)
 _CSI_SGR_RE = re.compile(r"^\x1b\[[0-9;]*m$")
-_CSI_VIS_RE = re.compile(r"^\x1b\[\?25[hl]$")
-_CSI_CLEAR_RE = re.compile(r"^\x1b\[(?:K|2K)$")
+_BORDER_CHARS = "│─┌┐└┘╭╮╰╯ "
+_BOX_EDGE_CHARS = "│┃║"
+_BORDER_LINE_CHARS = frozenset("─═━┌┐└┘╭╮╰╯├┤┬┴┼")
+_STATUS_LINE_RE = re.compile(
+    r"^(?:⏵⏵\s+bypass permissions on|·\s+esc to interrupt|"
+    r".*shift\+tab to cycle|.*\? for shortcuts|"
+    r".*auto-accept edits on|.*plan mode on)", re.I)
 
 
 def _valid_text(text):
@@ -34,19 +39,20 @@ def _valid_text(text):
             continue
         if code < 0x20 or code == 0x7f:
             return False
+        if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn"):
+            return False
     return True
 
 
 def _parse_sgr(params):
-    values = []
     if params == "":
-        values = [0]
-    else:
-        for part in params.split(";"):
-            try:
-                values.append(int(part) if part else 0)
-            except ValueError:
-                values.append(0)
+        return [0]
+    values = []
+    for part in params.split(";"):
+        try:
+            values.append(int(part) if part else 0)
+        except ValueError:
+            return None
     return values
 
 
@@ -56,28 +62,50 @@ def _apply_sgr(values, dim, fg):
         v = values[i]
         if v == 0:
             dim, fg = False, None
+            i += 1
         elif v == 1:
-            pass
+            i += 1
         elif v == 2:
             dim = True
+            i += 1
         elif v == 22:
             dim = False
+            i += 1
         elif v == 39:
             fg = None
-        elif 30 <= v <= 37 or 90 <= v <= 97:
+            i += 1
+        elif (30 <= v <= 37) or (90 <= v <= 97):
             fg = ("basic", v)
-        elif v in (38, 48) and i + 1 < len(values):
+            i += 1
+        elif v == 49 or (40 <= v <= 47) or (100 <= v <= 107):
+            i += 1
+        elif v in (38, 48):
+            if i + 1 >= len(values):
+                return dim, fg, False
             mode = values[i + 1]
-            if v == 38 and mode == 5 and i + 2 < len(values):
-                fg = ("256", values[i + 2])
-                i += 2
-            elif v == 38 and mode == 2 and i + 4 < len(values):
-                fg = ("rgb", values[i + 2], values[i + 3], values[i + 4])
-                i += 4
+            if mode == 5:
+                if i + 2 >= len(values):
+                    return dim, fg, False
+                n = values[i + 2]
+                if not 0 <= n <= 255:
+                    return dim, fg, False
+                if v == 38:
+                    fg = ("256", n)
+                i += 3
+            elif mode == 2:
+                if i + 4 >= len(values):
+                    return dim, fg, False
+                r, g, b = values[i + 2], values[i + 3], values[i + 4]
+                if any(not 0 <= x <= 255 for x in (r, g, b)):
+                    return dim, fg, False
+                if v == 38:
+                    fg = ("rgb", r, g, b)
+                i += 5
             else:
-                i += 1
-        i += 1
-    return dim, fg
+                return dim, fg, False
+        else:
+            i += 1
+    return dim, fg, True
 
 
 def _is_grey_style(dim, fg):
@@ -112,30 +140,26 @@ def parse_ansi_lines(text):
         ch = text[i]
         if ch == "\x1b":
             j = i + 1
+            if j >= n or text[j] != "[":
+                return False, None
+            j += 1
+            while j < n and ("0" <= text[j] <= "9" or text[j] in ";?"):
+                j += 1
             if j >= n:
                 return False, None
-            if text[j] == "[":
-                j += 1
-                while j < n and ("0" <= text[j] <= "9" or text[j] in ";?"):
-                    j += 1
-                if j >= n:
-                    return False, None
-                seq = text[i:j + 1]
-                if not _CSI_SGR_RE.match(seq) and not _CSI_VIS_RE.match(seq) \
-                        and not _CSI_CLEAR_RE.match(seq):
-                    return False, None
-                if _CSI_SGR_RE.match(seq):
-                    values = _parse_sgr(seq[2:-1])
-                    dim, fg = _apply_sgr(values, dim, fg)
-                i = j + 1
-                continue
-            return False, None
+            seq = text[i:j + 1]
+            if not _CSI_SGR_RE.match(seq):
+                return False, None
+            values = _parse_sgr(seq[2:-1])
+            if values is None:
+                return False, None
+            dim, fg, ok = _apply_sgr(values, dim, fg)
+            if not ok:
+                return False, None
+            i = j + 1
+            continue
         if ch == "\n":
             lines.append([])
-            i += 1
-            continue
-        if ch == "\t":
-            lines[-1].append((ch, dim, _is_grey_style(dim, fg)))
             i += 1
             continue
         lines[-1].append((ch, dim, _is_grey_style(dim, fg)))
@@ -147,33 +171,75 @@ def _line_text(chars):
     return "".join(item[0] for item in chars)
 
 
-def _border_line(plain):
-    stripped = plain.strip(" \xa0│")
-    return bool(stripped) and re.fullmatch(r"─{4,}", stripped) is not None
+def _is_horizontal_border(plain):
+    stripped = plain.strip(" \xa0")
+    if not stripped:
+        return False
+    chars = [c for c in stripped if c not in " \xa0"]
+    if not chars or any(c not in _BORDER_LINE_CHARS for c in chars):
+        return False
+    return sum(1 for c in chars if c in "─═━") >= 4
 
 
-def _is_approval(text, agent_status):
-    if agent_status == "blocked":
-        return True
-    tail = "\n".join(_line_text(line).strip()
-                     for line in text[-16:])
-    return any(pattern.search(tail) for pattern in _APPROVAL_PATTERNS)
+def _is_known_status_line(plain):
+    return bool(_STATUS_LINE_RE.match(plain.strip(" \xa0│┃║")))
+
+
+def _has_box_edge(plain):
+    stripped = plain.strip(" \xa0")
+    return bool(stripped) and (stripped[0] in _BOX_EDGE_CHARS
+                               or stripped[-1] in _BOX_EDGE_CHARS)
 
 
 def _prompt_column(chars):
     plain = _line_text(chars)
     i = 0
-    while i < len(plain) and plain[i] in " \xa0│":
+    while i < len(plain) and plain[i] in " \xa0│┃║":
         i += 1
     if i < len(plain) and plain[i] in _PROMPTS:
         return i
     return None
 
 
-def _rest_after_prompt(chars, column):
+def _approval_active_text(lines, prompt_idx):
+    start = max(0, len(lines) - 16)
+    if prompt_idx is None:
+        return "\n".join(_line_text(line).strip()
+                         for line in lines[start:])
+    begin = prompt_idx
+    while begin > start:
+        prev_plain = _line_text(lines[begin - 1])
+        if (not prev_plain.strip(" \xa0")
+                or _is_horizontal_border(prev_plain)):
+            break
+        begin -= 1
+    end = prompt_idx + 1
+    while end < len(lines):
+        plain = _line_text(lines[end])
+        if not plain.strip(" \xa0") or _is_horizontal_border(plain):
+            break
+        end += 1
+        if end - begin > 8:
+            break
+    return "\n".join(_line_text(line).strip()
+                     for line in lines[begin:end])
+
+
+def _is_approval(lines, agent_status, prompt_idx):
+    if agent_status == "blocked":
+        return True
+    tail = _approval_active_text(lines, prompt_idx)
+    return any(pattern.search(tail) for pattern in _APPROVAL_PATTERNS)
+
+
+def _rest_after_prompt(chars, column, boxed):
     rest = list(chars[column + 1:])
     if rest and rest[0][0] in (" ", "\xa0"):
         rest = rest[1:]
+    if boxed or (rest and rest[-1][0] in _BOX_EDGE_CHARS):
+        while rest and (rest[-1][0] in " \xa0" + _BOX_EDGE_CHARS):
+            rest = rest[:-1]
+        return rest
     raw = "".join(item[0] for item in rest)
     if any(ch not in " \xa0" for ch in raw):
         end = len(rest)
@@ -183,48 +249,71 @@ def _rest_after_prompt(chars, column):
     return rest
 
 
+def _placeholder_text(raw):
+    text = raw.strip()
+    lower = text.lower()
+    if lower in _PLACEHOLDER_TEXTS:
+        return text, len(text)
+    for suffix in _PLACEHOLDER_SUFFIXES:
+        if lower.endswith(suffix):
+            base = text[:-len(suffix)].rstrip()
+            if base.lower() in _PLACEHOLDER_TEXTS:
+                return base, len(base)
+    return None, 0
+
+
 def _classify_rest(rest):
     if not rest:
         return {"kind": "empty", "safe_to_send": True,
                 "reason": "prompt_empty"}
-    rest = list(rest)
-    while rest and rest[-1][0] in ".…":
-        rest = rest[:-1]
     raw = "".join(item[0] for item in rest)
     non_ws = [item for item in rest if not item[0].isspace()]
     if not non_ws:
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    base, base_len = _placeholder_text(raw)
+    if base is not None:
+        stripped = raw.strip()
+        # style check only the known placeholder text, not its fixed dots
+        offset = raw.find(base) if base else 0
+        span = rest[offset:offset + len(base)]
+        span_non_ws = [item for item in span if not item[0].isspace()]
+        if span_non_ws and all(dim or grey
+                               for _ch, dim, grey in span_non_ws):
+            return {"kind": "placeholder", "safe_to_send": True,
+                    "reason": "prompt_placeholder"}
         return {"kind": "draft", "safe_to_send": False,
                 "reason": "unsent_text"}
     if any((not dim) and (not grey) for _ch, dim, grey in non_ws):
         return {"kind": "draft", "safe_to_send": False,
                 "reason": "unsent_text"}
-    spelled = raw.strip()
-    if _PLACEHOLDER_RE.match(spelled):
-        return {"kind": "placeholder", "safe_to_send": True,
-                "reason": "prompt_placeholder"}
     return {"kind": "unknown", "safe_to_send": False,
             "reason": "unverified_screen"}
 
 
-def _classify_extra_line(chars):
-    while chars and chars[0][0] in " \xa0│":
-        chars = chars[1:]
-    while chars and chars[-1][0] in " \xa0":
-        chars = chars[:-1]
-    if not chars:
+def _classify_inside_line(chars):
+    cleaned = [item for item in chars
+               if item[0] not in _BORDER_CHARS and item[0] not in "\xa0"]
+    if not cleaned:
         return None
-    non_ws = [item for item in chars if not item[0].isspace()]
+    non_ws = [item for item in cleaned if not item[0].isspace()]
     if not non_ws:
+        return None
+    text = "".join(item[0] for item in cleaned)
+    base, _ = _placeholder_text(text)
+    if base is not None:
+        stripped = text.strip()
+        offset = text.find(base)
+        span = cleaned[offset:offset + len(base)]
+        span_non_ws = [item for item in span if not item[0].isspace()]
+        if span_non_ws and all(dim or grey
+                               for _ch, dim, grey in span_non_ws):
+            return None
+    if any((not dim) and (not grey) for _ch, dim, grey in non_ws):
         return {"kind": "draft", "safe_to_send": False,
                 "reason": "unsent_text"}
-    if all(dim or grey for _ch, dim, grey in non_ws):
-        text = "".join(item[0] for item in chars).strip()
-        if _PLACEHOLDER_RE.match(text):
-            return None
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    return {"kind": "draft", "safe_to_send": False,
-            "reason": "unsent_text"}
+    return {"kind": "unknown", "safe_to_send": False,
+            "reason": "unverified_screen"}
 
 
 def classify_visible_ansi(text, agent_status=None, agent_kind=None):
@@ -233,39 +322,62 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
     if not ok:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
-    if _is_approval(lines, agent_status):
-        return {"kind": "approval", "safe_to_send": False,
-                "reason": "approval_modal"}
     start = max(0, len(lines) - 16)
-    prompt_idx = None
-    prompt_col = None
-    for idx in range(len(lines) - 1, start - 1, -1):
+    candidates = []
+    for idx in range(start, len(lines)):
         col = _prompt_column(lines[idx])
         if col is not None:
-            prompt_idx = idx
-            prompt_col = col
-            break
-    if prompt_idx is None:
+            candidates.append((idx, col))
+    prompt_idx = candidates[-1][0] if candidates else None
+    if _is_approval(lines, agent_status, prompt_idx):
+        return {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
+    if not candidates or len(candidates) > 1:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
-    extra = []
-    border_idx = None
-    for idx in range(prompt_idx - 1, start - 1, -1):
-        if _border_line(_line_text(lines[idx])):
-            border_idx = idx
+    prompt_idx, prompt_col = candidates[0]
+    prompt_plain = _line_text(lines[prompt_idx])
+    top_idx = None
+    scan_from = max(0, prompt_idx - 6)
+    for idx in range(prompt_idx - 1, scan_from - 1, -1):
+        plain = _line_text(lines[idx])
+        if not plain.strip(" \xa0"):
             break
-    if border_idx is not None:
-        for idx in range(border_idx + 1, prompt_idx):
-            if _prompt_column(lines[idx]) is not None:
-                extra = []
-                break
-            state = _classify_extra_line(lines[idx])
+        if _is_horizontal_border(plain):
+            top_idx = idx
+            break
+        if _is_known_status_line(plain):
+            break
+    bottom_idx = None
+    below_lines = []
+    for idx in range(prompt_idx + 1, len(lines)):
+        plain = _line_text(lines[idx])
+        if _is_horizontal_border(plain):
+            bottom_idx = idx
+            break
+        if _is_known_status_line(plain):
+            break
+        if not plain.strip(" \xa0"):
+            continue
+        below_lines.append((idx, plain))
+    boxed = bool(top_idx is not None or bottom_idx is not None
+                 or _has_box_edge(prompt_plain) or below_lines
+                 and any(_has_box_edge(p) for _idx, p in below_lines))
+    if boxed and (top_idx is None or bottom_idx is None):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    if not boxed and below_lines:
+        for idx, plain in below_lines:
+            state = _classify_inside_line(lines[idx])
             if state is not None:
-                extra.append(state)
-    rest = _rest_after_prompt(lines[prompt_idx], prompt_col)
-    primary = _classify_rest(rest)
-    if primary["kind"] != "empty":
-        return primary
-    if extra:
-        return extra[0]
-    return primary
+                return state
+    if boxed:
+        if top_idx is not None and bottom_idx is not None:
+            for idx in range(top_idx + 1, bottom_idx):
+                if idx == prompt_idx:
+                    continue
+                state = _classify_inside_line(lines[idx])
+                if state is not None:
+                    return state
+    rest = _rest_after_prompt(lines[prompt_idx], prompt_col, boxed)
+    return _classify_rest(rest)

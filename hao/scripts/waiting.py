@@ -2352,12 +2352,16 @@ def _done_controlled(rec, sid, raw_token, summary, final, summary_stdin=False):
                     expected_grant_id=orig_grant, require_trusted=True,
                     in_trust_lock=True)
                 if wrc is None:
-                    rw, _ow, _ew = _send_agent_prompt(
-                        rec.get("wake_pane"),
-                        f"[HAO_WAKE] {sid} done")
-                    if rw != 0 and _input_guard_message(_ew) is None:
-                        print("hao done: wake notification failed",
-                              file=sys.stderr)
+                    _wake_ok, _wrc_in, _wmsg_in = _check_dispatch_input(
+                        rec.get("wake_pane"))
+                    if _wake_ok:
+                        _wake_res = _send_agent_prompt(
+                            rec.get("wake_pane"),
+                            f"[HAO_WAKE] {sid} done")
+                        rw, _ow, _ew = _wake_res
+                        if rw != 0 and _input_guard_message(_wake_res) is None:
+                            print("hao done: wake notification failed",
+                                  file=sys.stderr)
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
         return _trust_lock_fail(exc)
     global _JSON_HANDLED
@@ -3892,9 +3896,12 @@ def cmd_done(token, summary, final=False, _ledger_pinned=False,
                 mode = rec.get("mode") if rec else None
                 if mode and mode != "sentinel":
                     wake_msg += f" --mode {mode}"
-            rw, _, ew = _send_agent_prompt(wake_pane, wake_msg)
-            if rw != 0 and _input_guard_message(ew) is None:
-                wake_rc = herdr_error_rc(ew, 8)
+            _wake_ok, _wrc_in, _wmsg_in = _check_dispatch_input(wake_pane)
+            if _wake_ok:
+                _wake_res = _send_agent_prompt(wake_pane, wake_msg)
+                rw, _, ew = _wake_res
+                if rw != 0 and _input_guard_message(_wake_res) is None:
+                    wake_rc = herdr_error_rc(ew, 8)
     token_out = rec.get("token", token) if rec else token
     if release_failed:
         wake_rc = 8
