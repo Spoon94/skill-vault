@@ -110,6 +110,51 @@ Use two physical machines with human supervision. Record only redacted outcomes,
 {"objective":"Reconcile synthetic rows","scope":"A(1,1) B(2,1) in cents, due then paid","deliverables":["Signed differences and net"],"acceptance":["All differing rows identified","Net equals paid minus due"],"constraints":["Read only","Synthetic rows only"]}
 ```
 
+### Repeatable synthetic first-acceptance sample
+
+Save the following JSON object into a local file on O and set `TASK_FILE` to its path. It is deterministic: the correct result is P2 `-2` items, P3 `+2` items, net `0` items.
+
+```json
+{"objective":"Compute signed differences for three synthetic rows","scope":"Pairs (planned,actual) in items: P1(10,10), P2(7,5), P3(4,6)","deliverables":["Row IDs with signed differences and net difference"],"acceptance":["All differing rows listed once with correct sign","Net difference equals sum of row differences"],"constraints":["Subtract planned from actual in items","Read-only: use only card rows","Do not publish"]}
+```
+
+Write the following result template into a private owner-only file `0600` on R using a non-echoing writer. Never type it on a command line or print it in the pane. It contains no secrets, tokens, or real identifiers and passes shareable-content checks.
+
+```text
+Scope: synthetic rows P1 P2 P3 from original card only
+Differences: P2 -2 items, P3 +2 items
+Net: 0 items
+Evidence: P1 10-10=0; P2 5-7=-2; P3 6-4=2; sum -2+2=0
+Unverified: live records not queried (out of scope)
+```
+
+Before dispatching, run the read-only deployment preflight on each side. On O:
+
+```bash
+python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --machine "$MACHINE" --target "$TARGET" --json
+```
+
+On R (on the executor host without `--machine`):
+
+```bash
+python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --json
+```
+
+Preflight never creates or changes task files, grants, bindings, or locks; never runs a prompt or `pane run`; and never installs components. It exits 0 once the report is produced. Inspect `task_pull.state` (`not_configured`, `invalid`, or `configured_unverified`), `task_pull.end_to_end` (always `unverified`), and each item in `items` (`side` is `origin`, `executor`, or `adapter`; `status` is `pass`, `fail`, or `unverified`; `reason` and `next` give a fixed cause code and action). Fix each `fail` at the named side first. Items reported as `unverified` need local confirmation on that host or the physical acceptance steps below; local config presence alone never proves end-to-end readiness.
+
+Diagnostic combinations distinguish ordinary questions from v2 tasks without changing `status --show-trust` `communication.can_ask` or `communication.ask_reason`:
+
+| Pairing present | `communication` question fields | `task_pull.state` |
+|---|---|---|
+| Neither v1 nor v2 | v1 route and trust rules as before | `not_configured` |
+| Only v1 (`receipt-pairings.json`) | v1 question status as before (valid paired v1 route stays `ready`; `ask --task` still exits 11 `E_CHANNEL_DENIED`) | `not_configured` |
+| Only v2 (`herdr-pull.json`) | v1 question status as before (remote v1-unpaired target reports `receipt_not_paired`) | `configured_unverified` (`end_to_end` stays `unverified`) |
+| Both v1 and v2 | v1 question status as before | `configured_unverified` (`end_to_end` stays `unverified`) |
+
+Invalid `herdr-pull.json` (wrong permissions, symlink, malformed JSON, unknown fields, bad version or key) reports `task_pull.state: "invalid"` and `origin/pairing_config` `status: "fail"` with reason `config_invalid`.
+
+- [ ] **Preflight and missing-config stop.** Run the preflight commands above. With missing v2 pairing on O, confirm `task_pull.state` is `not_configured` and `origin/pairing_config` is `fail`, and that `ask --task` refuses before creating any task or occupying the seat. After an administrator provisions configuration on both hosts, re-run preflight and continue without changing D or keys in shell history.
+
 - [ ] **O dispatches once.** Check the profile and width first. The diagnostic cannot certify adapter pairing or OS isolation. Save the returned `shortid` as `SID` and retain the original `card_id`. Verify one prompt on the executor and none on other agents.
 
 ```bash
@@ -117,7 +162,7 @@ python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --machine "$MACHINE" --boundary -
 python3 "$CLAUDE_SKILL_DIR/scripts/hao" ask "$TARGET" --machine "$MACHINE" --task --json < "$TASK_FILE"
 ```
 
-- [ ] **R stages once.** In the original executor pane, use the 12-hex task ID from the received card as `SID`. Prepare `PRIVATE_SUMMARY_FILE` with a non-echoing writer as a private 0600 file. Include only approved, sanitized UTF-8 text of at most 4000 characters. For this drill report B minus one cent and net minus one cent, with the calculation and its synthetic scope. Confirm sharing is authorized before using the flag.
+- [ ] **R stages once.** In the original executor pane, use the 12-hex task ID from the received card as `SID`. Prepare `PRIVATE_SUMMARY_FILE` with a non-echoing writer as a private 0600 file. Include only approved, sanitized UTF-8 text of at most 4000 characters. For the repeatable sample above, save the exact result template block shown above. Confirm sharing is authorized before using the flag.
 
 ```bash
 python3 "$CLAUDE_SKILL_DIR/scripts/hao" done "$SID" --summary-stdin --share-result --json < "$PRIVATE_SUMMARY_FILE"
@@ -133,6 +178,8 @@ python3 "$CLAUDE_SKILL_DIR/scripts/hao" review "$SID" show --json
 
 - [ ] **Reuse the seat before claiming.** Let R stage A. Dispatch a different task B from O before waiting for A. O checks the original registration and imports A without claiming it. Claim A while B is still running. Verify B still owns the seat, a third request exits 6, and the executor received only two prompts. Complete and claim B separately. Repeat from a second task directory in the same trust domain.
 - [ ] **Cancel or recover.** Cancel an original registration from O. Check that R confirms cancellation before O releases the seat. A lost confirmation leaves the seat reserved. Retry `cancel` on the same ID. If R has already staged the result, cancellation exits 6 and the result stays available. Cancellation does not interrupt the executor.
+- [ ] **Recover the original task on uncertain delivery.** If `ask` returned `registration_unverified` or `pending_verification` with a `shortid`, do not issue another `ask`. Run `cancel` on that original `SID` first (or `wait` if delivery is expected). Only after a non-zero pre-registration failure with zero remote registration, or a confirmed `cancel`, dispatch again. Record the version (PR commit), scenario, exit codes, counts, and sanitized conclusions in the report — never attach config files, keys, real IDs, or raw logs.
+
 - [ ] **Disconnect during registration.** Lose the registration reply. Expect `registration_unverified` and zero business prompts. Preserve the original ID and reservation. Cancel the original registration from O or wait for expiry. A wait cannot deliver a missing prompt. Adapter layout and width checks run before local task creation, so a failure there creates no record or seat. Origin-locator write failures before registration are rolled back locally without calling remote `cancel`; if that local terminal write cannot be confirmed on disk, the original `shortid`, locator and seat stay reserved for explicit recovery. Errors once `pane run` has been attempted remain `registration_unverified`.
 - [ ] **Disconnect after prompt delivery.** Expect `pending_verification`. Check the original task with the same wait command. While it still owns the seat, another dispatch must fail busy (6) without a second prompt. When non-delivery is definite, verify cancellation of the original registration before any new dispatch. A wait timeout (4) leaves the claim open. After a lost fetch response, retry wait on the original ID. Never retry by issuing a fresh ask.
 - [ ] **Lose the acknowledgment.** Repeat wait with the original pane and canonical machine ID. A consumed task returns 3 without repeating the body and can retry a pending acknowledgment. Verify only one claim. A changed adapter terminal, replaced executor process or revoked grant must block delivery.

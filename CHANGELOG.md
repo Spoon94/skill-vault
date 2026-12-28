@@ -8,6 +8,7 @@
 - Check controlled seat occupancy across task directories in the same trust domain. Release the executor at delivery and exclude expired work from the running list.
 - Pull approved, sanitized task results over Herdr from the originating coordinator. Require an explicitly paired adapter. Keep protected results local and return only a handle. Physical two-machine verification is pending.
 - Record acceptance separately from delivery and claim. Link rework to the original card and preserve evidence, reviewer requirements, and the original task on uncertain delivery.
+- Separate v2 task-pull status from question readiness in status --show-trust, and add a strictly read-only deployment preflight (doctor --task-pull) and a repeatable synthetic first-acceptance sample.
 
 ## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
