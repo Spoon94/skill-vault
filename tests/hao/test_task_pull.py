@@ -63,6 +63,18 @@ def child():
     h = RP.hao
     screen = ""
 
+    def slow_hit(kind):
+        if role != "o":
+            return
+        slow = w.get("slow")
+        if not isinstance(slow, dict) or slow.get("op") != kind:
+            return
+        w.pop("slow", None)
+        delay = slow.get("delay")
+        if (isinstance(delay, (int, float)) and not isinstance(delay, bool)
+                and delay > 0):
+            time.sleep(delay)
+
     def event(name):
         with open(Path(root) / "events", "ab") as log:
             log.write((role + " " + name + "\n").encode())
@@ -87,6 +99,14 @@ def child():
             if op in {("pane", "get"), ("agent", "get"), ("pane", "layout")} or (
                     role == "o" and op in {("machine", "list"), ("machine", "status"),
                                             ("agent", "list"), ("pane", "list")}):
+                if (role == "o" and op == ("pane", "get")
+                        and len(a) > 2 and a[2] == ADAPTER):
+                    slow_hit("metadata")
+                if role == "o" and op == ("pane", "layout"):
+                    pane_arg = (a[a.index("--pane") + 1]
+                                if "--pane" in a else None)
+                    if pane_arg == ADAPTER:
+                        slow_hit("layout")
                 return f._fake(side, a, machine)
         if role == "o" and machine == RP.M:
             if a[:3] == ["agent", "prompt", RP.R_PANE]:
@@ -137,6 +157,7 @@ def child():
                 screen = a[-1] + "\n" + reply
                 return 0, "{}", ""
             if a[:5] == ["pane", "read", ADAPTER, "--source", "recent-unwrapped"]:
+                slow_hit("readback")
                 event("read")
                 return 0, screen, ""
             if a[:2] == ["pane", "read"] and w.get("decoy_read"):
