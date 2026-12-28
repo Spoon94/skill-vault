@@ -839,16 +839,48 @@ class TestPullDiagnostics(unittest.TestCase):
 
     def test_expected_executor_invalid_origin_and_valid_config(self):
         args = ['--role', 'executor']
+
+        def check_conflict(mode):
+            state = CONFIGURED if mode == 'origin' else 'invalid'
+            with mock.patch.object(HAO, 'pane_width', wraps=HAO.pane_width) as widths, \
+                    mock.patch.object(HAO, '_doctor_adapter_pane_item',
+                                      wraps=HAO._doctor_adapter_pane_item) as select_pane, \
+                    mock.patch.object(HAO, '_doctor_adapter_capacity_item',
+                                      wraps=HAO._doctor_adapter_capacity_item) as select_capacity:
+                items = self.doctor(state, args)
+            self._check_executor_view(items, mode)
+            self.assertEqual([c for c in self.calls if c[0] is not None], [])
+            self._check_local_probes(no_target=True)
+            widths.assert_not_called()
+            self.assertIn((None, ('pane', 'read', '--help')), self.calls)
+            self._check_item(items, 'adapter', 'adapter_pane', 'unverified',
+                             'role_config_mismatch',
+                             'Repair local herdr-pull.json to an executor_only configuration, then rerun.')
+            self._check_item(items, 'adapter', 'readback_capacity', 'unverified',
+                             'role_config_mismatch',
+                             'Repair local herdr-pull.json first; scrollback retention is still unverified.')
+            select_pane.assert_not_called()
+            select_capacity.assert_not_called()
+
         with self.subTest(config='invalid'):
             try:
                 self.v2.write_text('{bad', encoding='utf-8')
                 self.v2.chmod(0o600)
-                self._check_executor_view(self.doctor('invalid', args), 'invalid')
-                self._check_local_probes(no_target=True)
+                check_conflict('invalid')
             finally:
                 self.f.write_json_600(self.v2, self.config)
-        with self.subTest(config='origin'):
-            self._check_executor_view(self.doctor(CONFIGURED, args), 'origin')
+
+        multi = json.loads(json.dumps(self.config))
+        multi['remotes']['lab-second'] = dict(
+            multi['remotes'][RP.M], key=secrets.token_hex(32), peer='target-r-second',
+            adapter_pane='w9:p77', adapter_terminal_id='term-helper-2')
+        for cfg in (self.config, multi):
+            with self.subTest(config='origin', remotes=len(cfg['remotes'])):
+                try:
+                    self.f.write_json_600(self.v2, cfg)
+                    check_conflict('origin')
+                finally:
+                    self.f.write_json_600(self.v2, self.config)
         with self.subTest(config='executor'):
             default = self._executor_items()
             explicit = self._executor_items(args)

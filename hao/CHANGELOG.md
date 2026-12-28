@@ -13,6 +13,7 @@ The `hao` skill records changes in reverse order by **merge date + PR number**, 
 - Resolve doctor --task-pull --target through unique trust target selection (pane ID, label, or unique agent name) with distinct unverified reasons for unresolved selectors, lookup failures, and unreachable targets, and document a minimal restricted adapter launcher and first-run checks.
 - Canonicalize machine selectors on trusted say paths so display labels deliver once to the right host while refusing unknown or ambiguous names, and compute status --show-trust sendability internally for non-coordinator viewers without exposing binding details.
 - Add a diagnostic-only --role origin/executor hint to doctor --task-pull local preflight so unconfigured executors report missing local pairing on executor items and keep origin items unverified without changing default output or executor isolation.
+- Keep adapter metadata and capacity checks strictly local during --role executor preflight so a misplaced origin configuration reports role_config_mismatch as unverified without selecting or probing remote machines.
 
 ## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
