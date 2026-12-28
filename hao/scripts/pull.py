@@ -749,8 +749,16 @@ def _send_deadline_error(read_only, unsent):
 
 
 def _send(h, machine, entry, req, timeout):
-    led, rc = _modules(h)
     deadline = time.monotonic() + timeout
+    scope = getattr(h, "_herdr_call_deadline_scope", None)
+    if callable(scope):
+        with scope(deadline):
+            return _send_with_deadline(h, machine, entry, req, timeout, deadline)
+    return _send_with_deadline(h, machine, entry, req, timeout, deadline)
+
+
+def _send_with_deadline(h, machine, entry, req, timeout, deadline):
+    led, rc = _modules(h)
     attempted = False
     read_only = req.get("op") in _READ_ONLY_OPS
     try:
@@ -761,34 +769,68 @@ def _send(h, machine, entry, req, timeout):
         with rc._registry_lock(led.trust_dir(), ".pull-transport", timeout):
             if time.monotonic() >= deadline:
                 _send_deadline_error(read_only, True)
-            _adapter(h, entry, machine, req["data"]["target_pane"])
+            try:
+                _adapter(h, entry, machine, req["data"]["target_pane"])
+            except PullError:
+                if time.monotonic() >= deadline:
+                    _send_deadline_error(read_only, True)
+                raise
             if time.monotonic() >= deadline:
                 _send_deadline_error(read_only, True)
-            read_lines = _adapter_read_lines(h, entry, machine)
+            try:
+                read_lines = _adapter_read_lines(h, entry, machine)
+            except PullError:
+                if time.monotonic() >= deadline:
+                    _send_deadline_error(read_only, True)
+                raise
             if time.monotonic() >= deadline:
                 _send_deadline_error(read_only, True)
             attempted = True
+            pause = getattr(h, "_pause_wait_alarm", None)
+            resume = getattr(h, "_resume_wait_alarm", None)
             try:
                 ret, _, _ = h.run_herdr(["pane", "run", pane, command], machine)
+                if ret != 0 and time.monotonic() >= deadline:
+                    _send_deadline_error(read_only, False)
                 _check(ret == 0)
-                while time.monotonic() < deadline:
-                    read_lines = _adapter_read_lines(h, entry, machine)
-                    ret, text, _ = h.run_herdr(["pane", "read", pane, "--source",
-                                                "recent-unwrapped", "--lines",
-                                                str(read_lines)], machine)
-                    _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
-                    lines = [line for line in text.splitlines() if line.startswith(prefix)]
-                    if lines:
-                        _check(len(lines) == 1)
-                        reply = lines[0][len(prefix):]
-                        obj = _unpack(rc, reply)
-                        _check(set(obj) == {"request_hash", "result"}
-                               and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest())
-                        if (time.monotonic() >= deadline
-                                or time.time() >= req["deadline"]):
+                alarm_token = None
+                if callable(pause):
+                    try:
+                        alarm_token = pause()
+                    except Exception:
+                        alarm_token = None
+                try:
+                    while time.monotonic() < deadline:
+                        try:
+                            read_lines = _adapter_read_lines(h, entry, machine)
+                        except PullError:
+                            if time.monotonic() >= deadline:
+                                _send_deadline_error(read_only, False)
+                            raise
+                        ret, text, _ = h.run_herdr(["pane", "read", pane, "--source",
+                                                    "recent-unwrapped", "--lines",
+                                                    str(read_lines)], machine)
+                        if ret != 0 and time.monotonic() >= deadline:
                             _send_deadline_error(read_only, False)
-                        return obj["result"]
-                    time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                        _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
+                        lines = [line for line in text.splitlines() if line.startswith(prefix)]
+                        if lines:
+                            _check(len(lines) == 1)
+                            reply = lines[0][len(prefix):]
+                            obj = _unpack(rc, reply)
+                            _check(set(obj) == {"request_hash", "result"}
+                                   and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest())
+                            if (time.monotonic() >= deadline
+                                    or time.time() >= req["deadline"]):
+                                _send_deadline_error(read_only, False)
+                            return obj["result"]
+                        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                finally:
+                    if callable(resume):
+                        try:
+                            resume(alarm_token)
+                        except Exception:
+                            pass
             except PullError as exc:
                 if exc.code == "E_WAIT_TIMEOUT":
                     raise
@@ -812,7 +854,6 @@ def _send(h, machine, entry, req, timeout):
             raise PullError(8) from None
         raise PullError(11, "E_CHANNEL_DENIED", unsent=True) from None
     raise PullError(8, unsent=not attempted)
-
 
 @_public
 def exchange(h, machine, op, rec, timeout_s=5, require_anchor=False):

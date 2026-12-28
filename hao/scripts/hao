@@ -43,6 +43,28 @@ class _WaitBudgetExpired(BaseException):
 
 _WAIT_BUDGET_END = contextvars.ContextVar("hao_wait_budget_end", default=None)
 
+_HERDR_CALL_DEADLINE = contextvars.ContextVar(
+    "hao_herdr_call_deadline", default=None)
+
+
+@contextlib.contextmanager
+def _herdr_call_deadline_scope(deadline):
+    token = _HERDR_CALL_DEADLINE.set(deadline)
+    try:
+        yield
+    finally:
+        _HERDR_CALL_DEADLINE.reset(token)
+
+
+def _wait_budget_remaining():
+    end = _WAIT_BUDGET_END.get()
+    if end is None:
+        return None
+    try:
+        return end - time.monotonic()
+    except Exception:
+        return None
+
 
 def _wait_budget_scope(timeout, start=None):
     token = None
@@ -72,7 +94,7 @@ def _arm_wait_alarm(end):
         old = signal.getsignal(signal.SIGALRM)
         signal.signal(signal.SIGALRM, _on_alarm)
         signal.setitimer(signal.ITIMER_REAL,
-                         max(0.001, end - time.monotonic() + 1.5))
+                         max(0.001, end - time.monotonic() + 1.0))
         return old
     except Exception:
         if old is not None:
@@ -81,6 +103,32 @@ def _arm_wait_alarm(end):
             except Exception:
                 pass
         return None
+
+
+def _pause_wait_alarm():
+    try:
+        remaining, interval = signal.getitimer(signal.ITIMER_REAL)
+    except Exception:
+        return None
+    if not remaining and not interval:
+        return None
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+    except Exception:
+        return None
+    return (remaining, interval, time.monotonic())
+
+
+def _resume_wait_alarm(token):
+    if not token:
+        return
+    try:
+        remaining, interval, paused_at = token
+        left = remaining - (time.monotonic() - paused_at)
+        if left > 0:
+            signal.setitimer(signal.ITIMER_REAL, left, interval)
+    except Exception:
+        pass
 
 
 def _disarm_wait_alarm(old):
@@ -314,10 +362,18 @@ def _kill_herdr_group(p):
         except Exception:
             pass
 
+def _herdr_timeout_message(limit, args):
+    msg = (f"herdr command timed out after {limit}s: "
+           f"{_herdr_summary(args)}")
+    if len(msg) > 120:
+        msg = msg[:117] + "..."
+    return msg
+
 def run_herdr(args, machine=None):
     """Run a herdr command with a bounded timeout and always reap its group."""
     limit = _herdr_timeout(args)
     end = _WAIT_BUDGET_END.get()
+    call_end = _HERDR_CALL_DEADLINE.get()
     timeout = limit
     budget_bound = False
     run_args = list(args)
@@ -331,16 +387,26 @@ def run_herdr(args, machine=None):
         if rem < timeout:
             timeout = rem
             budget_bound = True
-        if (args[:2] in (["pane", "wait-output"], ["agent", "wait"])
-                and "--timeout" in args):
-            try:
-                idx = args.index("--timeout") + 1
-                ms = int(args[idx])
-                cap = max(1, int(timeout * 1000))
-                if ms > cap:
-                    run_args[idx] = str(cap)
-            except (ValueError, IndexError):
-                pass
+    if call_end is not None:
+        try:
+            rem_call = call_end - time.monotonic()
+        except Exception:
+            rem_call = -1.0
+        if not math.isfinite(rem_call) or rem_call <= 0:
+            return 8, "", _herdr_timeout_message(limit, args)
+        if rem_call < timeout:
+            timeout = rem_call
+            budget_bound = False
+    if (args[:2] in (["pane", "wait-output"], ["agent", "wait"])
+            and "--timeout" in args):
+        try:
+            idx = args.index("--timeout") + 1
+            ms = int(args[idx])
+            cap = max(1, int(timeout * 1000))
+            if ms > cap:
+                run_args[idx] = str(cap)
+        except (ValueError, IndexError):
+            pass
     cmd = ["herdr"] + (["--machine", machine] if machine else []) + run_args
     p = None
     old_handlers = {}
@@ -356,17 +422,31 @@ def run_herdr(args, machine=None):
                                  start_new_session=True)
         except OSError as e:
             return 8, "", f"herdr unavailable: {e}"
-        if end is not None:
-            try:
-                rem = end - time.monotonic()
-            except Exception:
-                rem = -1.0
-            if not math.isfinite(rem) or rem <= 0:
-                _kill_herdr_group(p)
-                raise _WaitBudgetExpired()
-            if rem < timeout:
-                timeout = rem
-                budget_bound = True
+        if end is not None or call_end is not None:
+            timeout = limit
+            budget_bound = False
+            if end is not None:
+                try:
+                    rem = end - time.monotonic()
+                except Exception:
+                    rem = -1.0
+                if not math.isfinite(rem) or rem <= 0:
+                    _kill_herdr_group(p)
+                    raise _WaitBudgetExpired()
+                if rem < timeout:
+                    timeout = rem
+                    budget_bound = True
+            if call_end is not None:
+                try:
+                    rem_call = call_end - time.monotonic()
+                except Exception:
+                    rem_call = -1.0
+                if not math.isfinite(rem_call) or rem_call <= 0:
+                    _kill_herdr_group(p)
+                    return 8, "", _herdr_timeout_message(limit, args)
+                if rem_call < timeout:
+                    timeout = rem_call
+                    budget_bound = False
         for sig in (signal.SIGTERM, signal.SIGHUP):
             try:
                 old_handlers[sig] = signal.getsignal(sig)
@@ -383,11 +463,7 @@ def run_herdr(args, machine=None):
                 out, err = "", ""
             if budget_bound:
                 raise _WaitBudgetExpired()
-            msg = (f"herdr command timed out after {limit}s: "
-                   f"{_herdr_summary(args)}")
-            if len(msg) > 120:
-                msg = msg[:117] + "..."
-            return 8, "", msg
+            return 8, "", _herdr_timeout_message(limit, args)
         return p.returncode, out, err
     finally:
         if p is not None and p.poll() is None:
