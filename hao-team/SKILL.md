@@ -121,6 +121,7 @@ Hard red line: **humans handle SSH authentication**; agents never run `herdr mac
 6. **Boundary remote teams**: complete the human-run preparation and pre-real-data isolation checklist in `references/boundary-gate.md`; every high-side seat needs >=80 columns and a `#trusted` label (first grant human; later local delegated grants follow `hao` boundary rules; remote targets always require interactive human grants), then run `hao doctor --machine <profile> --boundary --json`. `herdr` v0.9.5 has no pane-level access control, so remote disk isolation is not pane read isolation.
 
 Remote completion channel does not exist (no caller hao or ledger remotely); cross-machine collaboration follows the text-channel contract in `<hao-skill-dir>/references/remote.md`.
+- Cross-machine adapter lifecycle (inventory, confirmation, probe/reuse, restart recheck, release): see `references/adapter-lifecycle.md`.
 
 ## Dissolve and adjust (move pane / expand / shrink / worktree)
 
