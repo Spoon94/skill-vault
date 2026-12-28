@@ -1510,11 +1510,30 @@ def _compare_process_bindings(initial, current):
                 initial.get(key) != current.get(key)):
             return "changed"
     try:
-        wall_delta = (current.get("observed_at")
-                      - initial.get("observed_at"))
+        init_clock = initial.get("observed_clock")
+        cur_clock = current.get("observed_clock")
+        clock_tag = _load_module(
+            "clock_compat", "clock_compat.py").CLOCK_TAG
+        if init_clock is None and cur_clock is None:
+            wall_delta = (current.get("observed_at")
+                          - initial.get("observed_at"))
+            if not _valid_elapsed(wall_delta):
+                return "ambiguous"
+        elif init_clock == clock_tag and cur_clock == clock_tag:
+            old_at = initial.get("observed_at")
+            new_at = current.get("observed_at")
+            for value in (old_at, new_at):
+                if (not isinstance(value, (int, float))
+                        or isinstance(value, bool)
+                        or not math.isfinite(value)
+                        or value < 0):
+                    return "ambiguous"
+            wall_delta = new_at - old_at
+            if wall_delta < 0 or not math.isfinite(wall_delta):
+                return "ambiguous"
+        else:
+            return "ambiguous"
     except Exception:
-        return "ambiguous"
-    if not _valid_elapsed(wall_delta):
         return "ambiguous"
     for prefix in ("agent", "shell"):
         if not _elapsed_consistent(initial.get(prefix + "_elapsed"),
@@ -1603,6 +1622,12 @@ def _caller_process_binding(hint_pane, expected_agent_kind):
         for value in values:
             if value != hint_pane:
                 return None
+    try:
+        clock = _load_module("clock_compat", "clock_compat.py")
+        observed_at = clock.process_observed_at()
+        observed_clock = clock.CLOCK_TAG
+    except Exception:
+        return None
     return {
         "agent_pid": agent.get("pid"),
         "agent_start": agent.get("start"),
@@ -1611,7 +1636,8 @@ def _caller_process_binding(hint_pane, expected_agent_kind):
         "herdr_pid": herdr_pid,
         "agent_elapsed": agent.get("elapsed"),
         "shell_elapsed": shell_node.get("elapsed"),
-        "observed_at": time.monotonic(),
+        "observed_at": observed_at,
+        "observed_clock": observed_clock,
         "pane_id": hint_pane,
     }
 
@@ -1651,6 +1677,12 @@ def _target_process_binding(pane, expected_agent_kind):
     if not isinstance(shell_node.get("start"), str) \
             or not shell_node.get("start"):
         return None
+    try:
+        clock = _load_module("clock_compat", "clock_compat.py")
+        observed_at = clock.process_observed_at()
+        observed_clock = clock.CLOCK_TAG
+    except Exception:
+        return None
     return {
         "agent_pid": agent.get("pid"),
         "agent_start": agent.get("start"),
@@ -1660,7 +1692,8 @@ def _target_process_binding(pane, expected_agent_kind):
         "shell_ppid": shell_node.get("ppid"),
         "agent_elapsed": agent.get("elapsed"),
         "shell_elapsed": shell_node.get("elapsed"),
-        "observed_at": time.monotonic(),
+        "observed_at": observed_at,
+        "observed_clock": observed_clock,
     }
 
 
@@ -14481,9 +14514,43 @@ def _cmd_doctor_task_pull(machine=None, target=None, role=None):
     return 0
 
 
+def _cmd_doctor_clock():
+    try:
+        clock = _load_module("clock_compat", "clock_compat.py")
+        payload = clock.check_clock_compat()
+    except Exception:
+        payload = {
+            "ok": False,
+            "clock": {
+                "source": "unavailable",
+                "comparison": "unavailable",
+                "legacy_monotonic": "unverified",
+                "reason": "clock_unavailable",
+                "hint": ("Pause controlled dispatch and check the Python "
+                         "runtime environment clocks on this host."),
+            },
+        }
+    data = payload["clock"]
+    if _JSON_OUTPUT:
+        _json_out(payload)
+        globals()["_JSON_HANDLED"] = True
+    else:
+        print(f"clock: comparison={data['comparison']} "
+              f"legacy_monotonic={data['legacy_monotonic']} "
+              f"reason={data['reason']}")
+        print(data["hint"])
+    if payload.get("ok") is True:
+        return 0
+    return fail(8, "clock compatibility check failed")
+
+
 def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None,
-               role=None):
+               role=None, clock=False):
     global _JSON_HANDLED
+    if clock:
+        if machine or task_pull or boundary or role or target:
+            return fail(2, "--clock cannot be combined with other doctor options")
+        return _cmd_doctor_clock()
     if task_pull:
         if (isinstance(machine, str) and machine
                 and _doctor_task_pull_config_state()[0] == "executor"):
@@ -14913,7 +14980,8 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
     sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary,
-                                            a.task_pull, a.target, a.role), [],
+                                            a.task_pull, a.target, a.role,
+                                            clock=a.clock), [],
              "Check python3, herdr, HERDR_ENV, XDG state, and optional machine.")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--boundary", action="store_true",
@@ -14924,6 +14992,8 @@ def build_parser():
                     help="target pane ID or unique name for task-pull preflight")
     sp.add_argument("--role", choices=("origin", "executor"), default=None,
                     help="expected local role for task-pull preflight")
+    sp.add_argument("--clock", action="store_true", dest="clock",
+                    help="Check process sample clocks.")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
 
     return p
