@@ -118,6 +118,10 @@ class TestWaitBudgetTimeoutDetail(unittest.TestCase):
     def test_lifecycle_budget_expiry_reports_suspected_missing_done(self):
         with tempfile.TemporaryDirectory() as d:
             state = os.path.join(d, "hao", "tasks")
+            os.makedirs(state, mode=0o700, exist_ok=True)
+            led = hao._load_module("hao_ledger", "ledger.py")
+            with mock.patch.dict(os.environ, {"HAO_STATE_DIR": state}):
+                led.Ledger().write_running(SID, target="w2:p9")
             gate_calls = []
 
             def gate(pane, machine, no_agent, accept_unknown,

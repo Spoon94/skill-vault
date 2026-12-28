@@ -627,200 +627,203 @@ def _wait_unified(ctx, pane, sid, token, timeout, machine, no_agent, accept_unkn
     saw_activity = False
     idle_since = None
     scanned = False
-    while deadline is None or ctx.time.time() < deadline:
-        if ctx._WAIT_GUARD_RC is not None:
-            return ctx._WAIT_GUARD_RC
-        rec = ctx._wait_round_rec(l, sid)
-        if rec:
-            seen_record = True
-        elif ctx._wait_consumed(l, sid, seen_record):
-            return 3
-        token = rec.get('token') or token
-        prompt = rec.get('prompt') or prompt
-        kind, payload = ctx._wait_common_check(rec)
-        if kind == 'done':
-            payload['via'] = 'ledger'
-            return payload
-        if kind == 'cancelled':
-            return 10
-        gate, last_status, agent = ctx._agent_status_gate(pane, machine, False if mode == 'lifecycle' else no_agent, True if mode == 'lifecycle' else accept_unknown)
-        if last_status == 'working':
-            observed_working = True
-            idle_since = None
-        elif not seen_record and last_status in ('idle', 'done') and (idle_since is None):
-            idle_since = ctx.time.time()
-        verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
-        if verdict is not None:
-            return verdict
-        if gate is not None:
-            if gate == 8:
+    try:
+        while deadline is None or ctx.time.time() < deadline:
+            if ctx._WAIT_GUARD_RC is not None:
+                return ctx._WAIT_GUARD_RC
+            rec = ctx._wait_round_rec(l, sid)
+            if rec:
+                seen_record = True
+            elif ctx._wait_consumed(l, sid, seen_record):
+                return 3
+            token = rec.get('token') or token
+            prompt = rec.get('prompt') or prompt
+            kind, payload = ctx._wait_common_check(rec)
+            if kind == 'done':
+                payload['via'] = 'ledger'
+                return payload
+            if kind == 'cancelled':
+                return 10
+            gate, last_status, agent = ctx._agent_status_gate(pane, machine, False if mode == 'lifecycle' else no_agent, True if mode == 'lifecycle' else accept_unknown)
+            if last_status == 'working':
+                observed_working = True
+                idle_since = None
+            elif not seen_record and last_status in ('idle', 'done') and (idle_since is None):
+                idle_since = ctx.time.time()
+            verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
+            if verdict is not None:
+                return verdict
+            if gate is not None:
+                if gate == 8:
+                    return gate
+                if ctx._deadline_passed(deadline):
+                    return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
+                if mode == 'sentinel':
+                    last, _e = ctx._sentinel_scan_tail(pane, token, sid, machine)
+                    if ctx._WAIT_GUARD_RC is not None:
+                        return ctx._WAIT_GUARD_RC
+                    if last:
+                        return ctx._finish_sentinel(l, sid, last, pane, token, machine, prompt=prompt)
+                if validated_ml is not None:
+                    return ctx._finish_sentinel(l, sid, validated_ml, pane, token, machine, prompt=prompt)
+                if gate == 5 and (not sentinel_seen):
+                    ctx._set_blocked_hint(pane)
                 return gate
             if ctx._deadline_passed(deadline):
                 return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-            if mode == 'sentinel':
-                last, _e = ctx._sentinel_scan_tail(pane, token, sid, machine)
-                if ctx._WAIT_GUARD_RC is not None:
-                    return ctx._WAIT_GUARD_RC
-                if last:
-                    return ctx._finish_sentinel(l, sid, last, pane, token, machine, prompt=prompt)
-            if validated_ml is not None:
-                return ctx._finish_sentinel(l, sid, validated_ml, pane, token, machine, prompt=prompt)
-            if gate == 5 and (not sentinel_seen):
-                ctx._set_blocked_hint(pane)
-            return gate
-        if ctx._deadline_passed(deadline):
-            return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-        if mode == 'lifecycle':
-            if last_status == 'unknown':
-                return 6
-            seq = agent.get('state_change_seq') or 0
-            if seq > submit_seq or last_status == 'working':
-                saw_activity = True
-            if ctx._deadline_passed(deadline):
-                return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-            if read_gate.allow(last_status, seq, machine):
-                deep_allowed = read_gate.allow_deep_scan(seq)
-                did_deep = False
-                ml, errc, _stale = ctx._sentinel_check(pane, token, sid, machine)
-                if errc is not None:
-                    return errc
-                if ml:
-                    sentinel_seen = True
-                    validated_ml = ml
-                    if ctx._deadline_passed(deadline):
-                        return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-                    ctx.set_global('_CONFIRM_DEEP', False)
-                    conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
-                    did_deep = did_deep or ctx._CONFIRM_DEEP
-                    if ctx._WAIT_GUARD_RC is not None:
-                        return ctx._WAIT_GUARD_RC
-                    if conf:
-                        return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
+            if mode == 'lifecycle':
+                if last_status == 'unknown':
+                    return 6
+                seq = agent.get('state_change_seq') or 0
+                if seq > submit_seq or last_status == 'working':
+                    saw_activity = True
                 if ctx._deadline_passed(deadline):
                     return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-                last, errc2, deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed and (not did_deep))
-                did_deep = did_deep or deep
-                scanned = True
-                if errc2 is not None:
-                    read_gate.note_read(last_status, seq, machine, deep=did_deep)
-                    return errc2
-                if last:
-                    sentinel_seen = True
-                    validated_ml = last
+                if read_gate.allow(last_status, seq, machine):
+                    deep_allowed = read_gate.allow_deep_scan(seq)
+                    did_deep = False
+                    ml, errc, _stale = ctx._sentinel_check(pane, token, sid, machine)
+                    if errc is not None:
+                        return errc
+                    if ml:
+                        sentinel_seen = True
+                        validated_ml = ml
+                        if ctx._deadline_passed(deadline):
+                            return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
+                        ctx.set_global('_CONFIRM_DEEP', False)
+                        conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
+                        did_deep = did_deep or ctx._CONFIRM_DEEP
+                        if ctx._WAIT_GUARD_RC is not None:
+                            return ctx._WAIT_GUARD_RC
+                        if conf:
+                            return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
                     if ctx._deadline_passed(deadline):
                         return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-                    ctx.set_global('_CONFIRM_DEEP', False)
-                    conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
-                    did_deep = did_deep or ctx._CONFIRM_DEEP
-                    if ctx._WAIT_GUARD_RC is not None:
-                        return ctx._WAIT_GUARD_RC
-                    if conf:
-                        return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
+                    last, errc2, deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed and (not did_deep))
+                    did_deep = did_deep or deep
+                    scanned = True
+                    if errc2 is not None:
+                        read_gate.note_read(last_status, seq, machine, deep=did_deep)
+                        return errc2
+                    if last:
+                        sentinel_seen = True
+                        validated_ml = last
+                        if ctx._deadline_passed(deadline):
+                            return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
+                        ctx.set_global('_CONFIRM_DEEP', False)
+                        conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
+                        did_deep = did_deep or ctx._CONFIRM_DEEP
+                        if ctx._WAIT_GUARD_RC is not None:
+                            return ctx._WAIT_GUARD_RC
+                        if conf:
+                            return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
+                    elif last_status in ('idle', 'done'):
+                        ctx.time.sleep(ctx.SETTLED_SCAN_INTERVAL)
+                    if not last:
+                        verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
+                        if verdict is not None:
+                            return verdict
+                    read_gate.note_read(last_status, seq, machine, deep=did_deep)
                 elif last_status in ('idle', 'done'):
                     ctx.time.sleep(ctx.SETTLED_SCAN_INTERVAL)
-                if not last:
-                    verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
-                    if verdict is not None:
-                        return verdict
-                read_gate.note_read(last_status, seq, machine, deep=did_deep)
-            elif last_status in ('idle', 'done'):
-                ctx.time.sleep(ctx.SETTLED_SCAN_INTERVAL)
-            response_warned = ctx._maybe_warn_unresponsive(pane, ctx.time.time() - start, last_status, observed_working, sentinel_seen, response_warned)
-            if not saw_activity and ctx.time.time() - start > 5:
-                return 9
-            if ctx._deadline_passed(deadline):
-                return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-            rw, _, ew = ctx.run_herdr(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--until', 'blocked', '--timeout', '8000'], machine)
-            if rw != 0 and ctx._herdr_err_code(ew) != 'timeout' and ('timed out' in ew.lower()):
-                return ctx.herdr_error_rc(ew, 8)
-            continue
-        seq = (agent or {}).get('state_change_seq') or 0
-        if ctx.time.time() - start < ctx.FAST_PATH_SECONDS:
-            if read_gate.allow(last_status, seq, machine):
-                deep_allowed = read_gate.allow_deep_scan(seq)
-                did_deep = False
-                ml, errc, stale = ctx._sentinel_check(pane, token, sid, machine)
-                if errc is not None:
-                    return errc
-                if stale:
-                    ctx.time.sleep(1)
-                    last, serr, deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed)
-                    did_deep = did_deep or deep
-                    scanned = True
-                    if serr is not None:
-                        return serr
-                    ml = last
-                if not ml and last_status not in ('working', 'blocked'):
-                    last, serr, deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed and (not did_deep))
-                    did_deep = did_deep or deep
-                    scanned = True
-                    if serr is not None:
-                        return serr
-                    ml = last
-                if ml:
-                    sentinel_seen = True
-                    validated_ml = ml
-                    if ctx._deadline_passed(deadline):
-                        return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-                    ctx.set_global('_CONFIRM_DEEP', False)
-                    conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
-                    did_deep = did_deep or ctx._CONFIRM_DEEP
-                    if ctx._WAIT_GUARD_RC is not None:
-                        return ctx._WAIT_GUARD_RC
-                    if conf:
-                        return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
-                if not ml:
-                    verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
-                    if verdict is not None:
-                        return verdict
-                read_gate.note_read(last_status, seq, machine, deep=did_deep)
-                ctx.time.sleep(1)
-            elif last_status in ('working', 'blocked'):
-                rw, _, ew = ctx.run_herdr(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--until', 'blocked', '--timeout', '2000'], machine)
-                if rw != 0 and ctx._herdr_err_code(ew) != 'timeout' and ('timed out' in ew.lower()):
-                    return ctx.herdr_error_rc(ew, 8)
+                response_warned = ctx._maybe_warn_unresponsive(pane, ctx.time.time() - start, last_status, observed_working, sentinel_seen, response_warned)
+                if not saw_activity and ctx.time.time() - start > 5:
+                    return 9
                 if ctx._deadline_passed(deadline):
                     return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-            else:
-                ctx.time.sleep(1)
-        else:
-            if ctx._deadline_passed(deadline):
-                return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-            if not no_agent:
                 rw, _, ew = ctx.run_herdr(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--until', 'blocked', '--timeout', '8000'], machine)
                 if rw != 0 and ctx._herdr_err_code(ew) != 'timeout' and ('timed out' in ew.lower()):
                     return ctx.herdr_error_rc(ew, 8)
-            if ctx._deadline_passed(deadline):
-                return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-            if read_gate.allow(last_status, seq, machine):
-                deep_allowed = read_gate.allow_deep_scan(seq)
-                last, errc, did_deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed)
-                scanned = True
-                if errc is not None:
+                continue
+            seq = (agent or {}).get('state_change_seq') or 0
+            if ctx.time.time() - start < ctx.FAST_PATH_SECONDS:
+                if read_gate.allow(last_status, seq, machine):
+                    deep_allowed = read_gate.allow_deep_scan(seq)
+                    did_deep = False
+                    ml, errc, stale = ctx._sentinel_check(pane, token, sid, machine)
+                    if errc is not None:
+                        return errc
+                    if stale:
+                        ctx.time.sleep(1)
+                        last, serr, deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed)
+                        did_deep = did_deep or deep
+                        scanned = True
+                        if serr is not None:
+                            return serr
+                        ml = last
+                    if not ml and last_status not in ('working', 'blocked'):
+                        last, serr, deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed and (not did_deep))
+                        did_deep = did_deep or deep
+                        scanned = True
+                        if serr is not None:
+                            return serr
+                        ml = last
+                    if ml:
+                        sentinel_seen = True
+                        validated_ml = ml
+                        if ctx._deadline_passed(deadline):
+                            return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
+                        ctx.set_global('_CONFIRM_DEEP', False)
+                        conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
+                        did_deep = did_deep or ctx._CONFIRM_DEEP
+                        if ctx._WAIT_GUARD_RC is not None:
+                            return ctx._WAIT_GUARD_RC
+                        if conf:
+                            return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
+                    if not ml:
+                        verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
+                        if verdict is not None:
+                            return verdict
                     read_gate.note_read(last_status, seq, machine, deep=did_deep)
-                    return errc
-                if last:
-                    sentinel_seen = True
-                    validated_ml = last
+                    ctx.time.sleep(1)
+                elif last_status in ('working', 'blocked'):
+                    rw, _, ew = ctx.run_herdr(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--until', 'blocked', '--timeout', '2000'], machine)
+                    if rw != 0 and ctx._herdr_err_code(ew) != 'timeout' and ('timed out' in ew.lower()):
+                        return ctx.herdr_error_rc(ew, 8)
                     if ctx._deadline_passed(deadline):
                         return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
-                    ctx.set_global('_CONFIRM_DEEP', False)
-                    conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
-                    did_deep = did_deep or ctx._CONFIRM_DEEP
-                    if ctx._WAIT_GUARD_RC is not None:
-                        return ctx._WAIT_GUARD_RC
-                    if conf:
-                        return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
-                    read_gate.note_read(last_status, seq, machine, deep=did_deep)
                 else:
-                    verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
-                    if verdict is not None:
-                        return verdict
-                    read_gate.note_read(last_status, seq, machine, deep=did_deep)
-                    ctx.time.sleep(ctx.SETTLED_SCAN_INTERVAL if last_status in ('idle', 'done') else 0.5)
+                    ctx.time.sleep(1)
             else:
-                ctx.time.sleep(ctx.SETTLED_SCAN_INTERVAL if last_status in ('idle', 'done') else 0.5)
-        response_warned = ctx._maybe_warn_unresponsive(pane, ctx.time.time() - start, last_status, observed_working, sentinel_seen, response_warned)
+                if ctx._deadline_passed(deadline):
+                    return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
+                if not no_agent:
+                    rw, _, ew = ctx.run_herdr(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--until', 'blocked', '--timeout', '8000'], machine)
+                    if rw != 0 and ctx._herdr_err_code(ew) != 'timeout' and ('timed out' in ew.lower()):
+                        return ctx.herdr_error_rc(ew, 8)
+                if ctx._deadline_passed(deadline):
+                    return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
+                if read_gate.allow(last_status, seq, machine):
+                    deep_allowed = read_gate.allow_deep_scan(seq)
+                    last, errc, did_deep = ctx._sentinel_scan_settled(pane, token, sid, machine, allow_deep=deep_allowed)
+                    scanned = True
+                    if errc is not None:
+                        read_gate.note_read(last_status, seq, machine, deep=did_deep)
+                        return errc
+                    if last:
+                        sentinel_seen = True
+                        validated_ml = last
+                        if ctx._deadline_passed(deadline):
+                            return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
+                        ctx.set_global('_CONFIRM_DEEP', False)
+                        conf = ctx._confirm_sentinel(pane, token, sid, machine, no_agent, allow_deep=True)
+                        did_deep = did_deep or ctx._CONFIRM_DEEP
+                        if ctx._WAIT_GUARD_RC is not None:
+                            return ctx._WAIT_GUARD_RC
+                        if conf:
+                            return ctx._finish_sentinel(l, sid, conf, pane, token, machine, prompt=prompt)
+                        read_gate.note_read(last_status, seq, machine, deep=did_deep)
+                    else:
+                        verdict = ctx._missing_record_verdict(l, pane, sid, machine, last_status, seen_record, idle_since, scanned, machine_match=machine_match)
+                        if verdict is not None:
+                            return verdict
+                        read_gate.note_read(last_status, seq, machine, deep=did_deep)
+                        ctx.time.sleep(ctx.SETTLED_SCAN_INTERVAL if last_status in ('idle', 'done') else 0.5)
+                else:
+                    ctx.time.sleep(ctx.SETTLED_SCAN_INTERVAL if last_status in ('idle', 'done') else 0.5)
+            response_warned = ctx._maybe_warn_unresponsive(pane, ctx.time.time() - start, last_status, observed_working, sentinel_seen, response_warned)
+    except ctx._WaitBudgetExpired:
+        return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
     return ctx._wait_timeout(observed_working, last_status, timeout, seen_record)
 
 def _wait_sentinel(ctx, pane, sid, token, timeout, machine, no_agent, accept_unknown, machine_match=None):
@@ -2640,13 +2643,19 @@ def cmd_wait(ctx, target, token, timeout, mode=None, machine=None, no_agent=Fals
         if _direct_human:
             if caller.get('kind') != 'human':
                 return ctx._policy_fail('E_ROUTE_DENIED')
-            result = ctx._wait_protected(pane, sid, token, timeout, machine, caller=caller, rec=rec0, as_human_direct=True, machine_entries=machine_entries)
+            try:
+                result = ctx._wait_protected(pane, sid, token, timeout, machine, caller=caller, rec=rec0, as_human_direct=True, machine_entries=machine_entries)
+            except ctx._WaitBudgetExpired:
+                result = 4
         else:
             if caller.get('kind') not in ('trusted_coordinator', 'trusted_handler'):
                 return ctx._policy_fail('E_ROUTE_DENIED')
             if not ctx._trusted_caller_allowed(caller, ('trusted_coordinator', 'trusted_handler')):
                 return ctx._policy_fail('E_TRUST_AUTHORITY')
-            result = ctx._wait_protected(pane, sid, token, timeout, machine, caller=caller, rec=rec0, machine_entries=machine_entries)
+            try:
+                result = ctx._wait_protected(pane, sid, token, timeout, machine, caller=caller, rec=rec0, machine_entries=machine_entries)
+            except ctx._WaitBudgetExpired:
+                result = 4
     else:
         boundary_session = bool(ctx._boundary_strict_context())
         rec_label = rec0.get('target_label') if isinstance(rec0, dict) else None
@@ -2683,6 +2692,8 @@ def cmd_wait(ctx, target, token, timeout, mode=None, machine=None, no_agent=Fals
                 result = ctx._wait_lifecycle(pane, sid, token, timeout, machine, no_agent, accept_unknown, machine_match=machine_match)
             else:
                 result = ctx._wait_sentinel(pane, sid, token, timeout, machine, no_agent, accept_unknown, machine_match=machine_match)
+        except ctx._WaitBudgetExpired:
+            result = 4
         finally:
             ctx.set_global('_WAIT_READ_GUARD', None)
             ctx.set_global('_WAIT_GUARD_RC', None)
@@ -3006,7 +3017,7 @@ def cmd_done(ctx, token, summary, final=False, _ledger_pinned=False, summary_std
                 _old_env = os.environ.get('HAO_STATE_DIR')
                 os.environ['HAO_STATE_DIR'] = _loc_base
                 try:
-                    _rc_rel = cmd_done(token, summary, final=final, _ledger_pinned=True, summary_stdin=summary_stdin)
+                    _rc_rel = cmd_done(ctx, token, summary, final=final, _ledger_pinned=True, summary_stdin=summary_stdin)
                 finally:
                     if _had_env and _old_env is not None:
                         os.environ['HAO_STATE_DIR'] = _old_env

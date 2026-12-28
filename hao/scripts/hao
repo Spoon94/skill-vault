@@ -16308,7 +16308,9 @@ def cmd_wait(*args, **kwargs):
         try:
             return _waiting_mod().cmd_wait(_waiting_ctx(), *args, **kwargs)
         except _WaitBudgetExpired:
-            return fail(4, "wait timed out")
+            if not _ERROR_DETAIL:
+                _set_error(globals().get("_WAIT_DIAG") or "wait timed out")
+            return 4
     finally:
         _disarm_wait_alarm(alarm_old)
         if token is not None:
@@ -16929,12 +16931,15 @@ def _main_impl(argv, _main_t0=None):
         _JSON_HANDLED = False
         return 0
     except _WaitBudgetExpired:
-        reason = "wait timed out"
-        _set_error(reason)
+        if not _ERROR_DETAIL:
+            _set_error(globals().get("_WAIT_DIAG") or "wait timed out")
+        reason = _ERROR_DETAIL or "wait timed out"
         if not _JSON_HANDLED:
             dest = sys.stderr if cmd == "done" else sys.stdout
-            print(json.dumps({"ok": False, "error": reason, "exit": 4},
-                             ensure_ascii=False), file=dest)
+            payload = {"ok": False, "error": reason, "exit": 4}
+            if cmd == "wait" and _WAIT_MISSING_DONE:
+                payload["suspected_missing_done"] = True
+            print(json.dumps(payload, ensure_ascii=False), file=dest)
         print(f"hao {cmd}: {reason} (exit 4)", file=sys.stderr)
         _PULL_ERROR_META = None
         _JSON_OUTPUT = False
