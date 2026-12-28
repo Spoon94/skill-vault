@@ -17,10 +17,6 @@ import test_task_pull as pull
 
 class WaitBudgetCase(unittest.TestCase):
     def setUp(self):
-        self.f = RP.RemotePeerCase("runTest")
-        self.f.setUp()
-        self.addCleanup(self.f.tearDown)
-        pull.configure(self.f)
         self.spec = {
             "objective": "Reconcile synthetic rows",
             "constraints": ["Read only"],
@@ -28,6 +24,13 @@ class WaitBudgetCase(unittest.TestCase):
             "deliverables": ["Differences"],
             "acceptance": ["All rows checked", "Net verified"],
         }
+        self._reset_world()
+
+    def _reset_world(self):
+        self.f = RP.RemotePeerCase("runTest")
+        self.f.setUp()
+        self.addCleanup(self.f.tearDown)
+        pull.configure(self.f)
 
     def call(self, side, args, data=b"", expected=0):
         if isinstance(data, dict):
@@ -79,10 +82,12 @@ class WaitBudgetCase(unittest.TestCase):
         return self.call(
             "r", ["done", sid, "--summary-stdin", "--share-result"], summary)
 
-    def set_slow(self, op, delay, once=False):
+    def set_slow(self, op, delay, once=False, nth=None):
         entry = {"op": op, "delay": delay}
         if once:
             entry["once"] = True
+        if nth is not None:
+            entry["nth"] = nth
         self.f.o_world["slow"] = entry
         self.f.save_worlds()
 
@@ -98,6 +103,61 @@ class WaitBudgetCase(unittest.TestCase):
     def bytes_of(self, sid):
         return (Path(self.f.o_record_path(sid)).read_bytes(),
                 Path(self.f.r_registry_path(sid)).read_bytes())
+
+    def trace_on(self):
+        self.f.o_world["trace_times"] = True
+        self.f.o_world["trace_ops"] = True
+        self.f.save_worlds()
+        self.events_path().unlink(missing_ok=True)
+
+    def event_lines(self):
+        path = self.events_path()
+        if not path.exists():
+            return []
+        return path.read_text(encoding="utf-8").splitlines()
+
+    def ops(self, lines=None):
+        lines = self.event_lines() if lines is None else lines
+        return [line.split()[2] for line in lines
+                if line.startswith("o op ")]
+
+    def run_times(self, lines=None):
+        lines = self.event_lines() if lines is None else lines
+        return [float(line.split()[2]) for line in lines
+                if line.startswith("o run ")]
+
+    def wait_for_event_time(self, prefix, timeout=5.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            for line in self.event_lines():
+                if line.startswith(prefix):
+                    return float(line.split()[-1])
+            time.sleep(0.01)
+        self.fail(f"missing event {prefix!r}: {self.event_lines()}")
+
+    def remote_status(self, sid):
+        return json.loads(Path(self.f.r_registry_path(sid)).read_text(
+            encoding="utf-8"))["status"]
+
+    def imported_then_running(self):
+        sid_a = self.ask()["shortid"]
+        self.assertEqual(self.stage(sid_a)["status"], "ready")
+        sid_b = self.ask()["shortid"]
+        self.assertEqual(self.record(sid_a)["status"], "done")
+        self.assertEqual(self.record(sid_b)["status"], "running")
+        return sid_a, sid_b
+
+    def start_wait_thread(self, sid, timeout):
+        box = {}
+
+        def run():
+            box["proc"] = pull.invoke(
+                self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
+                              "--timeout", str(timeout), "--json"], b"")
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        return thread, box
 
     def check_budget_timeout(self, op):
         sid = self.ask()["shortid"]
@@ -253,7 +313,8 @@ class WaitBudgetCase(unittest.TestCase):
         self.assertEqual(len(runs), 3, lines)
         self.assertGreaterEqual(runs[1] - runs[0], 5.25, runs)
         self.assertGreaterEqual(runs[2] - runs[1], 5.75, runs)
-        self.assertGreaterEqual(returned - runs[2], 6.75, runs)
+        self.assertGreaterEqual(returned - runs[2], 4.75, runs)
+        self.assertLess(returned - runs[2], 6.5, runs)
         self.f.o_world.pop("hang_readback", None)
         self.f.o_world.pop("trace_times", None)
         self.f.save_worlds()
@@ -278,7 +339,7 @@ class WaitBudgetCase(unittest.TestCase):
         self.assertEqual(self.record(sid)["status"], "consumed")
         self.assertEqual(self.prompt_count(), 1)
 
-    def test_t15_no_timeout_hang_returns_8_after_three_probes_then_recovers(self):
+    def test_w5_no_timeout_hang_returns_8_after_three_probes_then_recovers(self):
         sid = self.ask()["shortid"]
         before = self.bytes_of(sid)
         self.f.o_world["hang_readback"] = True
@@ -358,7 +419,7 @@ class WaitBudgetCase(unittest.TestCase):
         real_pull = RP.hao._pull_module()
         fake_pull = SimpleNamespace(
             exchange=fake_exchange, PullError=real_pull.PullError)
-        state = {"budget_count": 0, "probed": False, "total_timeout": 0.8}
+        state = {"budget_count": 0, "probed": False}
         deadline = time.time() + 0.8
         with mock.patch.object(RP.hao, "_pull_module",
                                return_value=fake_pull), \
@@ -369,7 +430,186 @@ class WaitBudgetCase(unittest.TestCase):
             outcome = RP.hao._pull_import_probe(
                 {"delivery": "sent", "machine": RP.M}, deadline, state)
         self.assertEqual(outcome, ("pending", None, None))
-        self.assertEqual(seen, [("status", 0.8)])
+        self.assertEqual([op for op, _ in seen], ["status"])
+        self.assertGreater(seen[0][1], 0.0)
+        self.assertLessEqual(seen[0][1], 0.8)
+
+
+    def _run_t15(self, timeout):
+        sid_a, sid_b = self.imported_then_running()
+        self.assertEqual(self.remote_status(sid_a), "ready")
+        self.trace_on()
+        self.set_slow("readback", 5.35, once=True)
+        result = self.wait(sid_a, timeout)
+        self.assertEqual(result.get("summary"), "B -1, net -1")
+        self.assertEqual(self.record(sid_a)["status"], "consumed")
+        self.assertEqual(self.remote_status(sid_a), "acked")
+        lines = self.event_lines()
+        ops = self.ops(lines)
+        self.assertGreaterEqual(ops.count("fetch"), 2, ops)
+        self.assertEqual(self.record(sid_b)["status"], "running")
+        self.assertEqual(self.remote_status(sid_b), "registered")
+        self.assertEqual(self.prompt_count(), 2)
+        again = self.wait(sid_a, 5, expected=3)
+        self.assertNotIn("summary", json.dumps(again))
+        self.assertEqual(self.prompt_count(), 2)
+
+    def test_t15_slow_final_verify_once_recovers(self):
+        self._run_t15(12)
+
+    def test_t15_slow_final_verify_once_recovers_no_timeout(self):
+        self._run_t15(0)
+
+    def test_t16_hung_final_verify_returns_8_after_three_requests_then_recovers(self):
+        sid_a, sid_b = self.imported_then_running()
+        self.assertEqual(self.remote_status(sid_a), "ready")
+        self.trace_on()
+        self.f.o_world["hang_readback"] = True
+        self.f.save_worlds()
+        result = self.wait_long_outer(sid_a, 25, expected=8)
+        self.assertNotIn("summary", json.dumps(result))
+        lines = self.event_lines()
+        ops = self.ops(lines)
+        self.assertEqual(ops.count("fetch"), 3, ops)
+        self.assertEqual(self.record(sid_a)["status"], "done")
+        self.assertEqual(self.remote_status(sid_a), "ready")
+        self.assertEqual(self.record(sid_b)["status"], "running")
+        self.assertEqual(self.prompt_count(), 2)
+        self.f.o_world.pop("hang_readback", None)
+        self.f.save_worlds()
+        recovered = self.wait(sid_a, 10)
+        self.assertEqual(recovered.get("summary"), "B -1, net -1")
+        self.assertEqual(self.record(sid_a)["status"], "consumed")
+        self.assertEqual(self.remote_status(sid_a), "acked")
+
+    def test_t17_timeout_one_remote_delivered_claims(self):
+        sid = self.ask()["shortid"]
+        self.assertEqual(self.stage(sid)["status"], "ready")
+        self.trace_on()
+        proc = pull.invoke(
+            self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
+                          "--timeout", "1", "--json"], b"")
+        ops = self.ops()
+        requests = [op for op in ops if op in ("status", "fetch")]
+        self.assertTrue(proc.returncode == 0 and len(requests) >= 2,
+                        (proc.returncode, ops, proc.stderr))
+        result = json.loads(
+            [ln for ln in proc.stdout.decode("utf-8").splitlines()
+             if ln.strip()][-1])
+        self.assertEqual(result.get("summary"), "B -1, net -1")
+        self.assertEqual(self.record(sid)["status"], "consumed")
+        self.assertEqual(self.remote_status(sid), "acked")
+        self.assertGreaterEqual(ops.count("status"), 1, ops)
+        self.assertGreaterEqual(ops.count("fetch"), 1, ops)
+        again = self.wait(sid, 5, expected=3)
+        self.assertNotIn("summary", json.dumps(again))
+        self.assertEqual(self.prompt_count(), 1)
+
+    def test_t18_timeout_one_remote_undelivered_times_out_then_recovers(self):
+        sid = self.ask()["shortid"]
+        before = self.bytes_of(sid)
+        self.trace_on()
+        result = self.wait(sid, 1, expected=4)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.bytes_of(sid), before)
+        self.assertEqual(self.record(sid)["status"], "running")
+        self.assertEqual(self.remote_status(sid), "registered")
+        ops = self.ops()
+        self.assertGreaterEqual(ops.count("status"), 1, ops)
+        self.assertEqual(ops.count("fetch"), 0, ops)
+        self.assertEqual(self.stage(sid)["status"], "ready")
+        recovered = self.wait(sid, 10)
+        self.assertEqual(recovered.get("summary"), "B -1, net -1")
+        self.assertEqual(self.record(sid)["status"], "consumed")
+        self.assertEqual(self.prompt_count(), 1)
+
+    def test_t19_remaining_below_first_floor_makes_no_request(self):
+        sid = self.ask()["shortid"]
+        before = self.bytes_of(sid)
+        self.trace_on()
+        self.set_slow("auth", 0.9, once=True)
+        result = self.wait(sid, 1, expected=4)
+        returned = time.monotonic()
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.bytes_of(sid), before)
+        self.assertEqual(self.record(sid)["status"], "running")
+        lines = self.event_lines()
+        self.assertEqual([op for op in self.ops(lines)
+                          if op in ("status", "fetch", "ack")], [], lines)
+        self.assertEqual(self.run_times(lines), [], lines)
+        starts = [float(line.split()[2]) for line in lines
+                  if line.startswith("o main-start ")]
+        self.assertTrue(starts, lines)
+        self.assertGreaterEqual(returned - starts[0], 0.8)
+
+    def test_t20_record_change_during_backoff_stops_wait(self):
+        for new_status, expected in (("cancelled", 11), ("consumed", 3)):
+            with self.subTest(status=new_status):
+                self._reset_world()
+                sid_a, sid_b = self.imported_then_running()
+                self.trace_on()
+                self.set_slow("readback", 5.35, once=True)
+                thread, box = self.start_wait_thread(sid_a, 12)
+                first_ts = self.wait_for_event_time("o op fetch ")
+                target = first_ts + 5.2
+                while time.monotonic() < target:
+                    time.sleep(0.01)
+                self.assertTrue(thread.is_alive())
+                rec = self.record(sid_a)
+                rec["status"] = new_status
+                self.f.write_json_600(self.f.o_record_path(sid_a), rec)
+                thread.join(15)
+                self.assertFalse(thread.is_alive())
+                proc = box["proc"]
+                self.assertEqual(proc.returncode, expected,
+                                 (proc.stdout, proc.stderr))
+                lines_out = [ln for ln in proc.stdout.decode("utf-8").splitlines()
+                             if ln.strip()]
+                payload = json.loads(lines_out[-1]) if lines_out else {}
+                self.assertNotIn("summary", json.dumps(payload))
+                lines = self.event_lines()
+                self.assertEqual(self.ops(lines).count("fetch"), 1, lines)
+                self.assertEqual(self.record(sid_a)["status"], new_status)
+                self.assertEqual(self.remote_status(sid_a), "ready")
+                self.assertEqual(self.record(sid_b)["status"], "running")
+                self.assertEqual(self.prompt_count(), 2)
+
+    def test_t21_ready_status_but_fetch_remaining_below_floor_then_recovers(self):
+        sid = self.ask()["shortid"]
+        self.assertEqual(self.stage(sid)["status"], "ready")
+        self.trace_on()
+        self.set_slow("auth", 1.75, once=True, nth=2)
+        result = self.wait(sid, 2, expected=4)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.record(sid)["status"], "running")
+        self.assertEqual(self.remote_status(sid), "ready")
+        ops = self.ops()
+        self.assertEqual(ops.count("status"), 1, ops)
+        self.assertEqual(ops.count("fetch"), 0, ops)
+        self.f.o_world.pop("slow", None)
+        self.f.save_worlds()
+        recovered = self.wait(sid, 10)
+        self.assertEqual(recovered.get("summary"), "B -1, net -1")
+        self.assertEqual(self.record(sid)["status"], "consumed")
+
+    def test_t22_third_timeout_returns_8_immediately(self):
+        sid_a, sid_b = self.imported_then_running()
+        self.trace_on()
+        self.f.o_world["hang_readback"] = True
+        self.f.save_worlds()
+        result = self.wait_long_outer(sid_a, 25, expected=8)
+        returned = time.monotonic()
+        self.assertNotIn("summary", json.dumps(result))
+        lines = self.event_lines()
+        runs = self.run_times(lines)
+        self.assertEqual(len(runs), 3, lines)
+        ops = self.ops(lines)
+        self.assertEqual(ops.count("fetch"), 3, ops)
+        self.assertGreaterEqual(returned - runs[2], 4.75, runs)
+        self.assertLess(returned - runs[2], 6.5, runs)
+        self.assertEqual(self.record(sid_a)["status"], "done")
+        self.assertEqual(self.remote_status(sid_a), "ready")
+        self.assertEqual(self.record(sid_b)["status"], "running")
 
 
 if __name__ == "__main__":

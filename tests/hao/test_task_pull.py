@@ -63,6 +63,7 @@ def child():
         "o": RP.O_PANE, "r": RP.R_PANE, "ctl": ADAPTER}[role]
     h = RP.hao
     screen = ""
+    slow_counts = {}
 
     def slow_hit(kind):
         if role != "o":
@@ -70,6 +71,13 @@ def child():
         slow = w.get("slow")
         if not isinstance(slow, dict) or slow.get("op") != kind:
             return
+        nth = slow.get("nth")
+        if nth is not None:
+            if type(nth) is not int or nth < 1:
+                return
+            slow_counts[kind] = slow_counts.get(kind, 0) + 1
+            if slow_counts[kind] != nth:
+                return
         if slow.get("once"):
             w.pop("slow", None)
         delay = slow.get("delay")
@@ -107,6 +115,9 @@ def child():
                 if (role == "o" and op == ("pane", "get")
                         and len(a) > 2 and a[2] == ADAPTER):
                     slow_hit("metadata")
+                if (role == "o" and op == ("pane", "get")
+                        and len(a) > 2 and a[2] == RP.R_PANE):
+                    slow_hit("auth")
                 if role == "o" and op == ("pane", "layout"):
                     pane_arg = (a[a.index("--pane") + 1]
                                 if "--pane" in a else None)
@@ -125,6 +136,15 @@ def child():
                 if not re.fullmatch(r"[A-Za-z0-9_=-]{1,65536}", frame):
                     event("blocked")
                 event("run")
+                if w.get("trace_ops"):
+                    try:
+                        padded = frame + "=" * (-len(frame) % 4)
+                        req_obj = json.loads(
+                            base64.urlsafe_b64decode(padded).decode("utf-8"))
+                        op_name = req_obj.get("op")
+                    except Exception:
+                        op_name = "?"
+                    event("op " + str(op_name))
                 if w.get("fault") == "bad_request":
                     frame = frame[:-4] + "AAAA"
                 p = invoke(f, "ctl", [frame])
