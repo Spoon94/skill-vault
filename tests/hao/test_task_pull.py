@@ -88,7 +88,7 @@ def child():
     def event(name):
         line = role + " " + name
         if w.get("trace_times"):
-            line += " %.6f" % time.monotonic()
+            line += " %.6f" % time.clock_gettime(time.CLOCK_MONOTONIC)
         with open(Path(root) / "events", "ab") as log:
             log.write((line + "\n").encode())
         if name == "blocked":

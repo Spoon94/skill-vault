@@ -37,19 +37,6 @@ import threading
 
 import time
 
-# Python 3.9 on macOS can expose a process-relative monotonic clock; normalize
-# it to the host-wide CLOCK_MONOTONIC used by cross-process wait probes.
-if (sys.version_info[:2] == (3, 9)
-        and hasattr(time, "clock_gettime")
-        and hasattr(time, "CLOCK_MONOTONIC")):
-    try:
-        if abs(time.monotonic()
-               - time.clock_gettime(time.CLOCK_MONOTONIC)) > 5.0:
-            time.monotonic = (
-                lambda: time.clock_gettime(time.CLOCK_MONOTONIC))
-    except Exception:
-        pass
-
 class _WaitBudgetExpired(BaseException):
     pass
 
