@@ -225,3 +225,75 @@ def public_review_dict(rec):
     if digest is not None:
         out["decision_digest"] = digest
     return out
+
+
+_REWORK_CHILD_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+def _rework_decision(action, reason, child_sid=None, round_=None):
+    return {"action": action, "reason": reason,
+            "child_sid": child_sid, "round": round_}
+
+
+def decide_rework(snapshot, decision_digest, reservation):
+    """Pure rework state decision (no I/O, locks, Herdr, or writes)."""
+    if not isinstance(snapshot, dict):
+        return _rework_decision("reject", "review_store")
+    if (snapshot.get("task_exists") is True
+            and snapshot.get("task_status") != "consumed"):
+        return _rework_decision("reject", "review_not_ready")
+    sid = snapshot.get("sid")
+    latest_sid = snapshot.get("latest_sid")
+    review_state = snapshot.get("review_state")
+    rework_shortid = snapshot.get("rework_shortid")
+    rnd = snapshot.get("round", 1)
+    if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+        rnd = 1
+    res = reservation if isinstance(reservation, dict) else None
+    if res is not None and res.get("status") == "completed":
+        child = res.get("child_sid")
+        if not isinstance(child, str) or not _REWORK_CHILD_RE.fullmatch(child):
+            return _rework_decision("reject", "review_store")
+        state_round = snapshot.get("state_round")
+        state_review = snapshot.get("state_review_state")
+        if latest_sid != sid:
+            return _rework_decision("replay", "already", child,
+                                    res.get("round"))
+        matches = (state_review == "rework_requested"
+                   and state_round == res.get("round")
+                   and review_state == "rework_requested"
+                   and rework_shortid == child)
+        return _rework_decision(
+            "replay" if matches else "reconcile",
+            "already" if matches else "rework_requested",
+            child, res.get("round"))
+    if res is not None and res.get("status") == "reserved":
+        return _rework_decision("reject", "rework_in_progress")
+    if res is not None and res.get("status") == "pending_verification":
+        child = res.get("child_sid")
+        if not isinstance(child, str) or not _REWORK_CHILD_RE.fullmatch(child):
+            child = None
+        return _rework_decision("reject", "rework_pending_verification",
+                                child, res.get("round"))
+    if res is not None and res.get("status") != "failed":
+        return _rework_decision("reject", "review_store")
+    if latest_sid != sid:
+        return _rework_decision("reject", "superseded_round")
+    if review_state in ("accepted", "rework_requested"):
+        return _rework_decision("reject", "review_already_decided")
+    if snapshot.get("other_completed") is True:
+        return _rework_decision("reject", "superseded_round")
+    active = snapshot.get("active")
+    if isinstance(active, dict):
+        kind = active.get("kind")
+        if kind == "pending":
+            child = active.get("child_sid")
+            if not isinstance(child, str) or not _REWORK_CHILD_RE.fullmatch(child):
+                child = None
+            return _rework_decision("reject", "rework_pending_verification",
+                                    child)
+        if kind == "reserved":
+            return _rework_decision("reject", "rework_in_progress")
+        if kind not in ("completed", "failed", None):
+            return _rework_decision("reject", "review_store")
+    return _rework_decision("reserve", "new_round", None, rnd + 1)

@@ -13252,132 +13252,109 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
                 res_path, existing = _review_find_reservation(
                     t_dir, root_sid, digest, sid)
                 task_exists, task_status = _review_task_status(t_dir, sid)
-                task_bad = bool(task_exists and task_status != "consumed")
-                completed = (existing is not None
-                             and existing.get("status") == "completed")
-                if task_bad:
-                    phase1 = {"error": {"rc": 6,
-                                        "error": "review_not_ready"}}
-                elif completed:
-                    child = existing.get("child_sid")
-                    if (not isinstance(child, str)
-                            or not re.fullmatch(r"[0-9a-f]{12}", child)):
+                snap = {
+                    "task_exists": task_exists, "task_status": task_status,
+                    "sid": sid, "latest_sid": st2.get("latest_sid"),
+                    "state_round": st2.get("round"),
+                    "state_review_state": st2.get("review_state"),
+                    "review_state": rec2.get("review_state"),
+                    "rework_shortid": rec2.get("rework_shortid"),
+                    "round": rec2.get("round", 1),
+                }
+                decision = _review_mod().decide_rework(
+                    snap, digest, existing)
+                if decision["action"] == "reject":
+                    if decision["reason"] == "review_store":
                         raise led.ControlledTransitionError(
                             8, "E_ROUTE_DENIED", "review_store")
-                    if (st2.get("latest_sid") == sid
-                            and (rec2.get("review_state")
-                                 != "rework_requested"
-                                 or rec2.get("rework_shortid") != child
-                                 or st2.get("round")
-                                 != existing.get("round")
-                                 or st2.get("review_state")
-                                 != "rework_requested")):
-                        now = time.time()
-                        rec_new = _review_rework_rec_merge(
-                            rec2, norm, digest, existing.get("round"),
-                            child, now)
-                        st_new = dict(st2)
-                        st_new["latest_sid"] = child
-                        st_new["round"] = existing.get("round")
-                        st_new["review_state"] = "rework_requested"
-                        led.review_write_atomic(
-                            led.review_round_path(t_dir, root_sid, sid),
-                            rec_new)
-                        led.review_write_atomic(
-                            led.review_state_path(t_dir, root_sid),
-                            st_new)
-                        rec2 = rec_new
+                    spec = {"rc": 6, "error": decision["reason"]}
+                    if decision["reason"] == "rework_pending_verification" \
+                            and decision.get("child_sid"):
+                        spec["shortid"] = decision["child_sid"]
+                    phase1 = {"error": spec}
+                elif decision["action"] == "replay":
                     phase1 = {"replay": True, "reservation": existing,
                               "rec": rec2}
-                elif (existing is not None
-                      and existing.get("status") == "reserved"):
-                    phase1 = {"error": {
-                        "rc": 6, "error": "rework_in_progress"}}
-                elif (existing is not None
-                      and existing.get("status") == "pending_verification"):
-                    spec = {"rc": 6,
-                            "error": "rework_pending_verification"}
-                    child = existing.get("child_sid")
-                    if (isinstance(child, str)
-                            and re.fullmatch(r"[0-9a-f]{12}", child)):
-                        spec["shortid"] = child
-                    phase1 = {"error": spec}
-                elif st2.get("latest_sid") != sid:
-                    phase1 = {"error": {"rc": 6,
-                                        "error": "superseded_round"}}
-                elif rec2.get("review_state") in (
-                        "accepted", "rework_requested"):
-                    phase1 = {"error": {"rc": 6,
-                                        "error": "review_already_decided"}}
+                elif decision["action"] == "reconcile":
+                    child = decision["child_sid"]
+                    now = time.time()
+                    rec_new = _review_rework_rec_merge(
+                        rec2, norm, digest, decision["round"], child, now)
+                    st_new = dict(st2)
+                    st_new["latest_sid"] = child
+                    st_new["round"] = decision["round"]
+                    st_new["review_state"] = "rework_requested"
+                    led.review_write_atomic(
+                        led.review_round_path(t_dir, root_sid, sid),
+                        rec_new)
+                    led.review_write_atomic(
+                        led.review_state_path(t_dir, root_sid), st_new)
+                    rec2 = rec_new
+                    phase1 = {"replay": True, "reservation": existing,
+                              "rec": rec2}
                 else:
-                    handled = False
-                    if existing is not None:
-                        status = existing.get("status")
-                        if status == "failed":
-                            handled = False
-                        else:
+                    other_completed = _review_completed_rework(
+                        t_dir, root_sid, sid)
+                    active = _review_res_active(
+                        t_dir, root_sid, sid, ignore_digest=digest)
+                    snap2 = dict(snap, other_completed=(
+                        other_completed is not None), active=active)
+                    decision2 = _review_mod().decide_rework(
+                        snap2, digest, existing)
+                    if decision2["action"] != "reserve":
+                        if decision2["reason"] == "review_store":
                             raise led.ControlledTransitionError(
                                 8, "E_ROUTE_DENIED", "review_store")
-                    if not handled:
-                        other_completed = _review_completed_rework(
-                            t_dir, root_sid, sid)
-                        active = _review_res_active(
-                            t_dir, root_sid, sid, ignore_digest=digest)
-                        if other_completed is not None:
-                            phase1 = {"error": {
-                                "rc": 6, "error": "superseded_round"}}
-                        elif active is not None:
-                            phase1 = {"error": _review_res_error(active)}
-                        else:
-                            now = time.time()
-                            rnd = rec2.get("round", 1)
-                            if (isinstance(rnd, bool)
-                                    or not isinstance(rnd, int)
-                                    or rnd < 1):
-                                rnd = 1
-                            new_round = rnd + 1
-                            child_token, child_sid_new = (
-                                _new_controlled_ids())
-                            write_path = (
-                                res_path if existing is not None
-                                else _review_reservation_write_path(
-                                    t_dir, root_sid, digest, sid))
-                            spec_copy = json.loads(json.dumps(
-                                rec2.get("task_spec"), ensure_ascii=False))
-                            reservation = {
-                                "schema": "hao-review-rework-v1",
-                                "status": "reserved",
-                                "digest": digest,
-                                "root_sid": root_sid,
-                                "parent_sid": sid,
-                                "round": new_round,
-                                "root_card_id": (
-                                    rec2.get("root_card_id")
-                                    or rec2.get("card_id")),
-                                "previous_card_id": rec2.get("card_id"),
-                                "task_spec": spec_copy,
-                                "checks": norm["checks"],
-                                "reason": norm.get("reason"),
-                                "child_sid": child_sid_new,
-                                "child_card_id": None,
-                                "delivery_state": "maybe_sent",
-                                "created_at": now,
-                                "updated_at": now,
-                            }
-                            newrec = dict(rec2)
-                            newrec["last_rework_digest"] = digest
-                            newrec["updated_at"] = now
-                            led.review_write_atomic(write_path, reservation)
-                            led.review_write_atomic(
-                                led.review_round_path(t_dir, root_sid, sid),
-                                newrec)
-                            phase1 = {"go": True, "rec": newrec,
-                                      "state": st2,
-                                      "reservation": reservation,
-                                      "res_path": write_path,
-                                      "round": new_round,
-                                      "child_token": child_token,
-                                      "child_sid": child_sid_new}
+                        spec = {"rc": 6, "error": decision2["reason"]}
+                        if decision2["reason"] == \
+                                "rework_pending_verification" \
+                                and decision2.get("child_sid"):
+                            spec["shortid"] = decision2["child_sid"]
+                        phase1 = {"error": spec}
+                    else:
+                        now = time.time()
+                        new_round = decision2["round"]
+                        child_token, child_sid_new = _new_controlled_ids()
+                        write_path = (
+                            res_path if existing is not None
+                            else _review_reservation_write_path(
+                                t_dir, root_sid, digest, sid))
+                        spec_copy = json.loads(json.dumps(
+                            rec2.get("task_spec"), ensure_ascii=False))
+                        reservation = {
+                            "schema": "hao-review-rework-v1",
+                            "status": "reserved",
+                            "digest": digest,
+                            "root_sid": root_sid,
+                            "parent_sid": sid,
+                            "round": new_round,
+                            "root_card_id": (
+                                rec2.get("root_card_id")
+                                or rec2.get("card_id")),
+                            "previous_card_id": rec2.get("card_id"),
+                            "task_spec": spec_copy,
+                            "checks": norm["checks"],
+                            "reason": norm.get("reason"),
+                            "child_sid": child_sid_new,
+                            "child_card_id": None,
+                            "delivery_state": "maybe_sent",
+                            "created_at": now,
+                            "updated_at": now,
+                        }
+                        newrec = dict(rec2)
+                        newrec["last_rework_digest"] = digest
+                        newrec["updated_at"] = now
+                        led.review_write_atomic(write_path, reservation)
+                        led.review_write_atomic(
+                            led.review_round_path(t_dir, root_sid, sid),
+                            newrec)
+                        phase1 = {"go": True, "rec": newrec,
+                                  "state": st2,
+                                  "reservation": reservation,
+                                  "res_path": write_path,
+                                  "round": new_round,
+                                  "child_token": child_token,
+                                  "child_sid": child_sid_new}
     except led.ControlledTransitionError as exc:
         return _review_ctrl_error(exc)
     except (OSError, ValueError):
