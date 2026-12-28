@@ -1237,8 +1237,7 @@ def _ps_env():
 
 
 def _valid_elapsed(value):
-    return (isinstance(value, (int, float))
-            and not isinstance(value, bool) and value >= 0)
+    return _load_module("clock_compat", "clock_compat.py").valid_elapsed(value)
 
 
 def _parse_ps_row(line):
@@ -1495,13 +1494,8 @@ def _os_process_pane_env_values(pid):
 
 def _elapsed_consistent(old_elapsed, new_elapsed, wall_delta):
     """Check monotonic `etime` growth within display-resolution tolerance."""
-    if (not _valid_elapsed(old_elapsed) or not _valid_elapsed(new_elapsed)
-            or not _valid_elapsed(wall_delta)):
-        return False
-    if new_elapsed < old_elapsed:
-        return False
-    expected = old_elapsed + wall_delta
-    return abs(new_elapsed - expected) <= 3.5
+    return _load_module("clock_compat", "clock_compat.py").elapsed_consistent(
+        old_elapsed, new_elapsed, wall_delta)
 
 
 def _compare_process_bindings(initial, current):

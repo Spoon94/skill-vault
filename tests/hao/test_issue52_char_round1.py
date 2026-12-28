@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import types
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -150,6 +151,52 @@ class TestIssue52CharRound1(unittest.TestCase):
         self.assertFalse(hao._elapsed_consistent(10.0, 9.0, 2.0))
         self.assertFalse(hao._elapsed_consistent(-1, 3.0, 2.0))
         self.assertFalse(hao._elapsed_consistent(True, 3.0, 2.0))
+
+    def test_clock_compat_module_matches_elapsed_rules(self):
+        clock = hao._load_module("clock_compat", "clock_compat.py")
+        self.assertTrue(clock.valid_elapsed(0))
+        self.assertTrue(clock.valid_elapsed(1.5))
+        self.assertFalse(clock.valid_elapsed(True))
+        self.assertFalse(clock.valid_elapsed(-0.1))
+        self.assertFalse(clock.valid_elapsed("1"))
+        self.assertTrue(clock.elapsed_consistent(10.0, 15.5, 2.0))
+        self.assertFalse(clock.elapsed_consistent(10.0, 15.6, 2.0))
+        self.assertFalse(clock.elapsed_consistent(10.0, 9.0, 2.0))
+
+    def test_diagnostics_inspect_ledger_readonly(self):
+        diag = hao._load_module("diagnostics", "diagnostics.py")
+        state = os.path.join(self.tmp.name, "diag-ledger")
+        os.makedirs(state, mode=0o700)
+        path = os.path.join(state, "abcd12345678.json")
+        rec = {"status": "running", "target": "w2:p9",
+               "updated": time.time() - 90000}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        os.chmod(path, 0o600)
+
+        def snapshot():
+            with open(path, "rb") as fh:
+                data = fh.read()
+            return (sorted(os.listdir(state)), data,
+                    os.stat(path).st_mtime_ns, os.stat(state).st_mtime_ns)
+
+        before = snapshot()
+        calls = []
+        out = diag.inspect_ledger_readonly(
+            None, state, lambda rec: calls.append(rec) or True)
+        self.assertEqual(out, {"ok": True, "removed": 0, "kept": 1})
+        self.assertEqual(len(calls), 1)
+        after = snapshot()
+        self.assertEqual(before, after)
+        out = diag.inspect_ledger_readonly(None, state, lambda rec: False)
+        self.assertEqual(out, {"ok": True, "removed": 0, "kept": 0})
+        missing = os.path.join(self.tmp.name, "absent-ledger")
+        self.assertEqual(diag.inspect_ledger_readonly(None, missing, None),
+                         {"ok": True, "removed": 0, "kept": 0})
+        bad = os.path.join(self.tmp.name, "not-a-dir")
+        with open(bad, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        self.assertFalse(diag.inspect_ledger_readonly(None, bad, None)["ok"])
 
 
 if __name__ == "__main__":
