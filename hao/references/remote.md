@@ -414,6 +414,68 @@ python3 "$CLAUDE_SKILL_DIR/scripts/hao" review "$SID" show --json
 - [ ] **Lose the acknowledgment.** Repeat wait with the original pane and canonical machine ID. A consumed task returns 3 without repeating the body and can retry a pending acknowledgment. Verify only one claim. A changed adapter terminal, replaced executor process or revoked grant must block delivery.
 - [ ] **Inspect exposure.** Use a separate synthetic canary excluded from the approved result. Inspect both hosts' scrollback, adapter frames including decoded payloads, command echoes, shell history, recordings, shared logs and telemetry locally. Verify no excluded protected material or private origin task token appears; no shared key exists to leak. On a separate synthetic request, add `--protect-result` to the remote task flags. Expect exit 11 with zero registrations, prompts or claims. Do not copy frames or transcripts into the report. Mark any unobserved check unverified.
 
+## On-demand adapter lifecycle
+
+The v2 pull adapter can be inspected and reused on demand with `hao adapter`
+without changing `herdr-pull.json`, `restricted_pull_loop.py`, or the five
+existing pull operations.
+
+- **Frame-local `ping`**: the request keeps the standard v2 envelope and
+  restricted three-token launcher (`python3 <SCRIPT> <frame>`), adds
+  `op="ping"`, and requires `data` to be exactly `{"target_pane": PANE}`
+  (extra fields including `ref`, `sid`, or business payloads are rejected).
+  The handler checks the adapter pane, the target allowlist, and target
+  liveness/session, then performs a read-only scan of the existing receipts
+  directory for `<12-hex>.json` records. It never creates receipts, lock
+  files, or `.pull-nonces` entries. Success returns exactly ten keys:
+  `ok, op, receiver, domain_id, adapter, terminal, target_allowed,
+  executor_only, loop_pid, pending_count`; `loop_pid` is the restricted loop
+  parent PID and `pending_count` is saturated to integer `0` or `1` (never a
+  bool or task identifiers). Any ping rejection or malformed/extra data
+  returns the fixed two-key `{"ok": false, "exit": 11}` result; other ops
+  retain their existing result and error shapes.
+- **`pull.probe` and CLI**: origin-side `pull.probe(h, machine, target_pane)`
+  validates configuration, caller binding, response closure, identity,
+  domain, and deadline; `hao adapter` exposes the same live check:
+  `hao adapter probe --machine M --target PANE --json`.
+  `hao adapter start --machine M --target PANE [--lease ID] --json` reuses an
+  already-active approved adapter as `ownership="borrowed"` (`reason="reused"`,
+  no `lease` key and no lease marker file, no configuration write). If a
+  human-confirmed plan covers start and specifies the fixed administrator
+  launcher path, it may create a `0600` lease under
+  `D/.managed-adapters/<machine>-<pane>.json` (`resource_type="loop_only"`),
+  launch the restricted loop once, confirm `ping` plus foreground process
+  generation, and return the optional 16-hex `lease` for created ownership.
+  Retrying with the original `--lease` reconciles that lease and never
+  launches a second loop.
+- **JSON and exit codes**: success and failure results carry the eight keys
+  `ok, action, state, ownership, probe, end_to_end, reason, next` (optional
+  `lease` only for created start). `state` is one of
+  `missing|blocked|inactive|active|released|unknown`; `ownership` is
+  `none|borrowed|created`; `probe` is `unverified|passed|failed`;
+  `end_to_end` is `unverified|observed`. Exit codes are `0`
+  (`ready`/`reused`/`released`), `2` usage, `6`
+  (`busy`/`reconcile_original` or `borrowed`/`leave_untouched`), `7`
+  (`unreachable`/`check_profile`), `8` (`unknown`/`recheck_lease`), and `11`
+  (`authorization_required`/`ask_admin`, `config_missing`/`prepare_locally`,
+  `identity_changed`/`revalidate_route`,
+  `isolation_unverified`/`verify_isolation`).
+- **Release guards**: `hao adapter release --machine M --target PANE --lease ID
+  --json` requires a bridge-created lease owned by the current active caller
+  and grant, a confirmed close plan, matching pane/terminal identity with
+  empty label and no agent, no pending origin task/pull acknowledgement or
+  active review reservation, and no foreground `loop_pid`/process-group
+  generation drift. Borrowed or unknown leases return
+  `borrowed`/`leave_untouched` untouched. A verified release stops only the
+  created loop, confirms process exit, removes the marker, and cleans the
+  empty marker directory; failure keeps the marker for `recheck_lease`.
+- **Static configuration vs live evidence**: default `doctor --task-pull`
+  remains strictly static and read-only (`task_pull.end_to_end="unverified"`);
+  `adapter probe` is the live check (`end_to_end="observed"` only after a
+  completed `ping` round trip). All local fixture coverage is
+  `stub-verified only`; real two-machine profile, OS isolation, and
+  human-accepted runtime checks remain required before production use.
+
 ## Legacy sensitive frames across machines
 
 This enhanced-mode path carries plaintext in the executor terminal. Keep it separate from v2. It cannot provide private delivery or serve as a fallback for task cards.
