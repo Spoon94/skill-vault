@@ -42,6 +42,19 @@ PANE_ID_RE = re.compile(r"^w\w+:p\w+$")
 
 _POLICY_ERROR = None
 
+_PULL_REGISTER_UNSENT = "E_PULL_REGISTER_UNSENT"
+_PULL_CONFIRM_UNKNOWN = "E_PULL_CONFIRM_UNKNOWN"
+_PULL_REGISTER_UNSENT_HINT = (
+    "Remote registration failed before dispatch; local seat released.")
+_PULL_CONFIRM_UNKNOWN_HINT = (
+    "Remote task confirmation unavailable; check original task before retrying.")
+_PULL_ERROR_META = None
+_PULL_WAIT_UNKNOWN_MESSAGES = frozenset({
+    "remote result unavailable",
+    "registration unverified; no task prompt was confirmed",
+    "remote task confirmation unavailable",
+})
+
 def _hao_script():
     try:
         return os.path.realpath(__file__)
@@ -5682,13 +5695,32 @@ def _pull_restricted():
     return _pull_policy_state() not in ("absent", "origin")
 
 
+def _pull_confirm_unknown():
+    globals()["_PULL_ERROR_META"] = {
+        "error_code": _PULL_CONFIRM_UNKNOWN,
+        "hint": _PULL_CONFIRM_UNKNOWN_HINT}
+    return fail(8, _PULL_CONFIRM_UNKNOWN_HINT)
+
+
+def _pull_register_unsent():
+    globals()["_PULL_ERROR_META"] = {
+        "error_code": _PULL_REGISTER_UNSENT,
+        "hint": _PULL_REGISTER_UNSENT_HINT}
+    return fail(8, _PULL_REGISTER_UNSENT_HINT)
+
+
 def _pull_error(exc):
+    code = getattr(exc, "code", None)
     if exc.exit_code == 4:
         return fail(4, "wait timed out")
     if exc.exit_code == 6:
         return fail(6, "target pane already has an active task")
     if exc.exit_code == 8:
-        return fail(8, "remote task confirmation unavailable")
+        if getattr(exc, "unsent", False):
+            return _pull_register_unsent()
+        return _pull_confirm_unknown()
+    if isinstance(code, str) and code in _boundary().ERROR_CODES:
+        return _policy_fail(code)
     return _policy_fail("E_CHANNEL_DENIED")
 
 
@@ -5742,12 +5774,14 @@ def _pull_pending(rec, timeout, status):
            + shlex.quote(rec["target_pane"]) + " " + rec["shortid"]
            + " --timeout " + str(timeout) + " --machine "
            + shlex.quote(rec["machine"]) + " --json")
-    msg = "confirmation unavailable; check the original task before retrying"
-    _json_out({"ok": False, "exit": 8, "error": msg, "shortid": rec["shortid"],
+    _json_out({"ok": False, "error": _PULL_CONFIRM_UNKNOWN_HINT, "exit": 8,
+               "error_code": _PULL_CONFIRM_UNKNOWN,
+               "hint": _PULL_CONFIRM_UNKNOWN_HINT,
+               "shortid": rec["shortid"],
                "status": status, "delivery_state": status, "task_status": "running",
                "next": cmd})
     globals()["_JSON_HANDLED"] = True
-    return fail(8, msg)
+    return fail(8, _PULL_CONFIRM_UNKNOWN_HINT)
 
 
 def _pull_mark_failed_release(led, ledger, rec):
@@ -9349,7 +9383,7 @@ def _cancel_controlled(shortid, rec, emit_json=True, state_out=None):
         if remote_rc == 6:
             return fail(6, f"task {shortid} is already done")
         if remote_rc == 8:
-            return fail(8, "remote task cancellation unavailable")
+            return _pull_confirm_unknown()
         if remote_rc != 0:
             return _pull_error(_pull_module().PullError(11))
     try:
@@ -9977,7 +10011,7 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                 if remote_rc == 6:
                     return fail(6, f"task {_sid} is already done")
                 if remote_rc == 8:
-                    return fail(8, "remote task cancellation unavailable")
+                    return _pull_confirm_unknown()
                 if remote_rc != 0:
                     return _pull_error(_pull_module().PullError(11))
     kill_set = set(kill_pids)
@@ -15015,9 +15049,10 @@ def main(argv=None):
                                   "exit": exc.code}, ensure_ascii=False))
         raise
     cmd = _CMD_ALIASES.get(args.cmd, args.cmd)
-    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED, _POLICY_ERROR
+    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED, _POLICY_ERROR, _PULL_ERROR_META
     _ERROR_DETAIL = None
     _POLICY_ERROR = None
+    _PULL_ERROR_META = None
     _JSON_OUTPUT = bool(getattr(args, "json", False))
     _JSON_HANDLED = False
     entry_token = None
@@ -15101,10 +15136,20 @@ def main(argv=None):
                     and not _JSON_HANDLED):
                 dest = sys.stderr if cmd == "done" else sys.stdout
                 payload = {"ok": False, "error": reason, "exit": result}
+                meta = _PULL_ERROR_META if result == 8 else None
+                if (meta is None and result == 8 and cmd == "wait"
+                        and reason in _PULL_WAIT_UNKNOWN_MESSAGES):
+                    meta = {"error_code": _PULL_CONFIRM_UNKNOWN,
+                            "hint": _PULL_CONFIRM_UNKNOWN_HINT}
+                if isinstance(meta, dict):
+                    payload["error"] = meta["hint"]
+                    payload["error_code"] = meta["error_code"]
+                    payload["hint"] = meta["hint"]
                 if cmd == "wait" and result == 4 and _WAIT_MISSING_DONE:
                     payload["suspected_missing_done"] = True
                 print(json.dumps(payload, ensure_ascii=False), file=dest)
             print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
+            _PULL_ERROR_META = None
             _JSON_OUTPUT = False
             _JSON_HANDLED = False
             return result
@@ -15113,6 +15158,7 @@ def main(argv=None):
         _JSON_HANDLED = False
         return 0
     finally:
+        _PULL_ERROR_META = None
         if entry_token is not None:
             _TRUST_CALLER_ENTRY.reset(entry_token)
 

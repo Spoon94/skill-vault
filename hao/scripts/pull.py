@@ -21,6 +21,34 @@ _BIND = {"version", "origin", "receiver", "machine", "adapter", "terminal",
          "op", "nonce", "deadline"}
 _PREFIX = "HAO_PULL_V2:"
 _LIMIT = 65536
+_STAGE_CODES = frozenset({
+    "E_PULL_BOUNDARY_MODE",
+    "E_PULL_DOMAIN_CONFIG",
+    "E_PULL_TARGET_BINDING",
+    "E_PULL_TASK_UNREGISTERED",
+    "E_PULL_TASK_STATE",
+    "E_PULL_CALLER_DRIFT",
+    "E_PULL_STDIN_TTY",
+    "E_PULL_SUMMARY_REJECTED",
+})
+_STAGE_HINTS = {
+    "E_PULL_BOUNDARY_MODE":
+        "Cross-machine staging requires default boundary mode.",
+    "E_PULL_DOMAIN_CONFIG":
+        "Executor local pull configuration or trust domain is invalid.",
+    "E_PULL_TARGET_BINDING":
+        "Target pane is not allowed or domain binding mismatch.",
+    "E_PULL_TASK_UNREGISTERED":
+        "Task is not registered for this executor in this trust domain.",
+    "E_PULL_TASK_STATE":
+        "Task is not open for staging or has expired.",
+    "E_PULL_CALLER_DRIFT":
+        "Executor pane, session, or process generation changed.",
+    "E_PULL_STDIN_TTY":
+        "Summary stdin must be redirected from a private file, not a TTY.",
+    "E_PULL_SUMMARY_REJECTED":
+        "Summary failed shareable staging checks.",
+}
 
 
 class PullError(Exception):
@@ -334,29 +362,93 @@ def _write(led, directory, reg):
 @_public
 def stage(h, sid, stream, *, share=False):
     """Only the bound local executor may stage a non-echoing approved reply."""
-    _check(share is True and _hex(sid, 12) and sid.startswith("c")
-           and h._boundary_mode_state()[0] == "default")
-    led, rc = _modules(h)
-    directory = rc._validate_receipts_dir_for_read(led.trust_dir())
+    try:
+        mode = h._boundary_mode_state()[0]
+    except Exception:
+        mode = None
+    if mode != "default":
+        raise PullError(11, "E_PULL_BOUNDARY_MODE")
+    _check(share is True and _hex(sid, 12) and sid.startswith("c"))
+    try:
+        led, rc = _modules(h)
+        base = led.trust_dir()
+        directory = rc._validate_receipts_dir_for_read(base)
+        cfg = _config(h)
+        if not (isinstance(cfg, dict) and cfg.get("executor_only") is True
+                and directory is not None):
+            raise ValueError()
+    except Exception:
+        raise PullError(11, "E_PULL_DOMAIN_CONFIG") from None
+    pane = os.environ.get("HERDR_PANE_ID")
+    if not (_name(pane)
+            and any(pane in entry["targets"]
+                    for entry in cfg["origins"].values())):
+        raise PullError(11, "E_PULL_TARGET_BINDING")
 
     def authorized():
-        reg = _read(led, rc, directory, sid)
-        _check(reg and reg["status"] == "registered" and time.time() < reg["expires_at"])
-        cfg = _config(h)
-        entry = cfg["origins"][reg["origin"]]
-        pinned = _binding(h, cfg, entry, reg["origin"])
-        _check(reg["target_pane"] in entry["targets"]
-               and all(reg[k] == v for k, v in pinned.items()))
-        _live(h, reg, caller=True)
+        try:
+            mode2 = h._boundary_mode_state()[0]
+        except Exception:
+            mode2 = None
+        if mode2 != "default":
+            raise PullError(11, "E_PULL_BOUNDARY_MODE")
+        try:
+            cfg2 = _config(h)
+            directory2 = rc._validate_receipts_dir_for_read(led.trust_dir())
+            if not (isinstance(cfg2, dict)
+                    and cfg2.get("executor_only") is True
+                    and directory2 is not None):
+                raise ValueError()
+        except Exception:
+            raise PullError(11, "E_PULL_DOMAIN_CONFIG") from None
+        if not (_name(pane)
+                and any(pane in entry["targets"]
+                        for entry in cfg2["origins"].values())):
+            raise PullError(11, "E_PULL_TARGET_BINDING")
+        try:
+            reg = _read(led, rc, directory, sid)
+        except Exception:
+            raise PullError(11, "E_PULL_TASK_UNREGISTERED") from None
+        if not isinstance(reg, dict) or reg.get("target_pane") != pane:
+            raise PullError(11, "E_PULL_TASK_UNREGISTERED")
+        if (reg.get("status") != "registered"
+                or time.time() >= reg["expires_at"]):
+            raise PullError(11, "E_PULL_TASK_STATE")
+        try:
+            entry = cfg2["origins"][reg["origin"]]
+            pinned = _binding(h, cfg2, entry, reg["origin"])
+        except Exception:
+            raise PullError(11, "E_PULL_TARGET_BINDING") from None
+        if not (reg["target_pane"] in entry["targets"]
+                and all(reg.get(k) == v for k, v in pinned.items())):
+            raise PullError(11, "E_PULL_TARGET_BINDING")
+        try:
+            _live(h, reg, caller=True)
+        except Exception:
+            raise PullError(11, "E_PULL_CALLER_DRIFT") from None
         return reg
 
     before = authorized()
-    _check(not stream.isatty())
-    raw = getattr(stream, "buffer", stream).read(16385)
-    summary = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-    digest = _share(h, summary, before["ref"])
+    try:
+        tty = bool(stream.isatty())
+    except Exception:
+        tty = False
+    if tty:
+        raise PullError(11, "E_PULL_STDIN_TTY")
+    try:
+        raw = getattr(stream, "buffer", stream).read(16385)
+        summary = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        digest = _share(h, summary, before["ref"])
+    except PullError as exc:
+        if exc.code == "E_SECRET_REF_ONLY":
+            raise
+        raise PullError(11, "E_PULL_SUMMARY_REJECTED") from None
+    except Exception:
+        raise PullError(11, "E_PULL_SUMMARY_REJECTED") from None
     with rc._registry_lock(directory, ".pull"):
-        _check(h._boundary_mode_state()[0] == "default" and authorized() == before)
+        again = authorized()
+        if again != before:
+            raise PullError(11, "E_PULL_CALLER_DRIFT")
         _write(led, directory, dict(before, status="ready", summary=summary, body_sha256=digest))
     return dict(ok=True, status="ready", shortid=sid, card_id="res-" + sid,
                 reply_to=before["card_id"])

@@ -3571,7 +3571,22 @@ def cmd_done(token, summary, final=False, _ledger_pinned=False,
         try:
             result = _pull_module().stage(globals(), token, sys.stdin, share=True)
         except Exception as exc:
-            if isinstance(exc, _pull_module().PullError):
+            pull_mod = _pull_module()
+            if isinstance(exc, pull_mod.PullError):
+                code = getattr(exc, "code", None)
+                staged = getattr(pull_mod, "_STAGE_CODES", ())
+                if code in staged or code == "E_SECRET_REF_ONLY":
+                    hints = pull_mod._STAGE_HINTS
+                    hint = hints.get(code) or hints["E_PULL_SUMMARY_REJECTED"]
+                    print(json.dumps({
+                        "ok": False, "error": "policy_blocked", "exit": 11,
+                        "error_code": code, "hint": hint},
+                        ensure_ascii=False), file=sys.stderr)
+                    globals()["_JSON_HANDLED"] = True
+                    globals()["_POLICY_ERROR"] = {
+                        "error_code": code, "field": None, "rule_id": None}
+                    _set_error("policy blocked")
+                    return 11
                 return _pull_error(exc)
             return fail(8, "result staging unavailable")
         globals()["_DONE_RELOCATED_SKIP_TIDY"] = True
