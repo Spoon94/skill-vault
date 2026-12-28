@@ -96,8 +96,9 @@ class TestR5RunningCleanup(unittest.TestCase):
     def test_clean_removes_aged_running_when_idle(self):
         with mock.patch.object(hao, "run_herdr",
                                side_effect=status_stub("idle")):
-            rc, _out, _err = run_cli(["clean", "--json"], self.env)
+            rc, out, _err = run_cli(["clean", "--json"], self.env)
         self.assertEqual(rc, 0)
+        self.assertGreaterEqual(json.loads(out)["removed"], 1)
         self.assertIsNone(Ledger().get(self.sid))
 
     def test_clean_keeps_record_when_state_read_fails(self):
@@ -110,9 +111,10 @@ class TestR5RunningCleanup(unittest.TestCase):
         with mock.patch.object(
                 hao, "run_herdr", return_value=(
                     1, "", '{"error":{"code":"pane_not_found"}}')):
-            rc, _out, _err = run_cli(["clean", "--ttl", "0", "--json"],
-                                     self.env)
+            rc, out, _err = run_cli(["clean", "--ttl", "0", "--json"],
+                                    self.env)
         self.assertEqual(rc, 0)
+        self.assertGreaterEqual(json.loads(out)["removed"], 1)
         self.assertIsNone(Ledger().get(self.sid))
 
     def test_clean_removes_when_agent_is_gone(self):
@@ -186,24 +188,48 @@ class TestR5RunningCleanup(unittest.TestCase):
         self.assertEqual(ledger["kept"], 1)
         self.assertIsNotNone(Ledger().get(self.sid))
 
-    def test_doctor_removes_when_pane_is_gone(self):
+    def _snapshot_state(self):
+        names = sorted(os.listdir(self.state))
+        data = {}
+        for name in names:
+            with open(os.path.join(self.state, name), "rb") as fh:
+                data[name] = fh.read()
+        return names, data
+
+    def test_doctor_keeps_record_when_pane_is_gone_without_writing(self):
+        before = self._snapshot_state()
         run = SimpleNamespace(returncode=0, stdout="ok", stderr="")
         with mock.patch.object(
                 hao, "run_herdr", return_value=(
                     1, "", '{"error":{"code":"pane_not_found"}}')), \
                 mock.patch.object(hao.subprocess, "run", return_value=run):
-            rc, _out, _err = run_cli(["doctor", "--json"], self.env)
+            rc, out, _err = run_cli(["doctor", "--json"], self.env)
         self.assertEqual(rc, 0)
-        self.assertIsNone(Ledger().get(self.sid))
+        rec = Ledger().get(self.sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "running")
+        self.assertEqual(self._snapshot_state(), before)
+        ledger = next(c for c in json.loads(out)["checks"]
+                      if c["name"] == "ledger")
+        self.assertEqual(ledger["removed"], 0)
+        self.assertEqual(ledger["kept"], 0)
 
-    def test_doctor_removes_aged_running_when_idle(self):
+    def test_doctor_keeps_aged_running_when_idle_without_writing(self):
+        before = self._snapshot_state()
         run = SimpleNamespace(returncode=0, stdout="ok", stderr="")
         with mock.patch.object(hao, "run_herdr",
                                side_effect=status_stub("idle")), \
                 mock.patch.object(hao.subprocess, "run", return_value=run):
-            rc, _out, _err = run_cli(["doctor", "--json"], self.env)
+            rc, out, _err = run_cli(["doctor", "--json"], self.env)
         self.assertEqual(rc, 0)
-        self.assertIsNone(Ledger().get(self.sid))
+        rec = Ledger().get(self.sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "running")
+        self.assertEqual(self._snapshot_state(), before)
+        ledger = next(c for c in json.loads(out)["checks"]
+                      if c["name"] == "ledger")
+        self.assertEqual(ledger["removed"], 0)
+        self.assertEqual(ledger["kept"], 0)
 
 
 if __name__ == "__main__":
