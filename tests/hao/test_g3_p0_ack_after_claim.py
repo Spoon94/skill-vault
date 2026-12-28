@@ -1,8 +1,10 @@
 """G3 P0: post-claim ACK timeout must never drop the one-time result body."""
 import json
 from pathlib import Path
+import signal
 import time
 import unittest
+from unittest import mock
 
 import test_remote_peer as RP
 from test_pull_lifecycle import PullCase
@@ -84,6 +86,27 @@ class PostClaimAckCase(unittest.TestCase):
 
     def test_post_claim_ack_slow_returns_body_once(self):
         self._run_post_claim_ack_failure("slow")
+
+    def test_wait_restores_paused_alarm_after_claim(self):
+        sid = self.ask()
+        self.stage(sid)
+        saved_handler = signal.getsignal(signal.SIGALRM)
+        saved_timer = signal.getitimer(signal.ITIMER_REAL)
+        try:
+            with mock.patch.object(
+                    RP.hao, "_disarm_wait_alarm", side_effect=lambda old: None):
+                rc, out, err = self.f.o_wait(sid, timeout=10)
+            remaining, _interval = signal.getitimer(signal.ITIMER_REAL)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, saved_timer[0],
+                             saved_timer[1])
+            signal.signal(signal.SIGALRM, saved_handler)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertGreater(remaining, 1.0)
+        self.assertLessEqual(remaining, 12.0)
+        sid2 = self.ask()
+        rc2, out2, err2 = self.f.o_wait(sid2, timeout=1)
+        self.assertEqual(rc2, 4, (out2, err2))
 
 
 if __name__ == "__main__":
