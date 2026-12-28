@@ -1974,10 +1974,13 @@ def _wait_controlled_task(ctx, pane_arg, sid, token_arg, timeout, machine):
     if rec0.get('status') == 'consumed':
         pending_ack = rec0.get('pull_ack')
         if isinstance(pending_ack, dict) and pending_ack.get('target_pane') == pane_arg:
-            ack_machine, ack_rc = ctx._resolve_consumed_ack_machine(machine, pending_ack.get('machine'))
-            if ack_rc is not None:
-                return ack_rc
-            ctx._pull_ack(pending_ack)
+            try:
+                ack_machine, ack_rc = ctx._resolve_consumed_ack_machine(machine, pending_ack.get('machine'))
+                if ack_rc is not None:
+                    return ack_rc
+                ctx._pull_ack(pending_ack)
+            except (Exception, ctx._WaitBudgetExpired):
+                pass
         return ctx.fail(3, 'task not found')
     kind = rec0.get('record_kind')
     if kind not in ('trusted_peer', 'cross_tier_downlink'):
@@ -2207,6 +2210,20 @@ def _wait_budget_for(ctx, deadline, state):
     return WaitBudget(deadline, ctx.time)
 
 
+def _wait_budget_available(ctx, deadline):
+    if deadline is not None and ctx.time.time() >= deadline:
+        return False
+    remaining = getattr(ctx, '_wait_budget_remaining', None)
+    if callable(remaining):
+        try:
+            value = remaining()
+        except Exception:
+            value = None
+        if (isinstance(value, (int, float))
+                and not isinstance(value, bool) and value <= 0):
+            return False
+    return True
+
 def _pull_probe_remaining(ctx, deadline, first_round, state=None):
     return _wait_budget_for(ctx, deadline, state).probe_timeout(first_round)
 
@@ -2352,6 +2369,8 @@ def _pull_ack(ctx, rec):
     """An ACK failure leaves the original bodyless marker available for retry."""
     led = ctx._load_module('hao_ledger', 'ledger.py')
     try:
+        if not _wait_budget_available(ctx, None):
+            return
         if not ctx._pull_authorized(rec):
             return
         ctx._pull_module().exchange(ctx, rec['machine'], 'ack', rec, require_anchor=True)
@@ -2363,7 +2382,7 @@ def _pull_ack(ctx, rec):
             del current['pull_ack']
             return (None, True)
         led.Ledger()._controlled_txn(rec['shortid'], clear)
-    except Exception:
+    except (Exception, ctx._WaitBudgetExpired):
         return
 
 def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, machine):
@@ -2502,6 +2521,15 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
             if code in ('E_CHANNEL_DENIED', 'E_CONTRACT_INVALID'):
                 return ctx._policy_fail(code)
             return ctx._policy_fail('E_TRUST_BINDING')
+    pause_alarm = getattr(ctx, '_pause_wait_alarm', None)
+    if callable(pause_alarm):
+        try:
+            pause_alarm()
+        except Exception:
+            pass
+    if not _wait_budget_available(ctx, deadline):
+        ctx._set_error(f'timeout after {timeout}s')
+        return 4
     try:
         with ctx._trust_mutation_lock():
             if ctx._boundary_mode_state()[0] != 'default':
@@ -2545,7 +2573,11 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
             pass
     out = {'ok': True, 'shortid': sid, 'status': 'done', 'type': 'result', 'card_id': 'res-' + str(rec.get('shortid') or sid), 'reply_to': rec.get('card_id'), 'created_at': ctx._card_iso_from_ts(rec.get('done_at') or ctx.time.time()), 'summary': clean, 'reply_trust': 'trusted', 'via': 'ledger', 'mode': 'ledger', 'role': rec.get('role') or rec.get('target_role'), 'tier': rec.get('tier') or rec.get('target_tier'), 'max_lines': rec.get('max_lines')}
     if pull:
-        ctx._pull_ack(rec)
+        if _wait_budget_available(ctx, deadline):
+            try:
+                ctx._pull_ack(rec)
+            except (Exception, ctx._WaitBudgetExpired):
+                pass
         return ctx._assignment_wait_payload(out, rec)
     try:
         rcpt.rpc_call(entry['command'], {'peer': entry['peer'], 'op': 'close', 'sid': sid, 'ref': rec.get('receipt_ref')}, timeout_s=entry.get('timeout_s', 8.0))
