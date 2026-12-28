@@ -10826,8 +10826,9 @@ def _status_communication(pane, label, machine, caller_probe, info_binding,
                 binding = _status_binding_fields(
                     pane, pane_obj, agent_obj, machine, None).get("binding")
             except Exception:
-                binding = "invalid"
-        if binding != "active":
+                binding = None
+        if binding in ("absent", "unbound", "cleanup", "changed",
+                       "suspended"):
             revoked = _target_binding_revoked(led, pane, machine)
             if revoked is True:
                 base_reason, base_side = "revoked", "target"
@@ -10838,6 +10839,9 @@ def _status_communication(pane, label, machine, caller_probe, info_binding,
                 base_reason, base_side = "session_changed", "target"
             else:
                 base_reason, base_side = "target_unbound", "target"
+        elif binding != "active":
+            base_reason, base_side = "unverified", "target"
+            comm["evidence"] = "unverified"
     if base_reason is not None:
         comm.update({
             "can_say": False, "can_ask": False,
@@ -11321,8 +11325,18 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                     and (cparsed.get("trust_marker") == "trusted"
                          or diag_probe.get("kind") in (
                              "trusted_coordinator", "trusted_handler"))):
+                if (info["trust_state"] == "active"
+                        and info["trust_marker"] == "trusted"):
+                    try:
+                        internal_binding = _status_binding_fields(
+                            pane, pane_obj, ag, machine,
+                            machine_entries).get("binding")
+                    except Exception:
+                        internal_binding = None
+                else:
+                    internal_binding = "absent"
                 info["communication"] = _status_communication(
-                    pane, label, machine, diag_probe, None,
+                    pane, label, machine, diag_probe, internal_binding,
                     pane_obj=pane_obj, agent_obj=ag)
                 info["task_pull"] = _task_pull_status_summary(machine)
     s_info = info
@@ -11503,6 +11517,17 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                 boundary_needed = True
     peer_say = False
     if boundary_needed:
+        canonical_machine, machine_rc, machine_entries = \
+            _resolve_canonical_machine_context(machine, strict=False)
+        if machine_rc:
+            return machine_rc
+        if machine is not None and isinstance(machine_entries, list):
+            enabled_ids = {pid for pid, _lbl in machine_entries}
+            if canonical_machine not in enabled_ids:
+                return fail(
+                    8,
+                    "herdr machine selector did not match one enabled profile")
+        machine = canonical_machine
         caller = _caller_actor(strict=boundary_session)
         if boundary_session and caller.get("unverified"):
             return _policy_fail("E_CALLER_UNKNOWN")
