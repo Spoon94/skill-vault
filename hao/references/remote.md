@@ -112,6 +112,7 @@ O's sender invokes the handler in the adapter pane by running exactly one fixed 
 
 Instead, an administrator-owned Python program can occupy the dedicated adapter pane and accept only that exact three-token command shape, executing `pull.py` with an argv list and never through a shell. Save the following administrator-owned file at an administrator-controlled path (for example `/opt/hao-admin/restricted_pull_loop.py`, mode `0755`, not writable by the executor user) and review it before use. It is a launcher harness only, not a substitute for OS isolation (see [execution boundary](boundary.md#cross-machine-task-boundary)):
 
+```python
 import os
 import re
 import subprocess
@@ -167,7 +168,15 @@ if __name__ == "__main__":
 ```
 To start it in the reserved adapter pane (done by the administrator on the target Herdr host, using the pane's own session before any general commands):
 
-1. Reserve the adapter pane with an empty label, no agent and no `agent_session`, different from the target executor pane, and keep its width at least 80 columns. Read its identifiers privately (read-only Herdr metadata):
+1. Reserve the adapter pane with an empty label, no agent and no `agent_session`, different from the target executor pane, and keep its width at least 80 columns. Read its identifiers privately with read-only Herdr metadata, choosing the command that matches the host where you run it:
+
+   Run on the executor host R itself (local Herdr metadata only, no `--machine` and no cross-machine connection):
+
+   ```bash
+   herdr pane get "$ADAPTER_PANE"
+   ```
+
+   Run on the origin host O to view the remote adapter pane (initiator-side remote view only, never run this from R):
 
    ```bash
    herdr --machine "$MACHINE" pane get "$ADAPTER_PANE"
@@ -200,14 +209,19 @@ python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --machine "$MACHINE" 
 python3 "$CLAUDE_SKILL_DIR/scripts/hao" status "$TARGET" --machine "$MACHINE" --show-trust --json
 ```
 
-On R (run **locally on the executor host**, never from O with `--machine`):
+Run locally on the executor host R (local checks only — every command below on R omits `--machine` and never contacts O or another machine):
 
 ```bash
-# Expect: local executor preflight exit 0, task_pull.state configured_unverified, origin-owned items unverified (pointing to O),
-# executor/pairing_config pass, executor/trust_binding pass for an allowed local target, component versions pass.
+# Local executor preflight (expect exit 0, task_pull.state configured_unverified, origin-owned items unverified pointing to O,
+# executor/pairing_config pass, executor/trust_binding pass for an allowed local target, component versions pass):
 python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --json
+# Local pane metadata inspection on R (local Herdr only):
+herdr pane get "$ADAPTER_PANE"
+```
 
-# Unidirectional check (expect exit 11 with E_ROUTE_DENIED, zero outbound Herdr calls or cross-machine metadata requests):
+Separate negative boundary check (run on R expecting immediate local refusal exit 11 `E_ROUTE_DENIED` before any outbound Herdr call; this command intentionally supplies `--machine` only to verify it is refused without connecting anywhere):
+
+```bash
 python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --machine "$MACHINE" --json
 ```
 
