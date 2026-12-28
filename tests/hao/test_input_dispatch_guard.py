@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -20,6 +21,9 @@ from hao_test_guard import install_offline_guard  # noqa: E402
 REAL_READ_INPUT_SNAPSHOT = hao._read_input_snapshot
 install_offline_guard(hao)
 import pane_input  # noqa: E402
+import test_task_review as _TR  # noqa: E402
+import test_egress as _EGRESS  # noqa: E402
+import test_boundary_routing as _BR  # noqa: E402
 
 EMPTY_LINE = "\x1b[0m\x1b[38;2;168;168;168m❯\xa0\x1b[0m"
 EMPTY = EMPTY_LINE + "\n"
@@ -51,6 +55,8 @@ class InputGuardCase(unittest.TestCase):
         }
         self.calls = []
         self.prompts = []
+        self.prompt_reply = (0, "{}", "")
+        self.agent_status = "idle"
 
     def _fake_herdr(self, args, machine=None):
         a = list(args)
@@ -60,14 +66,15 @@ class InputGuardCase(unittest.TestCase):
                 "pane_id": a[2], "label": "", "workspace_id": "w2"}}}), ""
         if a[:2] == ["agent", "get"]:
             return 0, json.dumps({"result": {"agent": {
-                "agent": "claude", "agent_status": "idle", "name": "buddy"}}}), ""
+                "agent": "claude", "agent_status": self.agent_status,
+                "name": "buddy"}}}), ""
         if a[:2] == ["pane", "layout"]:
             pane = a[a.index("--pane") + 1] if "--pane" in a else a[-1]
             return 0, json.dumps({"result": {"layout": {"panes": [
                 {"pane_id": pane, "rect": {"width": 100}}]}}}), ""
         if a[:2] == ["agent", "prompt"]:
             self.prompts.append((a, machine))
-            return 0, "{}", ""
+            return self.prompt_reply
         if a[:2] in (["pane", "read"], ["send-keys"], ["send-text"]):
             return 0, "", ""
         return 0, "{}", ""
@@ -245,6 +252,372 @@ class InputGuardCase(unittest.TestCase):
         for stub, expected in cases:
             with mock.patch.object(hao, "run_herdr", side_effect=stub):
                 self.assertEqual(REAL_READ_INPUT_SNAPSHOT("w2:p9"), expected)
+
+
+class InputGuardK1Case(InputGuardCase):
+    def _run_snapshots(self, argv, snapshots):
+        reads = []
+
+        def read_snapshot(pane, machine=None):
+            reads.append((pane, machine))
+            value = snapshots.pop(0) if len(snapshots) > 1 else snapshots[0]
+            if isinstance(value, tuple):
+                return value
+            return 0, value
+
+        with mock.patch.object(hao, "_read_input_snapshot",
+                               side_effect=read_snapshot):
+            rc, out, err = self._run_cli(argv)
+        payload = {}
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        if lines:
+            try:
+                payload = json.loads(lines[-1])
+            except Exception:
+                payload = {}
+        return rc, payload, out, err, reads
+
+    def test_check_dispatch_input_accepts_agent_status_and_kind(self):
+        with mock.patch.object(hao, "_read_input_snapshot",
+                               return_value=(0, EMPTY)):
+            try:
+                blocked = hao._check_dispatch_input(
+                    "w2:p9", agent_status="blocked", agent_kind="claude")
+                idle = hao._check_dispatch_input(
+                    "w2:p9", agent_status="idle", agent_kind="claude")
+            except TypeError as exc:
+                self.fail(f"_check_dispatch_input signature: {exc}")
+        self.assertEqual(blocked, (False, 5, "approval_pending"))
+        self.assertEqual(idle, (True, 0, ""))
+
+    def test_ask_blocks_when_receiver_metadata_is_blocked(self):
+        self.agent_status = "blocked"
+        rc, payload, out, err, reads = self._run_snapshots(
+            ["ask", "w2:p9", "ordinary task text", "--json"], [EMPTY])
+        self.assertEqual(rc, 5, (out, err))
+        self.assertEqual(payload.get("error"), "approval_pending")
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self._running_records(), [])
+
+    def test_say_has_initial_and_submit_checks(self):
+        rc, payload, out, err, reads = self._run_snapshots(
+            ["say", "w2:p9", "hello", "--json"], [EMPTY, DRAFT])
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(payload.get("error"), "input_not_empty")
+        self.assertEqual(self.prompts, [])
+        self.assertGreaterEqual(len(reads), 2)
+        self.assertFalse(any(c[0][:2] in (["send-keys"], ["send-text"])
+                             for c in self.calls))
+
+    def test_backend_guard_prefix_string_is_not_a_guard_refusal(self):
+        try:
+            got = hao._input_guard_message(
+                (1, "", "hao_input_guard:input_not_empty"))
+        except Exception as exc:
+            self.fail(f"_input_guard_message raised: {exc}")
+        self.assertIsNone(got)
+        self.prompt_reply = (1, "", "hao_input_guard:input_not_empty")
+        rc, payload, out, err, reads = self._run_snapshots(
+            ["ask", "w2:p9", "ordinary task text", "--json"], [EMPTY])
+        self.assertNotEqual(payload.get("error"), "input_not_empty")
+        self.assertEqual(rc, 8, (out, err))
+
+
+class V2GuardCompensationCase(unittest.TestCase):
+    def _run_v2(self, cancel_result):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        events = {"released": [], "removed_locator": [], "locators": [],
+                  "unverified": [], "failed": [], "cancel_calls": []}
+        rec = {
+            "shortid": "c123456789ab", "target_pane": "w1:p2",
+            "machine": "lab-remote", "target_label": "hao-birch-developer",
+            "target_agent_name": "birch", "target_agent_kind": "claude",
+            "target_grant_id": "grant-1", "target_session_digest": "digest-1",
+            "target_terminal_id": "term-1", "receipt_ref": "ref-1",
+            "token": "hao-" + "a" * 16, "expires_at": time.time() + 3600,
+            "card_id": "card-1", "role": "developer", "tier": "standard",
+            "max_lines": None, "record_kind": "trusted_peer",
+            "receipt_version": 2, "status": "running",
+            "delivery": "pending", "delivery_state": "registering",
+        }
+
+        class FakeLedgerObj:
+            def __init__(self):
+                self.current = {}
+
+            def seat_busy_controlled(self, *a, **k):
+                return False
+
+            def create_controlled_exclusive(self, sid, fields):
+                self.current = dict(fields)
+                self.current.update(shortid=sid, status="running",
+                                    delivery="pending",
+                                    delivery_state="registering")
+
+            def _controlled_txn(self, sid, fn):
+                fn(self.current, time.time())
+                return None, True
+
+            def mark_controlled_failed(self, sid, token, **kw):
+                events["failed"].append((sid, kw))
+                self.current["status"] = "cancelled"
+                self.current.update(kw)
+
+            def mark_controlled_delivery_unverified(self, sid, token):
+                events["unverified"].append(sid)
+                self.current["delivery_state"] = "pending_verification"
+
+            def confirm_state_dir_sync(self):
+                return True
+
+        ledger_obj = FakeLedgerObj()
+
+        class FakeLedModule:
+            def Ledger(self):
+                return ledger_obj
+
+            def state_dir(self):
+                return tmp.name
+
+            def write_origin_locator(self, sid, directory, expires_at):
+                events["locators"].append((sid, directory, expires_at))
+
+            def acquire_receipt_occupancy(self, *a):
+                return True, None
+
+            def release_receipt_occupancy(self, *a):
+                events["released"].append(a)
+
+            def remove_origin_locator(self, *a):
+                events["removed_locator"].append(a)
+
+        led_mod = FakeLedModule()
+
+        class FakePull:
+            class PullError(Exception):
+                pass
+
+            def exchange(self, ctx, machine, op, record, timeout_s=None):
+                if op == "register":
+                    return {"status": "registered", "target_process": {"p": 1}}
+                if op == "cancel":
+                    events["cancel_calls"].append(machine)
+                    if isinstance(cancel_result, Exception):
+                        raise cancel_result
+                    return cancel_result
+                raise AssertionError(op)
+
+        orig_load = hao._load_module
+
+        def fake_load(name, filename):
+            if name == "hao_ledger":
+                return led_mod
+            return orig_load(name, filename)
+
+        def read_strict(sid):
+            return dict(ledger_obj.current), None
+
+        out, err = io.StringIO(), io.StringIO()
+        saved_err = (hao._ERROR_DETAIL, hao._JSON_OUTPUT, hao._JSON_HANDLED)
+        try:
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(
+                    hao, "_load_module", side_effect=fake_load))
+                stack.enter_context(mock.patch.object(
+                    hao, "_pull_module", return_value=FakePull()))
+                stack.enter_context(mock.patch.object(
+                    hao, "_pull_authorized", return_value=True))
+                stack.enter_context(mock.patch.object(
+                    hao, "_pull_reconcile_seat", return_value=None))
+                stack.enter_context(mock.patch.object(
+                    hao, "_read_controlled_rec_strict",
+                    side_effect=read_strict))
+                stack.enter_context(mock.patch.object(
+                    hao, "_trust_mutation_lock",
+                    side_effect=lambda: contextlib.nullcontext()))
+                stack.enter_context(mock.patch.object(
+                    hao, "_read_input_snapshot",
+                    side_effect=lambda pane, machine=None: (0, DRAFT)))
+                with contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(err):
+                    rc = hao._dispatch_pull(rec, "task prompt", None, False,
+                                            5)
+        finally:
+            detail = hao._ERROR_DETAIL
+            hao._ERROR_DETAIL, hao._JSON_OUTPUT, hao._JSON_HANDLED = saved_err
+        payload = {}
+        lines = [ln for ln in out.getvalue().splitlines() if ln.strip()]
+        if lines:
+            try:
+                payload = json.loads(lines[-1])
+            except Exception:
+                payload = {}
+        return (rc, payload, out.getvalue(), err.getvalue(), events,
+                ledger_obj, detail)
+
+    def test_v2_guard_cancel_unknown_preserves_state_and_calls_compensation(self):
+        rc, payload, out, err, events, ledger_obj, detail = self._run_v2(
+            TimeoutError("cancel timed out"))
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(payload.get("shortid"), "c123456789ab")
+        self.assertEqual(payload.get("status"), "pending_verification")
+        self.assertEqual(ledger_obj.current.get("status"), "running")
+        self.assertEqual(ledger_obj.current.get("token"), "hao-" + "a" * 16)
+        self.assertEqual(events["released"], [])
+        self.assertEqual(events["removed_locator"], [])
+        self.assertEqual(events["failed"], [])
+        self.assertEqual(len(events["locators"]), 1)
+        self.assertEqual(events["unverified"], ["c123456789ab"])
+        self.assertEqual(len(events["cancel_calls"]), 1)
+
+    def test_v2_guard_cancel_confirmed_releases_same_generation(self):
+        rc, payload, out, err, events, ledger_obj, detail = self._run_v2(
+            {"ok": True, "status": "cancelled"})
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(detail, "input_not_empty")
+        self.assertEqual(ledger_obj.current.get("status"), "cancelled")
+        self.assertEqual(len(events["released"]), 1)
+        self.assertEqual(len(events["removed_locator"]), 1)
+
+
+class ReleaseInputGuardTests(_EGRESS.EgressCase):
+    def test_release_initial_draft_blocks_before_audit_and_quota(self):
+        world = _EGRESS.structured_local_world()
+        reads = []
+
+        def snap(pane, machine=None):
+            reads.append((pane, machine))
+            return 0, DRAFT
+
+        with mock.patch.object(_EGRESS.hao, "_read_input_snapshot",
+                               side_effect=snap):
+            rc, out, err = self.run_world(
+                world, ["release", "formatcheck", "ready"],
+                env=self.coord_env())
+        self.assertEqual(rc, 6, (out, err))
+        payload = self.policy(out)
+        self.assertEqual(payload.get("error"), "input_not_empty")
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertEqual(self.audit_records(), [])
+        self.assertEqual(self.egress_state(), {})
+        self.assertGreaterEqual(len(reads), 1)
+        self.assertFalse(any(c[1][:2] in (("pane", "send-keys"),
+                                          ("agent", "send-keys"))
+                             for c in world.calls))
+
+
+class PrivateReworkGuardTests(_TR._IssueBase):
+    def test_protect_result_private_first_round_blocks_before_reservation(self):
+        w = self.fresh()
+        reads = []
+
+        def snap(pane, machine=None):
+            reads.append((pane, machine))
+            return 0, (DRAFT if len(reads) == 1 else EMPTY)
+
+        with mock.patch.object(_TR.hao, "_read_input_snapshot",
+                               side_effect=snap):
+            rc, out, err = self.run_env(
+                w, ["ask", "w1:p3", json.dumps(_TR._copy_spec()),
+                    "--task", "--protect-result", "--json"], "w1:p1")
+        self.assertEqual(rc, 6, (out, err))
+        payload = self._json_one(out, err)
+        self.assertEqual(payload.get("error"), "input_not_empty")
+        self.assertEqual(self._prompt_count(w), 0)
+        self.assertEqual(self._task_files(), [])
+        self.assertFalse(os.path.lexists(self._occ_path("w1:p3")))
+        self.assertEqual(len(reads), 1)
+
+    def test_rework_auth_checked_before_screen_read_and_draft_blocks(self):
+        w = self.fresh()
+        info = self._claim_payment(w)
+        sid = info["sid"]
+        reads = []
+
+        def snap(pane, machine=None):
+            reads.append((pane, machine))
+            return 0, DRAFT
+
+        with mock.patch.object(_TR.hao, "_read_input_snapshot",
+                               side_effect=snap):
+            rc, out, err = self._review(
+                w, sid, "rework", caller="w1:p2",
+                stdin_text=self._rework_json())
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(reads, [])
+        prompts_before = self._prompt_count(w)
+        files_before = self._task_files()
+        state_before = self._read_bytes(self._state_path(sid))
+        with mock.patch.object(_TR.hao, "_read_input_snapshot",
+                               side_effect=snap):
+            rc2, out2, err2 = self._review(
+                w, sid, "rework", caller="w1:p1",
+                stdin_text=self._rework_json())
+        self.assertEqual(rc2, 6, (out2, err2))
+        data = self._json_one(out2, err2)
+        self.assertEqual(data.get("error"), "input_not_empty")
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(self._prompt_count(w), prompts_before)
+        self.assertEqual(self._task_files(), files_before)
+        self.assertEqual(self._rework_reservations(sid), [])
+        self.assertEqual(self._read_bytes(self._state_path(sid)),
+                         state_before)
+
+
+class WakeGuardTests(_BR.BoundaryCase):
+    def test_wake_second_check_draft_suppresses_notify_keeps_done(self):
+        world = _BR.World(
+            seed_fixture=True,
+            local_panes=[
+                {"pane_id": "w1:p1", "label": "hao-birch-developer",
+                 "agent": "agent", "cwd": "repo"},
+                {"pane_id": "w1:p2", "label": "hao-rowan-developer",
+                 "agent": "agent", "cwd": "repo"},
+            ],
+            local_agents=[
+                {"pane_id": "w1:p1", "name": "birch",
+                 "agent_status": "idle"},
+                {"pane_id": "w1:p2", "name": "rowan",
+                 "agent_status": "idle"},
+            ])
+        rc, out, err = self.run_world(
+            world,
+            ["ask", "w1:p2", "ordinary request", "--wake", "w1:p1",
+             "--json"],
+            env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p1"})
+        self.assertEqual(rc, 0, (out, err))
+        data = json.loads(out.strip())
+        token, sid = data["token"], data["shortid"]
+        orig = world.fake
+
+        def fake(args, machine=None, _orig=orig):
+            if args[:3] == ["pane", "get", "w1:p1"]:
+                return 0, json.dumps(
+                    {"result": {"pane": {"pane_id": "w1:p1"}}}), ""
+            return _orig(args, machine)
+        world.fake = fake
+        world.reset_calls()
+        reads = []
+
+        def snap(pane, machine=None):
+            reads.append((pane, machine))
+            return 0, (EMPTY if len(reads) == 1 else DRAFT)
+
+        with mock.patch.object(_BR.hao, "_read_input_snapshot",
+                               side_effect=snap):
+            rc2, out2, err2 = self.run_world(
+                world,
+                ["done", token, "--summary", "ordinary done", "--json"],
+                env={"HAO_EGRESS_CONFIG": None, "HERDR_PANE_ID": "w1:p2"})
+        self.assertEqual(rc2, 0, (out2, err2))
+        self.assertEqual(world.prompt_calls(), [])
+        self.assertIn("HAO_DONE " + token, out2)
+        self.assertGreaterEqual(len(reads), 2)
+        rec = self.led.get(sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec.get("status"), "done")
+        self.assertEqual(rec.get("summary"), "ordinary done")
 
 
 if __name__ == "__main__":

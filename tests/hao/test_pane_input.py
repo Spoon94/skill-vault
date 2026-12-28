@@ -63,6 +63,95 @@ class TestPaneInputParser(unittest.TestCase):
         self.assertEqual(by_char["g"], (False, True))
 
 
+class TestPaneInputHardening(unittest.TestCase):
+    def _check(self, text, kind, safe, reason, **kwargs):
+        got = pane_input.classify_visible_ansi(text, **kwargs)
+        self.assertEqual(got, {"kind": kind, "safe_to_send": safe,
+                               "reason": reason})
+
+    def test_grey_same_prefix_draft_and_exact_placeholders(self):
+        self._check("❯ \x1b[2mAsk my draft\x1b[0m\n",
+                    "unknown", False, "unverified_screen")
+        self._check("❯ \x1b[2mAsk draft tomorrow\x1b[0m\n",
+                    "unknown", False, "unverified_screen")
+        self._check("❯ \x1b[2mAsk anything\x1b[0m\n",
+                    "placeholder", True, "prompt_placeholder")
+        self._check("❯ \x1b[2mAsk Codex to do anything\x1b[0m...\n",
+                    "placeholder", True, "prompt_placeholder")
+        self._check("❯ \x1b[2mAsk anything.\x1b[0m\n",
+                    "unknown", False, "unverified_screen")
+        self._check("❯ \x1b[2mAsk anything\x1b[0m\x1b[2m extra\x1b[0m\n",
+                    "unknown", False, "unverified_screen")
+        self._check("❯ \x1b[2mhello.\x1b[0m\n",
+                    "unknown", False, "unverified_screen")
+        self._check("❯ hello.\n", "draft", False, "unsent_text")
+
+    def test_cross_line_warning_boxes_and_multiple_candidates(self):
+        for text in (
+                "❯\xa0\nDRAFT\n",
+                "❯ \nWARNING: terminal output\n",
+                "❯ \nDRAFT\n❯ \n",
+                "────────────\n❯ \nDRAFT\n────────────\n",
+                "────────────\n❯ \x1b[2mAsk anything\x1b[0m\n"
+                "DRAFT\n────────────\n",
+                "│ ❯\n",
+        ):
+            with self.subTest(text=text):
+                got = pane_input.classify_visible_ansi(text)
+                self.assertIs(got["safe_to_send"], False, got)
+                self.assertIn(got["kind"], ("draft", "unknown"), got)
+        self._check("╭──────────╮\n│ ❯        │\n╰──────────╯\n",
+                    "empty", True, "prompt_empty")
+        self._check("╭──────────╮\n│ ❯ \x1b[2mAsk anything\x1b[0m │\n"
+                    "╰──────────╯\n",
+                    "placeholder", True, "prompt_placeholder")
+
+    def test_sgr_background_groups_and_invalid_or_unsafe_sequences(self):
+        ok, lines = pane_input.parse_ansi_lines(
+            "\x1b[48;2;2;2;2mhi\x1b[0m")
+        self.assertTrue(ok)
+        for ch, dim, grey in lines[0]:
+            self.assertFalse(dim, ch)
+            self.assertFalse(grey, ch)
+        ok2, lines2 = pane_input.parse_ansi_lines(
+            "\x1b[48;5;2mhi\x1b[0m")
+        self.assertTrue(ok2)
+        for ch, dim, grey in lines2[0]:
+            self.assertFalse(dim, ch)
+            self.assertFalse(grey, ch)
+        self._check("❯ \x1b[48;2;2;2;2mhello\x1b[0m\n",
+                    "draft", False, "unsent_text")
+        self._check("❯ \x1b[48;5;2mhello\x1b[0m\n",
+                    "draft", False, "unsent_text")
+        for bad in (
+                "\x1b[38;5;999mhi",
+                "\x1b[48;5;256mhi",
+                "\x1b[38;2;1;2mhi",
+                "\x1b[48;2;1;2mhi",
+                "\x1b[38;5mhi",
+                "\x1b[38mhi",
+                "\x1b[38;2;999;0;0mhi",
+                "❯\x1b[K\n",
+                "❯\x1b[2K\n",
+                "\x1b[?25l❯\n",
+                "❯ \u200b\n",
+        ):
+            with self.subTest(bad=repr(bad)):
+                self.assertEqual(pane_input.parse_ansi_lines(bad),
+                                 (False, None))
+        got = pane_input.classify_visible_ansi("❯ \u200b\n")
+        self.assertIs(got["safe_to_send"], False, got)
+        self.assertEqual(got["kind"], "unknown")
+
+    def test_agent_status_kind_and_history_approval_word(self):
+        self._check("❯\n", "approval", False, "approval_modal",
+                    agent_status="blocked", agent_kind="codex")
+        self._check("older approval status line\n\n❯\n",
+                    "empty", True, "prompt_empty")
+        self._check("❯\n", "empty", True, "prompt_empty",
+                    agent_status="idle", agent_kind="claude")
+
+
 if __name__ == "__main__":
     unittest.main()
 
