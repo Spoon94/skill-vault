@@ -18,10 +18,6 @@ BOUNDARY = TEAM / "references" / "boundary-gate.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
 # Exact hao/ paths allowed in this issue-52 PR while it touches hao-team/.
 # Guard still rejects unrelated hao/ changes; restored to set() after merge.
-# Exact hao/ paths allowed in this issue-52 PR while it touches hao-team/.
-# Guard still rejects unrelated hao/ changes; restored to set() after merge.
-# Exact hao/ paths allowed in this issue-52 PR while it touches hao-team/.
-# Guard still rejects unrelated hao/ changes; restored to set() after merge.
 ALLOWED_HAO = {
     'hao/CHANGELOG.md',
     'hao/README.md',
@@ -34,6 +30,7 @@ ALLOWED_HAO = {
     'hao/scripts/diagnostics.py',
     'hao/scripts/dispatch_plan.py',
     'hao/scripts/hao',
+    'hao/scripts/ledger.py',
     'hao/scripts/names.py',
     'hao/scripts/pane_input.py',
     'hao/scripts/pull.py',
