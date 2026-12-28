@@ -65,3 +65,52 @@ class TestPaneInputParser(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPaneInputClassifier(unittest.TestCase):
+    def _check(self, text, kind, safe, reason, **kwargs):
+        got = pane_input.classify_visible_ansi(text, **kwargs)
+        self.assertEqual(got, {"kind": kind, "safe_to_send": safe,
+                               "reason": reason})
+        self.assertEqual(set(got), {"kind", "safe_to_send", "reason"})
+
+    def test_required_real_ansi_samples(self):
+        self._check(CLAUDE_EMPTY, "empty", True, "prompt_empty")
+        self._check(CLAUDE_DRAFT, "draft", False, "unsent_text")
+        self._check(CODEX_PLACEHOLDER, "placeholder", True,
+                    "prompt_placeholder")
+        self._check(AGY_EMPTY, "empty", True, "prompt_empty")
+        self._check("❯\xa0 a\n", "draft", False, "unsent_text")
+        self._check("❯ \x1b[2msecret note\x1b[0m\n",
+                    "unknown", False, "unverified_screen")
+        self._check("❯ \n", "empty", True, "prompt_empty")
+        self._check("❯\n", "empty", True, "prompt_empty")
+
+    def test_approval_modal_and_blocked_status(self):
+        modal = ("Do you want to proceed?\n"
+                 "❯ 1. Yes\n  2. No\n")
+        self._check(modal, "approval", False, "approval_modal")
+        self._check("❯\n", "approval", False, "approval_modal",
+                    agent_status="blocked")
+        for line in ("(y/n)", "[Y/n]", "Approve this action",
+                     "1. yes\n2. no", "Enter to confirm"):
+            with self.subTest(line=line):
+                self._check(line + "\n❯\n", "approval", False,
+                            "approval_modal")
+
+    def test_real_status_lines_not_approval(self):
+        status = ("⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+                  "· esc to interrupt\n❯\n")
+        self._check(status, "empty", True, "prompt_empty")
+
+    def test_empty_logs_and_invalid_shapes_unknown(self):
+        for text in ("", "just logs\nno prompt here\n",
+                     "text only\n", None):
+            if text is None:
+                self._check(text, "unknown", False, "unverified_screen")
+            else:
+                self._check(text, "unknown", False, "unverified_screen")
+
+    def test_prompt_line_must_be_in_bottom_16_lines(self):
+        text = "❯\n" + "\n".join(f"log line {i}" for i in range(17))
+        self._check(text, "unknown", False, "unverified_screen")
