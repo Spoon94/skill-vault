@@ -60,7 +60,7 @@ python3 "$CLAUDE_SKILL_DIR/scripts/hao" say "$PANE" "$MESSAGE" --machine "$MACHI
 1. A human prepares an enabled Herdr 0.9.5 profile on O and verifies the canonical machine ID, clocks and target identity. An administrator must provision both installations. The skill does not install or pair a remote host automatically. Grant the named, online `#trusted` executor from O using the human trust procedure. Keep the executor at least 80 columns wide. Confirm the grant, live session and terminal still match.
 2. Reserve a separate R adapter pane with an empty label and no agent or agent session. Record its actual pane ID and `terminal_id` on both sides. Restrict its launcher to the administrator-owned Python interpreter, the fixed absolute path ending in `/scripts/pull.py` and one encoded argument. Use a normalized path with only letters, digits, underscores, dots, hyphens and slashes. Pin PATH, the script and the domain outside executor control. A general-purpose shell is unsafe here. Verify the adapter can run the handler and return one intact ASCII response line via `recent-unwrapped`.
 3. Use separate, initialized [trust domains D](boundary.md#trust-domain-store-migration-and-diagnostics-issue-48) on O and R. R's adapter and executor use the same R domain. Each D needs its own valid `.domain` manifest. Place `herdr-pull.json` directly in each D. Require effective-user ownership, mode 0700 directories and regular 0600 files without symlinks. Pin the domains in the deployment. Changing the task directory must leave the domain unchanged.
-4. Generate a distinct random 32-byte key per pair and provision the same 64 lowercase hexadecimal digits privately at both ends. The placeholders below deliberately fail validation. Replace the synthetic identifiers with verified values. Keep the key out of commands, environment variables, cards, transcripts and version control. Do not add fields or reuse keys across peers.
+4. No shared key or HMAC secret is generated or configured. Users and agents never generate, exchange, hold or rotate a dual-end key for `hao`. `herdr-pull.json` contains only non-secret adapter routing coordinates, peer/script paths and executor target allowlists; the closed schema rejects any `key` field. Replace the synthetic identifiers below with verified local values and keep fields exact.
 
 O's file maps the canonical machine ID to R's peer and adapter.
 
@@ -74,8 +74,7 @@ O's file maps the canonical machine ID to R's peer and adapter.
       "peer": "target-r",
       "adapter_pane": "w9:p8",
       "adapter_terminal_id": "term-helper",
-      "script": "/opt/hao/scripts/pull.py",
-      "key": "<pair-key>"
+      "script": "/opt/hao/scripts/pull.py"
     }
   }
 }
@@ -93,8 +92,9 @@ R's file maps O's peer to the same machine ID and adapter, with an explicit allo
       "machine": "lab-id",
       "adapter_pane": "w9:p8",
       "adapter_terminal_id": "term-helper",
-      "targets": ["w9:p2"],
-      "key": "<pair-key>"
+      "targets": [
+        "w9:p2"
+      ]
     }
   }
 }
@@ -102,9 +102,16 @@ R's file maps O's peer to the same machine ID and adapter, with an explicit allo
 
 O initiates all five operations through Herdr `pane run` and `pane read` on the adapter. The handler accepts only `register`, `status`, `fetch`, `ack` and `cancel`. The business prompt goes separately to the executor. Keep ordinary v1 pairings in separate domains and resolve any in-flight v1 work before switching. R needs no return profile or outbound RPC. Enforce the [execution boundary](boundary.md#cross-machine-task-boundary) before enabling this route. Stop if the adapter, key, domain or outbound restrictions cannot be isolated.
 
+How receipt origin and task attribution are verified without shared keys (keyless pull v2): `pull.py` contains no HMAC and no shared-key handling; `herdr-pull.json` is non-secret adapter routing metadata only (adapter pane ID and `adapter_terminal_id`, peer/`script` path, and executor `targets` allowlist). Its closed schema rejects any `key` field, so legacy key-pairing files must have their `key` entry removed (or be rewritten from the examples above) before use. Source, freshness and task binding are established together by:
+- Herdr transport and pane identity: O exchanges frames over Herdr `pane run` and bounded `pane read --source recent-unwrapped` on the dedicated adapter pane on target host `M` (no SSH/SCP or custom socket transport inside `hao`, and no ordinary agent-pane text is ever trusted as a receipt). Inside R's adapter process, `HERDR_PANE_ID` must equal the pinned `adapter_pane`, local read-only `pane get` must confirm matching `pane_id`, pinned `adapter_terminal_id`, empty label, and no agent or agent session, and target pane must differ from adapter pane.
+- Existing origin and target trust: on O, `exchange` requires an active `trusted_coordinator` caller (`_caller_actor(strict=True)`), matching caller grant/pane/process generation, controlled domain and target binding checks (`target_binding_key`/`target_grant_id`), and target `#trusted` label/name/session/terminal digests (`_TARGET`); on R, `_live` re-verifies live target label, session digest, terminal and process generation on register/status/fetch via local Herdr metadata and process checks.
+- Per-task private capability and replay/freshness checks: each task has its own random 32-hex `receipt_ref` (`ref`, stored in O's private 0600 task record, never placed in agent prompts). R records `ref` at registration and requires `reg["ref"] == data["ref"]` plus exact field binding equality on subsequent `status`/`fetch`/`ack`/`cancel` operations. Single-use 32-hex `nonce`s are recorded on R with expiry pruning, `deadline`/`expires_at` expiries are enforced, and responses carry `request_hash` (SHA-256 of the exact request frame bytes) which O checks along with exact single-line `HAO_PULL_V2:<nonce>:` framing and canonical JSON round-trip equality.
+- Approved-summary hygiene and state machine: only `done --summary-stdin --share-result` stages a summary (`share=True` mandatory, non-TTY stdin), and `_share` checks run on both R staging and O fetch (non-empty, <= 4000 chars, no `receipt_ref` or `HAO_DONE` marker, sanitizer no-op, root-secret scan, final egress check plus SHA-256 body digest equality). Single-claim transitions (`registered` -> `ready` -> `acked`, or `cancelled`) refuse repeat claim; `ack` removes the staged summary from R's registry.
+- Explicit protection boundary: base64url frames are an encoding, not encryption. Approved summaries are already cleared for sharing by `--share-result`, and cross-machine pull explicitly refuses protected/private result policies (`--protect-result` is refused remotely with exit 11), so protected bodies never cross and never enter adapter or agent scrollback. Any residual exposure on a shared-UID host (another local process reading adapter-pane scrollback could see approved frames and per-task `ref` for that one task's approved summary, and can inject terminal input if not confined) is bounded by OS account/pane isolation, single-use nonces, `request_hash` and live process checks; do not treat adapter scrollback confidentiality as established without OS-level isolation.
+
 ## Minimal restricted adapter launcher and first-run checks
 
-The steps below explain how an administrator brings up the paired v2 path described in items 1-4 above before running the synthetic checklist. The administrator provisions all private pairing material locally on each host; preflight and public feedback only report pass, gaps and next steps, never configuration values or keys. Ordinary terminal panes, legacy v1 question pairing (`receipt-pairings.json`), and simulated or stub successes never count as positive cross-machine evidence.
+The steps below explain how an administrator brings up the paired v2 path described in items 1-4 above before running the synthetic checklist. The administrator provisions non-secret adapter routing configuration locally on each host (no shared key exists); preflight and public feedback only report pass, gaps and next steps, never configuration values or private task capabilities. Ordinary terminal panes, legacy v1 question pairing (`receipt-pairings.json`), and simulated or stub successes never count as positive cross-machine evidence.
 
 ### Minimal restricted adapter launcher example
 
@@ -184,7 +191,7 @@ To start it in the reserved adapter pane (done by the administrator on the targe
 
    Check `.result.pane.pane_id` equals `ADAPTER_PANE` and record `.result.pane.terminal_id` as `adapter_terminal_id` for both local `herdr-pull.json` files. Confirm `herdr` is on the pane's PATH so the handler's local `pane get` check works.
 
-2. Pin non-secret environment for the pane in the administrator session before starting the loop: `HAO_TRUST_DIR` and `HAO_TRUST_DOMAIN` pointing to R's local trust domain `D` (the same `D` the executor's `hao` uses), and a pinned `PATH` containing the administrator-approved `python3` and `herdr` locations. Confirm `HERDR_PANE_ID` in that pane equals `ADAPTER_PANE` (Herdr sets `HERDR_PANE_ID` for processes in the pane; the loop refuses to run if it does not match). Never place the 64-hex pairing key or raw request/response frames in environment variables or shell history.
+2. Pin non-secret environment for the pane in the administrator session before starting the loop: `HAO_TRUST_DIR` and `HAO_TRUST_DOMAIN` pointing to R's local trust domain `D` (the same `D` the executor's `hao` uses), and a pinned `PATH` containing the administrator-approved `python3` and `herdr` locations. Confirm `HERDR_PANE_ID` in that pane equals `ADAPTER_PANE` (Herdr sets `HERDR_PANE_ID` for processes in the pane; the loop refuses to run if it does not match). Never place raw request/response frames (which carry per-task capabilities) in environment variables or shell history.
 
 3. Start only the loop in that pane (replace placeholders with verified local values, never secrets):
 
@@ -192,9 +199,9 @@ To start it in the reserved adapter pane (done by the administrator on the targe
    python3 /opt/hao-admin/restricted_pull_loop.py "/abs/path/to/scripts/pull.py" "$ADAPTER_PANE"
    ```
 
-   The loop never spawns a shell, accepts only `python3 <exact SCRIPT> <single base64url frame>`, runs `pull.py` with the administrator Python interpreter (`sys.executable`), and writes only handler stdout to the pane. On malformed input or a `HERDR_PANE_ID` mismatch it prints `PULL_LOOP_REJECTED` (which does not start with `HAO_PULL_V2:` and is ignored by O's response matcher). Do not test the adapter by typing made-up or keyless frames: `pull.py` fails closed with exit 11 and no output frame for invalid or badly authenticated input by design. The first real authenticated adapter exchange is the `register` operation inside the synthetic `ask --task` run below once private pairing is in place.
+   The loop never spawns a shell, accepts only `python3 <exact SCRIPT> <single base64url frame>`, runs `pull.py` with the administrator Python interpreter (`sys.executable`), and writes only handler stdout to the pane. On malformed input or a `HERDR_PANE_ID` mismatch it prints `PULL_LOOP_REJECTED` (which does not start with `HAO_PULL_V2:` and is ignored by O's response matcher). Do not test the adapter by typing made-up or malformed frames: `pull.py` fails closed with exit 11 and no output frame for malformed, non-canonical, replayed or mismatched input by design. The first real end-to-end adapter exchange is the `register` operation inside the synthetic `ask --task` run below once non-secret adapter routing configuration is in place.
 
-4. Provision `herdr-pull.json` privately in `D` on O and R using the structure shown above (distinct 0700 domain directories, 0600 non-symlink files owned by the effective user, non-empty closed-schema `remotes`/`origins`, one shared random 64-hex key per pair). Write the file with an administrator editor or atomic private writer; never `echo` the key on a shell command line. Re-run read-only preflight after writing the files.
+4. Provision `herdr-pull.json` locally in `D` on O and R using the keyless structure shown above (distinct 0700 domain directories, 0600 non-symlink files owned by the effective user, non-empty closed-schema `remotes`/`origins` with no `key` field). Write the file with an administrator editor or atomic private writer. Re-run read-only preflight after writing the files.
 
 ### Two-end local checks and version / direction verification
 
@@ -248,7 +255,7 @@ herdr --version
 python3 --version
 ```
 
-If any digest differs, install or sync the identical skill revision on both hosts before starting acceptance. These checks verify version and direction only; keys and private pairing files stay private between the administrator and each host's local domain `D`. After both preflights and these checks pass on the real pairing, continue with the synthetic dispatch below to obtain real cross-machine positive evidence.
+If any digest differs, install or sync the identical skill revision on both hosts before starting acceptance. These checks verify version and direction only; local routing configuration stays on each host's domain `D` and never contains a shared secret. After both preflights and these checks pass on the real pairing, continue with the synthetic dispatch below to obtain real cross-machine positive evidence.
 
 ### Two-machine synthetic acceptance checklist
 
@@ -309,7 +316,7 @@ Diagnostic combinations distinguish ordinary questions from v2 tasks without cha
 | Only v2 (`herdr-pull.json`) | v1 question status as before (remote v1-unpaired target reports `receipt_not_paired`) | `configured_unverified` (`end_to_end` stays `unverified`) |
 | Both v1 and v2 | v1 question status as before | `configured_unverified` (`end_to_end` stays `unverified`) |
 
-Invalid `herdr-pull.json` (wrong permissions, symlink, malformed JSON, unknown fields, bad version or key) reports `task_pull.state: "invalid"` and `origin/pairing_config` `status: "fail"` with reason `config_invalid`.
+Invalid `herdr-pull.json` (wrong permissions, symlink, malformed JSON, unknown fields such as a legacy `key` field, or bad version) reports `task_pull.state: "invalid"` and `origin/pairing_config` `status: "fail"` with reason `config_invalid`.
 
 #### Four pairing combinations and unknown-registration rule (isolated fixture reference)
 
@@ -358,7 +365,7 @@ python3 "$CLAUDE_SKILL_DIR/scripts/hao" review "$SID" show --json
 - [ ] **Disconnect during registration.** Lose the registration reply. Expect `registration_unverified` and zero business prompts. Preserve the original ID and reservation. Cancel the original registration from O or wait for expiry. A wait cannot deliver a missing prompt. Adapter layout and width checks run before local task creation, so a failure there creates no record or seat. Origin-locator write failures before registration are rolled back locally without calling remote `cancel`; if that local terminal write cannot be confirmed on disk, the original `shortid`, locator and seat stay reserved for explicit recovery. Errors once `pane run` has been attempted remain `registration_unverified`.
 - [ ] **Disconnect after prompt delivery.** Expect `pending_verification`. Check the original task with the same wait command. While it still owns the seat, another dispatch must fail busy (6) without a second prompt. When non-delivery is definite, verify cancellation of the original registration before any new dispatch. A wait timeout (4) leaves the claim open. After a lost fetch response, retry wait on the original ID. Never retry by issuing a fresh ask.
 - [ ] **Lose the acknowledgment.** Repeat wait with the original pane and canonical machine ID. A consumed task returns 3 without repeating the body and can retry a pending acknowledgment. Verify only one claim. A changed adapter terminal, replaced executor process or revoked grant must block delivery.
-- [ ] **Inspect exposure.** Use a separate synthetic canary excluded from the approved result. Inspect both hosts' scrollback, adapter frames including decoded payloads, command echoes, shell history, recordings, shared logs and telemetry locally. Verify no excluded material, pairing key or origin task token appears. On a separate synthetic request, add `--protect-result` to the remote task flags. Expect exit 11 with zero registrations, prompts or claims. Do not copy frames or transcripts into the report. Mark any unobserved check unverified.
+- [ ] **Inspect exposure.** Use a separate synthetic canary excluded from the approved result. Inspect both hosts' scrollback, adapter frames including decoded payloads, command echoes, shell history, recordings, shared logs and telemetry locally. Verify no excluded protected material or private origin task token appears; no shared pairing key exists to leak. On a separate synthetic request, add `--protect-result` to the remote task flags. Expect exit 11 with zero registrations, prompts or claims. Do not copy frames or transcripts into the report. Mark any unobserved check unverified.
 
 ## Legacy sensitive frames across machines
 

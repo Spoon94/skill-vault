@@ -4,6 +4,7 @@
 
 ## 2026-12-27 · #51 unified task cards and review lifecycle (pending merge)
 
+- Remove the custom dual-end HMAC shared-key pairing from pull transport and config schema (`key` fields are rejected); verify receipts over Herdr using pinned adapter/target pane metadata, existing trust bindings, per-task private receipt capabilities, nonces/deadlines and request hashes.
 - Validate task fields before dispatch and keep constraints visible across allowed routes. Add seven templates and examples for reconciling payments and reviewing announcements.
 - Check controlled seat occupancy across task directories in the same trust domain. Release the executor at delivery and exclude expired work from the running list.
 - Pull approved, sanitized task results over Herdr from the originating coordinator. Require an explicitly paired adapter. Keep protected results local and return only a handle. Physical two-machine verification is pending.
