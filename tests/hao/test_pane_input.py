@@ -1,0 +1,67 @@
+"""Pure parser and classifier tests for pane input state."""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "hao", "scripts"))
+import pane_input  # noqa: E402
+
+CLAUDE_EMPTY = "\x1b[0m\x1b[38;2;168;168;168m❯\xa0\x1b[0m"
+CLAUDE_DRAFT = CLAUDE_EMPTY + "\x1b[38;2;248;248;242mhello world\x1b[0m"
+CODEX_PLACEHOLDER = (
+    "\x1b[0m\x1b[1m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m›\x1b[0m"
+    "\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m \x1b[0m"
+    "\x1b[2m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+    "Ask Codex to do anything\x1b[0m...")
+AGY_EMPTY = "\x1b[0m\x1b[38;5;12m>\x1b[0m"
+
+
+class TestPaneInputParser(unittest.TestCase):
+    def test_parse_claude_empty_line(self):
+        ok, lines = pane_input.parse_ansi_lines(CLAUDE_EMPTY)
+        self.assertTrue(ok)
+        self.assertEqual(len(lines), 1)
+        chars = lines[0]
+        self.assertEqual("".join(c[0] for c in chars), "❯\xa0")
+        self.assertEqual(chars[0][0], "❯")
+        self.assertTrue(chars[0][2])
+        self.assertFalse(chars[0][1])
+
+    def test_parse_codex_placeholder_styles(self):
+        ok, lines = pane_input.parse_ansi_lines(CODEX_PLACEHOLDER)
+        self.assertTrue(ok)
+        flat = [item for line in lines for item in line]
+        text = "".join(item[0] for item in flat)
+        self.assertIn("Ask Codex to do anything", text)
+        for ch, dim, grey in flat:
+            if ch in "AskCodex":
+                self.assertTrue(dim)
+                self.assertTrue(grey)
+
+    def test_parse_plain_and_unknown_escapes(self):
+        ok, lines = pane_input.parse_ansi_lines("❯ \n")
+        self.assertTrue(ok)
+        self.assertEqual("".join(c[0] for c in lines[0]), "❯ ")
+        ok, lines = pane_input.parse_ansi_lines(AGY_EMPTY)
+        self.assertTrue(ok)
+        self.assertEqual("".join(c[0] for c in lines[0]), ">")
+        for bad in (None, "", 123, "x" * 131073, "a\rb",
+                    "\x1b[31;1Hhidden", "\x1b]0;title\x07", "\x1b("):
+            with self.subTest(bad=repr(bad)[:40]):
+                self.assertEqual(pane_input.parse_ansi_lines(bad),
+                                 (False, None))
+
+    def test_sgr_reset_and_grey_rgb(self):
+        sample = ("\x1b[2mdim\x1b[22m plain "
+                  "\x1b[38;2;100;100;100mgrey\x1b[0m")
+        ok, lines = pane_input.parse_ansi_lines(sample)
+        self.assertTrue(ok)
+        by_char = {ch: (dim, grey) for ch, dim, grey in lines[0]}
+        self.assertEqual(by_char["d"], (True, True))
+        self.assertEqual(by_char["p"], (False, False))
+        self.assertEqual(by_char["g"], (False, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

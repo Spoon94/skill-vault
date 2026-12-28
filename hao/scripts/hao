@@ -131,6 +131,26 @@ def _herdr_summary(args):
         clean.append(part[:60])
     return " ".join(clean)
 
+def _read_input_snapshot(pane, machine=None):
+    """Read a bounded visible ANSI snapshot; failures return (8, None)."""
+    try:
+        rc, out, err = run_herdr(
+            ["pane", "read", pane, "--source", "visible",
+             "--format", "ansi", "--lines", "30"], machine)
+        if rc != 0 or not isinstance(out, str):
+            return 8, None
+        if len(out.encode("utf-8")) > 131072:
+            return 8, None
+        return 0, out
+    except Exception:
+        return 8, None
+
+
+def _send_agent_prompt(pane, prompt, machine=None):
+    """Send one agent prompt through the single prompt I/O seam."""
+    return run_herdr(["agent", "prompt", pane, prompt], machine)
+
+
 def _kill_herdr_group(p):
     if p is None:
         return
@@ -5115,7 +5135,7 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
         return _policy_fail("E_RELEASE_STATE")
     except Exception:
         return fail(8, "protected ledger reservation failed")
-    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    rc, _, err = _send_agent_prompt(pane, prompt, machine)
     if rc == 0:
         try:
             l.mark_protected_delivery(shortid, "sent")
@@ -5220,7 +5240,7 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
             return _policy_fail("E_ROUTE_DENIED")
         prompt = build_prompt(text, token, None, text_only=True, tier=tier,
                               max_lines=max_lines, role=role)
-        rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+        rc, _, err = _send_agent_prompt(pane, prompt, machine)
         if rc != 0:
             if "timed out" in (err or "").lower():
                 return fail(8, "herdr agent prompt timed out; delivery "
@@ -5268,7 +5288,7 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
         return _policy_fail("E_ROUTE_DENIED")
     except Exception:
         return fail(8, "protected ledger reservation failed")
-    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    rc, _, err = _send_agent_prompt(pane, prompt, machine)
     if rc != 0:
         timed_out = "timed out" in (err or "").lower()
         try:
@@ -6148,7 +6168,7 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
         return _pull_compensate_preprompt(
             ledger, rec, timeout, preprompt_error)
     try:
-        rc, out, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+        rc, out, err = _send_agent_prompt(pane, prompt, machine)
         if type(rc) is not int or rc != 0:
             if _remote_prompt_definitely_not_delivered(err, out, rc):
                 return _pull_compensate_preprompt(
@@ -6595,8 +6615,8 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                     led_mod._unlock(lf)
                     lf = None
                     try:
-                        prompt_rc, prompt_out, prompt_err = run_herdr(
-                            ["agent", "prompt", pane, cprompt], M)
+                        prompt_rc, prompt_out, prompt_err = _send_agent_prompt(
+                            pane, cprompt, M)
                         if type(prompt_rc) is not int:
                             prompt_rc = 8
                             prompt_out = ""
@@ -7167,8 +7187,8 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 lf = None
                 prompt_exc_unknown = False
                 try:
-                    rc_p, _out_p, err_p = run_herdr(
-                        ["agent", "prompt", pane, cprompt], machine)
+                    rc_p, _out_p, err_p = _send_agent_prompt(
+                        pane, cprompt, machine)
                     if type(rc_p) is not int:
                         rc_p = 8
                         _out_p = ""
@@ -7831,7 +7851,7 @@ def _check_card_live_identity(recipient, pane, machine, snapshot=None,
 
 def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
                  action, route_class, policy_version):
-    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    rc, _, err = _send_agent_prompt(pane, prompt, machine)
     if rc == 0:
         try:
             l.egress_mark(shortid, "sent", delivery="sent",
@@ -9122,7 +9142,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return 8
         # B6: non-strict still dispatches, but the token must survive.
         _ledger_warn(e)
-    rc, _, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+    rc, _, err = _send_agent_prompt(pane, prompt, machine)
     if rc != 0:
         if wrote:
             try:
@@ -11681,8 +11701,8 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                         return terr2
                     _led._unlock(lf)
                     lf = None
-                    rc_p, _out_p, err_p = run_herdr(
-                        ["agent", "prompt", pane, msg_text], machine)
+                    rc_p, _out_p, err_p = _send_agent_prompt(
+                        pane, msg_text, machine)
             except (_TrustLockBusy, _TrustLockUnavailable) as exc:
                 return _trust_lock_fail(exc)
         finally:
@@ -11708,7 +11728,7 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
             text = _render_card_yaml(peer_card)
         except ValueError:
             return _ask_usage_error()
-    rc, _, err = run_herdr(["agent", "prompt", pane, text], machine)
+    rc, _, err = _send_agent_prompt(pane, text, machine)
     if rc != 0:
         return herdr_error_rc(err, 8)
     if _JSON_OUTPUT:

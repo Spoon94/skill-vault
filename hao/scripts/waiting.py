@@ -2352,9 +2352,9 @@ def _done_controlled(rec, sid, raw_token, summary, final, summary_stdin=False):
                     expected_grant_id=orig_grant, require_trusted=True,
                     in_trust_lock=True)
                 if wrc is None:
-                    rw, _ow, _ew = run_herdr(
-                        ["agent", "prompt", rec.get("wake_pane"),
-                         f"[HAO_WAKE] {sid} done"])
+                    rw, _ow, _ew = _send_agent_prompt(
+                        rec.get("wake_pane"),
+                        f"[HAO_WAKE] {sid} done")
                     if rw != 0:
                         print("hao done: wake notification failed",
                               file=sys.stderr)
@@ -3892,8 +3892,7 @@ def cmd_done(token, summary, final=False, _ledger_pinned=False,
                 mode = rec.get("mode") if rec else None
                 if mode and mode != "sentinel":
                     wake_msg += f" --mode {mode}"
-            rw, _, ew = run_herdr(
-                ["agent", "prompt", wake_pane, wake_msg])
+            rw, _, ew = _send_agent_prompt(wake_pane, wake_msg)
             if rw != 0:
                 wake_rc = herdr_error_rc(ew, 8)
     token_out = rec.get("token", token) if rec else token
