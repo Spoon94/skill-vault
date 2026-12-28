@@ -466,6 +466,47 @@ def dedup_keywords(seq):
     return out
 
 
+_ZH_NEG = re.compile(
+    r"^(?:但|但是|不过|且|并|请|务必|同时|另外)?"
+    r"(?:禁止|严禁|不得|不要|不可|不能|不做|勿|切勿|无需|避免)")
+_EN_NEG = re.compile(
+    r"^(?:and\s+|but\s+)?(?:do\s+not|don't|must\s+not|mustn't|"
+    r"never|avoid)\b", re.I)
+_INLINE_TURN = re.compile(
+    r"但(?=禁止|严禁|不得|不要|不可|不能)|"
+    r"\s+(?:but|and)\s+(?=(?:do\s+not|don't|must\s+not|mustn't|"
+    r"never|avoid)\b)", re.I)
+_CLAUSE_SEP = re.compile(r"[，,；;。\n]")
+
+
+def split_task_clauses(task):
+    """Split positive task clauses from negative constraints."""
+    if not isinstance(task, str):
+        return task, []
+    pieces = _INLINE_TURN.split(task)
+    clauses = []
+    for piece in pieces:
+        clauses.extend(_CLAUSE_SEP.split(piece))
+    positive = []
+    constraints = []
+    seen = set()
+    for raw in clauses:
+        text = raw.strip()
+        if text.endswith("。"):
+            text = text[:-1].strip()
+        if not text:
+            continue
+        if _ZH_NEG.match(text) or _EN_NEG.match(text):
+            if text not in seen:
+                seen.add(text)
+                constraints.append(text)
+        else:
+            positive.append(text)
+    if not constraints:
+        return task, []
+    return " ".join(positive), constraints
+
+
 def score_keywords(task, kw_zh, kw_en):
     """Score ``task`` against zh/en keyword sequences.
 
@@ -561,7 +602,7 @@ ROLE_HINTS = {
     'recruiter': (('面试提纲', '候选人', '岗位能力', '招聘面试'), ('interview guide', 'recruiting', 'hiring', 'candidate')),
     'presalesconsultant': (('客户拜访', '售前演示', '演示脚本', '售前方案'), ('presales', 'demo script', 'client discovery')),
     'supportspecialist': (('整理客诉', '客诉', '客户投诉', '回复草稿'), ('customer complaint', 'support ticket', 'escalation')),
-    'copywriter': (('新品种草', '种草文案', '渠道文案', '文案撰写'), ('copywriting', 'marketing copy', 'tagline')),
+    'copywriter': (('新品种草', '种草文案', '渠道文案', '文案撰写', '文案', '活动文案', '运营文案', '运营公告', '公告文案', '宣传文案', '撰稿', '写文案'), ('copywriting', 'marketing copy', 'tagline', 'copywriter', 'announcement', 'announcement copy', 'campaign copy', 'ad copy')),
     'videoeditor': (('短视频', '分镜', '剪辑方案', '视频剪辑'), ('short video', 'storyboard', 'video editing')),
     'translator': (('英译中', '中译英', '翻译', '统一术语', '术语表'), ('translate', 'translation', 'glossary', 'l10n')),
     'marketresearcher': (('竞品定价', '竞品矩阵', '竞品分析', '市场调研'), ('competitor', 'market research')),
@@ -624,8 +665,5 @@ def suggest_roles_for(task, names_group):
         if score > 0:
             ranked.append((score, role, matched))
     ranked.sort(key=lambda row: -row[0])
-    if not ranked and names_group is not None:
-        ranked = [(0, role, ["domain:" + names_group])
-                  for role in GROUP_DEFAULT_ROLES[names_group]]
     return [dict(role=role, **ROLES[role], matched_by=matched)
             for _, role, matched in ranked[:3]]

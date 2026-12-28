@@ -4136,7 +4136,8 @@ def _load_module(name, filename):
 _LOAD_MODULE_SELF = _load_module.__code__.co_filename
 
 def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
-                custom=None, count=3, offset=0):
+                custom=None, count=3, offset=0, task_card=False, role=None,
+                require_trusted=False):
     nm = _load_module("names", "names.py")
     NAMES = nm.NAMES
     if (isinstance(count, bool) or not isinstance(count, int)
@@ -4146,7 +4147,11 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         _set_error("offset must be a non-negative integer")
         return 2
+    if role is not None and role not in nm.ROLES:
+        return fail(2, "unknown role")
     if custom is not None:
+        if task_card or role is not None or require_trusted:
+            return fail(2, "suggest options cannot be combined with --custom")
         if not validate_name(custom) or nm.is_blocked_name(custom, nm.RESERVED):
             _set_error("invalid custom name; expected ^[a-z]{4,6}$ and not on "
                        "reserved/cli-kind/sensitive denylist")
@@ -4157,13 +4162,20 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
             return out
         print(f"custom: {custom}")
         return 0
+    agents_raw = None
+    panes_raw = None
+    live_agents_mode = live_names is None and label_roles is None
     if live_names is None:
         rc, out, err = run_herdr(["agent", "list"], machine)
         if rc != 0:
             return fail(8, f"herdr agent list failed: {err.strip() or rc}")
         try:
-            live_names = ([a.get("name") for a in json.loads(out)["result"]["agents"]]
+            agents_raw = (json.loads(out)["result"]["agents"]
                           if out else [])
+            if not isinstance(agents_raw, list):
+                raise ValueError("agents")
+            live_names = [a.get("name") for a in agents_raw
+                          if isinstance(a, dict)]
         except Exception:
             return fail(8, "herdr returned invalid JSON for agent list")
     if label_roles is None:
@@ -4171,10 +4183,15 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
         if rc != 0:
             return fail(8, f"herdr pane list failed: {err.strip() or rc}")
         try:
-            label_roles = ([p.get("label") for p in json.loads(out)["result"]["panes"]
-                            if p.get("label")] if out else [])
+            panes_raw = (json.loads(out)["result"]["panes"]
+                         if out else [])
+            if not isinstance(panes_raw, list):
+                raise ValueError("panes")
+            label_roles = [p.get("label") for p in panes_raw
+                           if isinstance(p, dict) and p.get("label")]
         except Exception:
             return fail(8, "herdr returned invalid JSON for pane list")
+    positive_text, constraints = nm.split_task_clauses(task)
 
     def _role(lbl):
         parsed = _parse_label(lbl or "")
@@ -4187,9 +4204,14 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
                 if n not in live and validate_name(n)
                 and not nm.is_blocked_name(n, nm.RESERVED)]
 
+    positive = positive_text.strip() if isinstance(positive_text, str) else ""
     scored = []
     for g, info in NAMES.items():
-        sc, m = nm.score_keywords(task, info["keywords_zh"], info["keywords_en"])
+        if positive:
+            sc, m = nm.score_keywords(positive, info["keywords_zh"],
+                                      info["keywords_en"])
+        else:
+            sc, m = 0, []
         scored.append((g, sc, list(dict.fromkeys(m))))
     ordered = sorted(scored, key=lambda row: -row[1])
     best, best_score, best_m = ordered[0]
@@ -4198,13 +4220,129 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
     candidates = available[offset:offset + count]
     has_more = offset + len(candidates) < available_count
     exhausted = not candidates
-    matched = best_score > 0
+    matched = best_score > 0 if positive else False
     alternatives = [
         {"group": g, "score": sc, "matched_keywords": m,
          "candidates": _avail(g)[:3]}
         for g, sc, m in ordered if sc > 0 and g != best
     ][:3]
-    roles = nm.suggest_roles_for(task, best if matched else None)
+    roles = (nm.suggest_roles_for(positive, best if matched else None)
+             if positive else [])
+    if role is not None:
+        selected = None
+        rest = []
+        for item in roles:
+            if item.get("role") == role and selected is None:
+                selected = dict(item)
+            else:
+                rest.append(item)
+        if selected is None:
+            selected = dict(role=role, **nm.ROLES[role],
+                            matched_by=["explicit_role"])
+        roles = ([selected] + rest)[:4]
+    selected_role = role if role is not None else (
+        roles[0].get("role") if roles else None)
+
+    def _pool():
+        by_pane = {}
+        for p in panes_raw or []:
+            if isinstance(p, dict) and isinstance(p.get("pane_id"), str):
+                by_pane[p.get("pane_id")] = p
+        out_pool = []
+        for a in agents_raw or []:
+            if not isinstance(a, dict):
+                continue
+            pane_id = a.get("pane_id")
+            if not isinstance(pane_id, str):
+                continue
+            status = a.get("agent_status")
+            if status not in ("idle", "done"):
+                continue
+            pane = by_pane.get(pane_id) or {}
+            parsed = _parse_label(pane.get("label") or "")
+            cand_role = parsed.get("role")
+            if cand_role not in nm.ROLES:
+                continue
+            meta = nm.ROLES[cand_role]
+            name = a.get("name") or parsed.get("name")
+            trust = ("trusted"
+                     if parsed.get("trust_marker") == "trusted" else None)
+            out_pool.append({
+                "pane_id": pane_id, "name": name, "role": cand_role,
+                "group": meta.get("group"), "tier": meta.get("tier"),
+                "machine": machine, "agent_status": status,
+                "trust_marker": trust,
+            })
+        return out_pool
+
+    reuse_candidates = []
+    review_candidates = []
+    if live_agents_mode and agents_raw is not None and panes_raw is not None:
+        pool = _pool()
+        role_priority = {}
+        if selected_role is not None:
+            role_priority[selected_role] = 3
+        listed = [r.get("role") for r in roles
+                  if isinstance(r, dict) and r.get("role")]
+        for idx, rname in enumerate(listed):
+            if rname not in role_priority:
+                role_priority[rname] = 2 if idx else max(
+                    role_priority.get(rname, 0), 2)
+        selected_group = (nm.ROLES.get(selected_role, {}).get("group")
+                          if selected_role else None)
+        exec_panes = set()
+
+        def _rank(item):
+            rp = role_priority.get(item["role"], 0)
+            if rp:
+                match_reason = ("exact_role" if item["role"] == selected_role
+                                else "listed_role")
+            elif selected_group and item.get("group") == selected_group:
+                rp = 1
+                match_reason = "same_group"
+            else:
+                return None
+            if require_trusted and item.get("trust_marker") != "trusted":
+                return None
+            return (-rp, item.get("agent_status") != "idle",
+                    item.get("name") or "", match_reason)
+        ranked = []
+        for item in pool:
+            rank = _rank(item)
+            if rank is None:
+                continue
+            ranked.append((rank, item))
+        ranked.sort(key=lambda pair: pair[0])
+        for rank, item in ranked[:3]:
+            row = dict(item)
+            row["match_reason"] = rank[3]
+            reuse_candidates.append(row)
+            exec_panes.add(item.get("pane_id"))
+        review_req = selected_role not in ("reviewer", "auditor", "evaluator")
+        review_suggested = ["reviewer", "auditor"] if review_req else []
+        if review_req:
+            rpool = []
+            for item in pool:
+                if item.get("role") not in ("reviewer", "auditor",
+                                            "evaluator"):
+                    continue
+                if item.get("pane_id") in exec_panes:
+                    continue
+                if require_trusted and item.get("trust_marker") != "trusted":
+                    continue
+                rpool.append(item)
+            rpool.sort(key=lambda item: (
+                item.get("role") not in ("reviewer", "auditor"),
+                item.get("agent_status") != "idle", item.get("name") or ""))
+            for item in rpool[:2]:
+                row = dict(item)
+                row["match_reason"] = ("listed_role"
+                                       if item.get("role") in review_suggested
+                                       else "same_group")
+                review_candidates.append(row)
+    else:
+        review_req = selected_role not in ("reviewer", "auditor", "evaluator")
+        review_suggested = ["reviewer", "auditor"] if review_req else []
     notes = []
     if not matched:
         notes.append("no domain keywords matched; showing general fallback candidates")
@@ -4225,7 +4363,38 @@ def cmd_suggest(task, json_out, live_names=None, label_roles=None, machine=None,
         "has_more": has_more,
         "exhausted": exhausted,
         "note": "\n".join(notes),
+        "constraints": constraints,
+        "reuse_candidates": reuse_candidates,
+        "review_recommendation": {
+            "required": review_req,
+            "suggested_roles": review_suggested,
+            "candidates": review_candidates,
+            "separation": "distinct_pane",
+        },
     }
+    if task_card:
+        objective = positive or task.strip()
+        deliverable = None
+        if selected_role in nm.ROLES:
+            deliverable = nm.ROLES[selected_role].get("deliverable")
+        deliverables = ([deliverable] if isinstance(deliverable, str)
+                        and deliverable.strip() else [
+                            "Deliverables that satisfy the stated objective"])
+        card = {
+            "objective": objective,
+            "deliverables": deliverables[:3],
+            "acceptance": [
+                "Deliverables cover the stated objective and acceptance scope",
+                "Results are verified by an independent reviewer pane",
+            ],
+            "constraints": list(constraints),
+        }
+        _taskcard().parse_task_spec(card)
+        out_dict["task_card"] = card
+        if json_out:
+            return out_dict
+        print(json.dumps(card, ensure_ascii=False))
+        return 0
     if json_out:
         return out_dict
     print(f"{out_dict['group']}: {', '.join(out_dict['candidates'])}")
@@ -16017,9 +16186,10 @@ def build_parser():
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
-    sp = add("suggest", lambda a: cmd_suggest(a.task, a.json, a.live_names,
-                                               a.live_labels, a.machine,
-                                               a.custom, a.count, a.offset), ["s"],
+    sp = add("suggest", lambda a: cmd_suggest(
+        a.task, a.json, a.live_names, a.live_labels, a.machine, a.custom,
+        a.count, a.offset, task_card=a.task_card, role=a.role,
+        require_trusted=a.require_trusted), ["s"],
              "Suggest short agent names from a keyword-matched pool.")
     sp.add_argument("task", help="task description used for keyword matching")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
@@ -16033,6 +16203,13 @@ def build_parser():
                     help="number of names to return (1-20, default 3)")
     sp.add_argument("--offset", type=int, default=0, metavar="M",
                     help="skip this many available names (default 0)")
+    sp.add_argument("--task-card", dest="task_card", action="store_true",
+                    help="include a validated task_card object")
+    sp.add_argument("--role", metavar="ROLE", default=None,
+                    help="prefer this catalog role")
+    sp.add_argument("--require-trusted", dest="require_trusted",
+                    action="store_true",
+                    help="only trusted reuse candidates")
 
     sp = add("list", lambda a: cmd_list(a.workspace or a.workspace_opt,
                                         a.machine, a.json, a.status,
