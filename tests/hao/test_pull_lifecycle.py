@@ -193,7 +193,7 @@ class TestPullLifecycle(unittest.TestCase):
         payload = json.loads(out.strip().splitlines()[-1])
         self.assertIs(payload.get('ok'), True)
         origin_items = {(x['side'], x['check']): x for x in payload['items']}
-        for key in (('origin', 'trust_binding'), ('origin', 'pairing_config'),
+        for key in (('origin', 'trust_binding'), ('origin', 'pull_config'),
                     ('executor', 'trust_binding'),
                     ('origin', 'component_version')):
             self.assertEqual(origin_items[key]['status'], 'pass', key)
@@ -212,9 +212,9 @@ class TestPullLifecycle(unittest.TestCase):
         executor_items = {(x['side'], x['check']): x for x in payload['items']}
         self.assertEqual(executor_items['origin', 'trust_binding']['status'],
                          'unverified')
-        self.assertEqual(executor_items['origin', 'pairing_config']['status'],
+        self.assertEqual(executor_items['origin', 'pull_config']['status'],
                          'unverified')
-        self.assertEqual(executor_items['executor', 'pairing_config']['status'],
+        self.assertEqual(executor_items['executor', 'pull_config']['status'],
                          'pass')
         self.assertEqual(executor_items['executor', 'trust_binding']['status'],
                          'pass')

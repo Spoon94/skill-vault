@@ -13843,9 +13843,9 @@ _NEXT_CALLER_PANE = "Run this preflight inside the trusted coordinator pane with
 _NEXT_CALLER = "Run this preflight as an active trusted coordinator on the origin host."
 _NEXT_CALLER_READ = "Verify the caller binding and trust files on this host, then retry."
 _NEXT_CALLER_REVOKED = "Run this preflight as an active, non-revoked trusted coordinator."
-_NEXT_PAIR_MISSING = "Configure the v2 task pull pairing file on the origin host."
-_NEXT_PAIR_INVALID = "Repair the local v2 task pull pairing configuration, then rerun."
-_NEXT_TARGET_NOT_PAIRED = "Pair the requested target machine in the origin task pull configuration."
+_NEXT_PAIR_MISSING = "Configure herdr-pull.json for v2 task pull on the origin host."
+_NEXT_PAIR_INVALID = "Repair local herdr-pull.json for v2 task pull, then rerun."
+_NEXT_TARGET_NOT_PAIRED = "Add the target machine adapter entry to origin herdr-pull.json."
 _NEXT_QUESTION_MISSING = "Question pairing is optional; configure it only if plain questions are needed."
 _NEXT_QUESTION_INVALID = "Repair the local question pairing configuration, then rerun the preflight."
 _NEXT_REMOTE_VERSION = "Run hao doctor --task-pull on the executor host to check its local components."
@@ -13855,10 +13855,10 @@ _NEXT_TARGET_BINDING = "Ask the human administrator to review the target trust b
 _NEXT_TRUST_READ = "Verify the trust domain files on this host, then retry the read-only preflight."
 _NEXT_EXECUTOR_REMOTE = "Run hao doctor --task-pull on the executor host to check its local pull config."
 _NEXT_EXECUTOR_INVALID = "Repair the executor-side v2 task pull configuration on this host."
-_NEXT_ADAPTER_UNCONFIGURED = "Configure a paired origin-side adapter pane before dispatching tasks."
-_NEXT_ADAPTER_MACHINE = "Pass --machine to select which paired executor adapter to check."
-_NEXT_ADAPTER_READ = "Check the paired adapter pane metadata with Herdr, then retry."
-_NEXT_ADAPTER_MISMATCH = "Restore the paired adapter pane to a clean unlabeled terminal, then retry."
+_NEXT_ADAPTER_UNCONFIGURED = "Configure an origin-side adapter pane before dispatching tasks."
+_NEXT_ADAPTER_MACHINE = "Pass --machine to select which configured executor adapter to check."
+_NEXT_ADAPTER_READ = "Check the configured adapter pane metadata with Herdr, then retry."
+_NEXT_ADAPTER_MISMATCH = "Restore the configured adapter pane to a clean unlabeled terminal, then retry."
 _NEXT_READBACK_FAIL = "Update Herdr to a version that supports recent-unwrapped pane reads."
 _NEXT_READBACK_UNVERIFIED = "Check Herdr pane read help support, then retry the preflight."
 _NEXT_CAPACITY = "Verify full-length synthetic frames in the real adapter pane before relying on readback."
@@ -14172,9 +14172,9 @@ def _doctor_executor_trust_item(mode, machine_id, target):
 
 def _doctor_origin_pairing_item(mode, cfg, machine_id):
     if mode == "executor" and machine_id is None:
-        return ("unverified", "origin_pairing_on_origin_host",
+        return ("unverified", "origin_config_on_origin_host",
                 "Run hao doctor --task-pull on the origin host to verify "
-                "origin pairing.")
+                "origin pull config.")
     if mode == "absent":
         return ("fail", "not_configured", _NEXT_PAIR_MISSING)
     if mode == "invalid":
@@ -14185,12 +14185,12 @@ def _doctor_origin_pairing_item(mode, cfg, machine_id):
             if not isinstance(remotes, dict):
                 return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
             if machine_id is not None and machine_id not in remotes:
-                return ("fail", "target_not_paired",
+                return ("fail", "target_not_configured",
                         _NEXT_TARGET_NOT_PAIRED)
             return ("pass", "local_config_valid", _NEXT_NONE)
         if mode == "executor":
             if machine_id is not None:
-                return ("fail", "target_not_paired",
+                return ("fail", "target_not_configured",
                         _NEXT_TARGET_NOT_PAIRED)
             return ("pass", "local_config_valid", _NEXT_NONE)
     except Exception:
@@ -14227,7 +14227,7 @@ def _doctor_adapter_pane_item(mode, cfg, machine_id, target):
                 _NEXT_ADAPTER_UNCONFIGURED)
     if machine_id is not None:
         if machine_id not in remotes:
-            return ("unverified", "target_not_paired",
+            return ("unverified", "target_not_configured",
                     _NEXT_TARGET_NOT_PAIRED)
         ad_machine = machine_id
         entry = remotes[machine_id]
@@ -14355,8 +14355,8 @@ def _doctor_task_pull_report(machine=None, target=None, role=None):
             "unverified", "origin_side_check_required",
             "Run hao doctor --task-pull on the origin host to verify origin trust.")
         origin_pairing = (
-            "unverified", "origin_pairing_on_origin_host",
-            "Run hao doctor --task-pull on the origin host to verify origin pairing.")
+            "unverified", "origin_config_on_origin_host",
+            "Run hao doctor --task-pull on the origin host to verify origin pull config.")
     else:
         trust_mode = (mode if local_role is None
                       else ("origin" if mode == "origin" else None))
@@ -14395,7 +14395,7 @@ def _doctor_task_pull_report(machine=None, target=None, role=None):
                 "Provide --target with an allowed local executor pane or set HERDR_PANE_ID.")
         else:
             executor_trust = (
-                "unverified", "executor_pairing_required",
+                "unverified", "executor_config_required",
                 "Configure local executor herdr-pull.json before checking target allowlists.")
     else:
         executor_trust = _doctor_executor_trust_item(
@@ -14415,7 +14415,7 @@ def _doctor_task_pull_report(machine=None, target=None, role=None):
     items = [
         _doctor_pull_item("origin", "component_version", local_component),
         _doctor_pull_item("origin", "trust_binding", origin_trust),
-        _doctor_pull_item("origin", "pairing_config", origin_pairing),
+        _doctor_pull_item("origin", "pull_config", origin_pairing),
         _doctor_pull_item("origin", "question_pairing_config",
                           _doctor_question_pairing_item()),
         _doctor_pull_item(
@@ -14424,7 +14424,7 @@ def _doctor_task_pull_report(machine=None, target=None, role=None):
               _NEXT_REMOTE_VERSION) if machine_id is not None
              else local_component)),
         _doctor_pull_item("executor", "trust_binding", executor_trust),
-        _doctor_pull_item("executor", "pairing_config", executor_pairing),
+        _doctor_pull_item("executor", "pull_config", executor_pairing),
         _doctor_pull_item("adapter", "adapter_pane", adapter_pane),
         _doctor_pull_item("adapter", "readback_source",
                           _doctor_read_source_item(machine_id)),

@@ -282,7 +282,7 @@ class TestStatusTaskPull(PullDiagnosticsCase):
         data = self.json_lines(out, err)
         self.assertEqual(data["task_pull"], {
             "state": "not_configured", "configured": False,
-            "end_to_end": "unverified", "reason": "target_not_paired"})
+            "end_to_end": "unverified", "reason": "target_not_configured"})
 
         self.executor_config()
         rc, out, err = self.status()
@@ -327,11 +327,11 @@ class TestDoctorTaskPull(PullDiagnosticsCase):
         expected = {
             ("origin", "component_version"),
             ("origin", "trust_binding"),
-            ("origin", "pairing_config"),
+            ("origin", "pull_config"),
             ("origin", "question_pairing_config"),
             ("executor", "component_version"),
             ("executor", "trust_binding"),
-            ("executor", "pairing_config"),
+            ("executor", "pull_config"),
             ("adapter", "adapter_pane"),
             ("adapter", "readback_source"),
             ("adapter", "readback_capacity"),
@@ -372,9 +372,9 @@ class TestDoctorTaskPull(PullDiagnosticsCase):
             "ready_for_dispatch": False})
         self.assert_items(data["items"])
         self.assertEqual(
-            self.item(data, "origin", "pairing_config")["status"], "fail")
+            self.item(data, "origin", "pull_config")["status"], "fail")
         self.assertEqual(
-            self.item(data, "origin", "pairing_config")["reason"],
+            self.item(data, "origin", "pull_config")["reason"],
             "not_configured")
         self.assertEqual(
             self.item(data, "adapter", "adapter_pane")["status"],
@@ -404,7 +404,7 @@ class TestDoctorTaskPull(PullDiagnosticsCase):
         self.assert_items(data["items"])
         for side, check in (
                 ("origin", "component_version"),
-                ("origin", "pairing_config"),
+                ("origin", "pull_config"),
                 ("origin", "question_pairing_config"),
                 ("executor", "trust_binding"),
                 ("adapter", "adapter_pane"),
@@ -412,13 +412,13 @@ class TestDoctorTaskPull(PullDiagnosticsCase):
             self.assertEqual(self.item(data, side, check)["status"], "pass",
                              (side, check, data["items"]))
         self.assertEqual(
-            self.item(data, "origin", "pairing_config")["reason"],
+            self.item(data, "origin", "pull_config")["reason"],
             "local_config_valid")
         self.assertEqual(
             self.item(data, "executor", "component_version")["reason"],
             "remote_version_requires_local_check")
         self.assertEqual(
-            self.item(data, "executor", "pairing_config")["reason"],
+            self.item(data, "executor", "pull_config")["reason"],
             "executor_local_config_unverified")
         text = out + err
         for secret in (KEY, SCRIPT, "origin-a", "target-r", "term-helper",
@@ -444,7 +444,7 @@ class TestDoctorTaskPull(PullDiagnosticsCase):
         self.assertEqual(data["task_pull"]["state"], "invalid")
         self.assertEqual(data["task_pull"]["reason"], "invalid_pull_config")
         self.assertEqual(
-            self.item(data, "origin", "pairing_config")["reason"],
+            self.item(data, "origin", "pull_config")["reason"],
             "config_invalid")
         self.assertEqual(
             self.item(data, "adapter", "adapter_pane")["reason"],
@@ -464,7 +464,7 @@ class TestDoctorTaskPull(PullDiagnosticsCase):
             self.item(data, "executor", "trust_binding")["reason"],
             "target_pane_required")
         self.assertEqual(
-            self.item(data, "executor", "pairing_config")["reason"],
+            self.item(data, "executor", "pull_config")["reason"],
             "executor_local_config_unverified")
 
 
@@ -508,16 +508,16 @@ class TestExecutorBoundary(PullDiagnosticsCase):
                          "unverified")
         self.assertEqual(items["origin", "trust_binding"]["reason"],
                          "origin_side_check_required")
-        self.assertEqual(items["origin", "pairing_config"]["status"],
+        self.assertEqual(items["origin", "pull_config"]["status"],
                          "unverified")
-        self.assertEqual(items["origin", "pairing_config"]["reason"],
-                         "origin_pairing_on_origin_host")
+        self.assertEqual(items["origin", "pull_config"]["reason"],
+                         "origin_config_on_origin_host")
         self.assertEqual(items["executor", "trust_binding"]["status"], "pass")
         self.assertEqual(items["executor", "trust_binding"]["reason"],
                          "local_target_allowed")
-        self.assertEqual(items["executor", "pairing_config"]["status"],
+        self.assertEqual(items["executor", "pull_config"]["status"],
                          "pass")
-        self.assertEqual(items["executor", "pairing_config"]["reason"],
+        self.assertEqual(items["executor", "pull_config"]["reason"],
                          "executor_config_valid")
         self.assertTrue(all(machine is None for machine, _ in self.calls))
 
@@ -532,12 +532,12 @@ class TestExecutorBoundary(PullDiagnosticsCase):
             ("origin", "trust_binding"): (
                 "unverified", "origin_side_check_required",
                 "Run hao doctor --task-pull on the origin host to verify origin trust."),
-            ("origin", "pairing_config"): (
-                "unverified", "origin_pairing_on_origin_host",
-                "Run hao doctor --task-pull on the origin host to verify origin pairing."),
+            ("origin", "pull_config"): (
+                "unverified", "origin_config_on_origin_host",
+                "Run hao doctor --task-pull on the origin host to verify origin pull config."),
             ("executor", "trust_binding"): (
                 "pass", "local_target_allowed", "No action needed."),
-            ("executor", "pairing_config"): (
+            ("executor", "pull_config"): (
                 "pass", "executor_config_valid", "No action needed."),
             ("origin", "component_version"): (
                 "pass", "versions_meet_minimum", "No action needed."),
@@ -545,7 +545,7 @@ class TestExecutorBoundary(PullDiagnosticsCase):
                 "pass", "versions_meet_minimum", "No action needed."),
             ("adapter", "adapter_pane"): (
                 "unverified", "adapter_unconfigured",
-                "Configure a paired origin-side adapter pane before dispatching tasks."),
+                "Configure an origin-side adapter pane before dispatching tasks."),
             ("adapter", "readback_capacity"): (
                 "unverified", "scrollback_retention_unproven",
                 "Verify full-length synthetic frames in the real adapter pane before relying on readback."),
@@ -732,14 +732,14 @@ class TestRoleOption(PullDiagnosticsCase):
             ("origin", "trust_binding"): (
                 "unverified", "origin_side_check_required",
                 "Run hao doctor --task-pull on the origin host to verify origin trust."),
-            ("origin", "pairing_config"): (
-                "unverified", "origin_pairing_on_origin_host",
-                "Run hao doctor --task-pull on the origin host to verify origin pairing."),
-            ("executor", "pairing_config"): (
+            ("origin", "pull_config"): (
+                "unverified", "origin_config_on_origin_host",
+                "Run hao doctor --task-pull on the origin host to verify origin pull config."),
+            ("executor", "pull_config"): (
                 "fail", "not_configured",
                 "Configure local executor herdr-pull.json with executor_only true, then rerun."),
             ("executor", "trust_binding"): (
-                "unverified", "executor_pairing_required",
+                "unverified", "executor_config_required",
                 "Configure local executor herdr-pull.json before checking target allowlists."),
         }
         for key, (status, reason, next_text) in expected.items():
@@ -794,10 +794,10 @@ class TestRoleOption(PullDiagnosticsCase):
             ("origin", "trust_binding"): (
                 "fail", "caller_not_coordinator",
                 "Run this preflight as an active trusted coordinator on the origin host."),
-            ("origin", "pairing_config"): (
+            ("origin", "pull_config"): (
                 "fail", "not_configured",
-                "Configure the v2 task pull pairing file on the origin host."),
-            ("executor", "pairing_config"): (
+                "Configure herdr-pull.json for v2 task pull on the origin host."),
+            ("executor", "pull_config"): (
                 "unverified", "executor_local_config_unverified",
                 "Run hao doctor --task-pull on the executor host to check its local pull config."),
             ("executor", "trust_binding"): (
@@ -827,7 +827,7 @@ class TestRoleOption(PullDiagnosticsCase):
                     "--role", "executor", env={"HERDR_PANE_ID": R_PANE})
                 self.assertEqual(rc, 0, (out, err))
                 items = self.items(out)
-                listing = items.get(("executor", "pairing_config"), {})
+                listing = items.get(("executor", "pull_config"), {})
                 self.assertEqual(
                     (listing.get("status"), listing.get("reason"),
                      listing.get("next")),
@@ -836,9 +836,9 @@ class TestRoleOption(PullDiagnosticsCase):
                 trust = items.get(("executor", "trust_binding"), {})
                 self.assertEqual(
                     (trust.get("status"), trust.get("reason")),
-                    ("unverified", "executor_pairing_required"))
+                    ("unverified", "executor_config_required"))
                 for key in (("origin", "trust_binding"),
-                            ("origin", "pairing_config")):
+                            ("origin", "pull_config")):
                     self.assertEqual(items.get(key, {}).get("status"),
                                      "unverified", key)
                 self.assertFalse(any(
@@ -891,7 +891,7 @@ class TestRoleConfigConflict(PullDiagnosticsCase):
                     "--role", "executor", env={"HERDR_PANE_ID": R_PANE})
                 self.assertEqual(rc, 0, (out, err))
                 items = self.items(out)
-                listing = items.get(("executor", "pairing_config"), {})
+                listing = items.get(("executor", "pull_config"), {})
                 self.assertEqual((listing.get("status"),
                                   listing.get("reason")),
                                  ("fail", "config_invalid"))

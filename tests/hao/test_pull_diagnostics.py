@@ -23,9 +23,9 @@ MATRIX = [(False, False), (True, False), (False, True), (True, True)]
 CONFIGURED = 'configured_unverified'
 MISSING = 'not_configured'
 REQUIRED = {
-    'origin': ('component_version', 'trust_binding', 'pairing_config',
+    'origin': ('component_version', 'trust_binding', 'pull_config',
                'question_pairing_config'),
-    'executor': ('component_version', 'trust_binding', 'pairing_config'),
+    'executor': ('component_version', 'trust_binding', 'pull_config'),
     'adapter': ('adapter_pane', 'readback_source', 'readback_capacity'),
 }
 # Captured on b7c66bb for both values of v2. Only v1 determines these fields.
@@ -190,7 +190,7 @@ class TestPullDiagnostics(unittest.TestCase):
         self.assertIs(obj.get('ok'), True)
         state = self.pull_state(obj, expected, doctor=True)
         if expected == MISSING and '--machine' in args and self.v2.exists():
-            self.assertEqual(state['reason'], 'target_not_paired')
+            self.assertEqual(state['reason'], 'target_not_configured')
         self.assertIsInstance(obj.get('items'), list)
         items = {}
         for item in obj['items']:
@@ -215,7 +215,7 @@ class TestPullDiagnostics(unittest.TestCase):
         self.assertEqual(items['origin', 'component_version']['status'], 'pass')
         self.assertEqual(items['adapter', 'readback_capacity']['status'], 'unverified')
         if '--machine' in args:
-            for check in ('component_version', 'pairing_config'):
+            for check in ('component_version', 'pull_config'):
                 self.assertEqual(items['executor', check]['status'], 'unverified')
         return items
 
@@ -270,7 +270,7 @@ class TestPullDiagnostics(unittest.TestCase):
                 self.pairings(v1, v2)
                 items = self.doctor(CONFIGURED if v2 else MISSING, REMOTE + TARGET)
                 self.assertEqual(items['origin', 'trust_binding']['status'], 'pass')
-                pairing = items['origin', 'pairing_config']
+                pairing = items['origin', 'pull_config']
                 self.assertEqual(pairing['status'], 'pass' if v2 else 'fail')
                 if not v2:
                     self.assertEqual(pairing['reason'], MISSING)
@@ -336,7 +336,7 @@ class TestPullDiagnostics(unittest.TestCase):
         for case in self.invalid_configs():
             with self.subTest(doctor=case):
                 items = self.doctor('invalid', REMOTE + TARGET)
-                pair = items['origin', 'pairing_config']
+                pair = items['origin', 'pull_config']
                 self.assertEqual((pair['status'], pair['reason']), ('fail', 'config_invalid'))
                 self.assertEqual(items['adapter', 'adapter_pane']['status'], 'unverified')
 
@@ -349,7 +349,7 @@ class TestPullDiagnostics(unittest.TestCase):
         for selector in (RP.M, RP.M_LABEL):
             with self.subTest(selector=selector):
                 obj = self.payload([*args[:-1], selector])
-                self.assertEqual(self.pull_state(obj, MISSING)['reason'], 'target_not_paired')
+                self.assertEqual(self.pull_state(obj, MISSING)['reason'], 'target_not_configured')
                 self.assertEqual(obj.get('communication'), QUESTION[True])
         self.pull_state(self.payload(['status', RP.O_PANE, '--show-trust']), CONFIGURED)
         self.doctor(MISSING, REMOTE + TARGET)
@@ -358,7 +358,7 @@ class TestPullDiagnostics(unittest.TestCase):
         env = {'HAO_TRUST_DIR': str(self.root / 'absent-domain'),
                'HAO_STATE_DIR': str(self.root / 'absent-ledger'), 'HERDR_PANE_ID': None}
         items = self.doctor(MISSING, env=env)
-        self.assertEqual(items['origin', 'pairing_config']['reason'], MISSING)
+        self.assertEqual(items['origin', 'pull_config']['reason'], MISSING)
         self.assertEqual(items['origin', 'trust_binding']['status'], 'unverified')
         self.pull_state(self.payload(['status', RP.O_PANE, '--show-trust'], env=env), MISSING)
 
@@ -366,7 +366,7 @@ class TestPullDiagnostics(unittest.TestCase):
         obj = self.payload(['status', RP.R_PANE, '--show-trust'], side='r')
         self.pull_state(obj, CONFIGURED)
         items = self.doctor(CONFIGURED, side='r')
-        self.assertEqual(items['executor', 'pairing_config']['status'], 'pass')
+        self.assertEqual(items['executor', 'pull_config']['status'], 'pass')
         self.assertEqual(items['origin', 'question_pairing_config']['status'], 'pass')
 
     def test_empty_and_malformed_question_pairing(self):
@@ -378,7 +378,7 @@ class TestPullDiagnostics(unittest.TestCase):
                     self.v1.write_text('{' + self.marker)
                 items = self.doctor(CONFIGURED, REMOTE)
                 self.assertEqual(items['origin', 'question_pairing_config']['status'], status)
-                self.assertEqual(items['origin', 'pairing_config']['status'], 'pass')
+                self.assertEqual(items['origin', 'pull_config']['status'], 'pass')
 
     def test_caller_and_target_binding(self):
         revoked = self.domain / self.led.TRUST_REVOKED_NAME
@@ -434,7 +434,7 @@ class TestPullDiagnostics(unittest.TestCase):
     def test_unreachable_machine_is_not_a_local_pairing_failure(self):
         self.offline = True
         items = self.doctor(CONFIGURED, REMOTE + TARGET)
-        self.assertEqual(items['origin', 'pairing_config']['status'], 'pass')
+        self.assertEqual(items['origin', 'pull_config']['status'], 'pass')
         self.assertEqual(items['executor', 'trust_binding']['status'], 'unverified')
         self.assertEqual(items['adapter', 'adapter_pane']['status'], 'unverified')
 
@@ -553,8 +553,8 @@ class TestPullDiagnostics(unittest.TestCase):
         check = self._check_item
         check(items, 'origin', 'trust_binding', 'unverified', 'origin_side_check_required',
               'Run hao doctor --task-pull on the origin host to verify origin trust.')
-        check(items, 'origin', 'pairing_config', 'unverified', 'origin_pairing_on_origin_host',
-              'Run hao doctor --task-pull on the origin host to verify origin pairing.')
+        check(items, 'origin', 'pull_config', 'unverified', 'origin_config_on_origin_host',
+              'Run hao doctor --task-pull on the origin host to verify origin pull config.')
         check(items, 'origin', 'question_pairing_config', 'pass', 'question_pairing_configured',
               'No action needed.')
         for side in ('origin', 'executor'):
@@ -562,10 +562,10 @@ class TestPullDiagnostics(unittest.TestCase):
                   'No action needed.')
         check(items, 'executor', 'trust_binding', 'pass', 'local_target_allowed',
               'No action needed.')
-        check(items, 'executor', 'pairing_config', 'pass', 'executor_config_valid',
+        check(items, 'executor', 'pull_config', 'pass', 'executor_config_valid',
               'No action needed.')
         check(items, 'adapter', 'adapter_pane', 'unverified', 'adapter_unconfigured',
-              'Configure a paired origin-side adapter pane before dispatching tasks.')
+              'Configure an origin-side adapter pane before dispatching tasks.')
         check(items, 'adapter', 'readback_source', 'pass', 'readback_source_available',
               'No action needed.')
         check(items, 'adapter', 'readback_capacity', 'unverified', 'scrollback_retention_unproven',
@@ -782,23 +782,23 @@ class TestPullDiagnostics(unittest.TestCase):
         self._check_item(items, 'origin', 'trust_binding', 'unverified',
                          'origin_side_check_required',
                          'Run hao doctor --task-pull on the origin host to verify origin trust.')
-        self._check_item(items, 'origin', 'pairing_config', 'unverified',
-                         'origin_pairing_on_origin_host',
-                         'Run hao doctor --task-pull on the origin host to verify origin pairing.')
+        self._check_item(items, 'origin', 'pull_config', 'unverified',
+                         'origin_config_on_origin_host',
+                         'Run hao doctor --task-pull on the origin host to verify origin pull config.')
         if mode == 'executor':
-            self._check_item(items, 'executor', 'pairing_config', 'pass',
+            self._check_item(items, 'executor', 'pull_config', 'pass',
                              'executor_config_valid', 'No action needed.')
             self._check_item(items, 'executor', 'trust_binding', 'pass',
                              'local_target_allowed', 'No action needed.')
             return
         if mode == 'absent':
-            self._check_item(items, 'executor', 'pairing_config', 'fail', 'not_configured',
+            self._check_item(items, 'executor', 'pull_config', 'fail', 'not_configured',
                              'Configure local executor herdr-pull.json with executor_only true, then rerun.')
         else:
-            self._check_item(items, 'executor', 'pairing_config', 'fail', 'config_invalid',
+            self._check_item(items, 'executor', 'pull_config', 'fail', 'config_invalid',
                              'Repair local herdr-pull.json to a valid executor_only configuration, then rerun.')
         self._check_item(items, 'executor', 'trust_binding', 'unverified',
-                         'executor_pairing_required',
+                         'executor_config_required',
                          'Configure local executor herdr-pull.json before checking target allowlists.')
 
     def _check_local_probes(self, no_target=False):
@@ -832,8 +832,8 @@ class TestPullDiagnostics(unittest.TestCase):
                 bindings.assert_not_called()
             default = self.doctor(MISSING)
             self._check_local_probes()
-            self._check_item(default, 'origin', 'pairing_config', 'fail', 'not_configured',
-                             'Configure the v2 task pull pairing file on the origin host.')
+            self._check_item(default, 'origin', 'pull_config', 'fail', 'not_configured',
+                             'Configure herdr-pull.json for v2 task pull on the origin host.')
         finally:
             self.f.write_json_600(self.v2, self.config)
 
@@ -904,8 +904,8 @@ class TestPullDiagnostics(unittest.TestCase):
                 for item in items.values():
                     self.assertNotRegex(item['next'].lower(), r'grant|authoriz')
                 if role == 'origin':
-                    self._check_item(items, 'origin', 'pairing_config', 'fail', 'config_invalid',
-                                     'Repair the local v2 task pull pairing configuration, then rerun.')
+                    self._check_item(items, 'origin', 'pull_config', 'fail', 'config_invalid',
+                                     'Repair local herdr-pull.json for v2 task pull, then rerun.')
                 else:
                     self._check_executor_view(items, 'executor')
 
@@ -927,8 +927,8 @@ class TestPullDiagnostics(unittest.TestCase):
                     local = self.doctor(state)
                     expected = (('pass', 'local_config_valid', 'No action needed.') if origin else
                                 ('fail', 'not_configured',
-                                 'Configure the v2 task pull pairing file on the origin host.'))
-                    self._check_item(local, 'origin', 'pairing_config', *expected)
+                                 'Configure herdr-pull.json for v2 task pull on the origin host.'))
+                    self._check_item(local, 'origin', 'pull_config', *expected)
                     self._check_executor_view(self.doctor(state, args), 'origin' if origin else 'absent')
                     remote_args = ['doctor', '--task-pull', *REMOTE, *TARGET]
                     remote = self.payload(remote_args)
@@ -936,7 +936,7 @@ class TestPullDiagnostics(unittest.TestCase):
                     self.pull_state(remote, state, doctor=True)
                     self.assertEqual(len(remote['items']), 10)
                     remote_items = {(i['side'], i['check']): i for i in remote['items']}
-                    self._check_item(remote_items, 'origin', 'pairing_config', *expected)
+                    self._check_item(remote_items, 'origin', 'pull_config', *expected)
                     selected = self.payload([*remote_args, *args])
                     self.assertEqual(selected, remote)
                     actual = self.doctor(CONFIGURED if executor else MISSING,

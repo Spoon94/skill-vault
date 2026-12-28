@@ -201,7 +201,7 @@ def local_config_summary(h, machine=None):
                                    "invalid_pull_config")
         if machine is not None and machine not in remotes:
             return _config_summary("not_configured", False,
-                                   "target_not_paired")
+                                   "target_not_configured")
         return _config_summary("configured_unverified", True,
                                "local_config_unprobed")
     except Exception:
