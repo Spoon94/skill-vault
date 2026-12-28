@@ -84,6 +84,17 @@ class TestDispatchPlan(unittest.TestCase):
         self.assertFalse(dispatch_plan.plan_route(None)["allowed"])
 
 
+class TestRoleRecommendationPlanning(unittest.TestCase):
+    def test_plan_role_ordering_and_constraints(self):
+        plan = dispatch_plan.build_role_plan(
+            "撰写运营公告和活动文案", ["禁止发布"], ["copywriter", "reviewer"],
+            selected_role="copywriter")
+        self.assertEqual(plan["positive_text"], "撰写运营公告和活动文案")
+        self.assertEqual(plan["constraints"], ["禁止发布"])
+        self.assertEqual(plan["ordered_roles"][0], "copywriter")
+        self.assertEqual(plan["selected_role"], "copywriter")
+
+
 class TestDecideRework(unittest.TestCase):
     def _snap(self, **kw):
         d = {"task_exists": True, "task_status": "consumed", "sid": "c" + "1" * 11,
