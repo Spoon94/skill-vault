@@ -1,6 +1,10 @@
 """Wait budget exhaustion must report timeout and preserve the original task."""
+import fcntl
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -42,12 +46,32 @@ class WaitBudgetCase(unittest.TestCase):
             "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
                   "--timeout", str(timeout)], b"", expected=expected)
 
+    def wait_long_outer(self, sid, timeout, expected=0):
+        root = Path(self.f.tmp.name)
+        home = str(root / "o-home")
+        env = dict(HOME=home, TMPDIR=home, XDG_STATE_HOME=home,
+                   PATH=str(root / "empty-bin"), PYTHONUTF8="1")
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", pull.ENTRY, str(root), "o",
+             "wait", RP.R_PANE, sid, "--machine", RP.M,
+             "--timeout", str(timeout), "--json"],
+            cwd=RP.HERE, env=env, input=b"", capture_output=True,
+            timeout=timeout + 10)
+        self.assertEqual(proc.returncode, expected,
+                         (proc.stdout, proc.stderr))
+        lines = [ln for ln in proc.stdout.decode("utf-8").splitlines()
+                 if ln.strip()]
+        return json.loads(lines[-1]) if lines else {}
+
     def stage(self, sid, summary=b"B -1, net -1"):
         return self.call(
             "r", ["done", sid, "--summary-stdin", "--share-result"], summary)
 
-    def set_slow(self, op, delay):
-        self.f.o_world["slow"] = {"op": op, "delay": delay}
+    def set_slow(self, op, delay, once=False):
+        entry = {"op": op, "delay": delay}
+        if once:
+            entry["once"] = True
+        self.f.o_world["slow"] = entry
         self.f.save_worlds()
 
     def prompt_count(self):
@@ -106,7 +130,7 @@ class WaitBudgetCase(unittest.TestCase):
 
     def test_t5_single_probe_budget_recovers_without_early_timeout(self):
         sid = self.ask()["shortid"]
-        self.set_slow("metadata", 5.5)
+        self.set_slow("metadata", 5.5, once=True)
         box = {}
         start = time.monotonic()
 
@@ -158,6 +182,122 @@ class WaitBudgetCase(unittest.TestCase):
         remote_files = [name for name in self.f.r_files()
                         if name.endswith(".json")]
         self.assertEqual(len(remote_files), 1)
+
+
+    def occupancy(self):
+        base = Path(self.f.o_domain) / "receipt-occupancy"
+        if not base.is_dir():
+            return []
+        return [json.loads(p.read_text(encoding="utf-8")).get("sid")
+                for p in sorted(base.glob("occ-*.json"))]
+
+    def events_path(self):
+        return Path(self.f.tmp.name) / "events"
+
+    def test_t8_ask_metadata_timeout_is_8_and_releases_seat(self):
+        self.set_slow("metadata", 5.5)
+        result = self.ask(expected=8)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.prompt_count(), 0)
+        records = [json.loads(Path(self.f.o_state, name).read_text(
+            encoding="utf-8")) for name in self.f.o_task_files()]
+        self.assertTrue(all(rec.get("status") != "running"
+                            for rec in records))
+        self.assertEqual(self.occupancy(), [])
+        locators = Path(self.f.o_domain) / "receipt-origins"
+        self.assertEqual(list(locators.glob("*.json")), [])
+        self.f.o_world.pop("slow", None)
+        self.f.save_worlds()
+        result = self.ask()
+        self.assertIn("shortid", result)
+        self.assertEqual(self.prompt_count(), 1)
+
+    def test_t9_cancel_metadata_timeout_is_8_and_keeps_task(self):
+        sid = self.ask()["shortid"]
+        before = self.bytes_of(sid)
+        self.set_slow("metadata", 5.5)
+        result = self.call("o", ["cancel", sid], b"", expected=8)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.bytes_of(sid), before)
+        self.assertEqual(self.record(sid)["status"], "running")
+        self.assertEqual(self.prompt_count(), 1)
+
+    def test_t10_hung_status_readback_bounded_returns_8_then_recovers(self):
+        sid = self.ask()["shortid"]
+        before = self.bytes_of(sid)
+        self.f.o_world["hang_readback"] = True
+        self.f.save_worlds()
+        events = self.events_path()
+        events.unlink(missing_ok=True)
+        result = self.wait_long_outer(sid, 25, expected=8)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.bytes_of(sid), before)
+        self.assertEqual(self.record(sid)["status"], "running")
+        lines = events.read_text(encoding="utf-8").splitlines()
+        runs = [line for line in lines if line == "o run"]
+        self.assertGreaterEqual(len(runs), 1)
+        self.assertLessEqual(len(runs), 3)
+        self.f.o_world.pop("hang_readback", None)
+        self.f.save_worlds()
+        self.assertEqual(self.stage(sid)["status"], "ready")
+        result = self.wait(sid, 10)
+        self.assertEqual(result["summary"], "B -1, net -1")
+        self.assertEqual(self.record(sid)["status"], "consumed")
+
+    def test_t11_readonly_transport_lock_wait_timeout_is_4_no_pane_run(self):
+        sid = self.ask()["shortid"]
+        events = self.events_path()
+        events.unlink(missing_ok=True)
+        lock_path = Path(self.f.o_domain) / ".pull-transport.json.lock"
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        os.chmod(lock_path, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            result = self.wait(sid, 2, expected=4)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        self.assertNotIn("summary", json.dumps(result))
+        lines = events.read_text(encoding="utf-8").splitlines()             if events.exists() else []
+        self.assertEqual([line for line in lines if line == "o run"], [])
+
+    def test_t12_duplicate_frame_after_deadline_is_8(self):
+        sid = self.ask()["shortid"]
+        before = self.bytes_of(sid)
+        self.f.o_world["fault"] = "duplicate"
+        self.set_slow("readback", 2.3)
+        result = self.wait(sid, 2, expected=8)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.bytes_of(sid), before)
+        self.assertEqual(self.record(sid)["status"], "running")
+
+    def test_t13_min_probe_budget_and_fractional_wait(self):
+        sid = self.ask()["shortid"]
+        self.f.o_world["trace_times"] = True
+        self.f.save_worlds()
+        events = self.events_path()
+        events.unlink(missing_ok=True)
+        proc = pull.invoke(
+            self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
+                          "--timeout", "3", "--json"], b"")
+        returned = time.monotonic()
+        self.assertEqual(proc.returncode, 4, (proc.stdout, proc.stderr))
+        lines = events.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(any(line.startswith("o main-start ")
+                            for line in lines), lines)
+        runs = [float(line.split()[2]) for line in lines
+                if line.startswith("o run ")]
+        self.assertTrue(runs, lines)
+        self.assertGreaterEqual(returned - runs[-1], 0.8,
+                                (returned, runs, lines))
+        events.unlink(missing_ok=True)
+        proc = pull.invoke(
+            self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
+                          "--timeout", "0.8", "--json"], b"")
+        self.assertEqual(proc.returncode, 4, (proc.stdout, proc.stderr))
+        lines = events.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(any(line.startswith("o run ") for line in lines),
+                        lines)
 
 
 if __name__ == "__main__":

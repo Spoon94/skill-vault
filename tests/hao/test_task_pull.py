@@ -69,15 +69,19 @@ def child():
         slow = w.get("slow")
         if not isinstance(slow, dict) or slow.get("op") != kind:
             return
-        w.pop("slow", None)
+        if slow.get("once"):
+            w.pop("slow", None)
         delay = slow.get("delay")
         if (isinstance(delay, (int, float)) and not isinstance(delay, bool)
                 and delay > 0):
             time.sleep(delay)
 
     def event(name):
+        line = role + " " + name
+        if w.get("trace_times"):
+            line += " %.6f" % time.monotonic()
         with open(Path(root) / "events", "ab") as log:
-            log.write((role + " " + name + "\n").encode())
+            log.write((line + "\n").encode())
         if name == "blocked":
             raise RuntimeError("unexpected call")
 
@@ -159,6 +163,8 @@ def child():
             if a[:5] == ["pane", "read", ADAPTER, "--source", "recent-unwrapped"]:
                 slow_hit("readback")
                 event("read")
+                if w.get("hang_readback"):
+                    return 0, "", ""
                 return 0, screen, ""
             if a[:2] == ["pane", "read"] and w.get("decoy_read"):
                 event("decoy-read")
@@ -175,6 +181,8 @@ def child():
     if role == "ctl":
         raise SystemExit(pull.main(argv, h))
     if not argv[0].startswith("@"):
+        if role == "o" and w.get("trace_times"):
+            event("main-start")
         raise SystemExit(h.main(argv))
     try:
         if argv[0] == "@forbidden":
