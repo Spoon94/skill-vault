@@ -108,8 +108,7 @@ class PullDiagnosticsCase(unittest.TestCase):
         if remotes is None:
             remotes = {M: {"peer": "target-r", "script": SCRIPT,
                            "adapter_pane": ADAPTER,
-                           "adapter_terminal_id": "term-helper",
-                           "key": KEY}}
+                           "adapter_terminal_id": "term-helper"}}
         self.write_json(os.path.join(self.domain, "herdr-pull.json"), {
             "version": 2, "self_peer": "origin-a", "executor_only": False,
             "remotes": remotes})
@@ -120,7 +119,7 @@ class PullDiagnosticsCase(unittest.TestCase):
             "origins": {"origin-a": {
                 "machine": M, "targets": [R_PANE],
                 "adapter_pane": ADAPTER,
-                "adapter_terminal_id": "term-helper", "key": KEY}}})
+                "adapter_terminal_id": "term-helper"}}})
 
     def question_config(self):
         self.write_json(os.path.join(self.domain, "receipt-pairings.json"), {
@@ -277,8 +276,7 @@ class TestStatusTaskPull(PullDiagnosticsCase):
 
         self.origin_config(remotes={"other": {
             "peer": "target-r", "script": SCRIPT,
-            "adapter_pane": ADAPTER, "adapter_terminal_id": "term-helper",
-            "key": KEY}})
+            "adapter_pane": ADAPTER, "adapter_terminal_id": "term-helper"}})
         rc, out, err = self.status("--machine", M)
         self.assertEqual(rc, 0, (out, err))
         data = self.json_lines(out, err)
@@ -869,11 +867,10 @@ class TestRoleConfigConflict(PullDiagnosticsCase):
     def test_role_executor_conflict_skips_remote_adapter_probes(self):
         entry = {"peer": "target-r", "script": SCRIPT,
                  "adapter_pane": ADAPTER,
-                 "adapter_terminal_id": "term-helper", "key": KEY}
+                 "adapter_terminal_id": "term-helper"}
         second = {"peer": "target-r2", "script": SCRIPT,
                   "adapter_pane": "w9:p18",
-                  "adapter_terminal_id": "term-helper-2",
-                  "key": "2" * 64}
+                  "adapter_terminal_id": "term-helper-2"}
         configurations = ("single", "multi", "invalid")
         for kind in configurations:
             with self.subTest(kind=kind):

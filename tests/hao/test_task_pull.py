@@ -2,7 +2,6 @@
 import base64
 import concurrent.futures
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
@@ -26,8 +25,7 @@ def configure(f):
     root = Path(f.tmp.name)
     for name in ("o-home", "r-home", "empty-bin"):
         (root / name).mkdir(mode=0o700, exist_ok=True)
-    adapter = dict(adapter_pane=ADAPTER, adapter_terminal_id="term-helper",
-                   key=secrets.token_hex(32))
+    adapter = dict(adapter_pane=ADAPTER, adapter_terminal_id="term-helper")
     for world, machine in ((f.o_world, RP.M), (f.r_world, "local")):
         world["panes"][machine][ADAPTER] = {
             "pane_id": ADAPTER, "terminal_id": "term-helper", "label": ""}
@@ -318,13 +316,13 @@ class TestPull(unittest.TestCase):
         self.exchange("register", 11)
         path.chmod(0o600)
         original = cfg["remotes"][RP.M]
-        for fields in ({"command": "bad"}, {"key": "short"}, {"script": "/tmp/bad"},
+        for fields in ({"command": "bad"}, {"key": secrets.token_hex(32)}, {"script": "/tmp/bad"},
                        {"adapter_pane": RP.R_PANE}, {"adapter_terminal_id": "other"}):
             cfg["remotes"][RP.M] = dict(original, **fields)
             self.f.write_json_600(path, cfg)
             self.exchange("register", 11)
         self.assertFalse(self.events.exists())
-        cfg["remotes"][RP.M] = dict(original, key=secrets.token_hex(32))
+        cfg["remotes"][RP.M] = dict(original, peer="other-target-peer")
         self.f.write_json_600(path, cfg)
         self.exchange("register", 8)
         self.assertFalse(self.path.exists())
@@ -341,7 +339,7 @@ class TestPull(unittest.TestCase):
                                        receipt_ref="3" * 32)["status"], "registered")
 
 
-    def _signed_register(self, peer, key, sid):
+    def _frame_register(self, peer, sid):
         payload = {k: v for k, v in self.rec.items() if k.startswith("target_")}
         payload.update(sid=sid, card_id=self.rec["card_id"], ref=self.rec["receipt_ref"],
                        expires_at=self.rec["expires_at"])
@@ -349,21 +347,21 @@ class TestPull(unittest.TestCase):
                        op="register", nonce=secrets.token_hex(16),
                        deadline=int(time.time()) + 15, data=payload,
                        adapter=ADAPTER, terminal="term-helper")
-        raw = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
-        tag = hmac.digest(bytes.fromhex(key), b"request:" + raw, "sha256")
-        frame = base64.urlsafe_b64encode(tag + raw).decode()
+        raw = json.dumps(request, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+        frame = base64.urlsafe_b64encode(raw).decode("ascii")
 
         def send():
             proc = invoke(self.f, "ctl", [frame])
+            if proc.returncode != 0:
+                return {"ok": False, "exit": proc.returncode}
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stderr, b"")
             self.assertEqual(proc.stdout.count(b"\n"), 1)
             prefix = ("HAO_PULL_V2:" + request["nonce"] + ":").encode()
             self.assertTrue(proc.stdout.startswith(prefix))
             reply = base64.urlsafe_b64decode(proc.stdout[len(prefix):].strip())
-            self.assertTrue(hmac.compare_digest(
-                reply[:32], hmac.digest(bytes.fromhex(key), b"response:" + reply[32:], "sha256")))
-            data = json.loads(reply[32:])
+            data = json.loads(reply.decode("utf-8"))
             self.assertEqual(data["request_hash"], hashlib.sha256(frame.encode()).hexdigest())
             return data["result"]
 
@@ -373,11 +371,11 @@ class TestPull(unittest.TestCase):
         path = Path(self.f.r_domain) / "herdr-pull.json"
         cfg = json.loads(path.read_bytes())
         entry = cfg["origins"][RP.O_PEER]
-        second = dict(entry, key=secrets.token_hex(32))
+        second = dict(entry)
         cfg["origins"]["origin-b"] = second
         self.f.write_json_600(path, cfg)
-        sends = [self._signed_register(RP.O_PEER, entry["key"], self.rec["shortid"]),
-                 self._signed_register("origin-b", second["key"], "caaaaaaaaaaa")]
+        sends = [self._frame_register(RP.O_PEER, self.rec["shortid"]),
+                 self._frame_register("origin-b", "caaaaaaaaaaa")]
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(send) for send in sends]
             results = [future.result() for future in futures]

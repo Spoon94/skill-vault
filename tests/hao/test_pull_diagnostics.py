@@ -85,7 +85,7 @@ class TestPullDiagnostics(unittest.TestCase):
         entry = self.config['remotes'][RP.M]
         self.marker = 'synthetic-' + secrets.token_hex(8)
         self.private = (self.marker, str(self.root), RP.O_PEER, RP.R_PEER, SCRIPT,
-                        entry['key'], entry['adapter_terminal_id'], '"self_peer"', '"remotes"')
+                        entry['adapter_terminal_id'], '"self_peer"', '"remotes"')
         self.help = (0, 'Options: --source recent-unwrapped --lines N', '')
         self.offline = False
         self.no_layout = False
@@ -602,7 +602,7 @@ class TestPullDiagnostics(unittest.TestCase):
         path = Path(self.f.r_domain) / 'herdr-pull.json'
         cfg = json.loads(path.read_bytes())
         entry = cfg['origins'][RP.O_PEER]
-        cfg['origins']['another-origin'] = dict(entry, key=secrets.token_hex(32))
+        cfg['origins']['another-origin'] = dict(entry)
         entry['targets'] = [RP.R_LOW]
         self.f.write_json_600(path, cfg)
         self._check_item(self._executor_items(), 'executor', 'trust_binding', *allowed)
@@ -872,7 +872,7 @@ class TestPullDiagnostics(unittest.TestCase):
 
         multi = json.loads(json.dumps(self.config))
         multi['remotes']['lab-second'] = dict(
-            multi['remotes'][RP.M], key=secrets.token_hex(32), peer='target-r-second',
+            multi['remotes'][RP.M], peer='target-r-second',
             adapter_pane='w9:p77', adapter_terminal_id='term-helper-2')
         for cfg in (self.config, multi):
             with self.subTest(config='origin', remotes=len(cfg['remotes'])):
