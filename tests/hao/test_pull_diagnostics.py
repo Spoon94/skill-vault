@@ -479,6 +479,206 @@ class TestPullDiagnostics(unittest.TestCase):
                          '{"name": "ledger", "ok": true, "removed": 0, "kept": 0}], '
                          '"remote_machines": ["lab"]}\n')
 
+    def test_executor_remote_diagnostics_rejected_before_resolution(self):
+        for args in (['doctor', '--task-pull', *REMOTE],
+                     ['status', RP.R_PANE, '--show-trust', *REMOTE]):
+            for extra in ([], ['--json']):
+                with self.subTest(command=args[0], json=bool(extra)), \
+                        mock.patch.object(HAO, '_resolve_canonical_machine_context',
+                                          wraps=HAO._resolve_canonical_machine_context) as rm, \
+                        mock.patch.object(self, 'private', (*self.private, RP.M, RP.R_PANE)):
+                    out = self.cli([*args, *extra], side='r', rc=11)
+                    self.assertIn('E_ROUTE_DENIED', out)
+                    rm.assert_not_called()
+                    self.assertEqual(self.calls, [])
+
+    def test_executor_direct_doctor_and_report_stay_local(self):
+        env = {k: v for k, v in self.f.side_env('r').items() if v is not None}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(HAO, 'run_herdr', return_value=(8, '', '')) as backend, \
+                mock.patch.object(HAO, 'pane_width', return_value=None) as width, \
+                mock.patch.object(HAO, '_doctor_read_source_check',
+                                  return_value='unverified') as source:
+            self.assertEqual(HAO._doctor_task_pull_config_state()[0], 'executor')
+            with self.subTest(entry='cmd_doctor'), \
+                    mock.patch.object(HAO, '_doctor_task_pull_report') as report, \
+                    mock.patch.object(HAO, '_policy_fail', wraps=HAO._policy_fail) as deny, \
+                    mock.patch('sys.stdout'):
+                rc = HAO.cmd_doctor(RP.M, task_pull=True)
+                self.assertEqual(rc, 11)
+                deny.assert_called_once_with('E_ROUTE_DENIED')
+                report.assert_not_called()
+                backend.assert_not_called()
+            with self.subTest(entry='report'):
+                HAO._doctor_task_pull_report(machine=RP.M, target=RP.R_PANE)
+                for probe, index in ((backend, 1), (width, 1), (source, 0)):
+                    for call in probe.call_args_list:
+                        machine = (call.args[index] if len(call.args) > index
+                                   else call.kwargs.get('machine'))
+                        self.assertIsNone(machine)
+
+    def _executor_items(self, args=(), env=None):
+        with mock.patch.object(self.led, 'load_trust_bindings',
+                               wraps=self.led.load_trust_bindings) as bindings, \
+                mock.patch.object(HAO, 'pane_width', wraps=HAO.pane_width) as widths:
+            items = self.doctor(CONFIGURED, args, side='r', env=env)
+        bindings.assert_not_called()
+        self.assertFalse([c for c in self.calls if c[0] is not None], self.calls)
+        for call in widths.call_args_list:
+            self.assertIsNone(call.args[1] if len(call.args) > 1 else call.kwargs.get('machine'))
+        self.assertEqual(len(items), 10)
+        for item in items.values():
+            self.assertNotIn(item['reason'], ('caller_not_coordinator', 'target_binding_missing'))
+            self.assertNotRegex(item['next'].lower(), r'grant|authoriz|authoris')
+        return items
+
+    def _check_item(self, items, side, check, status, reason, advice):
+        self.assertEqual(items[side, check], {
+            'side': side, 'check': check, 'status': status, 'reason': reason, 'next': advice})
+
+    def test_executor_local_status_and_role_report(self):
+        with mock.patch.object(HAO, 'pane_width', wraps=HAO.pane_width) as widths:
+            out = self.cli(['status', RP.R_PANE, '--show-trust', '--text'], side='r')
+        self.assertIn('task_pull: configured_unverified', out)
+        self.assertFalse([c for c in self.calls if c[0] is not None], self.calls)
+        for call in widths.call_args_list:
+            self.assertIsNone(call.args[1] if len(call.args) > 1 else call.kwargs.get('machine'))
+        text = self.cli(['doctor', '--task-pull'], side='r')
+        self.assertFalse([c for c in self.calls if c[0] is not None], self.calls)
+        self.assertNotRegex(text, r'caller_not_coordinator|target_binding_missing')
+        self.assertNotRegex(text.lower(), r'grant|authoriz|authoris')
+        items = self._executor_items()
+        self.assertIn((None, ('pane', 'read', '--help')), self.calls)
+        check = self._check_item
+        check(items, 'origin', 'trust_binding', 'unverified', 'origin_side_check_required',
+              'Run hao doctor --task-pull on the origin host to verify origin trust.')
+        check(items, 'origin', 'pairing_config', 'unverified', 'origin_pairing_on_origin_host',
+              'Run hao doctor --task-pull on the origin host to verify origin pairing.')
+        check(items, 'origin', 'question_pairing_config', 'pass', 'question_pairing_configured',
+              'No action needed.')
+        for side in ('origin', 'executor'):
+            check(items, side, 'component_version', 'pass', 'versions_meet_minimum',
+                  'No action needed.')
+        check(items, 'executor', 'trust_binding', 'pass', 'local_target_allowed',
+              'No action needed.')
+        check(items, 'executor', 'pairing_config', 'pass', 'executor_config_valid',
+              'No action needed.')
+        check(items, 'adapter', 'adapter_pane', 'unverified', 'adapter_unconfigured',
+              'Configure a paired origin-side adapter pane before dispatching tasks.')
+        check(items, 'adapter', 'readback_source', 'pass', 'readback_source_available',
+              'No action needed.')
+        check(items, 'adapter', 'readback_capacity', 'unverified', 'scrollback_retention_unproven',
+              'Verify full-length synthetic frames in the real adapter pane before relying on readback.')
+
+        question = Path(self.f.r_domain) / 'receipt-pairings.json'
+        question.unlink()
+        for case, status, reason in (('absent', 'unverified', 'no_question_pairing'),
+                                     ('empty', 'unverified', 'no_question_pairing'),
+                                     ('corrupt', 'fail', 'question_pairing_invalid')):
+            with self.subTest(question=case):
+                if case == 'empty':
+                    self.f.write_json_600(question, dict(self.f.r_pairings_cfg, origins={}))
+                elif case == 'corrupt':
+                    question.write_text('{' + self.marker)
+                item = self._executor_items()['origin', 'question_pairing_config']
+                self.assertEqual((item['status'], item['reason']), (status, reason))
+
+    def test_executor_local_target_allowlist(self):
+        allowed = ('pass', 'local_target_allowed', 'No action needed.')
+        denied = ('fail', 'target_not_allowed',
+                  'Check allowed target panes in local pull origins config, then rerun.')
+        missing = ('unverified', 'target_pane_required',
+                   'Provide --target with an allowed local executor pane or set HERDR_PANE_ID.')
+        for args, caller, expected in (([], RP.R_PANE, allowed), (TARGET, ADAPTER, allowed),
+                                       (['--target', ADAPTER], RP.R_PANE, denied),
+                                       ([], None, missing)):
+            with self.subTest(args=args, caller=caller):
+                items = self._executor_items(args, {'HERDR_PANE_ID': caller})
+                self._check_item(items, 'executor', 'trust_binding', *expected)
+                gets = [a for _, a in self.calls if a[:2] in (('pane', 'get'), ('agent', 'get'))]
+                self.assertEqual(gets, [('pane', 'get', RP.R_PANE)] if expected == allowed else [])
+
+        path = Path(self.f.r_domain) / 'herdr-pull.json'
+        cfg = json.loads(path.read_bytes())
+        entry = cfg['origins'][RP.O_PEER]
+        cfg['origins']['another-origin'] = dict(entry, key=secrets.token_hex(32))
+        entry['targets'] = [RP.R_LOW]
+        self.f.write_json_600(path, cfg)
+        self._check_item(self._executor_items(), 'executor', 'trust_binding', *allowed)
+
+    def test_executor_local_pane_read_unavailable(self):
+        for rc, raw in ((8, ''), (0, '{'), (0, '{}'),
+                        (0, json.dumps({'result': {'pane': {'pane_id': ADAPTER}}}))):
+            with self.subTest(rc=rc, raw=raw), \
+                    mock.patch.object(self, 'original', return_value=(rc, raw, self.marker)):
+                items = self._executor_items(TARGET)
+                self._check_item(items, 'executor', 'trust_binding', 'unverified',
+                                 'herdr_target_read_unavailable',
+                                 'Check local Herdr pane metadata with read-only pane get, then retry.')
+
+    def _check_versions(self, python, herdr, expected, *, stderr=False, rc=0, raises=False):
+        commands = {('python3', '--version'): python, ('herdr', '--version'): herdr}
+
+        def run(argv, **kwargs):
+            if tuple(argv) not in commands:
+                raise AssertionError(argv)
+            if raises and argv[0] == 'herdr':
+                raise OSError(self.marker)
+            version = commands[tuple(argv)]
+            return mock.Mock(returncode=rc if argv[0] == 'herdr' else 0,
+                             stdout='' if stderr else version, stderr=version if stderr else '')
+
+        for side, args in (('o', REMOTE + TARGET), ('r', [])):
+            with self.subTest(side=side, python=python, herdr=herdr, stderr=stderr,
+                              rc=rc, raises=raises), \
+                    mock.patch.object(HAO.subprocess, 'run', side_effect=run) as sub:
+                obj = self.payload(['doctor', '--task-pull', *args], side=side)
+                self.assertCountEqual(sub.call_args_list, [
+                    mock.call(list(cmd), capture_output=True, text=True, timeout=5)
+                    for cmd in commands])
+                self.assertIs(obj.get('ok'), True)
+                self.pull_state(obj, CONFIGURED, doctor=True)
+                self.assertIsInstance(obj.get('items'), list)
+                components = [i for i in obj['items'] if i.get('check') == 'component_version']
+                self.assertCountEqual([i['side'] for i in components], ['origin', 'executor'])
+                items = {(i['side'], i['check']): i for i in components}
+                self._check_item(items, 'origin', 'component_version', *expected)
+                if side == 'r':
+                    self.assertFalse([c for c in self.calls if c[0] is not None], self.calls)
+                    self._check_item(items, 'executor', 'component_version', *expected)
+                else:
+                    self._check_item(items, 'executor', 'component_version', 'unverified',
+                                     'remote_version_requires_local_check',
+                                     'Run hao doctor --task-pull on the executor host to check its local components.')
+
+    def test_versions_meet_minimum(self):
+        ok = ('pass', 'versions_meet_minimum', 'No action needed.')
+        self._check_versions('Python 3.9.0', 'herdr 0.9.5', ok)
+        self._check_versions('Python 3.11.0', 'herdr 0.9.10', ok)
+        self._check_versions('Python 3.9', 'herdr 0.9.5', ok, stderr=True)
+
+    def test_versions_below_minimum(self):
+        low = ('fail', 'version_below_minimum',
+               'Upgrade to python3>=3.9 and herdr>=0.9.5, then rerun.')
+        self._check_versions('Python 3.11.0', 'herdr 0.9.4', low)
+        self._check_versions('Python 3.11.0', 'herdr 0.8.9', low)
+        self._check_versions('Python 3.8.19', 'herdr 0.9.5', low)
+        self._check_versions('Python 3.9', 'herdr 0.9 (also 0.9.10)', low)
+
+    def test_version_format_command_and_interface_failures(self):
+        unknown = ('unverified', 'version_format_unrecognized',
+                   'Check python3>=3.9 and herdr>=0.9.5 versions manually, then rerun.')
+        failed = ('unverified', 'version_check_unverified',
+                  'Verify python3 and herdr version commands run successfully, then rerun.')
+        self._check_versions('ok\n', 'herdr 0.9.5', unknown)
+        self._check_versions('Python 3.9', 'ok\n', unknown)
+        self._check_versions('Python 3.11.0', 'herdr 0.9.5', failed, rc=1)
+        self._check_versions('Python 3.11.0', 'herdr 0.9.5', failed, raises=True)
+        with mock.patch.object(HAO, '_doctor_pull_interface_ok', return_value=False):
+            self._check_versions('Python 3.11.0', 'herdr 0.9.5', (
+                'fail', 'pull_interface_missing',
+                'Restore the pull interface functions exchange, stage, and main, then rerun.'))
+
 
 class TestSyntheticTemplate(unittest.TestCase):
     def test_card_documented_and_valid(self):
