@@ -20,6 +20,8 @@ HAO = ROOT / "hao" / "scripts" / "hao"
 # Guard still rejects unrelated hao/ changes; restored to set() after merge.
 # Exact hao/ paths allowed in this issue-52 PR while it touches hao-team/.
 # Guard still rejects unrelated hao/ changes; restored to set() after merge.
+# Exact hao/ paths allowed in this issue-52 PR while it touches hao-team/.
+# Guard still rejects unrelated hao/ changes; restored to set() after merge.
 ALLOWED_HAO = {
     'hao/CHANGELOG.md',
     'hao/README.md',
@@ -36,6 +38,7 @@ ALLOWED_HAO = {
     'hao/scripts/pane_input.py',
     'hao/scripts/pull.py',
     'hao/scripts/review.py',
+    'hao/scripts/task_view.py',
     'hao/scripts/waiting.py',
 }
 
