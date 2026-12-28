@@ -6,6 +6,7 @@
 
 - Remove the custom dual-end HMAC shared-key pairing from pull transport and config schema (`key` fields are rejected); verify receipts over Herdr using pinned adapter/target pane metadata, existing trust bindings, per-task private receipt capabilities, nonces/deadlines and request hashes.
 - State the trust boundary of the keyless pull transport accurately: reply authentication is weaker than with the removed key for principals that can write the adapter pane through Herdr without reading remote files, and list the five isolation conditions a trustworthy receipt depends on.
+- Rename the v2 pull diagnostics from pairing wording to configuration wording: reason codes `target_not_configured`, `origin_config_on_origin_host` and `executor_config_required`, the `pull_config` checks, and updated next-step hints. v1 question pairing terms are unchanged.
 - Validate task fields before dispatch and keep constraints visible across allowed routes. Add seven templates and examples for reconciling payments and reviewing announcements.
 - Check controlled seat occupancy across task directories in the same trust domain. Release the executor at delivery and exclude expired work from the running list.
 - Pull approved, sanitized task results over Herdr from the originating coordinator. Require an explicitly paired adapter. Keep protected results local and return only a handle. Physical two-machine verification is pending.
