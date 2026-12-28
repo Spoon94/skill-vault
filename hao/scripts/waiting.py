@@ -2748,7 +2748,7 @@ def _pull_remote_verify_done(rec, deadline=None):
     return None
 
 
-def _pull_import_probe(rec, deadline=None):
+def _pull_import_probe(rec, deadline=None, state=None):
     """Probe once and import a ready v2 result as done without ACK/claim."""
     pull = _pull_module()
     led = _load_module("hao_ledger", "ledger.py")
@@ -2756,24 +2756,43 @@ def _pull_import_probe(rec, deadline=None):
     if rec.get("delivery") != "sent":
         return "error", fail(
             8, "registration unverified; no task prompt was confirmed"), None
+    if not isinstance(state, dict):
+        state = {}
+
+    def _probe_remaining():
+        if deadline is None:
+            return 5
+        remaining = min(5, deadline - time.time())
+        if remaining < 1.0:
+            total = state.get("total_timeout")
+            if (not state.get("probed")
+                    and isinstance(total, (int, float))
+                    and not isinstance(total, bool)
+                    and 0 < total < 1.0):
+                return min(1.0, total)
+            return None
+        return remaining
+
     ctx = globals()
     try:
         if not _pull_authorized(rec):
             return "error", _policy_fail("E_TRUST_AUTHORITY"), None
         if not _pull_target_anchor_ok(rec):
             return "error", _policy_fail("E_TRUST_BINDING"), None
-        remaining = min(5, deadline - time.time()) if deadline else 5
-        if remaining <= 0:
-            return "error", fail(4, "wait timed out"), None
+        remaining = _probe_remaining()
+        if remaining is None:
+            return "budget", None, None
+        state["probed"] = True
         status = pull.exchange(ctx, machine, "status", rec,
                                timeout_s=remaining, require_anchor=True)
         if status["status"] == "registered":
             return "pending", None, None
         if status["status"] != "ready" or not _pull_authorized(rec):
             return "error", _policy_fail("E_ROUTE_DENIED"), None
-        remaining = min(5, deadline - time.time()) if deadline else 5
-        if remaining <= 0:
-            return "error", fail(4, "wait timed out"), None
+        remaining = _probe_remaining()
+        if remaining is None:
+            return "budget", None, None
+        state["probed"] = True
         result = pull.exchange(ctx, machine, "fetch", rec,
                                timeout_s=remaining, require_anchor=True)
         if not _pull_authorized(rec):
@@ -2811,12 +2830,15 @@ def _pull_import_probe(rec, deadline=None):
     return "imported", None, result
 
 
-def _pull_import(rec, deadline):
+def _pull_import(rec, deadline, state=None):
     """Import a shareable result into the origin ledger without claiming it."""
     if rec.get("delivery") != "sent":
         return fail(8, "registration unverified; no task prompt was confirmed")
-    kind, rc, _result = _pull_import_probe(rec, deadline)
+    if not isinstance(state, dict):
+        state = {}
+    kind, rc, _result = _pull_import_probe(rec, deadline, state)
     if kind == "pending":
+        state["budget_count"] = 0
         remaining = min(5, deadline - time.time()) if deadline else 5
         if remaining <= 0:
             return fail(4, "wait timed out")
@@ -2825,9 +2847,21 @@ def _pull_import(rec, deadline):
     if kind == "budget":
         if deadline is not None and time.time() >= deadline:
             return fail(4, "wait timed out")
-        remaining = min(0.25, deadline - time.time()) if deadline else 0.25
-        time.sleep(max(0.0, remaining))
+        count = int(state.get("budget_count", 0)) + 1
+        state["budget_count"] = count
+        delay = (0.5, 1.0, 2.0)[min(count, 3) - 1]
+        if deadline is not None:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return fail(4, "wait timed out")
+            delay = min(delay, remaining)
+        time.sleep(max(0.0, delay))
+        if deadline is not None and time.time() >= deadline:
+            return fail(4, "wait timed out")
+        if count >= 3:
+            return fail(8, "remote task confirmation unavailable")
         return None
+    state["budget_count"] = 0
     if kind == "imported":
         return None
     return rc
@@ -2913,6 +2947,8 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
     deadline = None
     if timeout:
         deadline = time.time() + timeout
+    wait_state = {"budget_count": 0, "probed": False,
+                  "total_timeout": timeout if timeout else None}
     rec = rec0
     last_caller_check = 0.0
     while True:
@@ -2939,7 +2975,7 @@ def _wait_remote_receipt_task_pinned(pane_arg, sid, token_arg, timeout,
             _set_error(f"timeout after {timeout}s")
             return 4
         if pull:
-            rc = _pull_import(rec, deadline)
+            rc = _pull_import(rec, deadline, wait_state)
             if rc is not None:
                 return rc
             continue

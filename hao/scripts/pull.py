@@ -498,6 +498,12 @@ def _adapter_read_lines(h, entry, machine):
     return max(1, min(wanted, cap))
 
 
+def _send_deadline_error(read_only, unsent):
+    if read_only:
+        raise PullError(4, "E_WAIT_TIMEOUT", unsent=unsent)
+    raise PullError(8, unsent=unsent)
+
+
 def _send(h, machine, entry, req, timeout):
     led, rc = _modules(h)
     deadline = time.monotonic() + timeout
@@ -510,13 +516,13 @@ def _send(h, machine, entry, req, timeout):
         command = "python3 " + entry["script"] + " " + frame
         with rc._registry_lock(led.trust_dir(), ".pull-transport", timeout):
             if time.monotonic() >= deadline:
-                raise PullError(4, "E_WAIT_TIMEOUT", unsent=True)
+                _send_deadline_error(read_only, True)
             _adapter(h, entry, machine, req["data"]["target_pane"])
             if time.monotonic() >= deadline:
-                raise PullError(4, "E_WAIT_TIMEOUT", unsent=True)
+                _send_deadline_error(read_only, True)
             read_lines = _adapter_read_lines(h, entry, machine)
             if time.monotonic() >= deadline:
-                raise PullError(4, "E_WAIT_TIMEOUT", unsent=True)
+                _send_deadline_error(read_only, True)
             attempted = True
             try:
                 ret, _, _ = h.run_herdr(["pane", "run", pane, command], machine)
@@ -530,15 +536,13 @@ def _send(h, machine, entry, req, timeout):
                     lines = [line for line in text.splitlines() if line.startswith(prefix)]
                     if lines:
                         _check(len(lines) == 1)
-                        if time.monotonic() >= deadline:
-                            if read_only:
-                                raise PullError(4, "E_WAIT_TIMEOUT")
-                            raise PullError(8)
                         reply = lines[0][len(prefix):]
                         obj = _unpack(rc, reply)
                         _check(set(obj) == {"request_hash", "result"}
                                and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest()
                                and time.time() < req["deadline"])
+                        if time.monotonic() >= deadline:
+                            _send_deadline_error(read_only, False)
                         return obj["result"]
                     time.sleep(min(0.1, max(0, deadline - time.monotonic())))
             except PullError as exc:
@@ -554,7 +558,12 @@ def _send(h, machine, entry, req, timeout):
             raise
         raise PullError(exc.exit_code, exc.code, definite=exc.definite,
                         unsent=True) from None
-    except Exception:
+    except Exception as exc:
+        if (not attempted
+                and isinstance(exc, getattr(rc, "ReceiptError", ()))
+                and getattr(exc, "reason", None) == "state"
+                and getattr(exc, "code", None) == "E_ROUTE_DENIED"):
+            _send_deadline_error(read_only, True)
         if attempted:
             raise PullError(8) from None
         raise PullError(11, "E_CHANNEL_DENIED", unsent=True) from None
