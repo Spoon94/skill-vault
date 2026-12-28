@@ -317,21 +317,22 @@ def _dispatch_trusted_target_binding(pane, machine, pane_obj, label,
     if "#trusted" not in label and parsed.get("trust_marker") != "trusted":
         return None
     if not isinstance(pane_obj, dict) or not isinstance(agent_obj, dict):
-        return None
+        return _policy_fail("E_TRUST_BINDING")
     try:
-        status, _record = _verify_trust_binding_record(
+        result = _verify_trust_binding_record(
             None, pane, pane_obj, agent_obj, _roles(),
             record_machine=_trust_binding_record_machine(machine),
             read_only=True)
     except Exception:
-        return None
+        return _policy_fail("E_TRUST_BINDING")
+    if not isinstance(result, tuple) or len(result) != 2:
+        return _policy_fail("E_TRUST_BINDING")
+    status, _record = result
     if status == "active":
         return None
     if status == "cleanup":
         print(_TRUST_BINDING_MESSAGES["cleanup"], file=sys.stderr)
-    if status in ("changed", "suspended", "unbound", "cleanup", "invalid"):
-        return _policy_fail("E_TRUST_BINDING")
-    return None
+    return _policy_fail("E_TRUST_BINDING")
 
 
 def _check_dispatch_input(pane, machine=None, agent_status=None,
@@ -6866,6 +6867,10 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     cols = pane_width(pane, M)
     if cols is None or cols < 80:
         return _policy_fail("E_CHANNEL_DENIED")
+    _ok_in, _rc_in, _msg_in = _check_dispatch_input(
+        pane, M, pane_obj=pobj, label=label, agent_obj=agent_obj)
+    if not _ok_in:
+        return fail(_rc_in, _msg_in)
     target_workspace = (pobj.get("workspace_id")
                         if isinstance(pobj, dict) else None) or workspace
     ctoken, csid = _dispatch_controlled_ids(rework_meta)
@@ -7500,6 +7505,11 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                        if isinstance(agent_obj, dict) else None)
         if fb_ag_name2 != fb_name:
             return _policy_fail("E_ROUTE_DENIED")
+    _ok_in, _rc_in, _msg_in = _check_dispatch_input(
+        pane, machine, pane_obj=target_pane_obj, label=label,
+        agent_obj=agent_obj)
+    if not _ok_in:
+        return fail(_rc_in, _msg_in)
 
     led_mod = _load_module("hao_ledger", "ledger.py")
     l = led_mod.Ledger()
@@ -9579,11 +9589,6 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             if isinstance(task_spec, dict)
             and isinstance(task_spec.get("objective"), str)
             else text)
-        if route_class in ("trusted_to_trusted_free",
-                           "trusted_to_untrusted_default"):
-            _ok_in, _rc_in, _msg_in = _input_preflight()
-            if not _ok_in:
-                return fail(_rc_in, _msg_in)
         if route_class == "trusted_to_trusted_free":
             return _dispatch_trusted_peer_controlled(
                 pane, label, machine, role, tier, token, shortid,

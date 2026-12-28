@@ -25,10 +25,11 @@ _STATUS_LINE_RE = re.compile(
     r"^(?:"
     r"⏵⏵\s+(?:bypass permissions on|auto-accept edits on|plan mode on)"
     r"(?:\s*\(shift\+tab to cycle\))?"
-    r"|·\s+esc to interrupt"
-    r"|(?:[^|]*\|\s*)?(?:for agents\b.*\? for shortcuts"
-    r"|esc to (?:interrupt|cancel)|Update available\b.*)"
-    r"|~?/[^|]*\|\s*(?:main|master|[a-z][a-z0-9._-]*)\b[^|]*(?:\|[^|]*)?"
+    r"|·?\s*esc to (?:interrupt|cancel)"
+    r"|for agents\b.*\? for shortcuts"
+    r"|Update available\b.*"
+    r"|(?:~?/[^|\s][^|]*|[A-Za-z0-9_.-]+)\s*\|\s*"
+    r"(?:main|master|develop|dev)\s*(?:\|\s*[A-Za-z0-9_.-]+\s*){0,3}"
     r")$", re.I)
 
 

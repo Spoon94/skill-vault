@@ -1465,17 +1465,27 @@ def _build_claim_review_record(ctx, rec, now, t_dir, parent_review=None):
     record['snapshot_digest'] = led.review_snapshot_digest(record)
     return record
 
-def _prepare_claim_review(ctx, rec):
+def _prepare_claim_review(ctx, rec, deadline_mono=None):
     if not ctx._is_assignment_record(rec):
         return (None, None)
+    led = None
     try:
         led = ctx._load_module('hao_ledger', 'ledger.py')
         t_dir = led.state_dir()
         sid = rec.get('shortid')
         root_sid = rec.get('root_sid') or sid
         now = ctx.time.time()
+        lock_timeout = None
+        if deadline_mono is not None:
+            lock_timeout = deadline_mono - ctx.time.monotonic()
+            if lock_timeout <= 0:
+                return (None, 4)
+            lock_timeout = min(5.0, lock_timeout)
         led.review_ensure_dirs(t_dir, root_sid)
-        with led.review_root_lock(t_dir, root_sid):
+        with led.review_root_lock(t_dir, root_sid, timeout=lock_timeout):
+            if (deadline_mono is not None
+                    and ctx.time.monotonic() >= deadline_mono):
+                return (None, 4)
             parent_review = None
             parent_sid = rec.get('parent_sid')
             if parent_sid is not None:
@@ -1540,7 +1550,15 @@ def _prepare_claim_review(ctx, rec):
                 led.review_write_atomic(spath, st)
             evidence = led.review_claim_evidence(t_dir, review_rec)
         return (evidence, None)
-    except Exception:
+    except Exception as exc:
+        if deadline_mono is not None:
+            try:
+                expired = ctx.time.monotonic() >= deadline_mono
+            except Exception:
+                expired = False
+            reason = getattr(exc, 'reason', '')
+            if expired or reason == 'review_lock_busy':
+                return (None, 4)
         return (None, ctx.fail(8, 'review store unavailable'))
 
 def _promote_claim_review(ctx, rec):
@@ -2224,6 +2242,26 @@ def _wait_budget_available(ctx, deadline):
             return False
     return True
 
+def _wait_mono_deadline(ctx, deadline):
+    rem_fn = getattr(ctx, '_wait_budget_remaining', None)
+    rem = None
+    if callable(rem_fn):
+        try:
+            rem = rem_fn()
+        except Exception:
+            rem = None
+    now = ctx.time.monotonic()
+    if isinstance(rem, (int, float)) and not isinstance(rem, bool):
+        return now + max(0.0, float(rem))
+    if deadline is not None:
+        try:
+            left = deadline - ctx.time.time()
+        except Exception:
+            left = 0.0
+        if isinstance(left, (int, float)) and not isinstance(left, bool):
+            return now + max(0.0, float(left))
+    return None
+
 def _pull_probe_remaining(ctx, deadline, first_round, state=None):
     return _wait_budget_for(ctx, deadline, state).probe_timeout(first_round)
 
@@ -2521,19 +2559,21 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
             if code in ('E_CHANNEL_DENIED', 'E_CONTRACT_INVALID'):
                 return ctx._policy_fail(code)
             return ctx._policy_fail('E_TRUST_BINDING')
-    alarm_tok = None
+    claim_deadline = _wait_mono_deadline(ctx, deadline)
+
+    def _claim_left():
+        if claim_deadline is None:
+            return None
+        return claim_deadline - ctx.time.monotonic()
+
+    left = _claim_left()
+    if left is not None and left <= 0:
+        ctx._set_error(f'timeout after {timeout}s')
+        return 4
     try:
-        pause_alarm = getattr(ctx, '_pause_wait_alarm', None)
-        if callable(pause_alarm):
-            try:
-                alarm_tok = pause_alarm()
-            except Exception:
-                alarm_tok = None
-        if not _wait_budget_available(ctx, deadline):
-            ctx._set_error(f'timeout after {timeout}s')
-            return 4
+        lock_timeout = None if left is None else min(5.0, max(0.0, left))
         try:
-            with ctx._trust_mutation_lock():
+            with ctx._trust_mutation_lock(timeout=lock_timeout):
                 if ctx._boundary_mode_state()[0] != 'default':
                     return ctx._policy_fail('E_CONTRACT_INVALID')
                 _caller, cerr = ctx._controlled_caller_check(rec, in_trust_lock=True)
@@ -2545,24 +2585,61 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
                     return ctx._policy_fail('E_TRUST_BINDING')
                 claim_ev = None
                 if ctx._is_assignment_record(rec):
-                    claim_ev, rfail = ctx._prepare_claim_review(rec)
+                    claim_ev, rfail = ctx._prepare_claim_review(
+                        rec, deadline_mono=claim_deadline)
                     if rfail is not None:
+                        if rfail == 4:
+                            ctx._set_error(f'timeout after {timeout}s')
                         return rfail
                 claim_snapshot = {'caller_pane': rec.get('caller_pane'), 'target_pane': rec.get('target_pane'), 'machine': rec.get('machine'), 'created': rec.get('created'), 'expires_at': rec.get('expires_at'), 'receipt_version': rec['receipt_version'], 'summary': summary}
                 if pull:
                     for key in ('receipt_ref', 'card_id', 'target_anchor', 'target_session_digest', 'target_terminal_id', 'domain_id'):
                         claim_snapshot[key] = rec.get(key)
+                left = _claim_left()
+                if left is not None and left <= 0:
+                    ctx._set_error(f'timeout after {timeout}s')
+                    return 4
+                pause_alarm = getattr(ctx, '_pause_wait_alarm', None)
+                resume_alarm = getattr(ctx, '_resume_wait_alarm', None)
+                alarm_tok = None
                 try:
-                    l.claim_and_consume_controlled(sid, expected_kind=kind, expected_token=rec.get('token'), expected_caller_grant_id=rec.get('caller_grant_id'), expected_target_grant_id=rec.get('target_grant_id'), expected_snapshot=claim_snapshot, expected_reply_version=rec.get('reply_version'), review_claim=claim_ev)
-                except _led.ControlledTransitionError as exc:
-                    if exc.exit_code == 3:
-                        return ctx.fail(3, 'task already consumed')
-                    if exc.exit_code == 11:
-                        return ctx._policy_fail(exc.code or 'E_ROUTE_DENIED')
-                    return ctx.fail(exc.exit_code, 'task ledger unavailable')
-                if ctx._is_assignment_record(rec):
-                    ctx._promote_claim_review(rec)
+                    if callable(pause_alarm):
+                        try:
+                            alarm_tok = pause_alarm()
+                        except Exception:
+                            alarm_tok = None
+                    commit_left = _claim_left()
+                    if commit_left is not None and commit_left <= 0:
+                        ctx._set_error(f'timeout after {timeout}s')
+                        return 4
+                    commit_timeout = (None if commit_left is None
+                                      else min(5.0, max(0.0, commit_left)))
+                    try:
+                        l.claim_and_consume_controlled(sid, expected_kind=kind, expected_token=rec.get('token'), expected_caller_grant_id=rec.get('caller_grant_id'), expected_target_grant_id=rec.get('target_grant_id'), expected_snapshot=claim_snapshot, expected_reply_version=rec.get('reply_version'), review_claim=claim_ev, lock_timeout=commit_timeout, deadline_mono=claim_deadline)
+                    except _led.ControlledTransitionError as exc:
+                        if (exc.exit_code == 4
+                                or getattr(exc, 'reason', '') in (
+                                    'lock_timeout', 'claim_deadline')):
+                            ctx._set_error(f'timeout after {timeout}s')
+                            return 4
+                        if exc.exit_code == 3:
+                            return ctx.fail(3, 'task already consumed')
+                        if exc.exit_code == 11:
+                            return ctx._policy_fail(exc.code or 'E_ROUTE_DENIED')
+                        return ctx.fail(exc.exit_code, 'task ledger unavailable')
+                    if ctx._is_assignment_record(rec):
+                        ctx._promote_claim_review(rec)
+                finally:
+                    if alarm_tok is not None and callable(resume_alarm):
+                        try:
+                            resume_alarm(alarm_tok)
+                        except Exception:
+                            pass
         except (ctx._TrustLockBusy, ctx._TrustLockUnavailable) as exc:
+            left = _claim_left()
+            if left is not None and left <= 0:
+                ctx._set_error(f'timeout after {timeout}s')
+                return 4
             return ctx._trust_lock_fail(exc)
         try:
             _led.release_receipt_occupancy(rec.get('machine') or rec.get('target_machine'), rec.get('target_pane') or rec.get('target'), sid)
@@ -2587,12 +2664,7 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
             pass
         return ctx._assignment_wait_payload(out, rec)
     finally:
-        resume_alarm = getattr(ctx, '_resume_wait_alarm', None)
-        if alarm_tok is not None and callable(resume_alarm):
-            try:
-                resume_alarm(alarm_tok)
-            except Exception:
-                pass
+        pass
 
 def _attach_result_card(ctx, result, sid, card_id):
     if isinstance(result, dict) and result.get('status') == 'done' and card_id and ('reply_to' not in result):

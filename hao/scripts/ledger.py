@@ -3378,7 +3378,8 @@ class Ledger:
             fcntl.flock(lf, fcntl.LOCK_UN)
         return rec
 
-    def _controlled_txn(self, shortid, mutate_fn, now=None):
+    def _controlled_txn(self, shortid, mutate_fn, now=None,
+                        lock_timeout=None, deadline_mono=None):
         """Run one single-record controlled transition under ``.json.lock``.
 
         Never creates the record file, never unlinks the lock file, and never
@@ -3399,13 +3400,24 @@ class Ledger:
                 if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
                     raise ControlledTransitionError(
                         8, "E_ROUTE_DENIED", "lock_failed")
-                _flock_ex_bounded(fd, timeout=5.0)
+                _flock_ex_bounded(
+                    fd, timeout=5.0 if lock_timeout is None
+                    else max(0.0, float(lock_timeout)))
                 locked = True
             except ControlledTransitionError:
                 raise
-            except (OSError, TimeoutError):
+            except TimeoutError:
+                if lock_timeout is not None:
+                    raise ControlledTransitionError(
+                        4, "E_WAIT_TIMEOUT", "lock_timeout")
                 raise ControlledTransitionError(
                     8, "E_ROUTE_DENIED", "lock_failed")
+            except OSError:
+                raise ControlledTransitionError(
+                    8, "E_ROUTE_DENIED", "lock_failed")
+            if deadline_mono is not None and time.monotonic() >= deadline_mono:
+                raise ControlledTransitionError(
+                    4, "E_WAIT_TIMEOUT", "claim_deadline")
             if not os.path.exists(p):
                 raise ControlledTransitionError(3, "E_ROUTE_DENIED", "missing")
             try:
@@ -3571,7 +3583,8 @@ class Ledger:
                                      expected_target_grant_id,
                                      expected_snapshot,
                                      expected_reply_version, now=None,
-                                     review_claim=None):
+                                     review_claim=None, lock_timeout=None,
+                                     deadline_mono=None):
         def mutate(rec, ts):
             if rec.get("record_kind") != expected_kind:
                 raise ControlledTransitionError(
@@ -3676,7 +3689,9 @@ class Ledger:
                 tomb["receipt_version"] = 2
             rec.update(tomb)
             return (out, True)
-        return self._controlled_txn(shortid, mutate, now=now)
+        return self._controlled_txn(
+            shortid, mutate, now=now, lock_timeout=lock_timeout,
+            deadline_mono=deadline_mono)
 
     def cancel_controlled_running(self, shortid, *, expected_kind,
                                   expected_token, expected_caller_grant_id,
