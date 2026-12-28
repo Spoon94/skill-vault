@@ -172,8 +172,8 @@ class TestClockCompat(unittest.TestCase):
                 pass
 
         payloads = [
-            {"mono": 0.01, "posix": 50.0},
-            {"mono": 0.02, "posix": 50.85},
+            {"mono": 0.01, "posix": 100.05},
+            {"mono": 0.02, "posix": 100.9},
         ]
         created = []
 
@@ -187,8 +187,8 @@ class TestClockCompat(unittest.TestCase):
             created.append(proc)
             return proc
 
-        clock_values = iter((100.0, 100.8))
-        mono_values = iter((10.0, 10.8))
+        clock_values = iter((100.0, 100.1, 100.8, 100.95))
+        mono_values = iter((10.0, 10.1, 10.8, 10.9))
         out = clock.check_clock_compat(
             popen=fake_popen, sleep=lambda _s: None,
             clock_fn=lambda: next(clock_values),
@@ -202,13 +202,13 @@ class TestClockCompat(unittest.TestCase):
                          clock.HINTS["legacy_origin_differs"])
         self.assertEqual(len(created), 2)
 
-        shifted_values = iter((1000.0, 1000.1))
+        shifted_values = iter((1000.0, 1000.1, 1000.8, 1000.9))
         payloads[:] = [
-            {"mono": 0.01, "posix": 50.0},
-            {"mono": 0.81, "posix": 50.8},
+            {"mono": 0.01, "posix": 100.05},
+            {"mono": 0.81, "posix": 100.85},
         ]
         created.clear()
-        clock_values = iter((100.0, 100.8))
+        clock_values = iter((100.0, 100.1, 100.8, 100.9))
         out2 = clock.check_clock_compat(
             popen=fake_popen, sleep=lambda _s: None,
             clock_fn=lambda: next(clock_values),

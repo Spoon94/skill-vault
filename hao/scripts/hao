@@ -55,6 +55,15 @@ _PULL_WAIT_UNKNOWN_MESSAGES = frozenset({
     "remote task confirmation unavailable",
 })
 
+@contextlib.contextmanager
+def _no_bytecode_guard():
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        yield
+    finally:
+        sys.dont_write_bytecode = previous
+
 def _hao_script():
     try:
         return os.path.realpath(__file__)
@@ -1579,38 +1588,44 @@ def _compare_process_bindings(initial, current):
                 initial.get(key) != current.get(key)):
             return "changed"
     try:
-        init_clock = initial.get("observed_clock")
-        cur_clock = current.get("observed_clock")
-        clock_tag = _load_module(
-            "clock_compat", "clock_compat.py").CLOCK_TAG
-        if init_clock is None and cur_clock is None:
-            wall_delta = (current.get("observed_at")
-                          - initial.get("observed_at"))
-            if not _valid_elapsed(wall_delta):
-                return "ambiguous"
-        elif init_clock == clock_tag and cur_clock == clock_tag:
+        clock = _load_module("clock_compat", "clock_compat.py")
+        clock_tag = clock.CLOCK_TAG
+        has_init = "observed_clock" in initial
+        has_cur = "observed_clock" in current
+        if not has_init and not has_cur:
             old_at = initial.get("observed_at")
             new_at = current.get("observed_at")
-            for value in (old_at, new_at):
-                if (not isinstance(value, (int, float))
-                        or isinstance(value, bool)
-                        or not math.isfinite(value)
-                        or value < 0):
-                    return "ambiguous"
-            wall_delta = new_at - old_at
-            if wall_delta < 0 or not math.isfinite(wall_delta):
+        elif has_init and has_cur:
+            init_clock = initial.get("observed_clock")
+            cur_clock = current.get("observed_clock")
+            if (not isinstance(init_clock, str)
+                    or not isinstance(cur_clock, str)
+                    or init_clock != clock_tag
+                    or cur_clock != clock_tag):
                 return "ambiguous"
+            old_at = initial.get("observed_at")
+            new_at = current.get("observed_at")
         else:
+            return "ambiguous"
+        if (not clock.valid_elapsed(old_at)
+                or not clock.valid_elapsed(new_at)):
+            return "ambiguous"
+        wall_delta = new_at - old_at
+        if (not clock.valid_elapsed(wall_delta)
+                or not math.isfinite(wall_delta)):
             return "ambiguous"
     except Exception:
         return "ambiguous"
     for prefix in ("agent", "shell"):
-        if not _elapsed_consistent(initial.get(prefix + "_elapsed"),
-                                   current.get(prefix + "_elapsed"),
-                                   wall_delta):
+        try:
+            ok = _elapsed_consistent(
+                initial.get(prefix + "_elapsed"),
+                current.get(prefix + "_elapsed"), wall_delta)
+        except Exception:
+            ok = False
+        if not ok:
             return "ambiguous"
     return "ok"
-
 
 def _caller_process_binding(hint_pane, expected_agent_kind):
     """Bind the caller pane's agent process to the current process chain."""
@@ -14687,6 +14702,11 @@ def _cmd_doctor_task_pull(machine=None, target=None, role=None):
 
 
 def _cmd_doctor_clock():
+    with _no_bytecode_guard():
+        return _cmd_doctor_clock_impl()
+
+
+def _cmd_doctor_clock_impl():
     try:
         clock = _load_module("clock_compat", "clock_compat.py")
         payload = clock.check_clock_compat()
@@ -14716,12 +14736,26 @@ def _cmd_doctor_clock():
     return fail(8, "clock compatibility check failed")
 
 
+def _doctor_clock_conflict(machine=None, boundary=False, task_pull=False,
+                           target=None, role=None, clock=False):
+    return bool(clock and (boundary or task_pull or machine is not None
+                           or target is not None or role is not None))
+
+
 def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None,
                role=None, clock=False):
+    with _no_bytecode_guard():
+        return _cmd_doctor_impl(machine, boundary, task_pull, target, role,
+                                clock)
+
+
+def _cmd_doctor_impl(machine=None, boundary=False, task_pull=False,
+                     target=None, role=None, clock=False):
     global _JSON_HANDLED
+    if _doctor_clock_conflict(machine, boundary, task_pull, target, role,
+                              clock):
+        return fail(2, "--clock cannot be combined with other doctor options")
     if clock:
-        if machine or task_pull or boundary or role or target:
-            return fail(2, "--clock cannot be combined with other doctor options")
         return _cmd_doctor_clock()
     if task_pull:
         if (isinstance(machine, str) and machine
@@ -14733,18 +14767,23 @@ def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None,
     ledger_ok = True
     state_check = {"name": "state dir", "ok": True}
     try:
-        led = _load_module("hao_ledger", "ledger.py")
-        state = led.state_dir()
-        state_check["ok"] = (not os.path.exists(state)
-                             or (os.path.isdir(state)
-                                 and os.access(state,
-                                               os.R_OK | os.W_OK | os.X_OK)))
         diag = _load_module("diagnostics", "diagnostics.py")
-        stats = diag.inspect_ledger_readonly(
-            led, state, _record_peer_active)
-        ledger_ok = bool(stats.get("ok"))
-        ledger_stats = {"removed": 0, "kept": stats.get("kept", 0)}
+        state = diag.resolve_state_dir_readonly()
+        if state is None:
+            state_check["ok"] = False
+            ledger_ok = False
+        else:
+            state_check["ok"] = bool(diag.state_dir_ok(state))
+            if boundary or machine:
+                ledger_ok = bool(state_check["ok"])
+            else:
+                led = _load_module("hao_ledger", "ledger.py")
+                stats = diag.inspect_ledger_readonly(
+                    led, state, _record_peer_active)
+                ledger_ok = bool(stats.get("ok"))
+                ledger_stats = {"removed": 0, "kept": stats.get("kept", 0)}
     except Exception:
+        state_check["ok"] = False
         ledger_ok = False
     ledger_check = {"name": "ledger", "ok": ledger_ok,
                     "removed": ledger_stats.get("removed", 0),
@@ -15251,6 +15290,14 @@ def _post_state_change(cmd, args, skip_tidy=False):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    top_cmd = _CMD_ALIASES.get(argv[0], argv[0]) if argv else None
+    if top_cmd == "doctor":
+        with _no_bytecode_guard():
+            return _main_impl(argv)
+    return _main_impl(argv)
+
+
+def _main_impl(argv):
     p = build_parser()
     if not argv:
         p.print_help()
@@ -15292,6 +15339,22 @@ def main(argv=None):
     _JSON_HANDLED = False
     entry_token = None
     try:
+        if cmd == "doctor" and _doctor_clock_conflict(
+                machine=getattr(args, "machine", None),
+                boundary=bool(getattr(args, "boundary", False)),
+                task_pull=bool(getattr(args, "task_pull", False)),
+                target=getattr(args, "target", None),
+                role=getattr(args, "role", None),
+                clock=bool(getattr(args, "clock", False))):
+            reason = "--clock cannot be combined with other doctor options"
+            _set_error(reason)
+            if _JSON_OUTPUT and cmd in _JSON_COMMANDS and not _JSON_HANDLED:
+                print(json.dumps({"ok": False, "error": reason, "exit": 2},
+                                 ensure_ascii=False))
+            print(f"hao {cmd}: {reason} (exit 2)", file=sys.stderr)
+            _JSON_OUTPUT = False
+            _JSON_HANDLED = False
+            return 2
         globals()["_DONE_RELOCATED_SKIP_TIDY"] = False
         result = None
         pull_state = _pull_policy_state()

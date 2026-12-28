@@ -29,22 +29,34 @@ HINTS = {
 }
 
 
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(number)
+
+
 def valid_elapsed(value):
-    return (isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and not math.isnan(value)
-            and value >= 0)
+    return _finite_number(value) and value >= 0
 
 
 def elapsed_consistent(old_elapsed, new_elapsed, wall_delta):
     """Check monotonic `etime` growth within display-resolution tolerance."""
-    if (not valid_elapsed(old_elapsed) or not valid_elapsed(new_elapsed)
-            or not valid_elapsed(wall_delta)):
+    try:
+        if (not valid_elapsed(old_elapsed) or not valid_elapsed(new_elapsed)
+                or not valid_elapsed(wall_delta)):
+            return False
+        if new_elapsed < old_elapsed:
+            return False
+        expected = old_elapsed + wall_delta
+        if not _finite_number(expected):
+            return False
+        return abs(new_elapsed - expected) <= 3.5
+    except (TypeError, ValueError, OverflowError, ArithmeticError):
         return False
-    if new_elapsed < old_elapsed:
-        return False
-    expected = old_elapsed + wall_delta
-    return abs(new_elapsed - expected) <= 3.5
 
 
 def process_observed_at():
@@ -69,10 +81,7 @@ def process_observed_at():
 
 
 def _valid_time(value):
-    return (isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-            and value >= 0)
+    return _finite_number(value) and value >= 0
 
 
 def _result(source, comparison, legacy, reason):
@@ -103,6 +112,37 @@ def _terminate_child(proc):
         pass
 
 
+def _close_streams(proc):
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(proc, name, None)
+        if stream is not None and hasattr(stream, "close"):
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def _wait_reaped(proc):
+    wait = getattr(proc, "wait", None)
+    if not callable(wait):
+        return
+    try:
+        wait(timeout=1)
+        return
+    except Exception:
+        pass
+    try:
+        wait()
+    except Exception:
+        pass
+
+
+def _cleanup_child(proc):
+    _terminate_child(proc)
+    _close_streams(proc)
+    _wait_reaped(proc)
+
+
 def _run_child(popen, executable, timeout):
     try:
         proc = popen(
@@ -111,39 +151,58 @@ def _run_child(popen, executable, timeout):
             text=True, start_new_session=True)
     except Exception:
         return None, "launch"
+    cleaned = False
     try:
-        out, _err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _terminate_child(proc)
         try:
-            proc.communicate(timeout=1)
+            out, _err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _terminate_child(proc)
+            try:
+                proc.communicate(timeout=1)
+            except KeyboardInterrupt:
+                _cleanup_child(proc)
+                cleaned = True
+                raise
+            except Exception:
+                _cleanup_child(proc)
+                cleaned = True
+                return None, "timeout"
+            else:
+                _close_streams(proc)
+                cleaned = True
+            return None, "timeout"
+        except KeyboardInterrupt:
+            _cleanup_child(proc)
+            cleaned = True
+            raise
         except Exception:
-            pass
-        return None, "timeout"
-    except Exception:
-        _terminate_child(proc)
-        return None, "io"
-    if getattr(proc, "returncode", None) != 0:
-        return None, "exit"
-    if not isinstance(out, str) or len(out) > 4096:
-        return None, "output"
-    text = out.strip()
-    if not text or "\n" in text:
-        return None, "output"
-    try:
-        obj = json.loads(text)
-    except Exception:
-        return None, "output"
-    if not isinstance(obj, dict) or set(obj) != {"mono", "posix"}:
-        return None, "output"
-    posix = obj.get("posix")
-    if not _valid_time(posix):
-        return None, "output"
-    mono = obj.get("mono")
-    return {
-        "posix": float(posix),
-        "mono": float(mono) if _valid_time(mono) else None,
-    }, None
+            _cleanup_child(proc)
+            cleaned = True
+            return None, "io"
+        if getattr(proc, "returncode", None) != 0:
+            return None, "exit"
+        if not isinstance(out, str) or len(out) > 4096:
+            return None, "output"
+        text = out.strip()
+        if not text or "\n" in text:
+            return None, "output"
+        try:
+            obj = json.loads(text)
+        except Exception:
+            return None, "output"
+        if not isinstance(obj, dict) or set(obj) != {"mono", "posix"}:
+            return None, "output"
+        posix = obj.get("posix")
+        if not _valid_time(posix):
+            return None, "output"
+        mono = obj.get("mono")
+        return {
+            "posix": float(posix),
+            "mono": float(mono) if _valid_time(mono) else None,
+        }, None
+    finally:
+        if not cleaned:
+            _close_streams(proc)
 
 
 def check_clock_compat(popen=None, sleep=None, clock_fn=None, mono_fn=None,
@@ -155,66 +214,98 @@ def check_clock_compat(popen=None, sleep=None, clock_fn=None, mono_fn=None,
     clock_fn = process_observed_at if clock_fn is None else clock_fn
     mono_fn = time.monotonic if mono_fn is None else mono_fn
     executable = sys.executable if executable is None else executable
-    try:
-        t0 = clock_fn()
-    except Exception:
-        return _result(SOURCE_UNAVAILABLE, "unavailable", "unverified",
-                       "clock_unavailable")
-    if not _valid_time(t0):
-        return _result(SOURCE_UNAVAILABLE, "unavailable", "unverified",
-                       "clock_unavailable")
-    m0 = None
-    try:
-        m0 = mono_fn()
-    except Exception:
-        pass
-    if not _valid_time(m0):
-        m0 = None
-    first, err = _run_child(popen, executable, timeout)
-    if err is not None:
-        return _result(SOURCE_POSIX, "unavailable", "unverified",
-                       "clock_unavailable")
-    try:
-        sleep(interval)
-    except Exception:
-        return _result(SOURCE_POSIX, "unavailable", "unverified",
-                       "clock_unavailable")
-    second, err = _run_child(popen, executable, timeout)
-    if err is not None:
-        return _result(SOURCE_POSIX, "unavailable", "unverified",
-                       "clock_unavailable")
-    try:
-        t1 = clock_fn()
-    except Exception:
-        return _result(SOURCE_UNAVAILABLE, "unavailable", "unverified",
-                       "clock_unavailable")
-    if not _valid_time(t1) or t1 < t0:
-        return _result(SOURCE_UNAVAILABLE, "unavailable", "unverified",
-                       "clock_unavailable")
-    m1 = None
-    try:
-        m1 = mono_fn()
-    except Exception:
-        pass
-    if not _valid_time(m1) or m0 is None or m1 < m0:
-        m1 = None
-    window = t1 - t0
-    posix_delta = second["posix"] - first["posix"]
-    if posix_delta < 0 or abs(posix_delta - window) > tolerance:
-        comparison = "fail"
-    else:
-        comparison = "pass"
+
+    def _clock_now():
+        value = clock_fn()
+        if not _valid_time(value):
+            raise ValueError("invalid parent clock")
+        return float(value)
+
+    def _mono_now():
+        try:
+            value = mono_fn()
+        except Exception:
+            return None
+        if not _valid_time(value):
+            return None
+        return float(value)
+
+    windows = []
+    for index in range(2):
+        if index == 1:
+            try:
+                sleep(interval)
+            except Exception:
+                return _result(SOURCE_POSIX, "unavailable", "unverified",
+                               "clock_unavailable")
+        try:
+            lo = _clock_now()
+        except Exception:
+            return _result(SOURCE_UNAVAILABLE, "unavailable", "unverified",
+                           "clock_unavailable")
+        mlo = _mono_now()
+        child, err = _run_child(popen, executable, timeout)
+        try:
+            hi = _clock_now()
+        except Exception:
+            return _result(SOURCE_UNAVAILABLE, "unavailable", "unverified",
+                           "clock_unavailable")
+        mhi = _mono_now()
+        if err is not None or child is None:
+            return _result(SOURCE_POSIX, "unavailable", "unverified",
+                           "clock_unavailable")
+        if not _finite_number(hi) or not _finite_number(lo) or hi < lo:
+            return _result(SOURCE_POSIX, "unavailable", "unverified",
+                           "clock_unavailable")
+        windows.append({"lo": lo, "hi": hi, "mlo": mlo, "mhi": mhi,
+                        "child": child})
+
+    max_window = timeout if timeout > 0 else 0.0
+    for item in windows:
+        width = item["hi"] - item["lo"]
+        if not _finite_number(width) or width > max_window:
+            return _result(SOURCE_POSIX, "unavailable", "unverified",
+                           "clock_unavailable")
+        if item["child"].get("posix") is None:
+            return _result(SOURCE_POSIX, "unavailable", "unverified",
+                           "clock_unavailable")
+    resolution = min(max(float(tolerance), 0.0), 0.05)
+    outside = False
+    for item in windows:
+        sample = item["child"]["posix"]
+        if (not _finite_number(sample)
+                or sample < item["lo"] - resolution
+                or sample > item["hi"] + resolution):
+            outside = True
+            break
+    s1 = windows[0]["child"]["posix"]
+    s2 = windows[1]["child"]["posix"]
+    delta = s2 - s1
+    min_delta = windows[1]["lo"] - windows[0]["hi"]
+    max_delta = windows[1]["hi"] - windows[0]["lo"]
+    if (not _finite_number(delta) or delta < 0
+            or delta < min_delta - resolution
+            or delta > max_delta + resolution):
+        outside = True
+    comparison = "fail" if outside else "pass"
+
     legacy = "unverified"
-    if m0 is not None and m1 is not None:
-        mono_window = m1 - m0
-        if first.get("mono") is not None and second.get("mono") is not None:
-            mono_delta = second["mono"] - first["mono"]
-            if abs(mono_delta - mono_window) <= tolerance:
-                legacy = "comparable"
-            else:
-                legacy = "incompatible"
-    if comparison == "unavailable":
-        return _result(SOURCE_POSIX, comparison, legacy, "clock_unavailable")
+    mono_ok = all(
+        item["mlo"] is not None and item["mhi"] is not None
+        and item["mhi"] >= item["mlo"]
+        and (item["mhi"] - item["mlo"]) <= max_window
+        and item["child"].get("mono") is not None
+        for item in windows)
+    if mono_ok:
+        same_origin = True
+        for item in windows:
+            sample = item["child"]["mono"]
+            if (not _finite_number(sample)
+                    or sample < item["mlo"] - resolution
+                    or sample > item["mhi"] + resolution):
+                same_origin = False
+                break
+        legacy = "comparable" if same_origin else "incompatible"
     if comparison == "fail":
         return _result(SOURCE_POSIX, comparison, legacy, "sample_mismatch")
     if legacy == "comparable":

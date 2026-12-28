@@ -344,6 +344,9 @@ class TestKeptRules(ReviewFixCase):
     def _run(self, recs, is_running=lambda rec: False, all_=False,
              now=None):
         os.makedirs(self.state, mode=0o700, exist_ok=True)
+        for fn in os.listdir(self.state):
+            if fn.endswith(".json"):
+                os.remove(os.path.join(self.state, fn))
         for name, rec in recs.items():
             self._write_rec(name, rec)
         calls = []
