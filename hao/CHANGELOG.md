@@ -4,6 +4,7 @@ The `hao` skill records changes in reverse order by **merge date + PR number**, 
 
 ## 2026-12-27 · #51 unified task cards and review lifecycle (pending merge)
 
+- Protect unsent drafts and approval screens before dispatch with two read-only visible ANSI input checks (bounded snapshot, in-memory classification, no draft text logged or echoed): reject drafts with exit 6 `input_not_empty`, approval/blocked screens with exit 5 `approval_pending`, and unreadable/unknown screens with exit 8 `input_unverified` before side effects and again immediately before `agent prompt`; clean up only the new record and treat second-check rejection as definitely unsent.
 - Remove the custom dual-end HMAC shared-key pairing from pull transport and config schema (`key` fields are rejected); verify receipts over Herdr using pinned adapter/target pane metadata, existing trust bindings, per-task private receipt capabilities, nonces/deadlines and request hashes.
 - State the trust boundary of the keyless pull transport accurately: reply authentication is weaker than with the removed key for principals that can write the adapter pane through Herdr without reading remote files, and list the five isolation conditions a trustworthy receipt depends on.
 - Rename the v2 pull diagnostics from pairing wording to configuration wording: reason codes `target_not_configured`, `origin_config_on_origin_host` and `executor_config_required`, the `pull_config` checks, and updated next-step hints. v1 question pairing terms are unchanged.

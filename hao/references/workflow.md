@@ -24,7 +24,7 @@ The caller asks the user in order: (1) Is this a small task done in one step, or
 | More than 12 cards or >=3 parallel workers | Extended standard team | Split the tech lead into `projectmanager` + `reviewer`; parallel workers each get 1 pane | As needed |
 | Auth/permissions/boundaries, UI, performance, scoring | Add on top of the above | Add an independent `auditor` / `uxdesigner` / `analyst` / `evaluator` after G2 and before G3 | Matching special gate |
 
-In commands, `python3 scripts/hao` is relative to the SKILL.md directory; `<pane>` is a pane id, label, or agent name. Before dispatch, confirm the peer input box is empty: `hao ask` consumes existing unsubmitted text in the input box (pi appends it before the task and submits them together; Claude Code discards it). If unsubmitted text is present, ask its user to clear or send it first.
+In commands, `python3 scripts/hao` is relative to the SKILL.md directory; `<pane>` is a pane id, label, or agent name. `hao ask` now performs two read-only visible-screen input checks automatically: one before any dispatch side effect and one immediately before `agent prompt`. Empty inputs and known placeholders proceed; unsubmitted drafts fail with exit 6 `input_not_empty`, approval or blocked screens with exit 5 `approval_pending`, and unreadable/unknown screens with exit 8 `input_unverified`, all with zero prompt and no draft text in output. If refused, ask the user to clear or send the draft or resolve the approval, then retry.
 
 ## Information boundary in the team workflow
 
