@@ -143,6 +143,31 @@ class StagedCodesCase(unittest.TestCase):
         self.assert_done_code(proc, "E_PULL_TASK_UNREGISTERED",
                               ("c00000000000", RP.R_PANE, "body-missing"))
 
+    def test_missing_registry_dir_is_unregistered_after_whitelist(self):
+        sid = "c00000000000"
+        self.assertFalse(Path(self.f.r_receipts).exists())
+        proc = self.run_done(sid, b"body-fresh")
+        self.assert_done_code(proc, "E_PULL_TASK_UNREGISTERED",
+                              (sid, RP.R_PANE, "body-fresh"))
+
+    def test_missing_registry_dir_non_whitelisted_pane_is_target_binding(self):
+        sid = "c00000000000"
+        self.assertFalse(Path(self.f.r_receipts).exists())
+        self.f.r_world["pane_override"] = RP.R_LOW
+        self.f.save_worlds()
+        proc = self.run_done(sid, b"body-fresh-pane")
+        self.assert_done_code(proc, "E_PULL_TARGET_BINDING",
+                              (sid, RP.R_PANE, RP.R_LOW, "body-fresh-pane"))
+
+    def test_invalid_registry_dir_permissions_is_domain_config(self):
+        path = Path(self.f.r_receipts)
+        self.assertFalse(path.exists())
+        path.mkdir(mode=0o755)
+        os.chmod(path, 0o755)
+        proc = self.run_done("c00000000000", b"body-perm")
+        self.assert_done_code(proc, "E_PULL_DOMAIN_CONFIG",
+                              ("c00000000000", RP.R_PANE, "body-perm"))
+
     def test_code_task_state(self):
         sid = self.register()
         self.assertEqual(self.stage_ok(sid)["status"], "ready")

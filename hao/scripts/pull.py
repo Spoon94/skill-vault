@@ -374,8 +374,7 @@ def stage(h, sid, stream, *, share=False):
         base = led.trust_dir()
         directory = rc._validate_receipts_dir_for_read(base)
         cfg = _config(h)
-        if not (isinstance(cfg, dict) and cfg.get("executor_only") is True
-                and directory is not None):
+        if not (isinstance(cfg, dict) and cfg.get("executor_only") is True):
             raise ValueError()
     except Exception:
         raise PullError(11, "E_PULL_DOMAIN_CONFIG") from None
@@ -384,6 +383,8 @@ def stage(h, sid, stream, *, share=False):
             and any(pane in entry["targets"]
                     for entry in cfg["origins"].values())):
         raise PullError(11, "E_PULL_TARGET_BINDING")
+    if directory is None:
+        raise PullError(11, "E_PULL_TASK_UNREGISTERED")
 
     def authorized():
         try:
@@ -396,8 +397,7 @@ def stage(h, sid, stream, *, share=False):
             cfg2 = _config(h)
             directory2 = rc._validate_receipts_dir_for_read(led.trust_dir())
             if not (isinstance(cfg2, dict)
-                    and cfg2.get("executor_only") is True
-                    and directory2 is not None):
+                    and cfg2.get("executor_only") is True):
                 raise ValueError()
         except Exception:
             raise PullError(11, "E_PULL_DOMAIN_CONFIG") from None
@@ -405,8 +405,10 @@ def stage(h, sid, stream, *, share=False):
                 and any(pane in entry["targets"]
                         for entry in cfg2["origins"].values())):
             raise PullError(11, "E_PULL_TARGET_BINDING")
+        if directory2 is None:
+            raise PullError(11, "E_PULL_TASK_UNREGISTERED")
         try:
-            reg = _read(led, rc, directory, sid)
+            reg = _read(led, rc, directory2, sid)
         except Exception:
             raise PullError(11, "E_PULL_TASK_UNREGISTERED") from None
         if not isinstance(reg, dict) or reg.get("target_pane") != pane:

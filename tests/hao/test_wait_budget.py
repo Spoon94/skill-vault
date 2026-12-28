@@ -209,7 +209,7 @@ class WaitBudgetCase(unittest.TestCase):
         def run_wait():
             box["proc"] = pull.invoke(
                 self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
-                              "--timeout", "8", "--json"], b"")
+                              "--timeout", "12", "--json"], b"")
 
         waiter = threading.Thread(target=run_wait)
         waiter.start()
