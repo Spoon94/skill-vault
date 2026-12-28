@@ -13980,6 +13980,161 @@ def _status_review_summary(led):
     return nonzero or None
 
 
+def _cmd_status_tasks(text_mode=False, machine=None):
+    led = _load_module("hao_ledger", "ledger.py")
+    tv = _load_module("task_view", "task_view.py")
+    base = led.state_dir()
+    env_pane = os.environ.get("HERDR_PANE_ID")
+    machine_filter = None
+    if machine is not None:
+        canonical, mrc, _entries = _resolve_canonical_machine_context(
+            machine, strict=False)
+        if mrc:
+            return mrc
+        machine_filter = canonical
+    trusted = untrusted = False
+    cpane = cgrant = None
+    if env_pane:
+        try:
+            actor = _caller_actor(read_only=True)
+        except Exception:
+            return fail(8, "caller identity unavailable")
+        label = actor.get("label") if isinstance(actor, dict) else None
+        kind = actor.get("kind") if isinstance(actor, dict) else None
+        binding = actor.get("binding") if isinstance(actor, dict) else None
+        if ((isinstance(label, str) and "#" in label and binding != "active")
+                or (kind in ("trusted_coordinator", "trusted_handler")
+                    and binding != "active")):
+            return _policy_fail("E_TRUST_AUTHORITY")
+        cpane = actor.get("pane") if isinstance(actor, dict) else None
+        if (kind in ("trusted_coordinator", "trusted_handler")
+                and binding == "active"):
+            cgrant = actor.get("grant_id")
+            if (not isinstance(cpane, str) or not cpane
+                    or not isinstance(cgrant, str) or not cgrant):
+                return _policy_fail("E_TRUST_AUTHORITY")
+            trusted = True
+        else:
+            untrusted = True
+    try:
+        names = sorted(os.listdir(base))
+    except FileNotFoundError:
+        names = []
+    except Exception:
+        return fail(8, "task ledger unreadable")
+
+    def _controlled(rec):
+        fn = getattr(led, "_is_controlled_rec", None)
+        try:
+            return bool(fn(rec)) if callable(fn) else False
+        except Exception:
+            return True
+
+    def _visible(rec):
+        ctrl = _controlled(rec)
+        if trusted:
+            if ctrl:
+                if rec.get("caller_pane") != cpane:
+                    return False
+                if rec.get("caller_grant_id") != cgrant:
+                    return False
+                try:
+                    return bool(_controlled_domain_ok(rec))
+                except Exception:
+                    return False
+            return rec.get("caller") == cpane
+        if ctrl:
+            return False
+        if untrusted:
+            return rec.get("caller") == cpane
+        return rec.get("caller") in (None, "")
+
+    records = []
+    for fn in names:
+        if not fn.endswith(".json") or fn.startswith("."):
+            continue
+        sid = fn[:-5]
+        try:
+            with open(os.path.join(base, fn), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if not isinstance(rec.get("shortid"), str):
+            rec = dict(rec, shortid=sid)
+        if rec.get("shortid") != sid:
+            continue
+        if not _visible(rec):
+            continue
+        if machine_filter is not None and rec.get("machine") != machine_filter:
+            continue
+        records.append(rec)
+
+    review_infos = {}
+    if trusted:
+        try:
+            bysid_dir = os.path.join(base, ".reviews", "by-sid")
+            rnames = sorted(os.listdir(bysid_dir))
+        except Exception:
+            rnames = []
+        for fn in rnames:
+            if not fn.endswith(".json"):
+                continue
+            sid = fn[:-5]
+            if not re.fullmatch(r"[0-9a-f]{12}", sid):
+                continue
+            try:
+                ptr = led.review_read_json(led.review_by_sid_path(base, sid))
+                if not isinstance(ptr, dict) or ptr.get("sid") != sid:
+                    continue
+                root = ptr.get("root_sid")
+                if (not isinstance(root, str)
+                        or not re.fullmatch(r"[0-9a-f]{12}", root)):
+                    continue
+                if not led.review_validate_root_dir(base, root):
+                    continue
+                rev = led.review_read_json(
+                    led.review_round_path(base, root, sid))
+                if not _review_record_valid(rev, sid, root, base):
+                    continue
+                o_rec = _review_task_record_read(base, sid)
+                try:
+                    led.review_claim_verify_loaded(base, sid, rev, o_rec)
+                except Exception:
+                    continue
+                if (rev.get("caller_pane") != cpane
+                        or rev.get("caller_grant_id") != cgrant):
+                    continue
+                state = None
+                try:
+                    raw_state = led.review_read_json(
+                        led.review_state_path(base, root))
+                    if isinstance(raw_state, dict):
+                        state = raw_state
+                except Exception:
+                    state = None
+                review_infos[sid] = {"review": rev, "state": state}
+                if root not in review_infos:
+                    try:
+                        rrev = led.review_read_json(
+                            led.review_round_path(base, root, root))
+                    except Exception:
+                        rrev = None
+                    review_infos[root] = {
+                        "review": rrev if isinstance(rrev, dict) else None,
+                        "state": state}
+            except Exception:
+                continue
+    rows = tv.collect_task_rows(records, review_infos)
+    if _JSON_OUTPUT:
+        _json_out(tv.render_task_list_json(rows))
+        globals()["_JSON_HANDLED"] = True
+    else:
+        print(tv.render_task_list_text(rows), end="")
+    return 0
+
+
 _JSON_COMMANDS = {"name", "clear", "restore", "cancel", "abort", "stop",
                   "status", "result", "done", "suggest", "list", "say",
                   "doctor", "clean", "review", "adapter"}
@@ -16302,14 +16457,22 @@ def build_parser():
                     help="include trust_marker, effective_trust, and trust_state")
     sp.add_argument("--json", action="store_true", help="emit JSON only")
 
-    sp = add("status", lambda a: cmd_status(a.target, a.text, a.machine,
-                                            a.show_trust), ["st"],
+    def _status_run(a):
+        if a.tasks:
+            if a.target is not None or a.show_trust:
+                return fail(2, "--tasks cannot be combined with target or --show-trust")
+            return _cmd_status_tasks(a.text, a.machine)
+        return cmd_status(a.target, a.text, a.machine, a.show_trust)
+
+    sp = add("status", _status_run, ["st"],
              "Show compact pane, agent, and outstanding task status.")
     sp.add_argument("target", nargs="?", help="pane id; default HERDR_PANE_ID")
     sp.add_argument("--text", action="store_true", help="human multi-line output")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--show-trust", dest="show_trust", action="store_true",
                     help="include trust_marker, effective_trust, and trust_state")
+    sp.add_argument("--tasks", action="store_true",
+                    help="list active tasks read-only with five-state status")
     sp.add_argument("--json", action="store_true", help="emit JSON with ok=true")
 
     sp = add("review", lambda a: cmd_review(a.shortid, a.action), [],
