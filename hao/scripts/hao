@@ -8879,6 +8879,16 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             feedback=None, task=False, task_spec=None, task_explicit=False,
             rework_meta=None, protect_result=False,
             _preflight_evidence=None):
+    _dp = _load_module("dispatch_plan", "dispatch_plan.py")
+    _req, _card_ctx = _dp.bundle_ask_params(
+        target=target, text=text, wait=wait, mode=mode, wake=wake,
+        timeout=timeout, machine=machine, strict_ledger=strict_ledger,
+        text_only=text_only, max_lines=max_lines, as_human=as_human,
+        protect_result=protect_result, classification=classification,
+        intent=intent, ref=ref, card=card, card_fields=card_fields,
+        card_stdin=card_stdin, thread=thread, feedback=feedback,
+        task=task, task_spec=task_spec, task_explicit=task_explicit,
+        rework_meta=rework_meta)
     pull_state = _pull_policy_state()
     if pull_state == "executor":
         return _policy_fail("E_ROUTE_DENIED")
@@ -8938,22 +8948,26 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         if prep_spec is not None:
             task_spec = prep_spec
             task_explicit = False
-    if max_lines is not None and max_lines < 0:
+    if _req.max_lines is not None and _req.max_lines < 0:
         return fail(2, "--max-lines must be 0 or a positive number")
-    card_mode = card is not None
-    if feedback is not None and (card_mode or classification == "sensitive"):
+    card_mode = _card_ctx.card is not None
+    if _card_ctx.feedback is not None and (
+            card_mode or _card_ctx.classification == "sensitive"):
         return _policy_fail("E_ROUTE_DENIED")
-    if not card_mode and (card_fields is not None or card_stdin
-                          or thread is not None):
+    if not card_mode and (_card_ctx.card_fields is not None
+                          or _card_ctx.card_stdin
+                          or _card_ctx.thread is not None):
         return _ask_usage_error()
-    if card_mode and (intent is not None or ref is not None):
+    if card_mode and (_card_ctx.intent is not None
+                      or _card_ctx.ref is not None):
         return _ask_usage_error()
-    if text is not None and (card_mode or classification == "sensitive"
-                             or intent is not None or ref is not None):
+    if _req.text is not None and (
+            card_mode or _card_ctx.classification == "sensitive"
+            or _card_ctx.intent is not None or _card_ctx.ref is not None):
         return _ask_usage_error()
-    if (text is None and classification is None
-            and intent is None and ref is None and not card_mode
-            and task_spec is None):
+    if (_req.text is None and _card_ctx.classification is None
+            and _card_ctx.intent is None and _card_ctx.ref is None
+            and not card_mode and task_spec is None):
         return _ask_usage_error()
     _latch_legacy_freeze_if_present()
     _led = _load_module("hao_ledger", "ledger.py")
