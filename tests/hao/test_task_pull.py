@@ -124,6 +124,22 @@ def child():
                                 if "--pane" in a else None)
                     if pane_arg == ADAPTER:
                         slow_hit("layout")
+                if role == "o" and op == ("pane", "process-info"):
+                    pane_arg = (a[a.index("--pane") + 1]
+                                if "--pane" in a and len(a) > a.index("--pane") + 1
+                                else None)
+                    if pane_arg == ADAPTER:
+                        pid = os.getpid()
+                        shell = os.getppid()
+                        return 0, json.dumps({"result": {"process_info": {
+                            "foreground_process_group_id": pid,
+                            "shell_pid": shell,
+                            "foreground_processes": [{
+                                "pid": pid, "name": "python3",
+                                "argv": [
+                                    "python3",
+                                    "/opt/hao-admin/restricted_pull_loop.py",
+                                    SCRIPT, ADAPTER]}]}}}), ""
                 return f._fake(side, a, machine)
         if role == "o" and machine == RP.M:
             if a[:3] == ["agent", "prompt", RP.R_PANE]:

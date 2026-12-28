@@ -129,8 +129,34 @@ class SuggestCase(unittest.TestCase):
             {"pane_id": "w1:p5", "label": "hao-muse-copywriter-#trusted"},
         ]
 
+        def _full_pane(p):
+            out = dict(p)
+            out.setdefault("workspace_id", "w1")
+            out.setdefault("agent", "claude")
+            out.setdefault("terminal_id", "term-" + out.get("pane_id", ""))
+            out.setdefault("agent_session", {
+                "agent": "claude", "kind": "id", "source": "herdr:agent",
+                "value": "sess-" + out.get("pane_id", "")})
+            return out
+
+        def _full_agent(a):
+            out = dict(a)
+            out.setdefault("workspace_id", "w1")
+            out.setdefault("agent", "claude")
+            out.setdefault("terminal_id", "term-" + out.get("pane_id", ""))
+            out.setdefault("agent_session", {
+                "agent": "claude", "kind": "id", "source": "herdr:agent",
+                "value": "sess-" + out.get("pane_id", "")})
+            return out
+
+        agents = [_full_agent(a) for a in agents]
+        panes = [_full_pane(p) for p in panes]
+
         def fake_herdr(args, machine=None):
             a = list(args)
+            if a[:3] == ["machine", "list", "--json"]:
+                return 0, json.dumps({"result": {"machines": [
+                    {"id": "lab", "label": "lab", "enabled": True}]}}), ""
             self.assertEqual(machine, "lab")
             if a[:2] == ["agent", "list"]:
                 return 0, json.dumps({"result": {"agents": agents}}), ""
@@ -140,11 +166,38 @@ class SuggestCase(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             os.environ["HAO_TRUST_DIR"] = td
+            salt = "1" * 64
+            table = {"schema_version": 1, "salt": salt, "bindings": {}}
+            for pane in panes:
+                parsed = hao._parse_label(pane["label"])
+                if parsed.get("trust_marker") != "trusted":
+                    continue
+                key = "machine:lab|" + pane["pane_id"]
+                table["bindings"][key] = {
+                    "grant_id": "a" * 31 + str(len(table["bindings"])),
+                    "machine": "machine:lab", "pane_id": pane["pane_id"],
+                    "name": parsed.get("name"), "role": parsed.get("role"),
+                    "agent_kind": "claude", "anchor_kind": "session",
+                    "session": {
+                        "agent": "claude", "kind": "id",
+                        "source": "herdr:agent",
+                        "value": hao._trust_digest(
+                            salt, key, "session.value.id",
+                            pane["agent_session"]["value"])},
+                    "terminal": None, "granted_by": "human",
+                    "granted_at": "2026-12-25T00:00:00Z",
+                }
+            led = hao._load_module("hao_ledger", "ledger.py")
+            led.write_trust_bindings(table)
             before = sorted(os.listdir(td))
             with mock.patch.object(hao, "run_herdr", side_effect=fake_herdr):
                 out = self._suggest(
                     "撰写运营公告和活动文案，禁止发布", machine="lab",
                     role="copywriter")
+            with mock.patch.object(hao, "run_herdr", side_effect=fake_herdr):
+                trusted = self._suggest(
+                    "撰写运营公告和活动文案", machine="lab",
+                    require_trusted=True)
             self.assertEqual(sorted(os.listdir(td)), before)
         self.assertIn("constraints", out)
         reuse = out.get("reuse_candidates", [])
@@ -171,10 +224,6 @@ class SuggestCase(unittest.TestCase):
         self.assertTrue(all(c.get("role") in ("reviewer", "auditor")
                             for c in cands))
 
-        with mock.patch.object(hao, "run_herdr", side_effect=fake_herdr):
-            trusted = self._suggest(
-                "撰写运营公告和活动文案", machine="lab",
-                require_trusted=True)
         self.assertTrue(trusted.get("reuse_candidates"))
         self.assertTrue(all(r.get("trust_marker") == "trusted"
                             for r in trusted["reuse_candidates"]))

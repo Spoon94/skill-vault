@@ -92,10 +92,15 @@ class _FakePull:
 
 
 class _FakeLedger:
-    def __init__(self, trust, state, domain="d" * 32):
+    def __init__(self, trust, state, domain="d" * 32, bindings=None):
         self.trust = trust
         self.state = state
         self.domain = domain
+        self.bindings_table = bindings
+        self.default_state = None
+        self.locator_targets = {}
+        self.origin_locators = {}
+        self.occupancy = {}
 
     def trust_dir(self):
         return self.trust
@@ -106,11 +111,53 @@ class _FakeLedger:
     def trust_domain_id(self):
         return self.domain
 
+    def default_state_dir_without_env(self):
+        return self.default_state or self.state
+
+    def load_trust_bindings(self):
+        return self.bindings_table
+
+    def revoked_grant_ids(self):
+        return set()
+
+    def trust_pending_marker_exists(self, grant_id):
+        return False
+
+    def read_locator_target(self, shortid):
+        return self.locator_targets.get(shortid)
+
+    def read_origin_locator(self, sid):
+        return self.origin_locators.get(sid)
+
+    def read_receipt_occupancy(self, machine, target_pane):
+        return self.occupancy.get((machine, target_pane))
+
 
 class _Remote:
+    TARGET_PANE = "w9:p2"
+    TARGET_LABEL = "hao-raven-analyst-#trusted"
+    TARGET_TERM = "term-target"
+    TARGET_SESSION = "sess-target"
+
     def __init__(self, pane="w9:p8", terminal="term-helper"):
         self.pane = {"pane_id": pane, "terminal_id": terminal, "label": "",
                      "agent": None, "agent_session": None}
+        self.target_pane = {
+            "pane_id": self.TARGET_PANE, "label": self.TARGET_LABEL,
+            "agent": "claude", "workspace_id": "w9",
+            "terminal_id": self.TARGET_TERM,
+            "agent_session": {"agent": "claude", "kind": "id",
+                              "source": "herdr:agent",
+                              "value": self.TARGET_SESSION},
+        }
+        self.target_agent = {
+            "pane_id": self.TARGET_PANE, "name": "raven", "agent": "claude",
+            "agent_status": "idle", "workspace_id": "w9",
+            "terminal_id": self.TARGET_TERM,
+            "agent_session": {"agent": "claude", "kind": "id",
+                              "source": "herdr:agent",
+                              "value": self.TARGET_SESSION},
+        }
         self.state = "shell"
         self.calls = []
         self.launched = []
@@ -131,7 +178,11 @@ class _Remote:
             shell = pgid - 100
             return {"result": {"process_info": {
                 "foreground_process_group_id": pgid, "shell_pid": shell,
-                "foreground_processes": [{"pid": pgid, "name": "python3"}]}}}
+                "foreground_processes": [{
+                    "pid": pgid, "name": "python3",
+                    "argv": ["python3",
+                             "/opt/hao-admin/restricted_pull_loop.py",
+                             "/opt/hao/scripts/pull.py", "w9:p8"]}]}}}
         return {"result": {"process_info": {
             "foreground_process_group_id": 6900, "shell_pid": 6900,
             "foreground_processes": [{"pid": 6900, "name": "bash"}]}}}
@@ -142,7 +193,15 @@ class _Remote:
         if a[:2] == ["pane", "get"]:
             if a[2] == self.pane["pane_id"]:
                 return 0, json.dumps({"result": {"pane": dict(self.pane)}}), ""
+            if a[2] == self.TARGET_PANE:
+                return 0, json.dumps({"result": {
+                    "pane": dict(self.target_pane)}}), ""
             return 1, "", '{"error":{"code":"pane_not_found"}}'
+        if a[:2] == ["agent", "get"]:
+            if a[2] == self.TARGET_PANE:
+                return 0, json.dumps({"result": {
+                    "agent": dict(self.target_agent)}}), ""
+            return 1, "", '{"error":{"code":"agent_not_found"}}'
         if a[:2] == ["pane", "process-info"]:
             return 0, json.dumps(self.process_info()), ""
         if a[:2] == ["pane", "run"]:
@@ -180,8 +239,26 @@ class AdapterUnitCase(unittest.TestCase):
         os.makedirs(self.trust, mode=0o700, exist_ok=True)
         os.makedirs(self.state, mode=0o700, exist_ok=True)
         self.remote = _Remote()
+        salt = "1" * 64
+        key = "machine:lab|w9:p2"
+        sess_digest = hao._trust_digest(
+            salt, key, "session.value.id", _Remote.TARGET_SESSION)
+        table = {
+            "schema_version": 1, "salt": salt,
+            "bindings": {key: {
+                "grant_id": "b" * 32, "machine": "machine:lab",
+                "pane_id": _Remote.TARGET_PANE, "name": "raven",
+                "role": "analyst", "agent_kind": "claude",
+                "anchor_kind": "session",
+                "session": {"agent": "claude", "kind": "id",
+                            "source": "herdr:agent",
+                            "value": sess_digest},
+                "terminal": None, "granted_by": "human",
+                "granted_at": "2026-12-25T00:00:00Z",
+            }},
+        }
         self.ledger = _FakeLedger(os.path.join(self.root, "trust"),
-                                  self.state)
+                                  self.state, bindings=table)
 
     def _run(self, argv, fake_pull, stdin=None, actor=None, herdr=None):
         if actor is None:
@@ -391,8 +468,13 @@ class AdapterAuthorizationTests(AdapterUnitCase):
         self.assertTrue(os.path.isfile(lease_paths[0]))
         self.assertEqual(self.remote.keys, [])
 
+        # ACK success clears pull_ack; the consumed tombstone no longer blocks.
+        with open(task_path, "w", encoding="utf-8") as fh:
+            json.dump({"status": "consumed", "machine": "lab",
+                       "shortid": "c123456789ab", "receipt_version": 2,
+                       "receipt_ref": "1" * 32}, fh)
+        os.chmod(task_path, 0o600)
         # Active review reservation also blocks release.
-        os.remove(task_path)
         rev_dir = os.path.join(self.state, ".reviews", "root")
         os.makedirs(rev_dir, mode=0o700)
         rev_path = os.path.join(rev_dir, "rev.json")
