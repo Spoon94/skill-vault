@@ -14332,6 +14332,8 @@ def _doctor_task_pull_report(machine=None, target=None, role=None):
     executor_view = bool(
         local_role == "executor"
         or (local_role is None and mode == "executor"))
+    executor_role_conflict = bool(
+        local_role == "executor" and mode not in ("executor", "absent"))
     machine_id = None
     if mode != "executor" and machine is not None:
         try:
@@ -14398,6 +14400,18 @@ def _doctor_task_pull_report(machine=None, target=None, role=None):
     else:
         executor_trust = _doctor_executor_trust_item(
             mode, machine_id, resolved_target)
+    if executor_role_conflict:
+        adapter_pane = (
+            "unverified", "role_config_mismatch",
+            "Repair local herdr-pull.json to an executor_only configuration, then rerun.")
+        adapter_capacity = (
+            "unverified", "role_config_mismatch",
+            "Repair local herdr-pull.json first; scrollback retention is still unverified.")
+    else:
+        adapter_pane = _doctor_adapter_pane_item(
+            mode, cfg, machine_id, resolved_target)
+        adapter_capacity = _doctor_adapter_capacity_item(
+            mode, cfg, machine_id)
     items = [
         _doctor_pull_item("origin", "component_version", local_component),
         _doctor_pull_item("origin", "trust_binding", origin_trust),
@@ -14411,14 +14425,10 @@ def _doctor_task_pull_report(machine=None, target=None, role=None):
              else local_component)),
         _doctor_pull_item("executor", "trust_binding", executor_trust),
         _doctor_pull_item("executor", "pairing_config", executor_pairing),
-        _doctor_pull_item("adapter", "adapter_pane",
-                          _doctor_adapter_pane_item(
-                              mode, cfg, machine_id, resolved_target)),
+        _doctor_pull_item("adapter", "adapter_pane", adapter_pane),
         _doctor_pull_item("adapter", "readback_source",
                           _doctor_read_source_item(machine_id)),
-        _doctor_pull_item(
-            "adapter", "readback_capacity",
-            _doctor_adapter_capacity_item(mode, cfg, machine_id)),
+        _doctor_pull_item("adapter", "readback_capacity", adapter_capacity),
     ]
     return {"ok": True, "task_pull": summary, "items": items}
 

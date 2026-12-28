@@ -857,3 +857,110 @@ class TestRoleOption(PullDiagnosticsCase):
     @staticmethod
     def _hao_parser():
         return hao.build_parser()
+class TestRoleConfigConflict(PullDiagnosticsCase):
+    def doctor(self, *extra, env=None):
+        return self.run_cli(["doctor", "--task-pull", "--json", *extra],
+                            env=env)
+
+    def items(self, out):
+        return {(x["side"], x["check"]): x
+                for x in self.json_lines(out)["items"]}
+
+    def test_role_executor_conflict_skips_remote_adapter_probes(self):
+        entry = {"peer": "target-r", "script": SCRIPT,
+                 "adapter_pane": ADAPTER,
+                 "adapter_terminal_id": "term-helper", "key": KEY}
+        second = {"peer": "target-r2", "script": SCRIPT,
+                  "adapter_pane": "w9:p18",
+                  "adapter_terminal_id": "term-helper-2",
+                  "key": "2" * 64}
+        configurations = ("single", "multi", "invalid")
+        for kind in configurations:
+            with self.subTest(kind=kind):
+                if kind == "single":
+                    self.origin_config(remotes={M: entry})
+                elif kind == "multi":
+                    self.origin_config(remotes={M: entry,
+                                                "lab2": second})
+                else:
+                    self.write_json(
+                        os.path.join(self.domain, "herdr-pull.json"), {
+                            "version": 2, "self_peer": "origin-a",
+                            "executor_only": False, "remotes": {},
+                            "extra": True})
+                before = self.snapshot()
+                self.calls.clear()
+                rc, out, err = self.doctor(
+                    "--role", "executor", env={"HERDR_PANE_ID": R_PANE})
+                self.assertEqual(rc, 0, (out, err))
+                items = self.items(out)
+                listing = items.get(("executor", "pairing_config"), {})
+                self.assertEqual((listing.get("status"),
+                                  listing.get("reason")),
+                                 ("fail", "config_invalid"))
+                pane_item = items.get(("adapter", "adapter_pane"), {})
+                self.assertEqual(
+                    (pane_item.get("status"), pane_item.get("reason"),
+                     pane_item.get("next")),
+                    ("unverified", "role_config_mismatch",
+                     "Repair local herdr-pull.json to an executor_only configuration, then rerun."))
+                capacity = items.get(("adapter", "readback_capacity"), {})
+                self.assertEqual(
+                    (capacity.get("status"), capacity.get("reason"),
+                     capacity.get("next")),
+                    ("unverified", "role_config_mismatch",
+                     "Repair local herdr-pull.json first; scrollback retention is still unverified."))
+                self.assertEqual(
+                    [c for c in self.calls if c[0] is not None], [])
+                self.assertEqual(
+                    [c for c in self.calls
+                     if c[1][:2] in (("pane", "get"), ("pane", "layout"))],
+                    [])
+                self.assertEqual(before, self.snapshot())
+
+    def test_role_executor_non_conflict_and_origin_remote_preserved(self):
+        self.origin_config()
+        self.write_bindings()
+        self.calls.clear()
+        rc, out, err = self.doctor("--machine", M, "--target", R_PANE)
+        self.assertEqual(rc, 0, (out, err))
+        items = self.items(out)
+        self.assertEqual(items["adapter", "adapter_pane"]["status"], "pass")
+        self.assertEqual(items["adapter", "readback_capacity"]["status"],
+                         "unverified")
+        self.assertTrue(any(
+            machine == M and args[:3] == ("pane", "get", ADAPTER)
+            for machine, args in self.calls))
+        self.assertTrue(any(
+            machine == M and args[:3] == ("pane", "layout", "--pane")
+            and args[-1] == ADAPTER for machine, args in self.calls))
+
+        self.executor_config()
+        self.calls.clear()
+        rc, out, err = self.doctor(
+            "--role", "executor", env={"HERDR_PANE_ID": R_PANE})
+        self.assertEqual(rc, 0, (out, err))
+        items = self.items(out)
+        self.assertEqual(
+            items.get(("adapter", "adapter_pane"), {}).get("reason"),
+            "adapter_unconfigured")
+        self.assertEqual(
+            items.get(("adapter", "readback_capacity"), {}).get("reason"),
+            "scrollback_retention_unproven")
+
+        os.unlink(os.path.join(self.domain, "herdr-pull.json"))
+        self.calls.clear()
+        rc, out, err = self.doctor(
+            "--role", "executor", env={"HERDR_PANE_ID": R_PANE})
+        self.assertEqual(rc, 0, (out, err))
+        items = self.items(out)
+        self.assertEqual(
+            items.get(("adapter", "adapter_pane"), {}).get("reason"),
+            "adapter_unconfigured")
+        self.assertEqual(
+            items.get(("adapter", "readback_capacity"), {}).get("reason"),
+            "scrollback_retention_unproven")
+        self.assertEqual(
+            [c for c in self.calls
+             if c[1][:2] in (("pane", "get"), ("pane", "layout"))],
+            [])
