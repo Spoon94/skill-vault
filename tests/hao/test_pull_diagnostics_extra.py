@@ -710,3 +710,150 @@ class TestTargetSelector(PullDiagnosticsCase):
 
 if __name__ == "__main__":
     unittest.main()
+class TestRoleOption(PullDiagnosticsCase):
+    def doctor(self, *extra, env=None):
+        return self.run_cli(["doctor", "--task-pull", "--json", *extra],
+                            env=env)
+
+    def items(self, out):
+        return {(x["side"], x["check"]): x
+                for x in self.json_lines(out)["items"]}
+
+    def test_role_executor_missing_config_reports_executor_gaps(self):
+        before = self.snapshot()
+        self.calls.clear()
+        rc, out, err = self.doctor("--role", "executor",
+                                   env={"HERDR_PANE_ID": R_PANE})
+        after = self.snapshot()
+        self.assertEqual(rc, 0, (out, err))
+        data = self.json_lines(out)
+        self.assertEqual(data["task_pull"]["state"], "not_configured")
+        self.assertEqual(data["task_pull"]["reason"], "no_pull_config")
+        items = self.items(out)
+        expected = {
+            ("origin", "trust_binding"): (
+                "unverified", "origin_side_check_required",
+                "Run hao doctor --task-pull on the origin host to verify origin trust."),
+            ("origin", "pairing_config"): (
+                "unverified", "origin_pairing_on_origin_host",
+                "Run hao doctor --task-pull on the origin host to verify origin pairing."),
+            ("executor", "pairing_config"): (
+                "fail", "not_configured",
+                "Configure local executor herdr-pull.json with executor_only true, then rerun."),
+            ("executor", "trust_binding"): (
+                "unverified", "executor_pairing_required",
+                "Configure local executor herdr-pull.json before checking target allowlists."),
+        }
+        for key, (status, reason, next_text) in expected.items():
+            item = items.get(key, {})
+            self.assertEqual((item.get("status"), item.get("reason"),
+                              item.get("next")), (status, reason, next_text),
+                             key)
+        self.assertTrue(all(machine is None for machine, _ in self.calls))
+        self.assertFalse(any(args[:2] in (("pane", "get"),
+                                          ("agent", "get"))
+                             for _, args in self.calls))
+        self.assertEqual(before, after)
+
+    def test_role_option_does_not_open_executor_remote(self):
+        self.executor_config()
+        self.calls.clear()
+        before = self.snapshot()
+        for role in ("origin", "executor"):
+            with self.subTest(role=role):
+                rc, out, err = self.run_cli(
+                    ["doctor", "--task-pull", "--json", "--machine", M,
+                     "--role", role])
+                self.assertEqual(rc, 11, (out, err))
+                self.assertIn("E_ROUTE_DENIED", out)
+        rc, out, err = self.doctor("--role", "bogus")
+        self.assertEqual(rc, 2, (out, err))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(before, self.snapshot())
+
+    def test_role_parser_and_default_without_role_stays_legacy(self):
+        parser = self._hao_parser()
+        doctor = next(a.choices["doctor"] for a in parser._actions
+                      if isinstance(a, getattr(self._argparse(), "_SubParsersAction"))
+                      and "doctor" in a.choices)
+        action = doctor._option_string_actions.get("--role")
+        self.assertIsNotNone(action)
+        self.assertEqual(set(action.choices), {"origin", "executor"})
+        self.assertIsNone(action.default)
+        self.assertTrue(action.help)
+        self.assertEqual(action.dest, "role")
+        self.assertLessEqual(len(doctor.format_help().splitlines()), 40)
+        self.assertTrue(all(a.dest == "help" or bool(a.help)
+                            for a in doctor._actions))
+        self.assertIsNone(parser.parse_args(["doctor"]).role)
+        self.assertEqual(parser.parse_args(
+            ["doctor", "--role", "executor"]).role, "executor")
+
+        rc, out, err = self.doctor(env={"HERDR_PANE_ID": R_PANE})
+        self.assertEqual(rc, 0, (out, err))
+        items = self.items(out)
+        legacy = {
+            ("origin", "trust_binding"): (
+                "fail", "caller_not_coordinator",
+                "Run this preflight as an active trusted coordinator on the origin host."),
+            ("origin", "pairing_config"): (
+                "fail", "not_configured",
+                "Configure the v2 task pull pairing file on the origin host."),
+            ("executor", "pairing_config"): (
+                "unverified", "executor_local_config_unverified",
+                "Run hao doctor --task-pull on the executor host to check its local pull config."),
+            ("executor", "trust_binding"): (
+                "unverified", "target_pane_required",
+                "Provide --target with the executor pane or run this preflight on the executor host."),
+        }
+        for key, (status, reason, next_text) in legacy.items():
+            item = items.get(key, {})
+            self.assertEqual((item.get("status"), item.get("reason"),
+                              item.get("next")), (status, reason, next_text),
+                             key)
+
+    def test_role_executor_with_valid_or_invalid_local_config(self):
+        for kind in ("origin", "invalid"):
+            with self.subTest(kind=kind):
+                if kind == "origin":
+                    self.origin_config()
+                else:
+                    self.write_json(
+                        os.path.join(self.domain, "herdr-pull.json"), {
+                            "version": 2, "self_peer": "origin-a",
+                            "executor_only": False, "remotes": {},
+                            "extra": True})
+                before = self.snapshot()
+                self.calls.clear()
+                rc, out, err = self.doctor(
+                    "--role", "executor", env={"HERDR_PANE_ID": R_PANE})
+                self.assertEqual(rc, 0, (out, err))
+                items = self.items(out)
+                listing = items.get(("executor", "pairing_config"), {})
+                self.assertEqual(
+                    (listing.get("status"), listing.get("reason"),
+                     listing.get("next")),
+                    ("fail", "config_invalid",
+                     "Repair local herdr-pull.json to a valid executor_only configuration, then rerun."))
+                trust = items.get(("executor", "trust_binding"), {})
+                self.assertEqual(
+                    (trust.get("status"), trust.get("reason")),
+                    ("unverified", "executor_pairing_required"))
+                for key in (("origin", "trust_binding"),
+                            ("origin", "pairing_config")):
+                    self.assertEqual(items.get(key, {}).get("status"),
+                                     "unverified", key)
+                self.assertFalse(any(
+                    args[:2] in (("pane", "get"), ("agent", "get"))
+                    and args[-1:] == (R_PANE,)
+                    for _, args in self.calls))
+                self.assertEqual(before, self.snapshot())
+
+    @staticmethod
+    def _argparse():
+        import argparse
+        return argparse
+
+    @staticmethod
+    def _hao_parser():
+        return hao.build_parser()

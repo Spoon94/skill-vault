@@ -14326,8 +14326,12 @@ def _doctor_resolve_task_target(target, machine_id):
         "Pass the explicit target pane ID to --target for this target check.")
 
 
-def _doctor_task_pull_report(machine=None, target=None):
+def _doctor_task_pull_report(machine=None, target=None, role=None):
     mode, cfg = _doctor_task_pull_config_state()
+    local_role = role if machine is None else None
+    executor_view = bool(
+        local_role == "executor"
+        or (local_role is None and mode == "executor"))
     machine_id = None
     if mode != "executor" and machine is not None:
         try:
@@ -14344,20 +14348,60 @@ def _doctor_task_pull_report(machine=None, target=None):
     local_component = _doctor_local_version_item()
     summary = dict(_task_pull_status_summary(machine_id))
     summary["ready_for_dispatch"] = False
+    if executor_view:
+        origin_trust = (
+            "unverified", "origin_side_check_required",
+            "Run hao doctor --task-pull on the origin host to verify origin trust.")
+        origin_pairing = (
+            "unverified", "origin_pairing_on_origin_host",
+            "Run hao doctor --task-pull on the origin host to verify origin pairing.")
+    else:
+        trust_mode = (mode if local_role is None
+                      else ("origin" if mode == "origin" else None))
+        origin_trust = _doctor_origin_trust_item(trust_mode)
+        pairing_mode = ("invalid"
+                        if local_role == "origin" and mode == "executor"
+                        else mode)
+        origin_pairing = _doctor_origin_pairing_item(
+            pairing_mode, cfg, machine_id)
+    if executor_view:
+        if mode == "executor":
+            executor_pairing = ("pass", "executor_config_valid",
+                                "No action needed.")
+        elif mode == "absent":
+            executor_pairing = (
+                "fail", "not_configured",
+                "Configure local executor herdr-pull.json with executor_only true, then rerun.")
+        else:
+            executor_pairing = (
+                "fail", "config_invalid",
+                "Repair local herdr-pull.json to a valid executor_only configuration, then rerun.")
+    else:
+        executor_pairing = _doctor_executor_pairing_item(mode, machine_id)
     if target_issue is not None:
         executor_trust = target_issue
-    elif mode == "executor" and machine_id is None:
+    elif executor_view and mode == "executor" and machine_id is None:
         executor_trust = _doctor_executor_local_target_item(
             cfg, resolved_target)
+    elif executor_view and mode != "executor":
+        local_pane = (resolved_target if isinstance(resolved_target, str)
+                      and resolved_target
+                      else os.environ.get("HERDR_PANE_ID"))
+        if not local_pane:
+            executor_trust = (
+                "unverified", "target_pane_required",
+                "Provide --target with an allowed local executor pane or set HERDR_PANE_ID.")
+        else:
+            executor_trust = (
+                "unverified", "executor_pairing_required",
+                "Configure local executor herdr-pull.json before checking target allowlists.")
     else:
         executor_trust = _doctor_executor_trust_item(
             mode, machine_id, resolved_target)
     items = [
         _doctor_pull_item("origin", "component_version", local_component),
-        _doctor_pull_item("origin", "trust_binding",
-                          _doctor_origin_trust_item(mode)),
-        _doctor_pull_item("origin", "pairing_config",
-                          _doctor_origin_pairing_item(mode, cfg, machine_id)),
+        _doctor_pull_item("origin", "trust_binding", origin_trust),
+        _doctor_pull_item("origin", "pairing_config", origin_pairing),
         _doctor_pull_item("origin", "question_pairing_config",
                           _doctor_question_pairing_item()),
         _doctor_pull_item(
@@ -14366,8 +14410,7 @@ def _doctor_task_pull_report(machine=None, target=None):
               _NEXT_REMOTE_VERSION) if machine_id is not None
              else local_component)),
         _doctor_pull_item("executor", "trust_binding", executor_trust),
-        _doctor_pull_item("executor", "pairing_config",
-                          _doctor_executor_pairing_item(mode, machine_id)),
+        _doctor_pull_item("executor", "pairing_config", executor_pairing),
         _doctor_pull_item("adapter", "adapter_pane",
                           _doctor_adapter_pane_item(
                               mode, cfg, machine_id, resolved_target)),
@@ -14380,8 +14423,8 @@ def _doctor_task_pull_report(machine=None, target=None):
     return {"ok": True, "task_pull": summary, "items": items}
 
 
-def _cmd_doctor_task_pull(machine=None, target=None):
-    payload = _doctor_task_pull_report(machine, target)
+def _cmd_doctor_task_pull(machine=None, target=None, role=None):
+    payload = _doctor_task_pull_report(machine, target, role)
     if _JSON_OUTPUT:
         _json_out(payload)
         globals()["_JSON_HANDLED"] = True
@@ -14398,13 +14441,14 @@ def _cmd_doctor_task_pull(machine=None, target=None):
     return 0
 
 
-def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None):
+def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None,
+               role=None):
     global _JSON_HANDLED
     if task_pull:
         if (isinstance(machine, str) and machine
                 and _doctor_task_pull_config_state()[0] == "executor"):
             return _policy_fail("E_ROUTE_DENIED")
-        return _cmd_doctor_task_pull(machine, target)
+        return _cmd_doctor_task_pull(machine, target, role)
     remote_machines = _enabled_remote_machines()
     ledger_stats = {"removed": 0, "kept_running": 0}
     ledger_ok = True
@@ -14830,7 +14874,7 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
     sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary,
-                                            a.task_pull, a.target), [],
+                                            a.task_pull, a.target, a.role), [],
              "Check python3, herdr, HERDR_ENV, XDG state, and optional machine.")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--boundary", action="store_true",
@@ -14839,6 +14883,8 @@ def build_parser():
                     help="read-only v2 task pull preflight")
     sp.add_argument("--target", metavar="PANE",
                     help="target pane ID or unique name for task-pull preflight")
+    sp.add_argument("--role", choices=("origin", "executor"), default=None,
+                    help="expected local role for task-pull preflight")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
 
     return p
