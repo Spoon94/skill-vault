@@ -65,6 +65,16 @@ class WaitBudgetCase(unittest.TestCase):
                  if ln.strip()]
         return json.loads(lines[-1]) if lines else {}
 
+    def wait_default_timeout(self, sid, expected=8):
+        proc = pull.invoke(
+            self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
+                          "--json"], b"")
+        self.assertEqual(proc.returncode, expected,
+                         (proc.stdout, proc.stderr))
+        lines = [ln for ln in proc.stdout.decode("utf-8").splitlines()
+                 if ln.strip()]
+        return json.loads(lines[-1]) if lines else {}
+
     def stage(self, sid, summary=b"B -1, net -1"):
         return self.call(
             "r", ["done", sid, "--summary-stdin", "--share-result"], summary)
@@ -261,6 +271,30 @@ class WaitBudgetCase(unittest.TestCase):
         self.assertEqual(self.bytes_of(sid), before)
         self.assertEqual(self.record(sid)["status"], "running")
         self.f.o_world.pop("slow", None)
+        self.f.save_worlds()
+        self.assertEqual(self.stage(sid)["status"], "ready")
+        result = self.wait(sid, 10)
+        self.assertEqual(result["summary"], "B -1, net -1")
+        self.assertEqual(self.record(sid)["status"], "consumed")
+        self.assertEqual(self.prompt_count(), 1)
+
+    def test_t15_no_timeout_hang_returns_8_after_three_probes_then_recovers(self):
+        sid = self.ask()["shortid"]
+        before = self.bytes_of(sid)
+        self.f.o_world["hang_readback"] = True
+        self.f.o_world["trace_times"] = True
+        self.f.save_worlds()
+        events = self.events_path()
+        events.unlink(missing_ok=True)
+        result = self.wait_default_timeout(sid, expected=8)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.bytes_of(sid), before)
+        self.assertEqual(self.record(sid)["status"], "running")
+        lines = events.read_text(encoding="utf-8").splitlines()
+        runs = [line for line in lines if line.startswith("o run ")]
+        self.assertEqual(len(runs), 3, lines)
+        self.f.o_world.pop("hang_readback", None)
+        self.f.o_world.pop("trace_times", None)
         self.f.save_worlds()
         self.assertEqual(self.stage(sid)["status"], "ready")
         result = self.wait(sid, 10)

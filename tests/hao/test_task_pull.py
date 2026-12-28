@@ -59,7 +59,8 @@ def child():
     setattr(f, side + "_world", w)
     setattr(f, side + "_log", str(Path(root) / (side + "_prompts.jsonl")))
     os.environ.update(w["env"])
-    os.environ["HERDR_PANE_ID"] = {"o": RP.O_PANE, "r": RP.R_PANE, "ctl": ADAPTER}[role]
+    os.environ["HERDR_PANE_ID"] = w.get("pane_override") or {
+        "o": RP.O_PANE, "r": RP.R_PANE, "ctl": ADAPTER}[role]
     h = RP.hao
     screen = ""
 
@@ -180,6 +181,13 @@ def child():
     pull = h._load_module("hao_pull", "pull.py")
     if role == "ctl":
         raise SystemExit(pull.main(argv, h))
+    if argv[0] == "@tty-done":
+        class TtyInput:
+            def isatty(self):
+                return True
+
+        sys.stdin = TtyInput()
+        raise SystemExit(h.main(["done", *argv[1:]]))
     if not argv[0].startswith("@"):
         if role == "o" and w.get("trace_times"):
             event("main-start")
