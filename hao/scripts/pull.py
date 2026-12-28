@@ -12,6 +12,7 @@ from functools import wraps
 from types import SimpleNamespace
 
 _OPS = {"register", "status", "fetch", "ack", "cancel"}
+_READ_ONLY_OPS = {"status", "fetch"}
 _STATES = {"registered", "ready", "acked", "cancelled"}
 _TARGET = {"target_label", "target_agent_name", "target_session_digest",
            "target_terminal_id"}
@@ -501,15 +502,21 @@ def _send(h, machine, entry, req, timeout):
     led, rc = _modules(h)
     deadline = time.monotonic() + timeout
     attempted = False
+    read_only = req.get("op") in _READ_ONLY_OPS
     try:
         frame = _pack(req)
         prefix = _PREFIX + req["nonce"] + ":"
         pane = entry["adapter_pane"]
         command = "python3 " + entry["script"] + " " + frame
         with rc._registry_lock(led.trust_dir(), ".pull-transport", timeout):
+            if time.monotonic() >= deadline:
+                raise PullError(4, "E_WAIT_TIMEOUT", unsent=True)
             _adapter(h, entry, machine, req["data"]["target_pane"])
-            _check(time.monotonic() < deadline)
+            if time.monotonic() >= deadline:
+                raise PullError(4, "E_WAIT_TIMEOUT", unsent=True)
             read_lines = _adapter_read_lines(h, entry, machine)
+            if time.monotonic() >= deadline:
+                raise PullError(4, "E_WAIT_TIMEOUT", unsent=True)
             attempted = True
             try:
                 ret, _, _ = h.run_herdr(["pane", "run", pane, command], machine)
@@ -522,7 +529,11 @@ def _send(h, machine, entry, req, timeout):
                     _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
                     lines = [line for line in text.splitlines() if line.startswith(prefix)]
                     if lines:
-                        _check(len(lines) == 1 and time.monotonic() < deadline)
+                        _check(len(lines) == 1)
+                        if time.monotonic() >= deadline:
+                            if read_only:
+                                raise PullError(4, "E_WAIT_TIMEOUT")
+                            raise PullError(8)
                         reply = lines[0][len(prefix):]
                         obj = _unpack(rc, reply)
                         _check(set(obj) == {"request_hash", "result"}
@@ -530,8 +541,14 @@ def _send(h, machine, entry, req, timeout):
                                and time.time() < req["deadline"])
                         return obj["result"]
                     time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+            except PullError as exc:
+                if exc.code == "E_WAIT_TIMEOUT":
+                    raise
+                raise PullError(8) from None
             except Exception:
                 raise PullError(8) from None
+            if read_only:
+                raise PullError(4, "E_WAIT_TIMEOUT")
     except PullError as exc:
         if exc.unsent or attempted:
             raise

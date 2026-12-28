@@ -5683,6 +5683,8 @@ def _pull_restricted():
 
 
 def _pull_error(exc):
+    if exc.exit_code == 4:
+        return fail(4, "wait timed out")
     if exc.exit_code == 6:
         return fail(6, "target pane already has an active task")
     if exc.exit_code == 8:

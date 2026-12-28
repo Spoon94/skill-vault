@@ -2794,6 +2794,8 @@ def _pull_import_probe(rec, deadline=None):
                     "target_anchor", "target_session_digest", "target_terminal_id", "domain_id")},
                 summary=result["summary"])
     except pull.PullError as exc:
+        if exc.code == "E_WAIT_TIMEOUT":
+            return "budget", None, None
         return "error", _pull_error(exc), None
     except led.ControlledTransitionError as exc:
         if exc.exit_code == 3:
@@ -2819,6 +2821,12 @@ def _pull_import(rec, deadline):
         if remaining <= 0:
             return fail(4, "wait timed out")
         time.sleep(min(0.25, remaining))
+        return None
+    if kind == "budget":
+        if deadline is not None and time.time() >= deadline:
+            return fail(4, "wait timed out")
+        remaining = min(0.25, deadline - time.time()) if deadline else 0.25
+        time.sleep(max(0.0, remaining))
         return None
     if kind == "imported":
         return None
