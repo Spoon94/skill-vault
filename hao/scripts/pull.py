@@ -1,7 +1,6 @@
 """Authenticated, origin-initiated Herdr pull for explicitly shareable results."""
 import base64
 import hashlib
-import hmac
 import json
 import math
 import os
@@ -104,14 +103,11 @@ def _config(h):
                and type(executor) is bool and type(cfg["version"]) is int
                and cfg["version"] == 2 and _name(cfg["self_peer"])
                and isinstance(cfg[table], dict) and cfg[table])
-        keys = set()
         for name, entry in cfg[table].items():
             extra = {"targets", "machine"} if executor else {"peer", "script"}
-            _check(set(entry) == {"adapter_pane", "adapter_terminal_id", "key"} | extra
+            _check(set(entry) == {"adapter_pane", "adapter_terminal_id"} | extra
                    and _name(name) and _name(entry["adapter_pane"])
-                   and _name(entry["adapter_terminal_id"]) and _hex(entry["key"], 64)
-                   and entry["key"] not in keys)
-            keys.add(entry["key"])
+                   and _name(entry["adapter_terminal_id"]))
             if executor:
                 targets = entry["targets"]
                 _check(_name(entry["machine"]) and name != cfg["self_peer"]
@@ -244,19 +240,26 @@ def preflight(h, machine, target_pane):
     _adapter_read_lines(h, entry, machine)
 
 
-def _pack(key, direction, obj):
-    raw = _json(obj)
-    tag = hmac.digest(bytes.fromhex(key), direction + raw, "sha256")
-    frame = base64.urlsafe_b64encode(tag + raw).decode("ascii")
-    _check(len(frame) <= _LIMIT - 32)
+def _pack(obj):
+    try:
+        raw = _json(obj)
+    except Exception:
+        raise PullError() from None
+    frame = base64.urlsafe_b64encode(raw).decode("ascii")
+    _check(len(frame) <= _LIMIT)
     return frame
 
 
 def _unpack(rc, frame):
-    _check(isinstance(frame, str) and 44 < len(frame) <= _LIMIT - 32)
-    raw = base64.b64decode(frame, altchars=b"-_", validate=True)
-    obj = rc._strict_json_loads(raw[32:])
-    _check(raw[32:] == _json(obj))
+    _check(isinstance(frame, str) and 10 < len(frame) <= _LIMIT)
+    try:
+        raw = base64.b64decode(frame, altchars=b"-_", validate=True)
+        obj = rc._strict_json_loads(raw)
+    except PullError:
+        raise
+    except Exception:
+        raise PullError() from None
+    _check(isinstance(obj, dict) and _json(obj) == raw)
     return obj
 
 
@@ -408,6 +411,7 @@ def _operate(h, req, pinned):
             reg = dict(binding, version=2, status="registered", target_process=proc)
             _write(led, directory, reg)
         else:
+            _check(reg["ref"] == data["ref"])
             _check(all(reg[k] == v for k, v in binding.items()))
             if op in ("ack", "cancel") and "expected_process" in data:
                 expected = data["expected_process"]
@@ -444,15 +448,16 @@ def _handle(h, frame):
     rc = _modules(h)[1]
     cfg = _config(h)
     req = _unpack(rc, frame)
+    _check(isinstance(req, dict) and "origin" in req)
     entry = cfg["origins"][req["origin"]]
-    key = entry["key"]
-    _check(hmac.compare_digest(frame, _pack(key, b"request:", req)))
     _check(set(req) == _BIND | {"data"} and type(req["version"]) is int
            and req["version"] == 2 and req["receiver"] == cfg["self_peer"]
            and req["machine"] == entry["machine"] and req["op"] in _OPS
            and req["adapter"] == entry["adapter_pane"]
            and req["terminal"] == entry["adapter_terminal_id"]
            and _hex(req["nonce"], 32) and type(req["deadline"]) is int)
+    _check(time.time() < req["deadline"])
+    _check(isinstance(req["data"], dict) and _hex(req["data"].get("ref"), 32))
     _adapter(h, entry, None, req["data"]["target_pane"])
     try:
         result = _operate(h, req, _binding(h, cfg, entry, req["origin"]))
@@ -461,7 +466,7 @@ def _handle(h, frame):
         if exc.code == "E_TASK_READY" and exc.exit_code == 11:
             result["reason"] = "ready"
     response = dict(request_hash=hashlib.sha256(frame.encode()).hexdigest(), result=result)
-    return _PREFIX + req["nonce"] + ":" + _pack(key, b"response:", response)
+    return _PREFIX + req["nonce"] + ":" + _pack(response)
 
 
 def main(argv=None, h=None):
@@ -497,7 +502,7 @@ def _send(h, machine, entry, req, timeout):
     deadline = time.monotonic() + timeout
     attempted = False
     try:
-        frame = _pack(entry["key"], b"request:", req)
+        frame = _pack(req)
         prefix = _PREFIX + req["nonce"] + ":"
         pane = entry["adapter_pane"]
         command = "python3 " + entry["script"] + " " + frame
@@ -520,8 +525,7 @@ def _send(h, machine, entry, req, timeout):
                         _check(len(lines) == 1 and time.monotonic() < deadline)
                         reply = lines[0][len(prefix):]
                         obj = _unpack(rc, reply)
-                        _check(hmac.compare_digest(reply, _pack(entry["key"], b"response:", obj))
-                               and set(obj) == {"request_hash", "result"}
+                        _check(set(obj) == {"request_hash", "result"}
                                and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest()
                                and time.time() < req["deadline"])
                         return obj["result"]
