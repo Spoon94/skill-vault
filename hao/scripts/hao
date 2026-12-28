@@ -14581,16 +14581,6 @@ def _include_waiting():
 _include_waiting()
 
 
-def _w4_timeout_value(text):
-    try:
-        value = float(text)
-    except Exception:
-        raise ValueError("invalid timeout") from None
-    if not math.isfinite(value):
-        raise ValueError("invalid timeout")
-    return int(value) if value.is_integer() else value
-
-
 def build_parser():
     import argparse
     p = argparse.ArgumentParser(
@@ -14730,8 +14720,7 @@ def build_parser():
     sp.add_argument("token", nargs="?", help="task token or 12-hex shortid")
     sp.add_argument("--token", dest="token_opt", metavar="TOKEN",
                     help="task token or 12-hex shortid (alternative to positional)")
-    sp.add_argument("--timeout", type=_w4_timeout_value, default=1800,
-                    metavar="SECONDS",
+    sp.add_argument("--timeout", type=int, default=1800, metavar="SECONDS",
                     help="timeout in seconds; 0 means no timeout")
     sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],

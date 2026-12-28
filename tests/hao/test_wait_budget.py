@@ -7,7 +7,9 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import test_remote_peer as RP
 import test_task_pull as pull
@@ -290,14 +292,28 @@ class WaitBudgetCase(unittest.TestCase):
         self.assertTrue(runs, lines)
         self.assertGreaterEqual(returned - runs[-1], 0.8,
                                 (returned, runs, lines))
-        events.unlink(missing_ok=True)
-        proc = pull.invoke(
-            self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
-                          "--timeout", "0.8", "--json"], b"")
-        self.assertEqual(proc.returncode, 4, (proc.stdout, proc.stderr))
-        lines = events.read_text(encoding="utf-8").splitlines()
-        self.assertTrue(any(line.startswith("o run ") for line in lines),
-                        lines)
+        seen = []
+
+        def fake_exchange(ctx, machine, op, rec, timeout_s=None,
+                          require_anchor=False):
+            seen.append((op, timeout_s))
+            return {"status": "registered"}
+
+        real_pull = RP.hao._pull_module()
+        fake_pull = SimpleNamespace(
+            exchange=fake_exchange, PullError=real_pull.PullError)
+        state = {"budget_count": 0, "probed": False, "total_timeout": 0.8}
+        deadline = time.time() + 0.8
+        with mock.patch.object(RP.hao, "_pull_module",
+                               return_value=fake_pull), \
+                mock.patch.object(RP.hao, "_pull_authorized",
+                                  return_value=True), \
+                mock.patch.object(RP.hao, "_pull_target_anchor_ok",
+                                  return_value=True):
+            outcome = RP.hao._pull_import_probe(
+                {"delivery": "sent", "machine": RP.M}, deadline, state)
+        self.assertEqual(outcome, ("pending", None, None))
+        self.assertEqual(seen, [("status", 0.8)])
 
 
 if __name__ == "__main__":
