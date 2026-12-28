@@ -539,9 +539,9 @@ def _send(h, machine, entry, req, timeout):
                         reply = lines[0][len(prefix):]
                         obj = _unpack(rc, reply)
                         _check(set(obj) == {"request_hash", "result"}
-                               and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest()
-                               and time.time() < req["deadline"])
-                        if time.monotonic() >= deadline:
+                               and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest())
+                        if (time.monotonic() >= deadline
+                                or time.time() >= req["deadline"]):
                             _send_deadline_error(read_only, False)
                         return obj["result"]
                     time.sleep(min(0.1, max(0, deadline - time.monotonic())))

@@ -228,23 +228,45 @@ class WaitBudgetCase(unittest.TestCase):
         sid = self.ask()["shortid"]
         before = self.bytes_of(sid)
         self.f.o_world["hang_readback"] = True
+        self.f.o_world["trace_times"] = True
         self.f.save_worlds()
         events = self.events_path()
         events.unlink(missing_ok=True)
         result = self.wait_long_outer(sid, 25, expected=8)
+        returned = time.monotonic()
         self.assertNotIn("summary", json.dumps(result))
         self.assertEqual(self.bytes_of(sid), before)
         self.assertEqual(self.record(sid)["status"], "running")
         lines = events.read_text(encoding="utf-8").splitlines()
-        runs = [line for line in lines if line == "o run"]
-        self.assertGreaterEqual(len(runs), 1)
-        self.assertLessEqual(len(runs), 3)
+        runs = [float(line.split()[2]) for line in lines
+                if line.startswith("o run ")]
+        self.assertEqual(len(runs), 3, lines)
+        self.assertGreaterEqual(runs[1] - runs[0], 5.25, runs)
+        self.assertGreaterEqual(runs[2] - runs[1], 5.75, runs)
+        self.assertGreaterEqual(returned - runs[2], 6.75, runs)
         self.f.o_world.pop("hang_readback", None)
+        self.f.o_world.pop("trace_times", None)
         self.f.save_worlds()
         self.assertEqual(self.stage(sid)["status"], "ready")
         result = self.wait(sid, 10)
         self.assertEqual(result["summary"], "B -1, net -1")
         self.assertEqual(self.record(sid)["status"], "consumed")
+
+    def test_t14_readback_after_request_deadline_is_wait_budget(self):
+        sid = self.ask()["shortid"]
+        before = self.bytes_of(sid)
+        self.set_slow("readback", 4.0, once=True)
+        result = self.wait(sid, 2, expected=4)
+        self.assertNotIn("summary", json.dumps(result))
+        self.assertEqual(self.bytes_of(sid), before)
+        self.assertEqual(self.record(sid)["status"], "running")
+        self.f.o_world.pop("slow", None)
+        self.f.save_worlds()
+        self.assertEqual(self.stage(sid)["status"], "ready")
+        result = self.wait(sid, 10)
+        self.assertEqual(result["summary"], "B -1, net -1")
+        self.assertEqual(self.record(sid)["status"], "consumed")
+        self.assertEqual(self.prompt_count(), 1)
 
     def test_t11_readonly_transport_lock_wait_timeout_is_4_no_pane_run(self):
         sid = self.ask()["shortid"]
