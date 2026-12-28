@@ -123,6 +123,7 @@ class TestPullDiagnostics(unittest.TestCase):
         help_call = a == ('pane', 'read', '--help')
         if not help_call and a[:2] not in {
                 ('machine', 'list'), ('machine', 'status'), ('pane', 'get'),
+                ('pane', 'list'), ('agent', 'list'),
                 ('agent', 'get'), ('pane', 'layout')}:
             self.forbid('unexpected Herdr operation')()
         if (self.offline and (machine or a[0] == 'machine')
@@ -678,6 +679,103 @@ class TestPullDiagnostics(unittest.TestCase):
             self._check_versions('Python 3.11.0', 'herdr 0.9.5', (
                 'fail', 'pull_interface_missing',
                 'Restore the pull interface functions exchange, stage, and main, then rerun.'))
+
+    def _selector_list_calls(self):
+        return [(machine, args[:2]) for machine, args in self.calls
+                if args[:2] in (('pane', 'list'), ('agent', 'list'))]
+
+    def _selector_issue(self, items, reason='target_selector_not_resolved'):
+        self._check_item(items, 'executor', 'trust_binding', 'unverified', reason,
+                         'Pass the explicit target pane ID to --target for this target check.')
+
+    def test_origin_target_name_and_label_match_pane_id(self):
+        obj = self.payload(['doctor', '--task-pull', *REMOTE, *TARGET])
+        self.assertEqual(self._selector_list_calls(), [])
+        baseline, = [item for item in obj['items'] if
+                     (item['side'], item['check']) == ('executor', 'trust_binding')]
+        self.assertEqual((baseline['status'], baseline['reason']), ('pass', 'target_binding_active'))
+        agents = self.f.o_world['agents'][RP.M]
+        label = self.f.o_world['panes'][RP.M][RP.R_PANE]['label']
+        for selector in (agents[RP.R_PANE]['name'], label):
+            with self.subTest(selector=selector), \
+                    mock.patch.object(self, 'private', (*self.private, selector)):
+                items = self.doctor(CONFIGURED, [*REMOTE, '--target', selector])
+                self.assertEqual(items['executor', 'trust_binding'], baseline)
+                self.assertEqual(items['origin', 'trust_binding']['status'], 'pass')
+                self.assertEqual(items['adapter', 'adapter_pane']['status'], 'pass')
+                self.assertCountEqual(self._selector_list_calls(),
+                                      [(RP.M, ('pane', 'list')), (RP.M, ('agent', 'list'))])
+        # Isolation must compare the resolved ID even when the input is a name.
+        alias = 'helper-alias'
+        with self.subTest(selector=alias), mock.patch.dict(
+                agents, {ADAPTER: dict(agents[RP.R_PANE], name=alias, pane_id=ADAPTER)}), \
+                mock.patch.object(self, 'private', (*self.private, alias)):
+            items = self.doctor(CONFIGURED, [*REMOTE, '--target', alias])
+            self.assertEqual(items['adapter', 'adapter_pane']['status'], 'fail')
+
+    def test_origin_selector_errors_distinct_from_unreachable_target(self):
+        agents = self.f.o_world['agents'][RP.M]
+        name = agents[RP.R_PANE]['name']
+        duplicates = {pane: dict(agents[pane], name='raven-dup', pane_id=pane)
+                      for pane in (RP.R_PANE, RP.R_LOW)}
+        for selector in ('missing-agent-xyz', 'raven-dup', 'claude', name):
+            offline = selector == name
+            with self.subTest(selector=selector), \
+                    mock.patch.dict(agents, duplicates if selector == 'raven-dup' else {}), \
+                    mock.patch.object(self, 'private', (*self.private, selector, RP.R_LOW)), \
+                    mock.patch.object(self, 'offline', offline):
+                items = self.doctor(CONFIGURED, [*REMOTE, '--target', selector])
+                self._selector_issue(items, 'target_resolution_unavailable' if offline
+                                     else 'target_selector_not_resolved')
+                for kind in ('pane', 'agent'):
+                    self.assertFalse(any(args[:3] == (kind, 'get', selector)
+                                         for _, args in self.calls))
+        with self.subTest(unreachable=True), mock.patch.object(self, 'unreadable', RP.R_PANE), \
+                mock.patch.object(self, 'private', (*self.private, name)):
+            items = self.doctor(CONFIGURED, [*REMOTE, '--target', name])
+            self.assertIn((RP.M, ('pane', 'get', RP.R_PANE)), self.calls)
+            item = items['executor', 'trust_binding']
+            self.assertEqual((item['status'], item['reason']),
+                             ('unverified', 'herdr_target_read_unavailable'))
+
+    def test_executor_resolves_local_selectors_before_allowlist(self):
+        panes = self.f.r_world['panes']['local']
+        name = self.f.r_world['agents']['local'][RP.R_PANE]['name']
+        for selector in (name, panes[RP.R_PANE]['label']):
+            with self.subTest(selector=selector), \
+                    mock.patch.object(self, 'private', (*self.private, selector)):
+                items = self._executor_items(['--target', selector])
+                self._check_item(items, 'executor', 'trust_binding', 'pass',
+                                 'local_target_allowed', 'No action needed.')
+                self.assertIn((None, ('pane', 'get', RP.R_PANE)), self.calls)
+                self.assertTrue(self._selector_list_calls())
+        missing = 'missing-local-xyz'
+        with self.subTest(selector=missing), mock.patch.object(self, 'private', (*self.private, missing)):
+            self._selector_issue(self._executor_items(['--target', missing]))
+            self.assertFalse([a for _, a in self.calls if a[:2] in (('pane', 'get'), ('agent', 'get'))])
+        # R's fixture only seeds the allowed pane locally. Expose its other pane for this check.
+        low = self.f.o_world['panes'][RP.M][RP.R_LOW]
+        with mock.patch.dict(panes, {RP.R_LOW: low}):
+            label = panes[RP.R_LOW]['label']
+            self.assertNotEqual(label, panes[RP.R_PANE]['label'])
+            cfg = json.loads((Path(self.f.r_domain) / 'herdr-pull.json').read_bytes())
+            self.assertFalse(any(RP.R_LOW in entry['targets'] for entry in cfg['origins'].values()))
+            with mock.patch.object(self, 'private', (*self.private, label, RP.R_LOW)):
+                direct = self._executor_items(['--target', RP.R_LOW])
+                items = self._executor_items(['--target', label])
+            self.assertTrue(self._selector_list_calls())
+            self._check_item(items, 'executor', 'trust_binding', 'fail', 'target_not_allowed',
+                             'Check allowed target panes in local pull origins config, then rerun.')
+            self.assertEqual(items['executor', 'trust_binding'], direct['executor', 'trust_binding'])
+
+    def test_target_selector_preserves_pull_summary(self):
+        args = ['doctor', '--task-pull', *REMOTE]
+        direct = self.payload([*args, *TARGET])
+        summary = self.pull_state(direct, CONFIGURED, doctor=True)
+        name = self.f.o_world['agents'][RP.M][RP.R_PANE]['name']
+        with mock.patch.object(self, 'private', (*self.private, name)):
+            named = self.payload([*args, '--target', name])
+        self.assertEqual(self.pull_state(named, CONFIGURED, doctor=True), summary)
 
 
 class TestSyntheticTemplate(unittest.TestCase):

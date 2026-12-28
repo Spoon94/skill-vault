@@ -10,6 +10,7 @@
 - Record acceptance separately from delivery and claim. Link rework to the original card and preserve evidence, reviewer requirements, and the original task on uncertain delivery.
 - Separate v2 task-pull status from question readiness in status --show-trust, and add a strictly read-only deployment preflight (doctor --task-pull) and a repeatable synthetic first-acceptance sample.
 - Keep executor task-pull diagnostics strictly local and role-aware (reject cross-machine selection before resolution or Herdr calls, report origin items as unverified on executors, and verify local allowed targets), and parse component versions against minimum Python 3.9 and Herdr 0.9.5 requirements.
+- Resolve doctor --task-pull --target through unique trust target selection (pane ID, label, or unique agent name) with distinct unverified reasons for unresolved selectors, lookup failures, and unreachable targets, and document a minimal restricted adapter launcher and first-run checks.
 
 ## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 

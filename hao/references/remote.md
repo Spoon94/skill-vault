@@ -102,6 +102,136 @@ R's file maps O's peer to the same machine ID and adapter, with an explicit allo
 
 O initiates all five operations through Herdr `pane run` and `pane read` on the adapter. The handler accepts only `register`, `status`, `fetch`, `ack` and `cancel`. The business prompt goes separately to the executor. Keep ordinary v1 pairings in separate domains and resolve any in-flight v1 work before switching. R needs no return profile or outbound RPC. Enforce the [execution boundary](boundary.md#cross-machine-task-boundary) before enabling this route. Stop if the adapter, key, domain or outbound restrictions cannot be isolated.
 
+## Minimal restricted adapter launcher and first-run checks
+
+The steps below explain how an administrator brings up the paired v2 path described in items 1-4 above before running the synthetic checklist. The administrator provisions all private pairing material locally on each host; preflight and public feedback only report pass, gaps and next steps, never configuration values or keys. Ordinary terminal panes, legacy v1 question pairing (`receipt-pairings.json`), and simulated or stub successes never count as positive cross-machine evidence.
+
+### Minimal restricted adapter launcher example
+
+O's sender invokes the handler in the adapter pane by running exactly one fixed command string over Herdr `pane run`: `"python3 " + script + " " + frame` (`pull.py` `_send`, single spaces, where `script` ends in `/scripts/pull.py` and `frame` is URL-safe base64 of 44 < length <= 65504 characters). O then reads the adapter pane with `recent-unwrapped` and requires exactly one line starting with `HAO_PULL_V2:<nonce>:`. A general-purpose interactive shell left open on the adapter pane is unsafe (item 2 above) and can execute arbitrary typed input.
+
+Instead, an administrator-owned Python program can occupy the dedicated adapter pane and accept only that exact three-token command shape, executing `pull.py` with an argv list and never through a shell. Save the following administrator-owned file at an administrator-controlled path (for example `/opt/hao-admin/restricted_pull_loop.py`, mode `0755`, not writable by the executor user) and review it before use. It is a launcher harness only, not a substitute for OS isolation (see [execution boundary](boundary.md#cross-machine-task-boundary)):
+
+import os
+import re
+import subprocess
+import sys
+
+# Admin usage: python3 restricted_pull_loop.py /abs/.../scripts/pull.py <adapter-pane-id>
+SCRIPT, ADAPTER_PANE = sys.argv[1], sys.argv[2]
+FRAME_RE = re.compile(r"[A-Za-z0-9_-]+={0,2}")
+
+
+def parse_token(line):
+    # O sends exactly "python3 <script> <frame>" with single spaces (pull.py _send).
+    parts = line.split(" ")
+    if len(parts) != 3 or parts[0] != "python3" or parts[1] != SCRIPT:
+        return None
+    tok = parts[2]
+    if not (44 < len(tok) <= 65504 and FRAME_RE.fullmatch(tok)):
+        return None
+    return tok
+
+
+def main():
+    while True:
+        try:
+            line = sys.stdin.readline()
+        except KeyboardInterrupt:
+            return 130
+        if not line:
+            return 0
+        tok = parse_token(line.rstrip("\r\n"))
+        # pull.py itself checks HERDR_PANE_ID == adapter_pane and target allowlist.
+        if tok is None or os.environ.get("HERDR_PANE_ID") != ADAPTER_PANE:
+            sys.stdout.write("PULL_LOOP_REJECTED\n")
+            sys.stdout.flush()
+            continue
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCRIPT, tok],
+                capture_output=True, text=True, timeout=30,
+            )
+            out = proc.stdout or ""
+        except Exception:
+            out = ""
+        # Emit handler stdout once; never print stderr or extra HAO_PULL lines.
+        sys.stdout.write(out)
+        if out and not out.endswith("\n"):
+            sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+To start it in the reserved adapter pane (done by the administrator on the target Herdr host, using the pane's own session before any general commands):
+
+1. Reserve the adapter pane with an empty label, no agent and no `agent_session`, different from the target executor pane, and keep its width at least 80 columns. Read its identifiers privately (read-only Herdr metadata):
+
+   ```bash
+   herdr --machine "$MACHINE" pane get "$ADAPTER_PANE"
+   ```
+
+   Check `.result.pane.pane_id` equals `ADAPTER_PANE` and record `.result.pane.terminal_id` as `adapter_terminal_id` for both local `herdr-pull.json` files. Confirm `herdr` is on the pane's PATH so the handler's local `pane get` check works.
+
+2. Pin non-secret environment for the pane in the administrator session before starting the loop: `HAO_TRUST_DIR` and `HAO_TRUST_DOMAIN` pointing to R's local trust domain `D` (the same `D` the executor's `hao` uses), and a pinned `PATH` containing the administrator-approved `python3` and `herdr` locations. Confirm `HERDR_PANE_ID` in that pane equals `ADAPTER_PANE` (Herdr sets `HERDR_PANE_ID` for processes in the pane; the loop refuses to run if it does not match). Never place the 64-hex pairing key or raw request/response frames in environment variables or shell history.
+
+3. Start only the loop in that pane (replace placeholders with verified local values, never secrets):
+
+   ```bash
+   python3 /opt/hao-admin/restricted_pull_loop.py "/abs/path/to/scripts/pull.py" "$ADAPTER_PANE"
+   ```
+
+   The loop never spawns a shell, accepts only `python3 <exact SCRIPT> <single base64url frame>`, runs `pull.py` with the administrator Python interpreter (`sys.executable`), and writes only handler stdout to the pane. On malformed input or a `HERDR_PANE_ID` mismatch it prints `PULL_LOOP_REJECTED` (which does not start with `HAO_PULL_V2:` and is ignored by O's response matcher). Do not test the adapter by typing made-up or keyless frames: `pull.py` fails closed with exit 11 and no output frame for invalid or badly authenticated input by design. The first real authenticated adapter exchange is the `register` operation inside the synthetic `ask --task` run below once private pairing is in place.
+
+4. Provision `herdr-pull.json` privately in `D` on O and R using the structure shown above (distinct 0700 domain directories, 0600 non-symlink files owned by the effective user, non-empty closed-schema `remotes`/`origins`, one shared random 64-hex key per pair). Write the file with an administrator editor or atomic private writer; never `echo` the key on a shell command line. Re-run read-only preflight after writing the files.
+
+### Two-end local checks and version / direction verification
+
+Run all commands with `CLAUDE_SKILL_DIR` set to the local skill directory on each host. All preflight commands below are read-only and print only status, reason and next step:
+
+On O (origin host, trusted coordinator context):
+
+```bash
+# Expect: executor/trust_binding pass (pane ID or unique registered name both resolve to the same pane).
+python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --machine "$MACHINE" --target "$TARGET" --json
+# Optional name-to-pane comparison: replace "$TARGET" above with the target's registered name and confirm identical result.
+python3 "$CLAUDE_SKILL_DIR/scripts/hao" status "$TARGET" --machine "$MACHINE" --show-trust --json
+```
+
+On R (run **locally on the executor host**, never from O with `--machine`):
+
+```bash
+# Expect: local executor preflight exit 0, task_pull.state configured_unverified, origin-owned items unverified (pointing to O),
+# executor/pairing_config pass, executor/trust_binding pass for an allowed local target, component versions pass.
+python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --json
+
+# Unidirectional check (expect exit 11 with E_ROUTE_DENIED, zero outbound Herdr calls or cross-machine metadata requests):
+python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --machine "$MACHINE" --json
+```
+
+Interpretation rules:
+
+- `unverified` items whose `next` points to another host (origin identity/pairing on R, remote executor version/pairing on O) are role boundaries, not faults. Confirm them by running that side's local preflight on that host, not by copying grants or pairing files across hosts.
+- Only `pass` items for local versions, pairings, bindings, adapter pane and readback support on their respective hosts are local confirmations. `task_pull.end_to_end` remains `unverified` and `ready_for_dispatch` stays `false` until real cross-machine acceptance evidence exists.
+
+To verify both hosts run the same skill version and Herdr minimum version, run this read-only digest command on both O and R and compare all four hex digests line by line (they must match each other and the intended release):
+
+```bash
+python3 - "$CLAUDE_SKILL_DIR" <<'EOF'
+import hashlib, pathlib, sys
+base = pathlib.Path(sys.argv[1]) / "scripts"
+for name in ("hao", "pull.py", "ledger.py", "receipt.py"):
+    p = base / name
+    print(name, hashlib.sha256(p.read_bytes()).hexdigest())
+EOF
+herdr --version
+python3 --version
+```
+
+If any digest differs, install or sync the identical skill revision on both hosts before starting acceptance. These checks verify version and direction only; keys and private pairing files stay private between the administrator and each host's local domain `D`. After both preflights and these checks pass on the real pairing, continue with the synthetic dispatch below to obtain real cross-machine positive evidence.
+
 ### Two-machine synthetic acceptance checklist
 
 Use two physical machines with human supervision. Record only redacted outcomes, exit codes and counts. Never use real data for this checklist. Use fresh synthetic tasks for independent fault cases. Set `CLAUDE_SKILL_DIR` to the local skill directory on each machine. On O, set `MACHINE` to the canonical ID, `TARGET` to the executor pane ID and `TASK_FILE` to a local file containing this synthetic JSON object.
@@ -147,6 +277,8 @@ On an executor host with a valid `executor_only` configuration (`executor` domai
 Local preflight reports are role-aware. On an executor host (`mode == "executor"`, no `--machine`), `origin/trust_binding` and `origin/pairing_config` belong to O and are reported `unverified` (`origin_side_check_required` and `origin_pairing_on_origin_host`) with `next` directing you to run `doctor --task-pull` on the origin host; they never report `caller_not_coordinator` or prompt for another trust grant. `executor/trust_binding` checks local execution conditions instead: it resolves the local pane (`--target` if given, otherwise `HERDR_PANE_ID`), checks membership in the union of `targets` across local `origins` entries (`fail` `target_not_allowed` when not listed, `unverified` `target_pane_required` when no local pane is known), and only then performs a local read-only `pane get` (`pass` `local_target_allowed` when the pane ID matches, `unverified` `herdr_target_read_unavailable` if local metadata cannot be read). It never requires O's trust-binding table to exist on R. `origin/question_pairing_config` still reports this host's local v1 question-pairing configuration. On O with `--machine` and `--target`, `origin/trust_binding` and `executor/trust_binding` continue to verify the active origin caller and paired target bindings. A normal first acceptance on one pairing therefore shows origin-side items verified on O and local execution conditions verified on R, with cross-host items left `unverified` on the other host; after both preflights, run the synthetic card below once and confirm `ask`, local staging, and `wait` succeed.
 
 `component_version` checks real versions for every locally checked side (`origin` on O; `origin` and `executor` on R). It runs `python3 --version` and `herdr --version`, parses the first numeric version from each output, and compares numeric tuples against the declared minimums (`python3 >= 3.9`, `herdr >= 0.9.5`). It returns `pass` (`versions_meet_minimum`) only when both versions meet the minimums and the pull interface functions are present; `fail` (`version_below_minimum`) when either version is below its minimum; `fail` (`pull_interface_missing`) when versions pass but the pull interface is incomplete; and `unverified` (`version_format_unrecognized` for unparseable version text, or `version_check_unverified` when a version command fails) rather than guessing. From O with `--machine`, remote `executor/component_version` stays `unverified` (`remote_version_requires_local_check`).
+
+`--target` selector resolution and preflight messages: `--target` accepts a target pane ID (including `w:t:p` coordinates, normalized to `w:p`) or an exact pane label or unique agent registered name. Resolution reuses the same unique trust-target rule used for trusted targets: direct pane IDs resolve with no lookup calls, while names and labels resolve through read-only `pane list` and `agent list` against the target machine (local Herdr only on an executor). Only a single unambiguous match selects a pane; ambiguous names and agent CLI kinds never select a pane. If the selector is not found, is ambiguous, or is a CLI kind, `executor/trust_binding` is reported `unverified` with reason `target_selector_not_resolved`; if the Herdr `pane list`/`agent list` lookup itself fails, it is reported `unverified` with reason `target_resolution_unavailable`. Both give the fixed `next` guidance to pass the explicit target pane ID to `--target` and never echo the input selector string. `herdr_target_read_unavailable` is reserved for the case where `--target` resolved to a concrete pane (or an explicit pane ID was given) and subsequent read-only pane metadata retrieval failed. For acceptance checklists and automation, prefer the explicit executor pane ID for `TARGET` so runs stay comparable; names are convenient for interactive diagnosis.
 
 Diagnostic combinations distinguish ordinary questions from v2 tasks without changing `status --show-trust` `communication.can_ask` or `communication.ask_reason`:
 
