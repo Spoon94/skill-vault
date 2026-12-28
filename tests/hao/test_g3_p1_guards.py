@@ -27,7 +27,7 @@ class AdapterIdentityTests(AL.AdapterUnitCase):
             }}}
         pull = AL._FakePull(probe_effect=AL.PING)
         rc, payload, out, err = self._probe(pull)
-        self.assertNotEqual(rc, 0, (out, err))
+        self.assertEqual(rc, 6, (out, err))
         self.assertNotEqual(payload.get("state"), "active")
 
     def test_unknown_process_info_is_not_active(self):

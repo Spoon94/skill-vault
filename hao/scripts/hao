@@ -16026,7 +16026,7 @@ def _adapter_observe(machine, entry, target_pane, launcher=None):
         return {"state": "inactive", "probe": "failed",
                 "end_to_end": "unverified",
                 "reason": "authorization_required",
-                "next": "ask_admin", "rc": 11,
+                "next": "ask_admin", "rc": 6,
                 "proc_pre": proc1, "proc_post": proc2, "pane": pane2}
     if not _adapter_loop_command_ok(proc, loop_pid, launcher):
         return {"state": "blocked", "probe": "failed",
