@@ -356,6 +356,8 @@ elif args[:2] == ["agent", "prompt"]:
     log({"cmd": "prompt", "pane": args[2]})
     time.sleep(0.4)
     print(json.dumps({"result": {}}))
+elif args[:2] == ["pane", "read"]:
+    print(json.dumps({"result": {"read": {"text": chr(0x276f) + chr(10)}}}))
 else:
     print(json.dumps({"result": {}}))
 '''.replace("@PYTHON@", sys.executable)
