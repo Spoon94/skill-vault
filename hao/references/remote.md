@@ -346,7 +346,22 @@ Rules for administrators:
 - If registration or delivery outcome is unknown (for example exit `8` above), **keep the original task and `shortid`**. Reconcile the original order first using read-only status/preflight checks and the adapter state for that original task; do **not** dispatch a replacement card blindly. Recorded remote preregistrations that were never attempted are released safely by `hao`; uncertain registrations retain the original record for reconciliation.
 - Only after administrator private pairing (`herdr-pull.json` in each domain `D`, plus restricted adapter) is complete on both ends and local preflights on each host confirm local pull configuration, binding and adapter metadata, dispatch one synthetic card from the original coordinator over Herdr, deliver only to the original order on R, claim and recompute independently on O, then verify single claim, evidence rework, disconnect retry, and both-end output protection. Keep overall acceptance marked failed until those real steps pass.
 
-- [ ] **Preflight and missing-config stop.** Run the preflight commands above. With missing v2 pull configuration on O, confirm `task_pull.state` is `not_configured` and `origin/pull_config` is `fail`, and that `ask --task` refuses before creating any task or occupying the seat. After an administrator provisions configuration on both hosts, re-run preflight and continue without changing D or keys in shell history.
+#### What `wait` returns on a v2 pull task
+
+`wait` on a v2 pull task distinguishes a wait budget that ran out from a real refusal. None of these outcomes redispatches, acknowledges or confirms anything.
+
+| Exit | Output | Meaning | Next step |
+|---|---|---|---|
+| `4` | `wait timed out` | The caller's wait budget ran out, or one read-only probe did not finish inside its own budget. Records on both hosts are untouched and the task is still claimable. | Run `wait` again on the same task. |
+| `8` | `remote task confirmation unavailable` | Three probes in a row got no complete answer from the adapter, the transport lock could not be acquired in time, or a request that changes remote state (`register`, `ack`, `cancel`) timed out before or after it was sent. | Keep the original task. A timed-out `register` has already released the local seat, so the dispatch can be retried. For `ack` or `cancel`, reconcile the original task with `status` and the read-only preflight before any retry. |
+| `11` | `policy_blocked` with `E_CHANNEL_DENIED` or another policy code | A real refusal, such as adapter pane identity mismatch, a revoked binding or a changed target session. | Fix the reported cause. Do not simply retry. |
+
+- Each probe is a read-only `status` or `fetch` exchange. The adapter pane metadata read, the pane layout read and the readback are each followed by a deadline check.
+- A probe never starts with less than 1.0 s of budget left. The first probe of a `wait` may use the whole budget when the caller asked for less than that.
+- When a probe runs out of budget and the overall deadline has not passed, `wait` backs off 0.5 s, 1 s and 2 s before the next attempts and stops with exit `8` after the third consecutive exhaustion, so a hung adapter is reported instead of retried forever.
+- A real refusal (exit `11`), or a damaged, duplicated or mismatched response frame (exit `8`), always wins over a timeout. A timeout never hides them.
+
+- [ ] **Preflight and missing-config stop.** Run the preflight commands above. With missing v2 pull configuration on O, confirm `task_pull.state` is `not_configured` and `origin/pull_config` is `fail`, and that `ask --task` refuses before creating any task or occupying the seat. After an administrator provisions configuration on both hosts, re-run preflight and continue without changing D in shell history.
 
 - [ ] **O dispatches once.** Check the profile and width first. The diagnostic cannot certify adapter configuration or OS isolation. Save the returned `shortid` as `SID` and retain the original `card_id`. Verify one prompt on the executor and none on other agents.
 
