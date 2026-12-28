@@ -16289,7 +16289,8 @@ def _install_waiting_bindings():
                 globals()[name] = value
 
 
-_install_waiting_bindings()
+with _no_bytecode_guard():
+    _install_waiting_bindings()
 
 
 def cmd_wait(*args, **kwargs):
