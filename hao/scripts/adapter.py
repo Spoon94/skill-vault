@@ -195,6 +195,12 @@ def evaluate_release(lease, actor_pane, actor_grant_id, pane_meta, proc_info,
             and ping_result.get("loop_pid") != lease.get("loop_pid")):
         return _release_result(False, 11, "identity_changed",
                                "revalidate_route")
+    if (isinstance(ping_result, dict) and "domain_id" in ping_result
+            and lease.get("remote_domain_id") is not None
+            and ping_result.get("domain_id")
+            != lease.get("remote_domain_id")):
+        return _release_result(False, 11, "identity_changed",
+                               "revalidate_route")
     loop_pid = lease.get("loop_pid")
     shell_pid = parsed.get("shell_pid")
     if (type(loop_pid) is not int or loop_pid <= 0
