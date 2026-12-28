@@ -207,26 +207,28 @@ class InputAndSuggestGuardTests(unittest.TestCase):
                 self.assertIn(got["kind"], ("draft", "unknown"))
                 self.assertEqual(mod.classify_visible_ansi(text), got)
         real = ("⏵⏵ bypass permissions on (shift+tab to cycle)\n"
-                "~/Code/repo | main | cc\n❯\n")
+                "project-repo | main | cc\n❯\n")
         got = mod.classify_visible_ansi(real)
         self.assertIs(got["safe_to_send"], True, got)
         self.assertEqual(got["kind"], "empty")
 
     def test_binding_gate_rejects_before_snapshot_read(self):
         calls = []
+        pane_obj = {"pane_id": "w2:p9",
+                    "label": "hao-raven-analyst-#trusted",
+                    "workspace_id": "w2"}
+        agent_obj = {"pane_id": "w2:p9", "name": "raven",
+                     "agent_status": "idle", "workspace_id": "w2"}
         with mock.patch.object(
-                AL.hao, "run_herdr",
-                return_value=(0, json.dumps({"result": {"pane": {
-                    "pane_id": "w2:p9",
-                    "label": "hao-raven-analyst-#trusted"}}}), "")), \
-                mock.patch.object(
-                    AL.hao, "_verify_trusted_pane",
-                    return_value=(None, None, 11)), \
+                AL.hao, "_verify_trust_binding_record",
+                return_value=("changed", None)), \
                 mock.patch.object(
                     AL.hao, "_read_input_snapshot",
                     side_effect=lambda *a, **k: calls.append(1) or (
                         0, "❯ \nDRAFT\n")):
-            ok, rc, _msg = AL.hao._check_dispatch_input("w2:p9")
+            ok, rc, _msg = AL.hao._check_dispatch_input(
+                "w2:p9", pane_obj=pane_obj,
+                label="hao-raven-analyst-#trusted", agent_obj=agent_obj)
         self.assertFalse(ok)
         self.assertEqual(rc, 11)
         self.assertEqual(calls, [])

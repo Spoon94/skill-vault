@@ -309,36 +309,40 @@ def _read_input_snapshot(pane, machine=None):
         return 8, None
 
 
-def _dispatch_input_trusted_binding(pane, machine=None):
-    try:
-        rc, out, _err = run_herdr(["pane", "get", pane], machine)
-    except Exception:
-        return None
-    if rc != 0 or not isinstance(out, str):
-        return None
-    try:
-        pane_obj = json.loads(out)["result"]["pane"]
-        if not isinstance(pane_obj, dict):
-            return None
-        label = pane_obj.get("label")
-        if not isinstance(label, str) or not label:
-            return None
-    except Exception:
+def _dispatch_trusted_target_binding(pane, machine, pane_obj, label,
+                                     agent_obj=None):
+    if not isinstance(label, str) or not label:
         return None
     parsed = _parse_label(label)
     if "#trusted" not in label and parsed.get("trust_marker") != "trusted":
         return None
-    _agent, _record, terr = _verify_trusted_pane(
-        pane, machine=machine, require_trusted=True, read_only=True)
-    return terr
+    if not isinstance(pane_obj, dict) or not isinstance(agent_obj, dict):
+        return None
+    try:
+        status, _record = _verify_trust_binding_record(
+            None, pane, pane_obj, agent_obj, _roles(),
+            record_machine=_trust_binding_record_machine(machine),
+            read_only=True)
+    except Exception:
+        return None
+    if status == "active":
+        return None
+    if status == "cleanup":
+        print(_TRUST_BINDING_MESSAGES["cleanup"], file=sys.stderr)
+    if status in ("changed", "suspended", "unbound", "cleanup", "invalid"):
+        return _policy_fail("E_TRUST_BINDING")
+    return None
 
 
 def _check_dispatch_input(pane, machine=None, agent_status=None,
-                          agent_kind=None):
+                          agent_kind=None, pane_obj=None, label=None,
+                          agent_obj=None):
     """Classify the visible input state and return (ok, rc, fixed_message)."""
-    binding_rc = _dispatch_input_trusted_binding(pane, machine)
-    if binding_rc is not None:
-        return False, binding_rc, "policy blocked"
+    if pane_obj is not None and label is not None:
+        binding_rc = _dispatch_trusted_target_binding(
+            pane, machine, pane_obj, label, agent_obj=agent_obj)
+        if binding_rc is not None:
+            return False, binding_rc, "policy blocked"
     rc, text = _read_input_snapshot(pane, machine)
     if rc != 0 or not isinstance(text, str):
         return False, 8, "input_unverified"
@@ -5364,7 +5368,7 @@ def _caller_actor(strict=None, in_trust_lock=False, read_only=False):
     return actor
 
 
-def _target_actor_for(label, pane=None, machine=None):
+def _target_actor_for(label, pane=None, machine=None, agent_box=None):
     b = _boundary()
     roles = _roles()
     presence = "online"
@@ -5372,6 +5376,8 @@ def _target_actor_for(label, pane=None, machine=None):
         ag = None
         if pane:
             ag, _rc, _err = _fetch_agent_dict(pane, machine)
+        if isinstance(agent_box, dict):
+            agent_box["agent"] = ag
         presence = _presence_for_boundary(label, ag)
     actor = b.classify_actor(label or "", roles, presence)
     actor["label"] = label or ""
@@ -9409,7 +9415,9 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return True, 0, ""
         ok_in, rc_in, msg_in = _check_dispatch_input(
             pane, machine, agent_status=agent_status,
-            agent_kind=agent_kind)
+            agent_kind=agent_kind,
+            pane_obj=pane_obj if isinstance(pane_obj, dict) else None,
+            label=label, agent_obj=target_agent_box.get("agent"))
         if ok_in:
             _preflight_evidence = _InputPreflightEvidence(
                 pane, machine, agent_status, agent_kind)
@@ -9418,6 +9426,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     nm = _load_module("names", "names.py")
     role = tier = None
     label = ""
+    pane_obj = None
+    target_agent_box = {}
     pane_workspace = None
     lrc, lout, lerr = run_herdr(["pane", "get", pane], machine)
     if lrc == 0:
@@ -9474,7 +9484,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return _policy_fail("E_CALLER_UNKNOWN")
         bmode = _boundary_mode_state()[0]
         enhanced = bmode != "default"
-        target_actor, _target_presence = _target_actor_for(label, pane, machine)
+        target_actor, _target_presence = _target_actor_for(
+            label, pane, machine, agent_box=target_agent_box)
         if card_mode:
             if wake:
                 _wake_pane, wake_code, _wake_rc = _verify_wake_target(wake)
