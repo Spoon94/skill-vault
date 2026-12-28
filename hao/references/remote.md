@@ -212,12 +212,16 @@ python3 "$CLAUDE_SKILL_DIR/scripts/hao" status "$TARGET" --machine "$MACHINE" --
 Run locally on the executor host R (local checks only — every command below on R omits `--machine` and never contacts O or another machine):
 
 ```bash
-# Local executor preflight (expect exit 0, task_pull.state configured_unverified, origin-owned items unverified pointing to O,
-# executor/pairing_config pass, executor/trust_binding pass for an allowed local target, component versions pass):
-python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --json
+# Local executor preflight with explicit role hint (safe before pairing exists and after configuration is written):
+# Before herdr-pull.json exists: exit 0, task_pull.state not_configured, executor/pairing_config fail/not_configured pointing to
+# local executor config, origin-owned items unverified (never caller_not_coordinator or origin-side blame).
+# After a valid executor_only config exists: executor/pairing_config pass, executor/trust_binding pass for an allowed local target.
+python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --role executor --json
 # Local pane metadata inspection on R (local Herdr only):
 herdr pane get "$ADAPTER_PANE"
 ```
+
+Once a valid `executor_only` `herdr-pull.json` is in place, plain `python3 "$CLAUDE_SKILL_DIR/scripts/hao" doctor --task-pull --json` auto-detects the executor role from local configuration and produces the same executor-role items. Use `--role executor` for pre-pairing diagnosis on R and `--role origin` for local pre-pairing diagnosis on O (where local items are then origin items).
 
 Separate negative boundary check (run on R expecting immediate local refusal exit 11 `E_ROUTE_DENIED` before any outbound Herdr call; this command intentionally supplies `--machine` only to verify it is refused without connecting anywhere):
 
@@ -294,6 +298,8 @@ Local preflight reports are role-aware. On an executor host (`mode == "executor"
 
 `--target` selector resolution and preflight messages: `--target` accepts a target pane ID (including `w:t:p` coordinates, normalized to `w:p`) or an exact pane label or unique agent registered name. Resolution reuses the same unique trust-target rule used for trusted targets: direct pane IDs resolve with no lookup calls, while names and labels resolve through read-only `pane list` and `agent list` against the target machine (local Herdr only on an executor). Only a single unambiguous match selects a pane; ambiguous names and agent CLI kinds never select a pane. If the selector is not found, is ambiguous, or is a CLI kind, `executor/trust_binding` is reported `unverified` with reason `target_selector_not_resolved`; if the Herdr `pane list`/`agent list` lookup itself fails, it is reported `unverified` with reason `target_resolution_unavailable`. Both give the fixed `next` guidance to pass the explicit target pane ID to `--target` and never echo the input selector string. `herdr_target_read_unavailable` is reserved for the case where `--target` resolved to a concrete pane (or an explicit pane ID was given) and subsequent read-only pane metadata retrieval failed. For acceptance checklists and automation, prefer the explicit executor pane ID for `TARGET` so runs stay comparable; names are convenient for interactive diagnosis.
 
+Explicit local role hint `--role`: `doctor --task-pull --role origin|executor` (valid values `origin` or `executor`; anything else is rejected by argument parsing with exit `2`) selects which role's checklist to render for a local preflight run without `--machine`. Without `--role`, behavior is unchanged: a valid local `executor_only` configuration selects the executor view, and other local states use the existing default view. `--role` affects diagnosis only — it never grants trust, never changes routing, never writes files, and never permits an executor to contact another host: on an `executor_only` domain `--machine` still fails closed with exit `11` before any Herdr call, and local Herdr lookups in executor mode always pass no remote machine. With `--role executor` on a local run, `origin/trust_binding` and `origin/pairing_config` stay `unverified` with origin-host guidance, while `executor/pairing_config` explicitly reports local executor readiness: `pass` (`executor_config_valid`) for a valid local executor configuration, `fail` (`not_configured`, `next` telling you to configure local `herdr-pull.json` with `executor_only: true`) when local configuration is absent, and `fail` (`config_invalid`, `next` telling you to repair local `herdr-pull.json` to a valid `executor_only` configuration) when local configuration is invalid or is not an executor configuration. When local executor pairing is not yet valid, `executor/trust_binding` reports `unverified` with `target_pane_required` (no local target known) or `executor_pairing_required` (`next` telling you to configure local `herdr-pull.json` before checking target allowlists), without probing target panes. `task_pull.state` in the summary still reflects only the actual local file (`not_configured` / `invalid` / `configured_unverified`) with `end_to_end` `unverified` and `ready_for_dispatch` `false`.
+
 Diagnostic combinations distinguish ordinary questions from v2 tasks without changing `status --show-trust` `communication.can_ask` or `communication.ask_reason`:
 
 | Pairing present | `communication` question fields | `task_pull.state` |
@@ -304,6 +310,23 @@ Diagnostic combinations distinguish ordinary questions from v2 tasks without cha
 | Both v1 and v2 | v1 question status as before | `configured_unverified` (`end_to_end` stays `unverified`) |
 
 Invalid `herdr-pull.json` (wrong permissions, symlink, malformed JSON, unknown fields, bad version or key) reports `task_pull.state: "invalid"` and `origin/pairing_config` `status: "fail"` with reason `config_invalid`.
+
+#### Four pairing combinations and unknown-registration rule (isolated fixture reference)
+
+These are isolated synthetic fixture behaviors (in this repository `stub-verified only`; also reproduced by the reviewer in isolated fixtures on two Python versions). They are **not** real two-machine positive evidence and do not replace administrator pairing and the real checklist below:
+
+| Origin v2 `herdr-pull.json` | Executor v2 `herdr-pull.json` | Result in isolated fixture |
+|---|---|---|
+| Absent | Absent | Dispatch exits `11`; `0` business prompt deliveries |
+| Absent | Present | Dispatch exits `11`; `0` business prompt deliveries |
+| Present | Absent | Dispatch exits `8` (registration outcome unknown); `0` business prompt deliveries; original task record retained |
+| Present | Present | Dispatch, local staging, claim, and review all exit `0`; `1` prompt delivery; repeat claim returns `3` without body |
+
+Rules for administrators:
+
+- Keep component presence, target binding, task pairing, and actual claim recorded as four separate stages (see preflight layers above). Do not re-grant trust or reinstall matching skill files to fix a `not_configured` pairing.
+- If registration or delivery outcome is unknown (for example exit `8` above), **keep the original task and `shortid`**. Reconcile the original order first using read-only status/preflight checks and the adapter state for that original task; do **not** dispatch a replacement card blindly. Recorded remote preregistrations that were never attempted are released safely by `hao`; uncertain registrations retain the original record for reconciliation.
+- Only after administrator private pairing (`herdr-pull.json` in each domain `D`, plus restricted adapter) is complete on both ends and local preflights on each host confirm local pairing, binding and adapter metadata, dispatch one synthetic card from the original coordinator over Herdr, deliver only to the original order on R, claim and recompute independently on O, then verify single claim, evidence rework, disconnect retry, and both-end output protection. Keep overall acceptance marked failed until those real steps pass.
 
 - [ ] **Preflight and missing-config stop.** Run the preflight commands above. With missing v2 pairing on O, confirm `task_pull.state` is `not_configured` and `origin/pairing_config` is `fail`, and that `ask --task` refuses before creating any task or occupying the seat. After an administrator provisions configuration on both hosts, re-run preflight and continue without changing D or keys in shell history.
 

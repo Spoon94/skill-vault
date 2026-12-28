@@ -777,6 +777,170 @@ class TestPullDiagnostics(unittest.TestCase):
             named = self.payload([*args, '--target', name])
         self.assertEqual(self.pull_state(named, CONFIGURED, doctor=True), summary)
 
+    def _check_executor_view(self, items, mode):
+        self.assertEqual(len(items), 10)
+        self._check_item(items, 'origin', 'trust_binding', 'unverified',
+                         'origin_side_check_required',
+                         'Run hao doctor --task-pull on the origin host to verify origin trust.')
+        self._check_item(items, 'origin', 'pairing_config', 'unverified',
+                         'origin_pairing_on_origin_host',
+                         'Run hao doctor --task-pull on the origin host to verify origin pairing.')
+        if mode == 'executor':
+            self._check_item(items, 'executor', 'pairing_config', 'pass',
+                             'executor_config_valid', 'No action needed.')
+            self._check_item(items, 'executor', 'trust_binding', 'pass',
+                             'local_target_allowed', 'No action needed.')
+            return
+        if mode == 'absent':
+            self._check_item(items, 'executor', 'pairing_config', 'fail', 'not_configured',
+                             'Configure local executor herdr-pull.json with executor_only true, then rerun.')
+        else:
+            self._check_item(items, 'executor', 'pairing_config', 'fail', 'config_invalid',
+                             'Repair local herdr-pull.json to a valid executor_only configuration, then rerun.')
+        self._check_item(items, 'executor', 'trust_binding', 'unverified',
+                         'executor_pairing_required',
+                         'Configure local executor herdr-pull.json before checking target allowlists.')
+
+    def _check_local_probes(self, no_target=False):
+        self.assertFalse([c for c in self.calls if c[0] is not None], self.calls)
+        if no_target:
+            self.assertFalse([a for _, a in self.calls if a[:2] in (('pane', 'get'), ('agent', 'get'))])
+
+    def test_expected_executor_without_local_config(self):
+        self.v2.unlink()
+        try:
+            args = ['--role', 'executor']
+            with mock.patch.object(self.led, 'load_trust_bindings',
+                                   wraps=self.led.load_trust_bindings) as bindings:
+                items = self.doctor(MISSING, args)
+                self._check_executor_view(items, 'absent')
+                self._check_local_probes(no_target=True)
+                text = self.cli(['doctor', '--task-pull', *args])
+                self._check_local_probes(no_target=True)
+                self.assertNotIn('caller_not_coordinator', text)
+                self.assertIn('not_configured', text)
+                missing = self.doctor(MISSING, args, env={'HERDR_PANE_ID': None})
+                self._check_local_probes(no_target=True)
+                self._check_item(missing, 'executor', 'trust_binding', 'unverified',
+                                 'target_pane_required',
+                                 'Provide --target with an allowed local executor pane or set HERDR_PANE_ID.')
+                name = 'missing-local-xyz'
+                with mock.patch.object(self, 'private', (*self.private, name)):
+                    unresolved = self.doctor(MISSING, [*args, '--target', name])
+                self._selector_issue(unresolved)
+                self._check_local_probes(no_target=True)
+                bindings.assert_not_called()
+            default = self.doctor(MISSING)
+            self._check_local_probes()
+            self._check_item(default, 'origin', 'pairing_config', 'fail', 'not_configured',
+                             'Configure the v2 task pull pairing file on the origin host.')
+        finally:
+            self.f.write_json_600(self.v2, self.config)
+
+    def test_expected_executor_invalid_origin_and_valid_config(self):
+        args = ['--role', 'executor']
+        with self.subTest(config='invalid'):
+            try:
+                self.v2.write_text('{bad', encoding='utf-8')
+                self.v2.chmod(0o600)
+                self._check_executor_view(self.doctor('invalid', args), 'invalid')
+                self._check_local_probes(no_target=True)
+            finally:
+                self.f.write_json_600(self.v2, self.config)
+        with self.subTest(config='origin'):
+            self._check_executor_view(self.doctor(CONFIGURED, args), 'origin')
+        with self.subTest(config='executor'):
+            default = self._executor_items()
+            explicit = self._executor_items(args)
+            self.assertEqual(explicit, default)
+            self._check_executor_view(explicit, 'executor')
+
+    def test_expected_role_never_enables_executor_outbound_calls(self):
+        for role in ('origin', 'executor'):
+            args = ['doctor', '--task-pull', '--role', role]
+            with self.subTest(role=role, remote=True):
+                self.cli([*args, *REMOTE], side='r', rc=11)
+                self.assertEqual(self.calls, [])
+            with self.subTest(role=role, remote=False):
+                data = self.payload(args, side='r')
+                self._check_local_probes()
+                self.assertIs(data.get('ok'), True)
+                self.pull_state(data, CONFIGURED, doctor=True)
+                self.assertEqual(len(data['items']), 10)
+                items = {(i['side'], i['check']): i for i in data['items']}
+                self.assertEqual(set(items), {(s, c) for s in REQUIRED for c in REQUIRED[s]})
+                for item in items.values():
+                    self.assertNotRegex(item['next'].lower(), r'grant|authoriz')
+                if role == 'origin':
+                    self._check_item(items, 'origin', 'pairing_config', 'fail', 'config_invalid',
+                                     'Repair the local v2 task pull pairing configuration, then rerun.')
+                else:
+                    self._check_executor_view(items, 'executor')
+
+    def test_expected_role_four_host_pairings(self):
+        rpath = Path(self.f.r_domain) / 'herdr-pull.json'
+        saved = {path: path.read_bytes() for path in (self.v2, rpath)}
+        r_config = json.loads(saved[rpath])
+        args = ['--role', 'executor']
+        try:
+            for origin, executor in MATRIX:
+                with self.subTest(origin=origin, executor=executor):
+                    for present, path, cfg in ((origin, self.v2, self.config),
+                                               (executor, rpath, r_config)):
+                        if present:
+                            self.f.write_json_600(path, cfg)
+                        else:
+                            path.unlink(missing_ok=True)
+                    state = CONFIGURED if origin else MISSING
+                    local = self.doctor(state)
+                    expected = (('pass', 'local_config_valid', 'No action needed.') if origin else
+                                ('fail', 'not_configured',
+                                 'Configure the v2 task pull pairing file on the origin host.'))
+                    self._check_item(local, 'origin', 'pairing_config', *expected)
+                    self._check_executor_view(self.doctor(state, args), 'origin' if origin else 'absent')
+                    remote_args = ['doctor', '--task-pull', *REMOTE, *TARGET]
+                    remote = self.payload(remote_args)
+                    self.assertIs(remote.get('ok'), True)
+                    self.pull_state(remote, state, doctor=True)
+                    self.assertEqual(len(remote['items']), 10)
+                    remote_items = {(i['side'], i['check']): i for i in remote['items']}
+                    self._check_item(remote_items, 'origin', 'pairing_config', *expected)
+                    selected = self.payload([*remote_args, *args])
+                    self.assertEqual(selected, remote)
+                    actual = self.doctor(CONFIGURED if executor else MISSING,
+                                         [] if executor else args, side='r')
+                    self._check_local_probes(no_target=not executor)
+                    self._check_executor_view(actual, 'executor' if executor else 'absent')
+        finally:
+            for path, raw in saved.items():
+                path.write_bytes(raw)
+                path.chmod(0o600)
+
+    def test_expected_role_parser_and_help(self):
+        parser = HAO.build_parser()
+        subs = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+        self.assertIsNotNone(subs)
+        doctor = subs.choices['doctor']
+        action = next((a for a in doctor._actions if '--role' in a.option_strings), None)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.dest, 'role')
+        self.assertIsNone(action.default)
+        self.assertEqual(set(action.choices), {'origin', 'executor'})
+        for option in doctor._actions:
+            if option.dest != 'help':
+                self.assertTrue(option.help)
+        help_text = doctor.format_help()
+        self.assertIn('--role', help_text)
+        self.assertLessEqual(len(help_text.splitlines()), 40)
+        self.cli(['doctor', '--task-pull', '--role', 'bogus'], rc=2)
+        self.assertEqual(self.calls, [])
+        plain = parser.parse_args(['doctor', '--role', 'origin'])
+        self.assertIs(plain.task_pull, False)
+        self.assertEqual(plain.role, 'origin')
+        explicit = parser.parse_args(['doctor', '--task-pull', '--role', 'executor'])
+        self.assertIs(explicit.task_pull, True)
+        self.assertEqual(explicit.role, 'executor')
+
 
 class TestSyntheticTemplate(unittest.TestCase):
     def test_card_documented_and_valid(self):

@@ -12,6 +12,7 @@
 - Keep executor task-pull diagnostics strictly local and role-aware (reject cross-machine selection before resolution or Herdr calls, report origin items as unverified on executors, and verify local allowed targets), and parse component versions against minimum Python 3.9 and Herdr 0.9.5 requirements.
 - Resolve doctor --task-pull --target through unique trust target selection (pane ID, label, or unique agent name) with distinct unverified reasons for unresolved selectors, lookup failures, and unreachable targets, and document a minimal restricted adapter launcher and first-run checks.
 - Canonicalize machine selectors on trusted say paths so display labels deliver once to the right host while refusing unknown or ambiguous names, and compute status --show-trust sendability internally for non-coordinator viewers without exposing binding details.
+- Add a diagnostic-only --role origin/executor hint to doctor --task-pull local preflight so unconfigured executors report missing local pairing on executor items and keep origin items unverified without changing default output or executor isolation.
 
 ## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
