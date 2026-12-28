@@ -14276,6 +14276,31 @@ def _doctor_read_source_item(machine_id):
             _NEXT_READBACK_UNVERIFIED)
 
 
+def _doctor_resolve_task_target(target, machine_id):
+    if target is None or target == "":
+        return None, None
+    if not isinstance(target, str):
+        return None, (
+            "unverified", "target_resolution_unavailable",
+            "Pass the explicit target pane ID to --target for this target check.")
+    prev = globals().get("_ERROR_DETAIL")
+    try:
+        resolved, _tab, rc = _resolve_trust_target(target, machine_id)
+    except Exception:
+        resolved, rc = None, "exception"
+    finally:
+        globals()["_ERROR_DETAIL"] = prev
+    if rc is None and isinstance(resolved, str) and resolved:
+        return resolved, None
+    if rc in (2, 3, 6):
+        return None, (
+            "unverified", "target_selector_not_resolved",
+            "Pass the explicit target pane ID to --target for this target check.")
+    return None, (
+        "unverified", "target_resolution_unavailable",
+        "Pass the explicit target pane ID to --target for this target check.")
+
+
 def _doctor_task_pull_report(machine=None, target=None):
     mode, cfg = _doctor_task_pull_config_state()
     machine_id = None
@@ -14289,13 +14314,19 @@ def _doctor_task_pull_report(machine=None, target=None):
             machine_id = machine if isinstance(machine, str) else None
     if not isinstance(machine_id, str):
         machine_id = None
+    resolved_target, target_issue = _doctor_resolve_task_target(
+        target, machine_id)
     local_component = _doctor_local_version_item()
     summary = dict(_task_pull_status_summary(machine_id))
     summary["ready_for_dispatch"] = False
-    executor_trust = (
-        _doctor_executor_local_target_item(cfg, target)
-        if mode == "executor" and machine_id is None
-        else _doctor_executor_trust_item(mode, machine_id, target))
+    if target_issue is not None:
+        executor_trust = target_issue
+    elif mode == "executor" and machine_id is None:
+        executor_trust = _doctor_executor_local_target_item(
+            cfg, resolved_target)
+    else:
+        executor_trust = _doctor_executor_trust_item(
+            mode, machine_id, resolved_target)
     items = [
         _doctor_pull_item("origin", "component_version", local_component),
         _doctor_pull_item("origin", "trust_binding",
@@ -14313,8 +14344,8 @@ def _doctor_task_pull_report(machine=None, target=None):
         _doctor_pull_item("executor", "pairing_config",
                           _doctor_executor_pairing_item(mode, machine_id)),
         _doctor_pull_item("adapter", "adapter_pane",
-                          _doctor_adapter_pane_item(mode, cfg, machine_id,
-                                                    target)),
+                          _doctor_adapter_pane_item(
+                              mode, cfg, machine_id, resolved_target)),
         _doctor_pull_item("adapter", "readback_source",
                           _doctor_read_source_item(machine_id)),
         _doctor_pull_item(
@@ -14782,7 +14813,7 @@ def build_parser():
     sp.add_argument("--task-pull", dest="task_pull", action="store_true",
                     help="read-only v2 task pull preflight")
     sp.add_argument("--target", metavar="PANE",
-                    help="optional executor pane for task-pull preflight")
+                    help="target pane ID or unique name for task-pull preflight")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
 
     return p

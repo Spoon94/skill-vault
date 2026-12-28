@@ -178,6 +178,12 @@ class PullDiagnosticsCase(unittest.TestCase):
                 {"id": M, "label": M, "enabled": True}]}}), ""
         if a[:2] == ["machine", "status"]:
             return 0, "{}", ""
+        if a[:2] == ["pane", "list"]:
+            return 0, json.dumps(
+                {"result": {"panes": list(self.panes.values())}}), ""
+        if a[:2] == ["agent", "list"]:
+            return 0, json.dumps(
+                {"result": {"agents": list(self.agents.values())}}), ""
         if a[:2] == ["pane", "get"]:
             pane = self.panes.get(a[2])
             if pane is None:
@@ -616,6 +622,90 @@ class TestExecutorBoundary(PullDiagnosticsCase):
             self.assertEqual(
                 item["next"],
                 "Check python3>=3.9 and herdr>=0.9.5 versions manually, then rerun.")
+
+
+class TestTargetSelector(PullDiagnosticsCase):
+    def doctor(self, *extra, env=None):
+        return self.run_cli(["doctor", "--task-pull", "--json", *extra],
+                            env=env)
+
+    def test_origin_name_target_matches_pane_id(self):
+        self.origin_config()
+        self.write_bindings()
+        direct_rc, direct_out, direct_err = self.doctor(
+            "--machine", M, "--target", R_PANE)
+        self.assertEqual(direct_rc, 0, (direct_out, direct_err))
+        direct = {(x["side"], x["check"]): x
+                  for x in self.json_lines(direct_out)["items"]}
+        self.calls.clear()
+        rc, out, err = self.doctor("--machine", M, "--target", "raven")
+        self.assertEqual(rc, 0, (out, err))
+        named = {(x["side"], x["check"]): x
+                 for x in self.json_lines(out)["items"]}
+        self.assertEqual(named["executor", "trust_binding"],
+                         direct["executor", "trust_binding"])
+        self.assertEqual(named["executor", "trust_binding"]["status"], "pass")
+        self.assertEqual(named["executor", "trust_binding"]["reason"],
+                         "target_binding_active")
+        lists = [(machine, args[:2]) for machine, args in self.calls
+                 if args[:2] in (("pane", "list"), ("agent", "list"))]
+        self.assertEqual(lists, [(M, ("pane", "list")),
+                                 (M, ("agent", "list"))])
+
+    def test_target_selector_errors_do_not_echo_input(self):
+        self.origin_config()
+        self.write_bindings()
+        for selector in ("missing-selector", "ambiguous-selector",
+                         "claude"):
+            with self.subTest(selector=selector):
+                saved = None
+                if selector == "ambiguous-selector":
+                    saved = {pane: dict(agent)
+                             for pane, agent in self.agents.items()}
+                    self.agents[R_PANE]["name"] = selector
+                    self.agents[O_PANE]["name"] = selector
+                try:
+                    self.calls.clear()
+                    rc, out, err = self.doctor(
+                        "--machine", M, "--target", selector)
+                finally:
+                    if saved is not None:
+                        for pane, original in saved.items():
+                            self.agents[pane].clear()
+                            self.agents[pane].update(original)
+                self.assertEqual(rc, 0, (out, err))
+                items = {(x["side"], x["check"]): x
+                         for x in self.json_lines(out)["items"]}
+                item = items["executor", "trust_binding"]
+                self.assertEqual((item["status"], item["reason"], item["next"]), (
+                    "unverified", "target_selector_not_resolved",
+                    "Pass the explicit target pane ID to --target for this target check."))
+                self.assertNotIn(selector, out + err)
+                self.assertNotIn(R_PANE, out + err)
+                self.assertFalse(any(
+                    args[:3] in (("pane", "get", selector),
+                                 ("agent", "get", selector))
+                    for _, args in self.calls))
+
+    def test_local_executor_resolves_name_target_without_remote(self):
+        self.executor_config()
+        self.calls.clear()
+        rc, out, err = self.doctor(
+            "--target", "raven", env={"HERDR_PANE_ID": None})
+        self.assertEqual(rc, 0, (out, err))
+        items = {(x["side"], x["check"]): x
+                 for x in self.json_lines(out)["items"]}
+        item = items["executor", "trust_binding"]
+        self.assertEqual((item["status"], item["reason"], item["next"]),
+                         ("pass", "local_target_allowed",
+                          "No action needed."))
+        self.assertTrue(all(machine is None for machine, _ in self.calls))
+        gets = [a for _, a in self.calls
+                if a[:2] in (("pane", "get"), ("agent", "get"))]
+        self.assertEqual(gets, [("pane", "get", R_PANE)])
+        lists = [a for _, a in self.calls
+                 if a[:2] in (("pane", "list"), ("agent", "list"))]
+        self.assertEqual(lists, [("pane", "list"), ("agent", "list")])
 
 
 if __name__ == "__main__":
