@@ -25,6 +25,7 @@ import errno
 import fcntl
 
 import hashlib
+import hmac
 
 import posixpath
 
@@ -15958,25 +15959,86 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
                          "observed", "released", "none")
 
 
-def _include_waiting():
-    """Merge the waiting kernel into this module's namespace.
+class _NamespaceCtx:
+    """Dynamic proxy over hao's original module globals dictionary."""
 
-    waiting.py is a physical split for readability; logically it stays one
-    namespace with this module, so tests (SourceFileLoader + monkeypatch on
-    this module) and the offline guard keep working unchanged. Pure code
-    motion: the waiting kernel is exec'd here exactly as if it were written
-    inline. No behavior change."""
-    try:
-        base = os.path.dirname(os.path.abspath(__file__))
-    except NameError:
-        base = os.path.dirname(os.path.abspath(_LOAD_MODULE_SELF))
-    path = os.path.join(base, "waiting.py")
-    with open(path, encoding="utf-8") as f:
-        code = f.read()
-    exec(compile(code, path, "exec"), globals())
+    __slots__ = ("_ns",)
+
+    def __init__(self, namespace):
+        object.__setattr__(self, "_ns", namespace)
+
+    def __getattr__(self, name):
+        try:
+            return self._ns[name]
+        except KeyError:
+            raise AttributeError(name)
+
+    def __getitem__(self, name):
+        return self._ns[name]
+
+    def __setattr__(self, name, value):
+        if name == "_ns":
+            object.__setattr__(self, name, value)
+        else:
+            self._ns[name] = value
+
+    def set_global(self, name, value):
+        self._ns[name] = value
 
 
-_include_waiting()
+_WAIT_MODULE = None
+_WAIT_CTX = None
+
+
+def _waiting_mod():
+    global _WAIT_MODULE
+    if _WAIT_MODULE is None:
+        _WAIT_MODULE = _load_module("hao_waiting", "waiting.py")
+    return _WAIT_MODULE
+
+
+def _waiting_ctx():
+    global _WAIT_CTX
+    if _WAIT_CTX is None:
+        _WAIT_CTX = _NamespaceCtx(globals())
+    return _WAIT_CTX
+
+
+class _ReadGate:
+    def __init__(self, pane=None):
+        self._impl = _waiting_mod()._ReadGate(_waiting_ctx(), pane)
+
+    def __getattr__(self, name):
+        return getattr(self._impl, name)
+
+
+def _install_waiting_bindings():
+    mod = _waiting_mod()
+    _waiting_ctx()
+    for name, value in sorted(vars(mod).items()):
+        if name.startswith("__"):
+            continue
+        if hasattr(value, "__code__"):
+            if name in globals() and getattr(
+                    globals()[name], "_waiting_wrapper", False):
+                continue
+
+            def _wrapper(*args, _name=name, **kwargs):
+                return getattr(_waiting_mod(), _name)(
+                    _waiting_ctx(), *args, **kwargs)
+            _wrapper.__name__ = name
+            _wrapper._waiting_wrapper = True
+            globals()[name] = _wrapper
+        elif isinstance(value, type):
+            continue
+        elif getattr(value, "__spec__", None) is not None:
+            continue
+        else:
+            if name not in globals():
+                globals()[name] = value
+
+
+_install_waiting_bindings()
 
 
 def build_parser():
