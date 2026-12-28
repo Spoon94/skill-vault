@@ -2,6 +2,8 @@
 
 import json
 
+import math
+
 import os
 
 import re
@@ -39,6 +41,19 @@ HAO_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
 PANE_ID_RE = re.compile(r"^w\w+:p\w+$")
 
 _POLICY_ERROR = None
+
+_PULL_REGISTER_UNSENT = "E_PULL_REGISTER_UNSENT"
+_PULL_CONFIRM_UNKNOWN = "E_PULL_CONFIRM_UNKNOWN"
+_PULL_REGISTER_UNSENT_HINT = (
+    "Remote registration failed before dispatch; local seat released.")
+_PULL_CONFIRM_UNKNOWN_HINT = (
+    "Remote task confirmation unavailable; check original task before retrying.")
+_PULL_ERROR_META = None
+_PULL_WAIT_UNKNOWN_MESSAGES = frozenset({
+    "remote result unavailable",
+    "registration unverified; no task prompt was confirmed",
+    "remote task confirmation unavailable",
+})
 
 def _hao_script():
     try:
@@ -253,6 +268,7 @@ def _remote_prompt_definitely_not_delivered(prompt_err, prompt_out=None,
         return False
     except Exception:
         return False
+
 
 _INVALID_PANE_LABEL = object()
 
@@ -2189,6 +2205,8 @@ def _trust_entry_command_applies(cmd, args):
         return True
     if cmd == "status":
         return True
+    if cmd == "review":
+        return getattr(args, "action", None) in ("hold", "accept", "rework")
     return False
 
 
@@ -4338,8 +4356,8 @@ def _dispatch_card_fields(card):
     return {k: card[k] for k in ("type", "card_id", "created_at")}
 
 
-def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
-                            card=None):
+def _controlled_prompt_prefix(task, token, tier=None, max_lines=None, role=None,
+                              card=None):
     if not isinstance(token, str) or not re.fullmatch(r"hao-[0-9a-f]{16}", token):
         raise ValueError("invalid controlled task credential")
     if not isinstance(task, str) or not task.strip() or token in task:
@@ -4373,6 +4391,13 @@ def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
     cap = _effective_cap(tier, max_lines)
     if cap:
         lines.append(f"Keep the conclusion within {cap} lines.")
+    return lines, card
+
+
+def build_controlled_prompt(task, token, tier=None, max_lines=None, role=None,
+                            card=None):
+    lines, card = _controlled_prompt_prefix(
+        task, token, tier=tier, max_lines=max_lines, role=role, card=card)
     lines.extend([
         "Submit a nonblank conclusion of at most 4000 characters.",
         "The reply is delivered as a result card linked via reply_to to the card_id above.",
@@ -5652,15 +5677,505 @@ def _origin_receive_remote_receipt(sid, ref, summary, expected_peer_machine=None
             os.environ.pop("HAO_STATE_DIR", None)
 
 
+def _pull_module():
+    return _load_module("hao_pull", "pull.py")
+
+
+def _pull_policy_state():
+    try:
+        pull = _pull_module()
+        return pull.config_mode(globals())
+    except Exception as exc:
+        if getattr(exc, "code", None) == "E_TRUST_BINDING":
+            return "trust_invalid"
+        return "invalid"
+
+
+def _pull_restricted():
+    return _pull_policy_state() not in ("absent", "origin")
+
+
+def _pull_confirm_unknown():
+    globals()["_PULL_ERROR_META"] = {
+        "error_code": _PULL_CONFIRM_UNKNOWN,
+        "hint": _PULL_CONFIRM_UNKNOWN_HINT}
+    return fail(8, _PULL_CONFIRM_UNKNOWN_HINT)
+
+
+def _pull_register_unsent():
+    globals()["_PULL_ERROR_META"] = {
+        "error_code": _PULL_REGISTER_UNSENT,
+        "hint": _PULL_REGISTER_UNSENT_HINT}
+    return fail(8, _PULL_REGISTER_UNSENT_HINT)
+
+
+def _pull_error(exc):
+    code = getattr(exc, "code", None)
+    if exc.exit_code == 4:
+        return fail(4, "wait timed out")
+    if exc.exit_code == 6:
+        return fail(6, "target pane already has an active task")
+    if exc.exit_code == 8:
+        if getattr(exc, "unsent", False):
+            return _pull_register_unsent()
+        return _pull_confirm_unknown()
+    if isinstance(code, str) and code in _boundary().ERROR_CODES:
+        return _policy_fail(code)
+    return _policy_fail("E_CHANNEL_DENIED")
+
+
+def _build_pull_prompt(task, token, sid, share, tier=None, max_lines=None,
+                       role=None, card=None):
+    lines, card = _controlled_prompt_prefix(
+        task, token, tier=tier, max_lines=max_lines, role=role, card=card)
+    guidance = ("Prepare only a sanitized result approved for sharing. "
+                "Include evidence and any unverified items. Never forward "
+                "the task or initiate a connection. " if share else
+                "Keep the result private. ")
+    lines.extend([
+        guidance + "Use a private file with mode 0600. Do not "
+        "print its contents or include them in arguments or logs. "
+        "Stop if these requirements cannot be met. Run once using "
+        "the local skill directory and your private file.",
+        'python3 "${CLAUDE_SKILL_DIR:-<skill-dir>}/scripts/hao" done '
+        + sid + " --summary-stdin" + (" --share-result" if share else "")
+        + ' < "$PRIVATE_SUMMARY_FILE"',
+    ])
+    return "\n".join(lines)
+
+
+def _pull_authorized(rec, locked=False):
+    led = _load_module("hao_ledger", "ledger.py")
+    caller, error = _controlled_caller_check(rec, in_trust_lock=locked)
+    if (error or caller.get("kind") != "trusted_coordinator"
+            or not _controlled_domain_ok(rec)
+            or _boundary_mode_state()[0] != "default"
+            or not _remote_target_binding_ok(led, rec)):
+        return False
+    if locked:
+        return True
+    machine = rec["machine"]
+    canonical, rc, _ = _resolve_canonical_machine_context(machine, strict=True)
+    if rc or canonical != machine:
+        return False
+    pane = rec["target_pane"]
+    pobj, agent = _receipt_fetch_target_live(run_herdr, pane, machine)
+    return (_receipt_target_live_check(
+        pobj, agent, expected_label=rec["target_label"],
+        expected_agent_name=rec["target_agent_name"],
+        expected_session_digest=rec["target_session_digest"],
+        expected_terminal_id=rec["target_terminal_id"])
+        and isinstance(pobj, dict) and pobj.get("pane_id") == pane
+        and pane_width(pane, machine) >= 80)
+
+
+def _pull_pending(rec, timeout, status):
+    cmd = ('python3 "${CLAUDE_SKILL_DIR:-<skill-dir>}/scripts/hao" wait '
+           + shlex.quote(rec["target_pane"]) + " " + rec["shortid"]
+           + " --timeout " + str(timeout) + " --machine "
+           + shlex.quote(rec["machine"]) + " --json")
+    _json_out({"ok": False, "error": _PULL_CONFIRM_UNKNOWN_HINT, "exit": 8,
+               "error_code": _PULL_CONFIRM_UNKNOWN,
+               "hint": _PULL_CONFIRM_UNKNOWN_HINT,
+               "shortid": rec["shortid"],
+               "status": status, "delivery_state": status, "task_status": "running",
+               "next": cmd})
+    globals()["_JSON_HANDLED"] = True
+    return fail(8, _PULL_CONFIRM_UNKNOWN_HINT)
+
+
+def _pull_mark_failed_release(led, ledger, rec):
+    """Release local seat/locator only after verified same-generation cancel."""
+    sid = rec["shortid"]
+    token = rec.get("token")
+
+    def _cancelled_on_disk():
+        current, rerr = _read_controlled_rec_strict(sid)
+        return (rerr is None and isinstance(current, dict)
+                and current.get("status") == "cancelled"
+                and isinstance(token, str) and bool(token)
+                and hmac.compare_digest(str(current.get("token") or ""),
+                                        token))
+
+    try:
+        ledger.mark_controlled_failed(
+            sid, token, delivery="failed",
+            delivery_state="not_delivered")
+    except Exception:
+        pass
+    if not _cancelled_on_disk():
+        return False
+    if not ledger.confirm_state_dir_sync():
+        return False
+    if not _cancelled_on_disk():
+        return False
+    try:
+        led.release_receipt_occupancy(rec["machine"], rec["target_pane"], sid)
+    except Exception:
+        pass
+    try:
+        led.remove_origin_locator(sid)
+    except Exception:
+        pass
+    return True
+
+
+def _pull_cleanup_setup_failure(led, ledger, rec, timeout):
+    """Terminate one local registration record that never reached the target."""
+    sid = rec["shortid"]
+    token = rec.get("token")
+    try:
+        current, rerr = _read_controlled_rec_strict(sid)
+    except Exception:
+        current, rerr = None, 8
+    if rerr is None and isinstance(current, dict):
+        if (isinstance(token, str) and token
+                and hmac.compare_digest(str(current.get("token") or ""),
+                                        token)):
+            try:
+                released = _pull_mark_failed_release(led, ledger, rec)
+            except Exception:
+                released = False
+            if released:
+                return fail(8, "task ledger unavailable")
+            return _pull_pending(rec, timeout, "pending_verification")
+        try:
+            led.release_receipt_occupancy(
+                rec["machine"], rec["target_pane"], sid)
+        except Exception:
+            pass
+        return fail(8, "task ledger unavailable")
+    if rerr is None:
+        try:
+            led.release_receipt_occupancy(
+                rec["machine"], rec["target_pane"], sid)
+        except Exception:
+            pass
+        return fail(8, "task ledger unavailable")
+    return _pull_pending(rec, timeout, "pending_verification")
+
+
+def _pull_confirmed_state_matches(sid, rec):
+    token = rec.get("token")
+    current, rerr = _read_controlled_rec_strict(sid)
+    return (rerr is None and isinstance(current, dict)
+            and current.get("status") == "running"
+            and current.get("delivery") == "sent"
+            and current.get("delivery_state") == "sent"
+            and isinstance(token, str) and bool(token)
+            and hmac.compare_digest(str(current.get("token") or ""),
+                                    token)
+            and current.get("receipt_ref") == rec.get("receipt_ref")
+            and current.get("target_anchor") == rec.get("target_anchor"))
+
+
+def _pull_confirmed_state_persisted(ledger, sid, rec):
+    if not _pull_confirmed_state_matches(sid, rec):
+        return False
+    if not ledger.confirm_state_dir_sync():
+        return False
+    return _pull_confirmed_state_matches(sid, rec)
+
+
+def _pull_compensate_preprompt(ledger, rec, timeout, failure_code):
+    """Prompt was definitely not sent: cancel the registered generation first."""
+    pull = _pull_module()
+    sid = rec["shortid"]
+    try:
+        result = pull.exchange(globals(), rec["machine"], "cancel", rec,
+                               timeout_s=5)
+    except Exception:
+        try:
+            ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+        except Exception:
+            pass
+        return _pull_pending(rec, timeout, "pending_verification")
+    if (not isinstance(result, dict) or result.get("ok") is not True
+            or result.get("status") != "cancelled"):
+        try:
+            ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+        except Exception:
+            pass
+        return _pull_pending(rec, timeout, "pending_verification")
+    led = _load_module("hao_ledger", "ledger.py")
+    if not _pull_mark_failed_release(led, ledger, rec):
+        return _pull_pending(rec, timeout, "pending_verification")
+    if failure_code == "task_ledger_unavailable":
+        return fail(8, "task ledger unavailable")
+    if failure_code == "prompt_not_delivered":
+        return fail(8, "remote prompt was not delivered")
+    return _policy_fail(failure_code or "E_TRUST_BINDING")
+
+
+def _pull_cancel_remote(rec):
+    """Return 0 only when R confirmed the original v2 generation cancelled."""
+    if (not isinstance(rec, dict) or rec.get("receipt_version") != 2
+            or rec.get("record_kind") != "trusted_peer"
+            or rec.get("status") != "running"):
+        return 0
+    machine = rec.get("machine")
+    if not isinstance(machine, str) or not machine:
+        return 11
+    if not _pull_authorized(rec):
+        return 11
+    pull = _pull_module()
+    try:
+        result = pull.exchange(globals(), machine, "cancel", rec, timeout_s=5)
+    except pull.PullError as exc:
+        if exc.code == "E_TASK_READY" or exc.exit_code == 6:
+            return 6
+        if exc.exit_code == 8:
+            return 8
+        return 11
+    except Exception:
+        return 8
+    if (isinstance(result, dict) and result.get("ok") is True
+            and result.get("status") == "cancelled"):
+        return 0
+    return 11
+
+
+def _pull_reconcile_seat(led, machine, pane):
+    """Import/reverify a ready previous v2 task and release its exact sid seat."""
+    try:
+        entry = led.read_receipt_occupancy(machine, pane)
+    except Exception:
+        entry = None
+    if not isinstance(entry, dict):
+        return None
+    sid = entry.get("sid")
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{12}", sid):
+        return None
+    exp = entry.get("expires_at")
+    if (isinstance(exp, (bool, type(None)))
+            or not isinstance(exp, (int, float)) or not math.isfinite(exp)
+            or time.time() >= exp):
+        return None
+    old_real = led._origin_ledger_dir_safe(entry.get("ledger_dir"))
+    if old_real is None:
+        return None
+    try:
+        locator = led.read_origin_locator(sid)
+    except Exception:
+        locator = None
+    if (not isinstance(locator, dict) or locator.get("sid") != sid):
+        return None
+    loc_dir = led._origin_ledger_dir_safe(locator.get("ledger_dir"))
+    if (loc_dir is None
+            or os.path.realpath(loc_dir) != os.path.realpath(old_real)):
+        return None
+    old_rec = _review_task_record_read(loc_dir, sid)
+    if not isinstance(old_rec, dict):
+        return None
+    try:
+        domain = led.trust_domain_id()
+    except Exception:
+        return None
+    if (old_rec.get("record_kind") != "trusted_peer"
+            or old_rec.get("receipt_version") != 2
+            or old_rec.get("shortid") != sid
+            or old_rec.get("machine") != machine
+            or old_rec.get("target_machine", machine) != machine
+            or old_rec.get("target_pane") != pane
+            or old_rec.get("target", pane) != pane
+            or old_rec.get("domain_id") != domain
+            or old_rec.get("status") not in ("running", "done")):
+        return None
+    if old_rec.get("status") == "running":
+        if (old_rec.get("delivery") != "sent"
+                or old_rec.get("delivery_state") != "sent"
+                or old_rec.get("summary") is not None
+                or old_rec.get("reply_version") is not None):
+            return None
+    elif (old_rec.get("reply_version") != 1
+          or not isinstance(old_rec.get("summary"), str)):
+        return None
+    had = "HAO_STATE_DIR" in os.environ
+    old_env = os.environ.get("HAO_STATE_DIR")
+    os.environ["HAO_STATE_DIR"] = loc_dir
+    try:
+        if not _pull_authorized(old_rec):
+            return None
+        if old_rec.get("status") == "running":
+            kind, _rc, _result = _pull_import_probe(old_rec, None)
+            if kind != "imported":
+                return None
+        else:
+            if _pull_remote_verify_done(old_rec, None) is not None:
+                return None
+    except Exception:
+        return None
+    finally:
+        if had and old_env is not None:
+            os.environ["HAO_STATE_DIR"] = old_env
+        else:
+            os.environ.pop("HAO_STATE_DIR", None)
+    try:
+        released = led.release_receipt_occupancy(machine, pane, sid)
+    except Exception:
+        released = False
+    if not released:
+        return None
+    return sid
+
+
+def _dispatch_pull(rec, prompt, rework, wait, timeout):
+    led = _load_module("hao_ledger", "ledger.py")
+    ledger = led.Ledger()
+    sid, pane, machine = rec["shortid"], rec["target_pane"], rec["machine"]
+    pull = _pull_module()
+    ctx = globals()
+    rec.pop("target_anchor", None)
+    rec.update(delivery="pending", delivery_state="registering")
+    held = False
+    setup_failed = False
+    try:
+        if not _pull_authorized(rec):
+            return _policy_fail("E_TRUST_BINDING")
+        try:
+            _pull_reconcile_seat(led, machine, pane)
+        except Exception:
+            pass
+        with _trust_mutation_lock():
+            if not _pull_authorized(rec, locked=True):
+                return _policy_fail("E_TRUST_AUTHORITY")
+            if ledger.seat_busy_controlled(pane, machine):
+                return fail(6, "target pane already has an active task")
+            acquired, _ = led.acquire_receipt_occupancy(machine, pane, sid, rec["expires_at"])
+            if not acquired:
+                return fail(6, "target pane already has an active task")
+            held = True
+            try:
+                ledger.create_controlled_exclusive(sid, rec)
+                led.write_origin_locator(sid, os.path.realpath(led.state_dir()), rec["expires_at"])
+            except Exception:
+                setup_failed = True
+    except Exception:
+        setup_failed = True
+    if setup_failed and held:
+        return _pull_cleanup_setup_failure(led, ledger, rec, timeout)
+    if setup_failed:
+        return fail(8, "task ledger unavailable")
+    try:
+        registered = pull.exchange(ctx, machine, "register", rec)
+    except pull.PullError as exc:
+        if getattr(exc, "unsent", False):
+            if not _pull_mark_failed_release(led, ledger, rec):
+                return _pull_pending(rec, timeout, "pending_verification")
+            return _pull_error(exc)
+        if exc.exit_code == 6:
+            if not _pull_mark_failed_release(led, ledger, rec):
+                return _pull_pending(rec, timeout, "pending_verification")
+            return _pull_error(exc)
+        if exc.exit_code == 11 and getattr(exc, "definite", False):
+            if not _pull_mark_failed_release(led, ledger, rec):
+                return _pull_pending(rec, timeout, "pending_verification")
+            return _pull_error(exc)
+        return _pull_pending(rec, timeout, "registration_unverified")
+    except Exception:
+        return _pull_pending(rec, timeout, "registration_unverified")
+    if registered["status"] != "registered":
+        return _pull_pending(rec, timeout, "registration_unverified")
+    process = registered["target_process"]
+    rec["target_anchor"] = {"process": process}
+    preprompt_error = None
+    try:
+        if rework is not None and not _rework_target_matches(
+                rework.get("target_snapshot"), pane=pane, label=rec["target_label"],
+                agent_name=rec["target_agent_name"], agent_kind=rec["target_agent_kind"],
+                target_grant_id=rec["target_grant_id"], session_digest=rec["target_session_digest"],
+                terminal_id=rec["target_terminal_id"], proc_sample=process, kind="trusted_peer"):
+            preprompt_error = "E_TRUST_BINDING"
+        elif not _pull_authorized(rec):
+            preprompt_error = "E_TRUST_BINDING"
+        else:
+            try:
+                with _trust_mutation_lock():
+                    if not _pull_authorized(rec, locked=True):
+                        preprompt_error = "E_TRUST_AUTHORITY"
+                    else:
+                        def arm(current, now):
+                            if (current.get("status") != "running" or current.get("delivery") != "pending"
+                                    or current.get("receipt_ref") != rec["receipt_ref"]
+                                    or current.get("token") != rec["token"] or now >= rec["expires_at"]):
+                                raise ValueError("task changed")
+                            current.update(target_anchor={"process": process}, delivery="sent",
+                                           delivery_state="pending_verification", updated=now)
+                            return None, True
+                        ledger._controlled_txn(sid, arm)
+                        after, aerr = _read_controlled_rec_strict(sid)
+                        if (aerr is not None or not isinstance(after, dict)
+                                or after.get("status") != "running"
+                                or after.get("delivery") != "sent"
+                                or after.get("delivery_state") != "pending_verification"
+                                or after.get("target_anchor") != {"process": process}
+                                or not isinstance(rec.get("token"), str)
+                                or not hmac.compare_digest(
+                                    str(after.get("token") or ""), rec["token"])):
+                            preprompt_error = "task_ledger_unavailable"
+            except Exception:
+                preprompt_error = "task_ledger_unavailable"
+    except Exception:
+        preprompt_error = "task_ledger_unavailable"
+    if preprompt_error is not None:
+        return _pull_compensate_preprompt(
+            ledger, rec, timeout, preprompt_error)
+    try:
+        rc, out, err = run_herdr(["agent", "prompt", pane, prompt], machine)
+        if type(rc) is not int or rc != 0:
+            if _remote_prompt_definitely_not_delivered(err, out, rc):
+                return _pull_compensate_preprompt(
+                    ledger, rec, timeout, "prompt_not_delivered")
+            try:
+                ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+            except Exception:
+                pass
+            return _pull_pending(rec, timeout, "pending_verification")
+        confirmed_applied = []
+
+        def confirmed(current, now):
+            if current.get("receipt_ref") != rec["receipt_ref"] or current.get("status") != "running":
+                return None, False
+            current.update(delivery_state="sent", updated=now)
+            confirmed_applied.append(True)
+            return None, True
+
+        try:
+            ledger._controlled_txn(sid, confirmed)
+        except Exception:
+            persisted = _pull_confirmed_state_persisted(ledger, sid, rec)
+        else:
+            persisted = (bool(confirmed_applied)
+                         and _pull_confirmed_state_matches(sid, rec))
+        if not persisted:
+            try:
+                ledger.mark_controlled_delivery_unverified(sid, rec["token"])
+            except Exception:
+                pass
+            return _pull_pending(rec, timeout, "pending_verification")
+    except Exception:
+        return _pull_pending(rec, timeout, "pending_verification")
+    if wait:
+        return cmd_wait(pane, sid, timeout, None, machine)
+    return {"shortid": sid, "card_id": rec["card_id"], "role": rec["role"],
+            "tier": rec["tier"], "max_lines": rec["max_lines"], "mode": "ledger",
+            "machine": machine, "next": ('python3 "${CLAUDE_SKILL_DIR:-<skill-dir>}/scripts/hao" wait '
+                                        + shlex.quote(pane) + " " + sid + " --timeout " + str(timeout)
+                                        + " --machine " + shlex.quote(machine) + " --json")}
+
+
 def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                                   caller, wait, timeout, max_lines, mode=None,
                                   wake=None, as_human=False,
                                   classification=None, intent=None, ref=None,
                                   card=None, text_only=False, workspace=None,
-                                  feedback=None):
+                                  feedback=None, task_spec=None,
+                                  task_explicit=False, rework_meta=None):
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only
             or wake is not None or feedback is not None):
+        return _policy_fail("E_ROUTE_DENIED")
+    if task_spec is not None and not isinstance(task_spec, dict):
         return _policy_fail("E_ROUTE_DENIED")
     if not isinstance(text, str) or not text.strip():
         return _ask_usage_error()
@@ -5674,18 +6189,26 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         return _policy_fail("E_CHANNEL_DENIED")
     M = canonical
     led = _load_module("hao_ledger", "ledger.py")
-    try:
-        rcpt = _load_module("hao_receipt", "receipt.py")
-        base = led.trust_dir()
-        cfg = rcpt.load_pairings(base)
-    except Exception:
-        return _policy_fail("E_CHANNEL_DENIED")
-    self_peer = cfg.get("self_peer")
-    entry = (cfg.get("remotes") or {}).get(M)
-    if (not isinstance(self_peer, str) or not self_peer
-            or not isinstance(entry, dict)
-            or not isinstance(entry.get("command"), list)):
-        return _policy_fail("E_CHANNEL_DENIED")
+    pull = task_spec is not None
+    if pull and caller.get("kind") != "trusted_coordinator":
+        return _policy_fail("E_TRUST_AUTHORITY")
+    if pull:
+        try:
+            _pull_module().preflight(globals(), M, pane)
+        except Exception:
+            return _policy_fail("E_CHANNEL_DENIED")
+    else:
+        try:
+            rcpt = _load_module("hao_receipt", "receipt.py")
+            cfg = rcpt.load_pairings(led.trust_dir())
+        except Exception:
+            return _policy_fail("E_CHANNEL_DENIED")
+        self_peer = cfg.get("self_peer")
+        entry = (cfg.get("remotes") or {}).get(M)
+        if (not isinstance(self_peer, str) or not self_peer
+                or not isinstance(entry, dict)
+                or not isinstance(entry.get("command"), list)):
+            return _policy_fail("E_CHANNEL_DENIED")
     b = _boundary()
     if b.scan_root_secrets(text):
         return _policy_fail("E_SECRET_REF_ONLY")
@@ -5755,19 +6278,27 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         return _policy_fail("E_CHANNEL_DENIED")
     target_workspace = (pobj.get("workspace_id")
                         if isinstance(pobj, dict) else None) or workspace
-    ctoken, csid = _new_controlled_ids()
+    ctoken, csid = _dispatch_controlled_ids(rework_meta)
     receipt_ref = secrets.token_hex(16)
     from_name = (caller.get("role") or caller.get("name") or "requester")
     to_name = role or target_name or "worker"
-    card_info = {
-        "type": "question",
-        "card_id": _new_card_id("card"),
-        "created_at": _now_card_iso(),
-        "task_id": csid,
-        "from": from_name,
-        "to": to_name,
-    }
-    card_info.update(_card_text_fields(text, "question"))
+    if task_spec is not None:
+        tc = _taskcard()
+        card_info = tc.make_task_card_dict(
+            task_spec, card_id=_new_card_id("card"), task_id=csid,
+            from_name=from_name, to_name=to_name,
+            created_at=_now_card_iso())
+        card_info = _apply_rework_card_changes(card_info, rework_meta)
+    else:
+        card_info = {
+            "type": "question",
+            "card_id": _new_card_id("card"),
+            "created_at": _now_card_iso(),
+            "task_id": csid,
+            "from": from_name,
+            "to": to_name,
+        }
+        card_info.update(_card_text_fields(text, "question"))
     try:
         card_info = _validate_hao_card(card_info)
     except ValueError:
@@ -5776,56 +6307,76 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     if b.scan_root_secrets(biz_text):
         return _policy_fail("E_SECRET_REF_ONLY")
     try:
-        cprompt = build_controlled_prompt(
-            text, ctoken, tier=tier, max_lines=max_lines, role=role,
-            card=card_info)
+        b.check_final_egress_payload(biz_text, ())
+    except b.PolicyError as exc:
+        return _policy_from(exc)
+    prompt_task = (task_spec.get("objective")
+                   if isinstance(task_spec, dict)
+                   and isinstance(task_spec.get("objective"), str)
+                   else text)
+    try:
+        if pull:
+            cprompt = _build_pull_prompt(
+                prompt_task, ctoken, csid, True, tier=tier,
+                max_lines=max_lines, role=role, card=card_info)
+        else:
+            cprompt = build_controlled_prompt(
+                prompt_task, ctoken, tier=tier, max_lines=max_lines,
+                role=role, card=card_info)
     except ValueError:
+        if task_spec is not None:
+            return _policy_fail("E_ROUTE_DENIED")
         return _ask_usage_error()
     expires_in = max(10, min(int(_controlled_expiry_window(timeout)), 1800))
-    prepare_req = {
-        "peer": entry["peer"], "origin_peer": self_peer, "op": "prepare",
-        "sid": csid, "ref": receipt_ref, "expires_in": expires_in,
-        "card_id": card_info["card_id"], "target_pane": pane,
-        "target_label": label, "target_name": target_name,
-        "target_agent_name": target_agent_name,
-        "expected_session_digest": target_session_digest,
-        "expected_terminal_id": target_terminal_id,
-    }
     try:
         led.ensure_task_dir(private=True)
     except Exception:
         return fail(8, "task ledger unavailable")
-    try:
-        prep = rcpt.rpc_call(entry["command"], prepare_req,
-                             timeout_s=entry.get("timeout_s", 8.0))
-    except Exception:
-        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
-        return _policy_fail("E_CHANNEL_DENIED")
-    if prep.get("ok") is not True:
-        code = prep.get("error_code")
-        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
-        return _policy_fail(code if code == "E_TRUST_BINDING"
-                            else "E_CHANNEL_DENIED")
-    proc_r = prep.get("target_process")
-    sess_r = prep.get("target_session_digest")
-    tid_r = prep.get("target_terminal_id")
-    if (not isinstance(proc_r, dict) or not proc_r.get("agent_pid")
-            or not proc_r.get("agent_start")
-            or not isinstance(sess_r, str) or sess_r != target_session_digest
-            or tid_r != target_terminal_id
-            or prep.get("target_label") != label
-            or prep.get("target_name") != target_name
-            or prep.get("target_agent_name") != target_agent_name):
-        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
-        return _policy_fail("E_TRUST_BINDING")
+    if pull:
+        proc_r, sess_r, tid_r = None, target_session_digest, target_terminal_id
+    else:
+        prepare_req = {
+            "peer": entry["peer"], "origin_peer": self_peer, "op": "prepare",
+            "sid": csid, "ref": receipt_ref, "expires_in": expires_in,
+            "card_id": card_info["card_id"], "target_pane": pane,
+            "target_label": label, "target_name": target_name,
+            "target_agent_name": target_agent_name,
+            "expected_session_digest": target_session_digest,
+            "expected_terminal_id": target_terminal_id,
+        }
+        try:
+            prep = rcpt.rpc_call(entry["command"], prepare_req,
+                                 timeout_s=entry.get("timeout_s", 8.0))
+        except Exception:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return _policy_fail("E_CHANNEL_DENIED")
+        if prep.get("ok") is not True:
+            code = prep.get("error_code")
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return _policy_fail(code if code == "E_TRUST_BINDING"
+                                else "E_CHANNEL_DENIED")
+        proc_r = prep.get("target_process")
+        sess_r = prep.get("target_session_digest")
+        tid_r = prep.get("target_terminal_id")
+        if (not isinstance(proc_r, dict) or not proc_r.get("agent_pid")
+                or not proc_r.get("agent_start")
+                or not isinstance(sess_r, str) or sess_r != target_session_digest
+                or tid_r != target_terminal_id
+                or prep.get("target_label") != label
+                or prep.get("target_name") != target_name
+                or prep.get("target_agent_name") != target_agent_name):
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return _policy_fail("E_TRUST_BINDING")
     try:
         domain_id = led.trust_domain_id()
     except Exception:
-        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        if not pull:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
         return _policy_fail("E_TRUST_BINDING")
     if (not isinstance(domain_id, str)
             or not re.fullmatch(r"[0-9a-f]{32}", domain_id)):
-        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        if not pull:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
         return _policy_fail("E_TRUST_BINDING")
     try:
         pobj_re, ag_re = _receipt_fetch_target_live(run_herdr, pane, M)
@@ -5843,8 +6394,19 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
             led, {"target_binding_key": target_binding_key,
                   "target_grant_id": target_grant_id}))
     if not recheck_ok:
-        _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+        if not pull:
+            _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
         return _policy_fail("E_TRUST_BINDING")
+    if not pull and rework_meta is not None:
+        if not isinstance(rework_meta, dict) or not _rework_target_matches(
+                rework_meta.get("target_snapshot"), pane=pane, label=label,
+                agent_name=target_agent_name, agent_kind=target_agent_kind,
+                target_grant_id=target_grant_id, session_digest=sess_r,
+                terminal_id=tid_r, proc_sample=proc_r,
+                kind="trusted_peer"):
+            if not pull:
+                _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
+            return _policy_fail("E_TRUST_BINDING")
     now_ts = time.time()
     fields = {
         "record_kind": "trusted_peer",
@@ -5891,9 +6453,14 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         "done_at": None,
         "reply_version": None,
         "domain_id": domain_id,
-        "receipt_version": 1,
+        "receipt_version": 2 if pull else 1,
         "receipt_ref": receipt_ref,
     }
+    fields = _apply_rework_task_fields(
+        fields, task_spec, task_explicit, card_info["card_id"], rework_meta)
+    if pull:
+        fields["delivery"] = "registering"
+        return _dispatch_pull(fields, cprompt, rework_meta, wait, timeout)
     led_mod = led
     l = led_mod.Ledger()
     lf = None
@@ -6128,7 +6695,22 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                               mode=None, wake=None, as_human=False,
                               classification=None, intent=None, ref=None,
                               card=None, text_only=False, workspace=None,
-                              feedback=None):
+                              feedback=None, task_spec=None,
+                              task_explicit=False, rework_meta=None):
+    private = isinstance(rework_meta, dict) and rework_meta.get("result_policy") == "private"
+    if private and (machine is not None or kind != "trusted_peer"
+                    or caller.get("kind") != "trusted_coordinator" or not task_explicit):
+        return _policy_fail("E_ROUTE_DENIED")
+    if task_explicit and (
+            (kind == "cross_tier_downlink"
+             and route_class != "trusted_to_untrusted_default")
+            or (kind == "trusted_peer"
+                and route_class != "trusted_to_trusted_free")):
+        return _policy_fail("E_ROUTE_DENIED")
+    if task_explicit and feedback is not None:
+        return _policy_fail("E_ROUTE_DENIED")
+    if task_spec is not None and not isinstance(task_spec, dict):
+        return _policy_fail("E_ROUTE_DENIED")
     if (machine is not None and kind == "trusted_peer"
             and route_class == "trusted_to_trusted_free"):
         return _dispatch_remote_trusted_peer(
@@ -6136,7 +6718,8 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
             max_lines, mode=mode, wake=wake, as_human=as_human,
             classification=classification, intent=intent, ref=ref,
             card=card, text_only=text_only, workspace=workspace,
-            feedback=feedback)
+            feedback=feedback, task_spec=task_spec,
+            task_explicit=task_explicit, rework_meta=rework_meta)
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only):
         return _policy_fail("E_ROUTE_DENIED")
@@ -6155,6 +6738,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 or not re.fullmatch(r"res-[0-9a-f]{12}", feedback)):
             return _policy_fail("E_ROUTE_DENIED")
         feedback_sid = feedback[4:]
+        _fb_led = None
         try:
             _fb_led = _load_module("hao_ledger", "ledger.py")
             fb_rec = _fb_led.Ledger().get(feedback_sid)
@@ -6163,6 +6747,8 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         if not _is_new_controlled(fb_rec):
             return _policy_fail("E_ROUTE_DENIED")
         if fb_rec.get("status") not in ("done", "consumed"):
+            return _policy_fail("E_ROUTE_DENIED")
+        if _feedback_target_is_assignment(feedback_sid, fb_rec, _fb_led):
             return _policy_fail("E_ROUTE_DENIED")
         fb_grant = fb_rec.get("caller_grant_id")
         if (not isinstance(fb_grant, str) or not fb_grant
@@ -6288,6 +6874,15 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     target_terminal_id = _target_terminal_id_from(target_pane_obj, agent_obj)
     target_session_digest = _target_session_digest_from(
         target_pane_obj, agent_obj)
+    if rework_meta is not None and "parent_sid" in rework_meta:
+        if not isinstance(rework_meta, dict) or not _rework_target_matches(
+                rework_meta.get("target_snapshot"), pane=pane, label=label,
+                agent_name=target_agent_name, agent_kind=target_agent_kind,
+                target_grant_id=target_grant_id,
+                session_digest=target_session_digest,
+                terminal_id=target_terminal_id, proc_sample=proc_sample,
+                kind=kind):
+            return _policy_fail("E_TRUST_BINDING")
     if feedback is not None:
         if fb_rec is None:
             return _policy_fail("E_ROUTE_DENIED")
@@ -6308,11 +6903,17 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     l = led_mod.Ledger()
     lf = None
     ask_res = None
+    local_occ_acquired = False
+    local_dispatch_ok = False
     try:
         if _boundary_mode_state()[0] != "default":
             return _policy_fail("E_CONTRACT_INVALID")
         try:
-            led_mod.ensure_task_dir()
+            if private:
+                led_mod.ensure_task_dir(private=True)
+                led_mod.validate_private_results_dir()
+            else:
+                led_mod.ensure_task_dir()
         except Exception:
             return fail(8, "task ledger unavailable")
         try:
@@ -6386,7 +6987,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                                 if isinstance(_t_rec, dict) else None)
                     if kind == "trusted_peer" and l2_grant != fb_target_grant:
                         return _policy_fail("E_ROUTE_DENIED")
-                ctoken, csid = _new_controlled_ids()
+                ctoken, csid = _dispatch_controlled_ids(rework_meta)
                 from_name = (caller.get("role") or caller.get("name")
                              or "requester")
                 to_name = role or target_agent_name or "worker"
@@ -6402,24 +7003,33 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     }
                     card_info.update(_feedback_card_fields(text))
                 else:
-                    base_type = (
-                        "question"
-                        if (route_class == "trusted_to_trusted_free"
-                            or kind == "trusted_peer") else "task")
-                    card_info = {
-                        "type": base_type,
-                        "card_id": _new_card_id("card"),
-                        "created_at": _now_card_iso(),
-                        "task_id": csid,
-                        "from": from_name,
-                        "to": to_name,
-                    }
-                    card_info.update(_card_text_fields(text, base_type))
-                    if base_type == "task" and timeout:
-                        try:
-                            card_info["timeout"] = int(timeout)
-                        except (TypeError, ValueError):
-                            pass
+                    if task_spec is not None:
+                        tc = _taskcard()
+                        card_info = tc.make_task_card_dict(
+                            task_spec, card_id=_new_card_id("card"),
+                            task_id=csid, from_name=from_name,
+                            to_name=to_name, created_at=_now_card_iso())
+                        card_info = _apply_rework_card_changes(
+                            card_info, rework_meta)
+                    else:
+                        base_type = (
+                            "question"
+                            if (route_class == "trusted_to_trusted_free"
+                                or kind == "trusted_peer") else "task")
+                        card_info = {
+                            "type": base_type,
+                            "card_id": _new_card_id("card"),
+                            "created_at": _now_card_iso(),
+                            "task_id": csid,
+                            "from": from_name,
+                            "to": to_name,
+                        }
+                        card_info.update(_card_text_fields(text, base_type))
+                        if base_type == "task" and timeout:
+                            try:
+                                card_info["timeout"] = int(timeout)
+                            except (TypeError, ValueError):
+                                pass
                 try:
                     card_info = _validate_hao_card(card_info)
                 except ValueError:
@@ -6487,12 +7097,39 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     "reply_version": None,
                     "domain_id": _domain_id,
                 }
+                fields = _apply_rework_task_fields(
+                    fields, task_spec, task_explicit, card_info["card_id"],
+                    rework_meta)
+                if private:
+                    fields["result_handle"] = (
+                        led_mod.new_private_result_handle())
+                prompt_task = (task_spec.get("objective")
+                               if isinstance(task_spec, dict)
+                               and isinstance(task_spec.get("objective"), str)
+                               else text)
                 try:
-                    cprompt = build_controlled_prompt(
-                        text, ctoken, tier=tier, max_lines=max_lines,
-                        role=role, card=card_info)
+                    if private:
+                        cprompt = _build_pull_prompt(
+                            prompt_task, ctoken, csid, False, tier=tier,
+                            max_lines=max_lines, role=role, card=card_info)
+                    else:
+                        cprompt = build_controlled_prompt(
+                            prompt_task, ctoken, tier=tier,
+                            max_lines=max_lines, role=role, card=card_info)
                 except ValueError:
+                    if task_spec is not None:
+                        return _policy_fail("E_ROUTE_DENIED")
                     return _ask_usage_error()
+                try:
+                    occ_ok, _occ_why = led_mod.acquire_receipt_occupancy(
+                        getattr(led_mod, "LOCAL_SEAT_MACHINE_KEY",
+                                "local-seat-internal"),
+                        pane, csid, fields["expires_at"])
+                except Exception:
+                    occ_ok = False
+                if not occ_ok:
+                    return fail(6, "target pane already has an active task")
+                local_occ_acquired = True
                 try:
                     l.create_controlled_exclusive(csid, fields)
                 except led_mod.ControlledTransitionError as exc:
@@ -6501,15 +7138,67 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                     return fail(exc.exit_code, "task ledger unavailable")
                 led_mod._unlock(lf)
                 lf = None
-                rc_p, _out_p, err_p = run_herdr(
-                    ["agent", "prompt", pane, cprompt], machine)
+                prompt_exc_unknown = False
+                try:
+                    rc_p, _out_p, err_p = run_herdr(
+                        ["agent", "prompt", pane, cprompt], machine)
+                    if type(rc_p) is not int:
+                        rc_p = 8
+                        _out_p = ""
+                        err_p = ""
+                        prompt_exc_unknown = True
+                except Exception:
+                    rc_p = 8
+                    _out_p = ""
+                    err_p = ""
+                    prompt_exc_unknown = True
                 if rc_p != 0:
                     try:
-                        l.mark_controlled_failed(csid, ctoken)
+                        is_def = (
+                            False if prompt_exc_unknown else
+                            _remote_prompt_definitely_not_delivered(
+                                err_p, _out_p, rc_p) if task_spec is not None else True)
                     except Exception:
-                        print("hao ask: controlled dispatch rollback failed",
-                              file=sys.stderr)
-                    return herdr_error_rc(err_p, 8)
+                        is_def = False
+                    if is_def:
+                        try:
+                            l.mark_controlled_failed(csid, ctoken)
+                        except Exception:
+                            print("hao ask: controlled dispatch rollback failed",
+                                  file=sys.stderr)
+                        return herdr_error_rc(err_p, 8)
+                    try:
+                        l.mark_controlled_delivery_unverified(
+                            csid, ctoken)
+                    except Exception:
+                        pass
+                    local_dispatch_ok = True
+                    try:
+                        code = _structured_herdr_error_code(err_p)
+                        rc_out = ERR.get(code, 8) if code else 8
+                    except Exception:
+                        rc_out = 8
+                    if type(rc_out) is not int or rc_out <= 0:
+                        rc_out = 8
+                    msg = ("delivery unverified (pending verification): check "
+                           "the original task first before retrying")
+                    next_cmd = (f"{hao_command()} wait {pane} {csid} "
+                                f"--timeout {timeout} --json")
+                    payload = {
+                        "ok": False,
+                        "error": msg,
+                        "exit": rc_out,
+                        "shortid": csid,
+                        "status": "pending_verification",
+                        "delivery_state": "pending_verification",
+                        "task_status": "running",
+                        "next": next_cmd,
+                    }
+                    print(json.dumps(payload, ensure_ascii=False))
+                    globals()["_JSON_HANDLED"] = True
+                    _set_error(msg)
+                    return rc_out
+                local_dispatch_ok = True
                 ask_res = {
                     "token": ctoken,
                     "shortid": csid,
@@ -6526,6 +7215,26 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     finally:
         if lf is not None:
             led_mod._unlock(lf)
+        if local_occ_acquired and not local_dispatch_ok:
+            still_running = True
+            try:
+                path = os.path.join(led_mod.state_dir(), csid + ".json")
+                with open(path, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+                still_running = (isinstance(rec, dict)
+                                 and rec.get("status") == "running")
+            except FileNotFoundError:
+                still_running = False
+            except Exception:
+                still_running = True
+            if not still_running:
+                try:
+                    led_mod.release_receipt_occupancy(
+                        getattr(led_mod, "LOCAL_SEAT_MACHINE_KEY",
+                                "local-seat-internal"),
+                        pane, csid)
+                except Exception:
+                    pass
     if not wait:
         return ask_res
     return _wait_controlled_task(pane_arg=pane, sid=ask_res["shortid"],
@@ -6539,13 +7248,16 @@ def _dispatch_trusted_peer_controlled(pane, label, machine, role, tier,
                                       wake=None, as_human=False,
                                       classification=None, intent=None,
                                       ref=None, card=None, text_only=False,
-                                      workspace=None, feedback=None):
+                                      workspace=None, feedback=None,
+                                      task_spec=None, task_explicit=False,
+                                      rework_meta=None):
     return _dispatch_controlled_task(
         "trusted_peer", "trusted_to_trusted_free", pane, label, machine,
         role, tier, text, caller, wait, timeout, max_lines, mode=mode,
         wake=wake, as_human=as_human, classification=classification,
         intent=intent, ref=ref, card=card, text_only=text_only,
-        workspace=workspace, feedback=feedback)
+        workspace=workspace, feedback=feedback, task_spec=task_spec,
+        task_explicit=task_explicit, rework_meta=rework_meta)
 
 
 def _dispatch_cross_tier_controlled(pane, label, machine, role, tier,
@@ -6554,13 +7266,17 @@ def _dispatch_cross_tier_controlled(pane, label, machine, role, tier,
                                     wake=None, as_human=False,
                                     classification=None, intent=None,
                                     ref=None, card=None, text_only=False,
-                                    workspace=None, feedback=None):
+                                    workspace=None, feedback=None,
+                                    task_spec=None, task_explicit=False,
+                                    rework_meta=None):
     return _dispatch_controlled_task(
         "cross_tier_downlink", "trusted_to_untrusted_default", pane, label,
         machine, role, tier, text, caller, wait, timeout, max_lines,
         mode=mode, wake=wake, as_human=as_human,
         classification=classification, intent=intent, ref=ref, card=card,
-        text_only=text_only, workspace=workspace, feedback=feedback)
+        text_only=text_only, workspace=workspace, feedback=feedback,
+        task_spec=task_spec, task_explicit=task_explicit,
+        rework_meta=rework_meta)
 
 
 def _egress_audit_precheck(b, state_dir):
@@ -7578,6 +8294,8 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
 
 
 def cmd_release(ticket_id, choice=None):
+    if _pull_restricted():
+        return _policy_fail("E_ROUTE_DENIED")
     b = _boundary()
     caller = _caller_actor()
     if caller.get("kind") != "trusted_coordinator":
@@ -7650,11 +8368,366 @@ def cmd_release(ticket_id, choice=None):
         caller_grant_id=caller_grant_id, recipient=recipient)
 
 
+_TASK_INCOMPAT_EXPECTED = "compatible option with --task"
+
+
+class _TaskInputError(Exception):
+    def __init__(self, rc):
+        super().__init__(str(rc))
+        self.rc = rc
+
+
+def _taskcard():
+    return _load_module("hao_taskcard", "taskcard.py")
+
+
+def _emit_invalid_task(field, expected):
+    payload = {
+        "ok": False,
+        "exit": 2,
+        "error": "invalid_task",
+        "field": field,
+        "expected": expected,
+    }
+    print(json.dumps(payload, ensure_ascii=False))
+    globals()["_JSON_HANDLED"] = True
+    _set_error("invalid task card input")
+    return 2
+
+
+def _task_invalid_error(field, expected):
+    return _emit_invalid_task(field, expected)
+
+
+def _task_incompat_ctx_from_args(args):
+    return {
+        "feedback": getattr(args, "feedback", None),
+        "card": getattr(args, "card", None),
+        "card_fields": getattr(args, "card_fields", None),
+        "card_stdin": bool(getattr(args, "card_stdin", False)),
+        "thread": getattr(args, "thread", None),
+        "intent": getattr(args, "intent", None),
+        "ref": getattr(args, "ref", None),
+        "as_human": bool(getattr(args, "as_human", False)),
+        "wake": getattr(args, "wake", None),
+        "text_only": bool(getattr(args, "text_only", False)),
+        "classification": getattr(args, "classification", None),
+        "mode": getattr(args, "mode", None),
+    }
+
+
+def _task_incompat_check(ctx):
+    ctx = ctx if isinstance(ctx, dict) else {}
+    checks = (
+        ("--feedback", ctx.get("feedback") is not None),
+        ("--card", ctx.get("card") is not None),
+        ("-f", bool(ctx.get("card_fields"))),
+        ("--card-stdin", bool(ctx.get("card_stdin"))),
+        ("--thread", ctx.get("thread") is not None),
+        ("--intent", ctx.get("intent") is not None),
+        ("--ref", ctx.get("ref") is not None),
+        ("--as-human", bool(ctx.get("as_human"))),
+        ("--wake", ctx.get("wake") is not None),
+        ("--text-only", bool(ctx.get("text_only"))),
+        ("--classification",
+         ctx.get("classification") not in (None, "ordinary")),
+        ("--mode", ctx.get("mode") is not None),
+    )
+    for option, bad in checks:
+        if bad:
+            return _emit_invalid_task(option, _TASK_INCOMPAT_EXPECTED)
+    return None
+
+
+def _prepare_task_input(text, use_task_flag, incompat_ctx=None):
+    tc = _taskcard()
+    if use_task_flag:
+        bad = _task_incompat_check(incompat_ctx)
+        if bad is not None:
+            raise _TaskInputError(bad)
+        if text is not None:
+            raw = text
+            if not isinstance(raw, str):
+                raise _TaskInputError(
+                    _emit_invalid_task("<json>", "JSON object"))
+            if not raw.strip():
+                raise _TaskInputError(_emit_invalid_task(
+                    "<json>", "valid JSON object without duplicate keys"))
+        else:
+            try:
+                tty = bool(getattr(
+                    sys.stdin, "isatty", lambda: False)())
+            except Exception:
+                raise _TaskInputError(_emit_invalid_task(
+                    "<stdin>", "readable non-TTY JSON input"))
+            if tty:
+                raise _TaskInputError(_emit_invalid_task(
+                    "<stdin>", "non-TTY JSON input"))
+            try:
+                raw = sys.stdin.read(tc.MAX_INPUT_BYTES + 1)
+            except Exception:
+                raise _TaskInputError(_emit_invalid_task(
+                    "<stdin>", "readable non-TTY JSON input"))
+            if isinstance(raw, bytes):
+                try:
+                    raw = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise _TaskInputError(_emit_invalid_task(
+                        "<json>", "valid UTF-8 JSON object"))
+            if not isinstance(raw, str):
+                raise _TaskInputError(_emit_invalid_task(
+                    "<stdin>", "readable non-TTY JSON input"))
+        try:
+            secret_hit = bool(_boundary().scan_root_secrets(raw))
+        except Exception:
+            secret_hit = True
+        if secret_hit:
+            raise _TaskInputError(_policy_fail("E_SECRET_REF_ONLY"))
+        try:
+            parsed = tc.strict_json_loads(raw)
+            spec = tc.parse_task_spec(
+                parsed, allow_legacy_type=False).as_dict()
+        except tc.TaskSpecError as exc:
+            raise _TaskInputError(
+                _emit_invalid_task(exc.field, exc.expected))
+        except Exception:
+            raise _TaskInputError(_emit_invalid_task(
+                "<json>", "valid JSON object without duplicate keys"))
+        return spec
+    if isinstance(text, str):
+        loaded = None
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and "objective" in parsed:
+                loaded = parsed
+        except Exception:
+            loaded = None
+        if loaded is not None:
+            try:
+                spec = tc.parse_task_spec(
+                    tc.strict_json_loads(text), allow_legacy_type=True).as_dict()
+            except tc.TaskSpecError as exc:
+                raise _TaskInputError(
+                    _emit_invalid_task(exc.field, exc.expected))
+            return spec
+    return None
+
+
+def _prepare_task_input_for_args(args):
+    use_task = bool(getattr(args, "task", False))
+    if getattr(args, "protect_result", False):
+        if not use_task:
+            return _emit_invalid_task("--protect-result", "--task")
+        if getattr(args, "machine", None) is not None:
+            return _policy_fail("E_CHANNEL_DENIED")
+    text = getattr(args, "text", None)
+    try:
+        spec = _prepare_task_input(
+            text, use_task,
+            _task_incompat_ctx_from_args(args) if use_task else None)
+    except _TaskInputError as exc:
+        return exc.rc
+    if spec is not None:
+        setattr(args, "task_spec", spec)
+        setattr(args, "task_explicit", bool(use_task))
+    return None
+
+
+def _task_spec_copy(spec):
+    out = {}
+    if isinstance(spec, dict):
+        for key in ("objective", "deliverables", "acceptance",
+                    "constraints", "scope"):
+            if key not in spec:
+                continue
+            value = spec[key]
+            out[key] = list(value) if isinstance(value, list) else value
+    return out
+
+
+def _dispatch_controlled_ids(rework_meta):
+    if isinstance(rework_meta, dict):
+        ctoken = rework_meta.get("child_token")
+        csid = rework_meta.get("child_sid")
+        if (isinstance(ctoken, str)
+                and re.fullmatch(r"hao-[0-9a-f]{16}", ctoken)
+                and isinstance(csid, str)
+                and re.fullmatch(r"[0-9a-f]{12}", csid)
+                and ctoken[4:16] == csid):
+            return ctoken, csid
+    return _new_controlled_ids()
+
+
+def _rework_target_matches(snap, *, pane, label, agent_name, agent_kind,
+                           target_grant_id, session_digest, terminal_id,
+                           proc_sample, kind):
+    if not isinstance(snap, dict):
+        return False
+    if snap.get("record_kind") != kind:
+        return False
+    if snap.get("target_pane") != pane:
+        return False
+    if snap.get("target_label") != label:
+        return False
+    exp_name = snap.get("target_agent_name")
+    if exp_name is not None and exp_name != agent_name:
+        return False
+    exp_kind = snap.get("target_agent_kind")
+    if exp_kind is not None and exp_kind != agent_kind:
+        return False
+    if snap.get("target_grant_id") != target_grant_id:
+        return False
+    exp_sess = snap.get("target_session_digest")
+    if (not isinstance(exp_sess, str) or not exp_sess
+            or exp_sess != session_digest):
+        return False
+    exp_term = snap.get("target_terminal_id")
+    if (not isinstance(exp_term, str) or not exp_term
+            or exp_term != terminal_id):
+        return False
+    anchor = snap.get("target_anchor")
+    anchor_proc = anchor.get("process") if isinstance(anchor, dict) else None
+    if not isinstance(anchor_proc, dict):
+        return False
+    if not _process_generation_matches(anchor_proc, proc_sample):
+        return False
+    return True
+
+
+def _feedback_target_is_assignment(feedback_sid, fb_rec, led_mod):
+    if isinstance(fb_rec, dict):
+        if (fb_rec.get("task_version") == 2
+                or fb_rec.get("purpose") == "assignment"
+                or isinstance(fb_rec.get("review_claim"), dict)):
+            return True
+    try:
+        base = led_mod.state_dir()
+        if not led_mod.review_validate_base(base):
+            return False
+        if not led_mod.review_validate_by_sid_dir(base):
+            return False
+        return os.path.lexists(
+            led_mod.review_by_sid_path(base, feedback_sid))
+    except Exception:
+        return False
+
+
+def _apply_rework_card_changes(card_info, rework_meta):
+    if not rework_meta or "parent_sid" not in rework_meta or not isinstance(card_info, dict):
+        return card_info
+    changes = (rework_meta.get("changes")
+               if isinstance(rework_meta, dict) else None)
+    if not isinstance(changes, list):
+        changes = []
+    changes = [str(item) for item in changes]
+    ordered = {}
+    inserted = False
+    for key, value in card_info.items():
+        if key == "changes":
+            continue
+        ordered[key] = value
+        if key == "task_id" and not inserted:
+            ordered["changes"] = changes
+            inserted = True
+    if not inserted:
+        ordered["changes"] = changes
+    return ordered
+
+
+def _apply_rework_task_fields(fields, task_spec, task_explicit, card_id,
+                              rework_meta):
+    if rework_meta is not None and isinstance(task_spec, dict) and "parent_sid" in rework_meta:
+        fields.update({
+            "task_version": 2,
+            "purpose": "assignment",
+            "task_spec": _task_spec_copy(task_spec),
+            "root_card_id": rework_meta.get("root_card_id"),
+            "round": rework_meta.get("round"),
+            "root_sid": rework_meta.get("root_sid"),
+            "parent_sid": rework_meta.get("parent_sid"),
+            "reply_to": rework_meta.get("reply_to"),
+        })
+        policy = rework_meta.get("result_policy")
+        if isinstance(policy, str) and policy:
+            fields["result_policy"] = policy
+    elif task_explicit and isinstance(task_spec, dict):
+        fields.update({
+            "task_version": 2,
+            "purpose": "assignment",
+            "task_spec": _task_spec_copy(task_spec),
+            "root_card_id": card_id,
+            "round": 1,
+        })
+        if rework_meta and rework_meta.get("result_policy") == "private":
+            fields["result_policy"] = "private"
+    return fields
+
+
 def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None,
             strict_ledger=False, text_only=False, max_lines=None,
             classification=None, as_human=False, intent=None, ref=None,
             card=None, card_fields=None, card_stdin=False, thread=None,
-            feedback=None):
+            feedback=None, task=False, task_spec=None, task_explicit=False,
+            rework_meta=None, protect_result=False):
+    pull_state = _pull_policy_state()
+    if pull_state == "executor":
+        return _policy_fail("E_ROUTE_DENIED")
+    if pull_state == "trust_invalid":
+        return _policy_fail("E_TRUST_BINDING")
+    if pull_state == "invalid":
+        return fail(8, "ledger write failed: task policy unavailable")
+    if protect_result:
+        if not task:
+            return _emit_invalid_task("--protect-result", "--task")
+        if machine is not None:
+            return _policy_fail("E_CHANNEL_DENIED")
+        if rework_meta is not None:
+            return _policy_fail("E_ROUTE_DENIED")
+        rework_meta = {"result_policy": "private"}
+    if task:
+        incompat = {
+            "feedback": feedback,
+            "card": card,
+            "card_fields": card_fields,
+            "card_stdin": card_stdin,
+            "thread": thread,
+            "intent": intent,
+            "ref": ref,
+            "as_human": as_human,
+            "wake": wake,
+            "text_only": text_only,
+            "classification": classification,
+            "mode": mode,
+        }
+        rc_inc = _task_incompat_check(incompat)
+        if rc_inc is not None:
+            return rc_inc
+    if task or task_spec is not None or task_explicit:
+        if task_spec is None:
+            try:
+                prep_spec = _prepare_task_input(text, bool(task), None)
+            except _TaskInputError as exc:
+                return exc.rc
+            task_spec = prep_spec
+            task_explicit = bool(task_explicit or (task
+                                                   and task_spec is not None))
+        else:
+            tc = _taskcard()
+            try:
+                task_spec = tc.parse_task_spec(
+                    task_spec, allow_legacy_type=True).as_dict()
+            except tc.TaskSpecError as exc:
+                return _emit_invalid_task(exc.field, exc.expected)
+            if task:
+                task_explicit = True
+    else:
+        try:
+            prep_spec = _prepare_task_input(text, False, None)
+        except _TaskInputError as exc:
+            return exc.rc
+        if prep_spec is not None:
+            task_spec = prep_spec
+            task_explicit = False
     if max_lines is not None and max_lines < 0:
         return fail(2, "--max-lines must be 0 or a positive number")
     card_mode = card is not None
@@ -7669,7 +8742,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                              or intent is not None or ref is not None):
         return _ask_usage_error()
     if (text is None and classification is None
-            and intent is None and ref is None and not card_mode):
+            and intent is None and ref is None and not card_mode
+            and task_spec is None):
         return _ask_usage_error()
     _latch_legacy_freeze_if_present()
     _led = _load_module("hao_ledger", "ledger.py")
@@ -7682,7 +8756,12 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         hexpart = "0" + hexpart[1:]
     token = "hao-" + hexpart
     shortid = hexpart[:12]
-    boundary_session = bool(_boundary_strict_context())
+    if machine is not None and task_spec is not None:
+        if text_only or feedback is not None:
+            return _policy_fail("E_ROUTE_DENIED")
+        boundary_session = True
+    else:
+        boundary_session = bool(_boundary_strict_context())
     machine, machine_rc, machine_entries = _resolve_canonical_machine_context(
         machine, strict=boundary_session)
     if machine_rc:
@@ -7736,7 +8815,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         classification is not None or as_human or intent is not None
         or ref is not None or card_mode or card_stdin
         or card_fields is not None or thread is not None
-        or feedback is not None
+        or feedback is not None or task_explicit
+        or (machine is not None and task_spec is not None)
         or "#" in (label or ""))
     caller_label = caller_hint
     if not boundary_context and os.environ.get("HERDR_PANE_ID"):
@@ -7826,20 +8906,34 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         if bmode == "invalid":
             return _policy_fail("E_CONTRACT_INVALID")
         route_class = route.get("route_class")
+        if (task_explicit or (machine is not None and task_spec is not None)) and route_class not in (
+                "trusted_to_trusted_free", "trusted_to_untrusted_default"):
+            return _policy_fail("E_ROUTE_DENIED")
+        dispatch_text = (
+            task_spec.get("objective")
+            if isinstance(task_spec, dict)
+            and isinstance(task_spec.get("objective"), str)
+            else text)
         if route_class == "trusted_to_trusted_free":
             return _dispatch_trusted_peer_controlled(
-                pane, label, machine, role, tier, token, shortid, text,
-                caller, wait, timeout, max_lines, mode=mode, wake=wake,
-                as_human=as_human, classification=classification,
-                intent=intent, ref=ref, card=None, text_only=text_only,
-                workspace=pane_workspace, feedback=feedback)
+                pane, label, machine, role, tier, token, shortid,
+                dispatch_text, caller, wait, timeout, max_lines, mode=mode,
+                wake=wake, as_human=as_human,
+                classification=classification, intent=intent, ref=ref,
+                card=None, text_only=text_only,
+                workspace=pane_workspace, feedback=feedback,
+                task_spec=task_spec, task_explicit=task_explicit,
+                rework_meta=rework_meta)
         if route_class == "trusted_to_untrusted_default":
             return _dispatch_cross_tier_controlled(
-                pane, label, machine, role, tier, token, shortid, text,
-                caller, wait, timeout, max_lines, mode=mode, wake=wake,
-                as_human=as_human, classification=classification,
-                intent=intent, ref=ref, card=None, text_only=text_only,
-                workspace=pane_workspace, feedback=feedback)
+                pane, label, machine, role, tier, token, shortid,
+                dispatch_text, caller, wait, timeout, max_lines, mode=mode,
+                wake=wake, as_human=as_human,
+                classification=classification, intent=intent, ref=ref,
+                card=None, text_only=text_only,
+                workspace=pane_workspace, feedback=feedback,
+                task_spec=task_spec, task_explicit=task_explicit,
+                rework_meta=rework_meta)
         if feedback is not None:
             return _policy_fail("E_ROUTE_DENIED")
         if wake:
@@ -7887,6 +8981,8 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return _policy_fail(wake_code)
         if _wake_rc:
             return _wake_rc
+    if text is None and isinstance(task_spec, dict):
+        text = task_spec.get("objective")
     if text is None:
         return _ask_usage_error()
     peer_card = None
@@ -8280,6 +9376,16 @@ def _cancel_controlled(shortid, rec, emit_json=True, state_out=None):
     caller, deny = _controlled_cancel_identity(rec)
     if deny:
         return _policy_fail(deny)
+    if (rec.get("receipt_version") == 2
+            and rec.get("record_kind") == "trusted_peer"
+            and rec.get("status") == "running"):
+        remote_rc = _pull_cancel_remote(rec)
+        if remote_rc == 6:
+            return fail(6, f"task {shortid} is already done")
+        if remote_rc == 8:
+            return _pull_confirm_unknown()
+        if remote_rc != 0:
+            return _pull_error(_pull_module().PullError(11))
     try:
         with _trust_mutation_lock():
             caller2, deny2 = _controlled_cancel_identity(
@@ -8311,10 +9417,12 @@ def _cancel_controlled(shortid, rec, emit_json=True, state_out=None):
                 return fail(exc.exit_code, "task ledger unavailable")
     except (_TrustLockBusy, _TrustLockUnavailable) as exc:
         return _trust_lock_fail(exc)
-    if cancel_changed and rec.get("receipt_version") == 1:
+    if cancel_changed:
         try:
             _led.release_receipt_occupancy(
-                rec.get("machine") or rec.get("target_machine"),
+                rec.get("machine") or rec.get("target_machine")
+                or getattr(_led, "LOCAL_SEAT_MACHINE_KEY",
+                           "local-seat-internal"),
                 rec.get("target_pane") or rec.get("target"), shortid)
         except Exception:
             pass
@@ -8895,6 +10003,17 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                     print(_TRUST_BINDING_MESSAGES["changed"],
                           file=sys.stderr)
                     return _policy_fail("E_TRUST_AUTHORITY")
+        for _sid, _rec in candidates:
+            if (_rec.get("receipt_version") == 2
+                    and _rec.get("record_kind") == "trusted_peer"
+                    and _rec.get("status") == "running"):
+                remote_rc = _pull_cancel_remote(_rec)
+                if remote_rc == 6:
+                    return fail(6, f"task {_sid} is already done")
+                if remote_rc == 8:
+                    return _pull_confirm_unknown()
+                if remote_rc != 0:
+                    return _pull_error(_pull_module().PullError(11))
     kill_set = set(kill_pids)
     for p in leftovers:
         p["will_end"] = p["pid"] in kill_set
@@ -8939,11 +10058,15 @@ def cmd_stop(target, dry_run=False, machine=None, waits=False, orphans=False):
                 else:
                     if (isinstance(stop_res, dict)
                             and stop_res.get("changed") is True
-                            and _rec.get("receipt_version") == 1):
+                            and _rec.get("record_kind") in (
+                                "trusted_peer", "cross_tier_downlink")):
                         try:
                             _stop_led_mod.release_receipt_occupancy(
                                 _rec.get("machine")
-                                or _rec.get("target_machine"),
+                                or _rec.get("target_machine")
+                                or getattr(_stop_led_mod,
+                                           "LOCAL_SEAT_MACHINE_KEY",
+                                           "local-seat-internal"),
                                 _rec.get("target_pane")
                                 or _rec.get("target"), sid)
                         except Exception:
@@ -9358,6 +10481,8 @@ def _status_tasks(pane, agent_status=None, machine=None,
         status = rec.get("status")
         shortid = fn[:-5]
         if status == "running":
+            if led._controlled_expired_running(rec, now=now):
+                continue
             age = int(max(0, now - (rec.get("updated") or 0)))
             item = {"shortid": shortid, "age_s": age,
                     "suspected_missing_done": agent_status in ("idle", "done")}
@@ -9737,8 +10862,9 @@ def _status_communication(pane, label, machine, caller_probe, info_binding,
                 binding = _status_binding_fields(
                     pane, pane_obj, agent_obj, machine, None).get("binding")
             except Exception:
-                binding = "invalid"
-        if binding != "active":
+                binding = None
+        if binding in ("absent", "unbound", "cleanup", "changed",
+                       "suspended"):
             revoked = _target_binding_revoked(led, pane, machine)
             if revoked is True:
                 base_reason, base_side = "revoked", "target"
@@ -9749,6 +10875,9 @@ def _status_communication(pane, label, machine, caller_probe, info_binding,
                 base_reason, base_side = "session_changed", "target"
             else:
                 base_reason, base_side = "target_unbound", "target"
+        elif binding != "active":
+            base_reason, base_side = "unverified", "target"
+            comm["evidence"] = "unverified"
     if base_reason is not None:
         comm.update({
             "can_say": False, "can_ask": False,
@@ -9998,6 +11127,28 @@ def _sanitize_status_trust_info(info):
     return _sanitize_status_trust_value(info)
 
 
+def _task_pull_status_summary(machine=None):
+    try:
+        summary = _pull_module().local_config_summary(globals(), machine)
+    except Exception:
+        summary = None
+    if not isinstance(summary, dict):
+        return {"state": "invalid", "configured": False,
+                "end_to_end": "unverified", "reason": "invalid_pull_config"}
+    state = summary.get("state")
+    reason = summary.get("reason")
+    if state not in ("not_configured", "invalid", "configured_unverified"):
+        state, reason = "invalid", "invalid_pull_config"
+    if (not isinstance(reason, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", reason)):
+        reason = {"not_configured": "no_pull_config",
+                  "configured_unverified": "local_config_unprobed"}.get(
+                      state, "invalid_pull_config")
+    return {"state": state,
+            "configured": state == "configured_unverified",
+            "end_to_end": "unverified", "reason": reason}
+
+
 def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     if not target and machine:
         return fail(2, "target required when --machine is set")
@@ -10200,6 +11351,7 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
             info["communication"] = _status_communication(
                 pane, label, machine, diag_probe, info.get("binding"),
                 pane_obj=pane_obj, agent_obj=ag)
+            info["task_pull"] = _task_pull_status_summary(machine)
         else:
             clabel = (diag_probe.get("label")
                       if isinstance(diag_probe, dict) else "")
@@ -10209,12 +11361,32 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                     and (cparsed.get("trust_marker") == "trusted"
                          or diag_probe.get("kind") in (
                              "trusted_coordinator", "trusted_handler"))):
+                if (info["trust_state"] == "active"
+                        and info["trust_marker"] == "trusted"):
+                    try:
+                        internal_binding = _status_binding_fields(
+                            pane, pane_obj, ag, machine,
+                            machine_entries).get("binding")
+                    except Exception:
+                        internal_binding = None
+                else:
+                    internal_binding = "absent"
                 info["communication"] = _status_communication(
-                    pane, label, machine, diag_probe, None,
+                    pane, label, machine, diag_probe, internal_binding,
                     pane_obj=pane_obj, agent_obj=ag)
+                info["task_pull"] = _task_pull_status_summary(machine)
     s_info = info
     if show_trust:
         s_info = _sanitize_status_trust_info(info)
+    if not text_mode:
+        try:
+            _status_led = _load_module("hao_ledger", "ledger.py")
+            _review_summary = _status_review_summary(_status_led)
+        except Exception:
+            _review_summary = None
+        if _review_summary:
+            s_info = dict(s_info)
+            s_info["review"] = _review_summary
     if _JSON_OUTPUT and not text_mode:
         s_info["ok"] = True
     if text_mode:
@@ -10253,6 +11425,10 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
                     f"ask={str(c['can_ask']).lower()} ({c['ask_reason']}) "
                     f"repair_side={c['repair_side']} "
                     f"mode={c['mode']} route={c['route']}")
+            if "task_pull" in s_info:
+                t = s_info["task_pull"]
+                print(f"task_pull: {t['state']} ({t['reason']}) "
+                      f"end_to_end={t['end_to_end']}")
             if "legacy_review" in s_info:
                 print(f"legacy_review: {s_info['legacy_review']}")
             tasks = s_info.get("tasks") or {
@@ -10306,6 +11482,8 @@ def cmd_status(target, text_mode=False, machine=None, show_trust=False):
     return 0
 
 def cmd_say(target, text, strict=False, machine=None, classification=None):
+    if _pull_restricted():
+        return _policy_fail("E_ROUTE_DENIED")
     if not target and machine:
         return fail(2, "target required when --machine is set")
     boundary_session = bool(_boundary_strict_context())
@@ -10375,6 +11553,17 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                 boundary_needed = True
     peer_say = False
     if boundary_needed:
+        canonical_machine, machine_rc, machine_entries = \
+            _resolve_canonical_machine_context(machine, strict=False)
+        if machine_rc:
+            return machine_rc
+        if machine is not None and isinstance(machine_entries, list):
+            enabled_ids = {pid for pid, _lbl in machine_entries}
+            if canonical_machine not in enabled_ids:
+                return fail(
+                    8,
+                    "herdr machine selector did not match one enabled profile")
+        machine = canonical_machine
         caller = _caller_actor(strict=boundary_session)
         if boundary_session and caller.get("unverified"):
             return _policy_fail("E_CALLER_UNKNOWN")
@@ -10543,6 +11732,8 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
     if file:
         if allow_any_path:
             rp_file = os.path.realpath(os.path.abspath(file))
+            if ".private-results" in rp_file.split(os.sep):
+                return _policy_fail("E_ROUTE_DENIED")
             state_real = os.path.realpath(_led.state_dir())
             if rp_file.startswith(state_real + os.sep):
                 rel_parts = os.path.relpath(rp_file, state_real).split(os.sep)
@@ -10558,8 +11749,8 @@ def cmd_result(shortid, target=None, file=None, allow_any_path=False):
                 fd = os.open(rp_file,
                              os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
                 st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode):
-                    raise OSError("result path is not a regular file")
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    raise OSError("result path is not an unlinked regular file")
                 fh = os.fdopen(fd, "rb")
                 fd = None
                 with fh:
@@ -10945,8 +12136,1405 @@ _JSON_OUTPUT = False
 
 _JSON_HANDLED = False
 
+_REVIEW_STATES = ("pending_review", "accepted", "rework_requested")
+_REVIEW_STDERR = {
+    "invalid_review": "invalid review input",
+    "not_found": "task not found",
+    "policy_blocked": "policy blocked",
+    "review_incomplete": "review incomplete",
+    "reviewer_mismatch": "designated reviewer mismatch",
+    "review_already_decided": "review already decided",
+    "superseded_round": "review round superseded",
+    "review_not_ready": "review not ready",
+    "review_in_progress": "review in progress",
+    "rework_in_progress": "rework already in progress",
+    "rework_pending_verification": "rework delivery pending verification",
+    "rework_dispatch_failed": "rework dispatch failed",
+    "review_store_unavailable": "review store unavailable",
+    "review_busy": "review store busy",
+}
+
+
+def _review_mod():
+    return _load_module("hao_review", "review.py")
+
+
+def _review_emit(payload):
+    print(json.dumps(payload, ensure_ascii=False))
+    globals()["_JSON_HANDLED"] = True
+    return 0
+
+
+def _review_error(rc, error, field=None, expected=None, shortid=None):
+    payload = {"ok": False, "exit": rc, "error": error}
+    if field is not None:
+        payload["field"] = field
+    if expected is not None:
+        payload["expected"] = expected
+    if shortid is not None:
+        payload["shortid"] = shortid
+    print(json.dumps(payload, ensure_ascii=False))
+    globals()["_JSON_HANDLED"] = True
+    _set_error(_REVIEW_STDERR.get(error, "review failed"))
+    return rc
+
+
+def _review_error_spec(spec):
+    return _review_error(spec.get("rc", 8), spec.get("error",
+                                                     "review_failed"),
+                         shortid=spec.get("shortid"))
+
+
+def _review_ctrl_error(exc):
+    if getattr(exc, "reason", "") == "review_lock_busy":
+        return _review_error(6, "review_busy")
+    return _review_error(8, "review_store_unavailable")
+
+
+def _review_task_record_read(t_dir, sid):
+    path = os.path.join(t_dir, sid + ".json")
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600
+                or fst.st_size > 2 * 1024 * 1024):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(2 * 1024 * 1024 + 1)
+    except Exception:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        return None
+    if len(raw) > 2 * 1024 * 1024:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _review_task_status(t_dir, sid):
+    rec = _review_task_record_read(t_dir, sid)
+    if rec is None:
+        exists = os.path.lexists(os.path.join(t_dir, sid + ".json"))
+        return exists, None
+    status = rec.get("status")
+    return True, status if isinstance(status, str) else None
+
+
+def _review_record_valid(rec, sid, root_sid, t_dir=None):
+    if not isinstance(rec, dict):
+        return False
+    if rec.get("schema") != "hao-review-v1":
+        return False
+    if (isinstance(rec.get("snapshot_version"), bool)
+            or rec.get("snapshot_version") != 1):
+        return False
+    if rec.get("sid") != sid or rec.get("root_sid") != root_sid:
+        return False
+    if rec.get("claim_state") not in ("pending", "claimed"):
+        return False
+    claimed_at = rec.get("claimed_at")
+    if rec.get("claim_state") == "claimed":
+        if (isinstance(claimed_at, bool)
+                or not isinstance(claimed_at, (int, float))):
+            return False
+    elif (claimed_at is not None
+          and (isinstance(claimed_at, bool)
+               or not isinstance(claimed_at, (int, float)))):
+        return False
+    for key in ("card_id", "root_card_id", "caller_pane",
+                "caller_grant_id", "target_pane", "target_label",
+                "target_agent_name", "target_agent_kind",
+                "target_session_digest", "target_terminal_id"):
+        value = rec.get(key)
+        if not isinstance(value, str) or not value:
+            return False
+    if rec.get("record_kind") not in (
+            "trusted_peer", "cross_tier_downlink"):
+        return False
+    rnd = rec.get("round")
+    if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+        return False
+    parent = rec.get("parent_sid")
+    if (parent is not None
+            and (not isinstance(parent, str)
+                 or not re.fullmatch(r"[0-9a-f]{12}", parent))):
+        return False
+    spec = rec.get("task_spec")
+    if not isinstance(spec, dict):
+        return False
+    try:
+        _taskcard().parse_task_spec(spec, allow_legacy_type=False)
+    except Exception:
+        return False
+    if not isinstance(rec.get("caller_anchor"), dict):
+        return False
+    anchor = rec.get("target_anchor")
+    if (not isinstance(anchor, dict)
+            or not isinstance(anchor.get("process"), dict)):
+        return False
+    domain = rec.get("domain_id")
+    if (not isinstance(domain, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", domain)):
+        return False
+    if "designated_reviewer" not in rec or "history" not in rec:
+        return False
+    if rec.get("designated_reviewer") is not None and not _safe_review_token(
+            rec.get("designated_reviewer")):
+        return False
+    if not isinstance(rec.get("history"), list):
+        return False
+    if rec.get("review_state") not in _REVIEW_STATES:
+        return False
+    led = _load_module("hao_ledger", "ledger.py")
+    try:
+        if any(key not in rec for key in led._REVIEW_SNAPSHOT_KEYS):
+            return False
+        if (not isinstance(rec.get("t_dir_hash"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}",
+                                    rec.get("t_dir_hash"))):
+            return False
+        if (not isinstance(rec.get("snapshot_digest"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}",
+                                    rec.get("snapshot_digest"))):
+            return False
+        if rec.get("snapshot_digest") != led.review_snapshot_digest(rec):
+            return False
+        if t_dir is not None:
+            if rec.get("t_dir_hash") != led.review_t_dir_hash(t_dir):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def _review_state_valid(state, root_sid):
+    if not isinstance(state, dict):
+        return False
+    if state.get("version") != 1 or state.get("root_sid") != root_sid:
+        return False
+    latest = state.get("latest_sid")
+    if (not isinstance(latest, str)
+            or not re.fullmatch(r"[0-9a-f]{12}", latest)):
+        return False
+    rnd = state.get("round")
+    if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+        return False
+    return state.get("review_state") in _REVIEW_STATES
+
+
+def _review_load_ctx(sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    t_dir = led.state_dir()
+    try:
+        if not led.review_validate_base(t_dir):
+            return None, _review_error(3, "not_found")
+        if not led.review_validate_by_sid_dir(t_dir):
+            return None, _review_error(3, "not_found")
+        ptr = led.review_read_json(led.review_by_sid_path(t_dir, sid))
+    except led.ControlledTransitionError:
+        return None, _review_error(8, "review_store_unavailable")
+    except Exception:
+        return None, _review_error(8, "review_store_unavailable")
+    if ptr is None:
+        return None, _review_error(3, "not_found")
+    if (not isinstance(ptr, dict)
+            or set(ptr.keys()) != {"root_sid", "sid"}
+            or ptr.get("sid") != sid):
+        return None, _review_error(8, "review_store_unavailable")
+    root_sid = ptr.get("root_sid")
+    if (not isinstance(root_sid, str)
+            or not re.fullmatch(r"[0-9a-f]{12}", root_sid)):
+        return None, _review_error(8, "review_store_unavailable")
+    try:
+        if not led.review_validate_root_dir(t_dir, root_sid):
+            return None, _review_error(8, "review_store_unavailable")
+        rec = led.review_read_json(
+            led.review_round_path(t_dir, root_sid, sid))
+        state = led.review_read_json(led.review_state_path(t_dir, root_sid))
+    except led.ControlledTransitionError:
+        return None, _review_error(8, "review_store_unavailable")
+    except Exception:
+        return None, _review_error(8, "review_store_unavailable")
+    if rec is None:
+        return None, _review_error(8, "review_store_unavailable")
+    if not _review_record_valid(rec, sid, root_sid, t_dir):
+        return None, _review_error(8, "review_store_unavailable")
+    if state is None or not _review_state_valid(state, root_sid):
+        return None, _review_error(8, "review_store_unavailable")
+    o_rec = _review_task_record_read(t_dir, sid)
+    if not isinstance(o_rec, dict) or o_rec.get("status") != "consumed":
+        if rec.get("claim_state") == "pending":
+            return None, _review_error(3, "not_found")
+        return None, _review_error(6, "review_not_ready")
+    if (rec.get("claim_state") == "pending"
+            and not isinstance(o_rec.get("review_claim"), dict)):
+        return None, _review_error(3, "not_found")
+    try:
+        evidence = led.review_claim_verify_loaded(t_dir, sid, rec, o_rec)
+    except led.ControlledTransitionError:
+        if rec.get("claim_state") == "pending":
+            return None, _review_error(3, "not_found")
+        return None, _review_error(8, "review_store_unavailable")
+    except Exception:
+        return None, _review_error(8, "review_store_unavailable")
+    return {"t_dir": t_dir, "root_sid": root_sid, "rec": rec,
+            "state": state, "claim_evidence": evidence}, None
+
+
+def _review_authorize(rec, in_trust_lock=False, emit=True):
+    def _deny():
+        if emit:
+            return _review_error(11, "policy_blocked")
+        return 11
+
+    if (rec.get("caller_pane") == rec.get("target_pane")
+            and rec.get("caller_machine")
+            == (rec.get("target_machine")
+                if rec.get("target_machine") is not None
+                else rec.get("machine"))):
+        return _deny()
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        current = led.trust_domain_id()
+    except Exception:
+        return _deny()
+    if (not isinstance(current, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", current)
+            or current != rec.get("domain_id")):
+        return _deny()
+    env_pane = os.environ.get("HERDR_PANE_ID")
+    if env_pane and env_pane != rec.get("caller_pane"):
+        return _deny()
+    caller, err = _controlled_caller_check(rec,
+                                           in_trust_lock=in_trust_lock)
+    if err is not None or not isinstance(caller, dict):
+        return _deny()
+    if caller.get("kind") != "trusted_coordinator":
+        return _deny()
+    return None
+
+
+def _review_read_input(action, rec):
+    rv = _review_mod()
+    try:
+        tty = bool(getattr(sys.stdin, "isatty", lambda: False)())
+    except Exception:
+        tty = False
+    if tty:
+        return None, _review_error(2, "invalid_review", field="stdin",
+                                   expected="non-TTY JSON")
+    try:
+        raw = sys.stdin.read(rv.MAX_INPUT_BYTES + 1)
+    except Exception:
+        return None, _review_error(2, "invalid_review", field="stdin",
+                                   expected="non-TTY JSON")
+    raw_text = raw
+    if isinstance(raw_text, bytes):
+        try:
+            raw_text = raw_text.decode("utf-8")
+        except Exception:
+            raw_text = None
+    b = _boundary()
+    if isinstance(raw_text, str):
+        try:
+            if b.scan_root_secrets(raw_text):
+                return None, _review_error(11, "policy_blocked")
+        except Exception:
+            return None, _review_error(11, "policy_blocked")
+    try:
+        obj = rv.strict_review_loads(raw)
+    except rv.ReviewInputError as exc:
+        return None, _review_error(2, "invalid_review", field=exc.field,
+                                   expected=exc.expected)
+    except Exception:
+        return None, _review_error(2, "invalid_review", field="<json>",
+                                   expected="valid JSON object")
+    try:
+        norm = rv.parse_review_input(obj, rec.get("task_spec") or {},
+                                     action)
+    except rv.ReviewInputError as exc:
+        return None, _review_error(2, "invalid_review", field=exc.field,
+                                   expected=exc.expected)
+    except Exception:
+        return None, _review_error(2, "invalid_review", field="<json>",
+                                   expected="valid JSON object")
+    to_scan = []
+    for check in norm.get("checks", []):
+        if isinstance(check.get("note"), str):
+            to_scan.append(check["note"])
+        if isinstance(check.get("evidence_ref"), str):
+            to_scan.append(check["evidence_ref"])
+    for key in ("reason", "reviewer", "opinion_ref"):
+        if isinstance(norm.get(key), str):
+            to_scan.append(norm[key])
+    try:
+        for text in to_scan:
+            if b.scan_root_secrets(text):
+                return None, _review_error(11, "policy_blocked")
+    except Exception:
+        return None, _review_error(11, "policy_blocked")
+    return norm, None
+
+
+def _review_read_locked(t_dir, root_sid, sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    rec = led.review_read_json(led.review_round_path(t_dir, root_sid, sid))
+    state = led.review_read_json(led.review_state_path(t_dir, root_sid))
+    if (not _review_record_valid(rec, sid, root_sid)
+            or not _review_state_valid(state, root_sid)):
+        raise led.ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "review_store")
+    return rec, state
+
+
+def _review_precheck(t_dir, sid, rec, state):
+    if state.get("latest_sid") != sid:
+        return {"rc": 6, "error": "superseded_round"}
+    exists, status = _review_task_status(t_dir, sid)
+    if exists and status != "consumed":
+        return {"rc": 6, "error": "review_not_ready"}
+    return None
+
+
+_REWORK_RES_RE = re.compile(
+    r"rework-([0-9a-f]{64})(?:-([0-9a-f]{12}))?\.json")
+
+
+def _review_rework_paths(t_dir, root_sid, digest, sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    root_dir = led.review_root_dir(t_dir, root_sid)
+    legacy = led.review_rework_path(t_dir, root_sid, digest)
+    owned = os.path.join(root_dir, f"rework-{digest}-{sid}.json")
+    return legacy, owned
+
+
+def _review_find_reservation(t_dir, root_sid, digest, sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    legacy, owned = _review_rework_paths(t_dir, root_sid, digest, sid)
+    for path in (legacy, owned):
+        if not os.path.lexists(path):
+            continue
+        res = led.review_read_json(path)
+        if not isinstance(res, dict):
+            raise led.ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "review_store")
+        if res.get("parent_sid") == sid:
+            return path, res
+        if path == owned:
+            raise led.ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "review_store")
+    return None, None
+
+
+def _review_reservation_write_path(t_dir, root_sid, digest, sid):
+    legacy, owned = _review_rework_paths(t_dir, root_sid, digest, sid)
+    if not os.path.lexists(legacy):
+        return legacy
+    return owned
+
+
+def _review_res_active(t_dir, root_sid, parent_sid, ignore_digest=None):
+    led = _load_module("hao_ledger", "ledger.py")
+    root_dir = led.review_root_dir(t_dir, root_sid)
+    try:
+        names = sorted(os.listdir(root_dir))
+    except OSError as exc:
+        raise led.ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "review_store") from exc
+    for fn in names:
+        match = _REWORK_RES_RE.fullmatch(fn)
+        if not match:
+            continue
+        digest = match.group(1)
+        if ignore_digest is not None and digest == ignore_digest:
+            continue
+        res = led.review_read_json(os.path.join(root_dir, fn))
+        if res is None:
+            continue
+        if not isinstance(res, dict):
+            raise led.ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "review_store")
+        if res.get("parent_sid") != parent_sid:
+            continue
+        status = res.get("status")
+        if status == "reserved":
+            return {"kind": "reserved", "digest": digest}
+        if status == "pending_verification":
+            child = res.get("child_sid")
+            child = (child if isinstance(child, str)
+                     and re.fullmatch(r"[0-9a-f]{12}", child) else None)
+            return {"kind": "pending", "digest": digest,
+                    "child_sid": child}
+        if status in ("completed", "failed"):
+            continue
+        raise led.ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "review_store")
+    return None
+
+
+def _review_res_error(active):
+    if active.get("kind") == "pending":
+        spec = {"rc": 6, "error": "rework_pending_verification"}
+        if active.get("child_sid"):
+            spec["shortid"] = active["child_sid"]
+        return spec
+    return {"rc": 6, "error": "rework_in_progress"}
+
+
+def _review_history_with(rec, entry):
+    hist = rec.get("history")
+    if isinstance(hist, list):
+        out = json.loads(json.dumps(hist, ensure_ascii=False))
+    else:
+        out = []
+    out.append(entry)
+    return out
+
+
+def _review_has_rework_entry(rec, child_sid):
+    hist = rec.get("history")
+    if not isinstance(hist, list):
+        return False
+    for entry in hist:
+        if (isinstance(entry, dict) and entry.get("action") == "rework"
+                and entry.get("rework_shortid") == child_sid):
+            return True
+    return False
+
+
+def _review_rework_rec_merge(rec, norm, digest, new_round, child_sid, now):
+    newrec = dict(rec)
+    newrec["checks"] = json.loads(json.dumps(norm["checks"],
+                                             ensure_ascii=False))
+    for key in ("reviewer", "opinion_ref", "reason"):
+        if key in norm:
+            newrec[key] = norm[key]
+    newrec["review_state"] = "rework_requested"
+    newrec["rework_shortid"] = child_sid
+    newrec["last_rework_digest"] = digest
+    newrec["last_decision_digest"] = digest
+    newrec["decision_digest"] = digest
+    newrec["last_digest"] = digest
+    newrec["updated_at"] = now
+    if not _review_has_rework_entry(rec, child_sid):
+        entry = {
+            "action": "rework",
+            "at": now,
+            "checks": json.loads(json.dumps(norm["checks"],
+                                            ensure_ascii=False)),
+            "reason": norm.get("reason"),
+            "reviewer": norm.get("reviewer"),
+            "opinion_ref": norm.get("opinion_ref"),
+            "designated_reviewer": rec.get("designated_reviewer"),
+            "failed_items": [c["id"] for c in norm["checks"]
+                             if c["state"] != "verified"],
+            "decision_digest": digest,
+            "rework_shortid": child_sid,
+            "round": new_round,
+        }
+        newrec["history"] = _review_history_with(rec, entry)
+    return newrec
+
+
+def _review_completed_rework(t_dir, root_sid, parent_sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    root_dir = led.review_root_dir(t_dir, root_sid)
+    try:
+        names = sorted(os.listdir(root_dir))
+    except OSError:
+        return None
+    for fn in names:
+        if not _REWORK_RES_RE.fullmatch(fn):
+            continue
+        try:
+            res = led.review_read_json(os.path.join(root_dir, fn))
+        except Exception:
+            continue
+        if (isinstance(res, dict) and res.get("status") == "completed"
+                and res.get("parent_sid") == parent_sid):
+            return res
+    return None
+
+
+def _review_show(ctx):
+    try:
+        rec = ctx["rec"]
+        state = ctx["state"]
+        pub = _review_mod().public_review_dict(rec)
+        pub["overall_review_state"] = state.get("review_state")
+        pub["latest_sid"] = state.get("latest_sid")
+        _exists, status = _review_task_status(ctx["t_dir"], rec.get("sid"))
+        pub["task_status"] = status if status else "unknown"
+        return _review_emit(pub)
+    except Exception:
+        return _review_error(8, "review_store_unavailable")
+
+
+def _review_hold(t_dir, root_sid, sid, rec0, norm, digest):
+    led = _load_module("hao_ledger", "ledger.py")
+    rv = _review_mod()
+    outcome = None
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec0, in_trust_lock=True,
+                                 emit=False) is not None:
+                return _review_error(11, "policy_blocked")
+            led.review_ensure_dirs(t_dir, root_sid)
+            with led.review_root_lock(t_dir, root_sid):
+                rec2, st2 = _review_read_locked(t_dir, root_sid, sid)
+                err = _review_precheck(t_dir, sid, rec2, st2)
+                completed = _review_completed_rework(
+                    t_dir, root_sid, sid)
+                if err is not None:
+                    outcome = err
+                elif completed is not None:
+                    outcome = {"rc": 6, "error": "superseded_round"}
+                else:
+                    active = _review_res_active(t_dir, root_sid, sid)
+                    if active is not None:
+                        outcome = _review_res_error(active)
+                    elif rec2.get("review_state") in (
+                            "accepted", "rework_requested"):
+                        outcome = {"rc": 6,
+                                   "error": "review_already_decided"}
+                    else:
+                        existing = rec2.get("designated_reviewer")
+                        in_reviewer = norm.get("reviewer")
+                        if (in_reviewer is not None and existing is not None
+                                and existing != in_reviewer):
+                            outcome = {"rc": 6, "error": "reviewer_mismatch"}
+                        else:
+                            now = time.time()
+                            newrec = dict(rec2)
+                            if (in_reviewer is not None
+                                    and existing is None):
+                                newrec["designated_reviewer"] = in_reviewer
+                            for key in ("reviewer", "opinion_ref", "reason"):
+                                if key in norm:
+                                    newrec[key] = norm[key]
+                            newrec["checks"] = norm["checks"]
+                            newrec["review_state"] = "pending_review"
+                            newrec["last_hold_digest"] = digest
+                            newrec["last_digest"] = digest
+                            newrec["decision_digest"] = digest
+                            newrec["updated_at"] = now
+                            entry = {
+                                "action": "hold",
+                                "at": now,
+                                "checks": json.loads(json.dumps(
+                                    norm["checks"], ensure_ascii=False)),
+                                "reason": norm.get("reason"),
+                                "reviewer": newrec.get("reviewer"),
+                                "opinion_ref": newrec.get("opinion_ref"),
+                                "designated_reviewer": newrec.get(
+                                    "designated_reviewer"),
+                                "decision_digest": digest,
+                            }
+                            newrec["history"] = _review_history_with(
+                                rec2, entry)
+                            newst = dict(st2)
+                            newst["review_state"] = "pending_review"
+                            led.review_write_atomic(
+                                led.review_round_path(t_dir, root_sid, sid),
+                                newrec)
+                            led.review_write_atomic(
+                                led.review_state_path(t_dir, root_sid),
+                                newst)
+                            outcome = {"ok": newrec}
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    except OSError:
+        return _review_error(8, "review_store_unavailable")
+    if "ok" in (outcome or {}):
+        pub = rv.public_review_dict(outcome["ok"])
+        pub["held"] = True
+        return _review_emit(pub)
+    return _review_error_spec(outcome or {"rc": 8,
+                                          "error": "review_store_unavailable"})
+
+
+def _review_accept(t_dir, root_sid, sid, rec0, norm, digest):
+    led = _load_module("hao_ledger", "ledger.py")
+    rv = _review_mod()
+    outcome = None
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec0, in_trust_lock=True,
+                                 emit=False) is not None:
+                return _review_error(11, "policy_blocked")
+            led.review_ensure_dirs(t_dir, root_sid)
+            with led.review_root_lock(t_dir, root_sid):
+                rec2, st2 = _review_read_locked(t_dir, root_sid, sid)
+                err = _review_precheck(t_dir, sid, rec2, st2)
+                completed = _review_completed_rework(
+                    t_dir, root_sid, sid)
+                if err is not None:
+                    outcome = {"error": err}
+                elif completed is not None:
+                    outcome = {"error": {
+                        "rc": 6, "error": "superseded_round"}}
+                else:
+                    active = _review_res_active(t_dir, root_sid, sid)
+                    if active is not None:
+                        outcome = {"error": _review_res_error(active)}
+                    elif rec2.get("review_state") == "accepted":
+                        if rec2.get("last_decision_digest") == digest:
+                            outcome = {"ok": rec2, "already": True}
+                        else:
+                            outcome = {"error": {
+                                "rc": 6,
+                                "error": "review_already_decided"}}
+                    elif rec2.get("review_state") == "rework_requested":
+                        outcome = {"error": {
+                            "rc": 6, "error": "review_already_decided"}}
+                    else:
+                        incomplete = any(
+                            c.get("state") != "verified"
+                            or not c.get("evidence_ref")
+                            for c in norm["checks"])
+                        designated = rec2.get("designated_reviewer")
+                        gate_bad = False
+                        if designated is not None:
+                            opinion = norm.get("opinion_ref")
+                            if (norm.get("reviewer") != designated
+                                    or not isinstance(opinion, str)
+                                    or not opinion):
+                                gate_bad = True
+                        if incomplete or gate_bad:
+                            outcome = {"error": {
+                                "rc": 6, "error": "review_incomplete"}}
+                        else:
+                            now = time.time()
+                            newrec = dict(rec2)
+                            newrec["checks"] = json.loads(json.dumps(
+                                norm["checks"], ensure_ascii=False))
+                            for key in ("reviewer", "opinion_ref", "reason"):
+                                if key in norm:
+                                    newrec[key] = norm[key]
+                            newrec["review_state"] = "accepted"
+                            newrec["accepted_at"] = now
+                            newrec["updated_at"] = now
+                            newrec["last_decision_digest"] = digest
+                            newrec["decision_digest"] = digest
+                            newrec["last_digest"] = digest
+                            entry = {
+                                "action": "accept",
+                                "at": now,
+                                "accepted_at": now,
+                                "checks": json.loads(json.dumps(
+                                    norm["checks"], ensure_ascii=False)),
+                                "reason": newrec.get("reason"),
+                                "reviewer": newrec.get("reviewer"),
+                                "opinion_ref": newrec.get("opinion_ref"),
+                                "designated_reviewer": newrec.get(
+                                    "designated_reviewer"),
+                                "decision_digest": digest,
+                            }
+                            newrec["history"] = _review_history_with(
+                                rec2, entry)
+                            newst = dict(st2)
+                            newst["review_state"] = "accepted"
+                            led.review_write_atomic(
+                                led.review_round_path(t_dir, root_sid, sid),
+                                newrec)
+                            led.review_write_atomic(
+                                led.review_state_path(t_dir, root_sid),
+                                newst)
+                            outcome = {"ok": newrec, "accepted": True}
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    except OSError:
+        return _review_error(8, "review_store_unavailable")
+    if "ok" in (outcome or {}):
+        pub = rv.public_review_dict(outcome["ok"])
+        if outcome.get("accepted"):
+            pub["accepted"] = True
+        if outcome.get("already"):
+            pub["already"] = True
+        return _review_emit(pub)
+    return _review_error_spec((outcome or {}).get(
+        "error", {"rc": 8, "error": "review_store_unavailable"}))
+
+
+def _review_rework_changes(norm, spec):
+    rv = _review_mod()
+    labels = rv.acceptance_labels(spec)
+    changes = []
+    for check in norm["checks"]:
+        if check["state"] == "verified":
+            continue
+        parts = [str(check["id"]), "[" + str(check["state"]) + "]"]
+        note = check.get("note")
+        if isinstance(note, str) and note:
+            parts.append(note)
+        else:
+            label = labels.get(check["id"])
+            if isinstance(label, str) and label:
+                parts.append(label)
+        changes.append(" ".join(parts))
+    reason = norm.get("reason")
+    if isinstance(reason, str) and reason:
+        changes.append("rework: " + reason)
+    return changes
+
+
+def _review_rework_target_reject(rec):
+    if rec.get("target_machine") is not None:
+        return False
+    pane = rec.get("target_pane")
+    kind = rec.get("record_kind")
+    if kind not in ("trusted_peer", "cross_tier_downlink"):
+        return True
+    if not isinstance(pane, str) or not pane:
+        return True
+    rc_p, _out_p, err_p = run_herdr(["pane", "get", pane], None)
+    if rc_p != 0:
+        code = (_structured_herdr_error_code(err_p)
+                or _herdr_err_code(err_p))
+        if code in ("pane_not_found", "agent_not_found"):
+            return False
+        return True
+    rc_a, _out_a, err_a = run_herdr(["agent", "get", pane], None)
+    if rc_a != 0:
+        code = (_structured_herdr_error_code(err_a)
+                or _herdr_err_code(err_a))
+        if code in ("pane_not_found", "agent_not_found"):
+            return False
+        return True
+    box = {}
+    expected_grant = (rec.get("target_grant_id")
+                      if kind == "trusted_peer" else None)
+    agent_obj, t_record, err = _verify_trusted_pane(
+        pane, machine=None, expected_grant_id=expected_grant,
+        expected_label=rec.get("target_label"),
+        expected_workspace=rec.get("target_workspace"),
+        require_trusted=(kind == "trusted_peer"), read_only=True,
+        pane_obj_out=box)
+    if err is not None:
+        return True
+    pobj = box.get("pane") if isinstance(box, dict) else None
+    if _trust_identity_conflict(pobj, agent_obj):
+        return True
+    live_kind = "claude"
+    if (isinstance(agent_obj, dict)
+            and isinstance(agent_obj.get("agent"), str)
+            and agent_obj.get("agent").strip()):
+        live_kind = agent_obj.get("agent")
+    label = rec.get("target_label") or ""
+    agent_name = _controlled_agent_name(agent_obj, label, pane)
+    live_grant = (t_record.get("grant_id")
+                  if isinstance(t_record, dict)
+                  else (expected_grant if kind == "trusted_peer" else None))
+    live_proc = _target_process_binding(pane, live_kind)
+    if not isinstance(live_proc, dict):
+        return True
+    return not _rework_target_matches(
+        rec, pane=pane, label=label, agent_name=agent_name,
+        agent_kind=live_kind, target_grant_id=live_grant,
+        session_digest=_target_session_digest_from(pobj, agent_obj),
+        terminal_id=_target_terminal_id_from(pobj, agent_obj),
+        proc_sample=live_proc, kind=kind)
+
+
+def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
+    led = _load_module("hao_ledger", "ledger.py")
+    rv = _review_mod()
+    phase1 = None
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec0, in_trust_lock=True,
+                                 emit=False) is not None:
+                return _review_error(11, "policy_blocked")
+            if _review_rework_target_reject(rec0):
+                return _review_error(11, "policy_blocked")
+            led.review_ensure_dirs(t_dir, root_sid)
+            with led.review_root_lock(t_dir, root_sid):
+                rec2, st2 = _review_read_locked(t_dir, root_sid, sid)
+                res_path, existing = _review_find_reservation(
+                    t_dir, root_sid, digest, sid)
+                task_exists, task_status = _review_task_status(t_dir, sid)
+                task_bad = bool(task_exists and task_status != "consumed")
+                completed = (existing is not None
+                             and existing.get("status") == "completed")
+                if task_bad:
+                    phase1 = {"error": {"rc": 6,
+                                        "error": "review_not_ready"}}
+                elif completed:
+                    child = existing.get("child_sid")
+                    if (not isinstance(child, str)
+                            or not re.fullmatch(r"[0-9a-f]{12}", child)):
+                        raise led.ControlledTransitionError(
+                            8, "E_ROUTE_DENIED", "review_store")
+                    if (st2.get("latest_sid") == sid
+                            and (rec2.get("review_state")
+                                 != "rework_requested"
+                                 or rec2.get("rework_shortid") != child
+                                 or st2.get("round")
+                                 != existing.get("round")
+                                 or st2.get("review_state")
+                                 != "rework_requested")):
+                        now = time.time()
+                        rec_new = _review_rework_rec_merge(
+                            rec2, norm, digest, existing.get("round"),
+                            child, now)
+                        st_new = dict(st2)
+                        st_new["latest_sid"] = child
+                        st_new["round"] = existing.get("round")
+                        st_new["review_state"] = "rework_requested"
+                        led.review_write_atomic(
+                            led.review_round_path(t_dir, root_sid, sid),
+                            rec_new)
+                        led.review_write_atomic(
+                            led.review_state_path(t_dir, root_sid),
+                            st_new)
+                        rec2 = rec_new
+                    phase1 = {"replay": True, "reservation": existing,
+                              "rec": rec2}
+                elif (existing is not None
+                      and existing.get("status") == "reserved"):
+                    phase1 = {"error": {
+                        "rc": 6, "error": "rework_in_progress"}}
+                elif (existing is not None
+                      and existing.get("status") == "pending_verification"):
+                    spec = {"rc": 6,
+                            "error": "rework_pending_verification"}
+                    child = existing.get("child_sid")
+                    if (isinstance(child, str)
+                            and re.fullmatch(r"[0-9a-f]{12}", child)):
+                        spec["shortid"] = child
+                    phase1 = {"error": spec}
+                elif st2.get("latest_sid") != sid:
+                    phase1 = {"error": {"rc": 6,
+                                        "error": "superseded_round"}}
+                elif rec2.get("review_state") in (
+                        "accepted", "rework_requested"):
+                    phase1 = {"error": {"rc": 6,
+                                        "error": "review_already_decided"}}
+                else:
+                    handled = False
+                    if existing is not None:
+                        status = existing.get("status")
+                        if status == "failed":
+                            handled = False
+                        else:
+                            raise led.ControlledTransitionError(
+                                8, "E_ROUTE_DENIED", "review_store")
+                    if not handled:
+                        other_completed = _review_completed_rework(
+                            t_dir, root_sid, sid)
+                        active = _review_res_active(
+                            t_dir, root_sid, sid, ignore_digest=digest)
+                        if other_completed is not None:
+                            phase1 = {"error": {
+                                "rc": 6, "error": "superseded_round"}}
+                        elif active is not None:
+                            phase1 = {"error": _review_res_error(active)}
+                        else:
+                            now = time.time()
+                            rnd = rec2.get("round", 1)
+                            if (isinstance(rnd, bool)
+                                    or not isinstance(rnd, int)
+                                    or rnd < 1):
+                                rnd = 1
+                            new_round = rnd + 1
+                            child_token, child_sid_new = (
+                                _new_controlled_ids())
+                            write_path = (
+                                res_path if existing is not None
+                                else _review_reservation_write_path(
+                                    t_dir, root_sid, digest, sid))
+                            spec_copy = json.loads(json.dumps(
+                                rec2.get("task_spec"), ensure_ascii=False))
+                            reservation = {
+                                "schema": "hao-review-rework-v1",
+                                "status": "reserved",
+                                "digest": digest,
+                                "root_sid": root_sid,
+                                "parent_sid": sid,
+                                "round": new_round,
+                                "root_card_id": (
+                                    rec2.get("root_card_id")
+                                    or rec2.get("card_id")),
+                                "previous_card_id": rec2.get("card_id"),
+                                "task_spec": spec_copy,
+                                "checks": norm["checks"],
+                                "reason": norm.get("reason"),
+                                "child_sid": child_sid_new,
+                                "child_card_id": None,
+                                "delivery_state": "maybe_sent",
+                                "created_at": now,
+                                "updated_at": now,
+                            }
+                            newrec = dict(rec2)
+                            newrec["last_rework_digest"] = digest
+                            newrec["updated_at"] = now
+                            led.review_write_atomic(write_path, reservation)
+                            led.review_write_atomic(
+                                led.review_round_path(t_dir, root_sid, sid),
+                                newrec)
+                            phase1 = {"go": True, "rec": newrec,
+                                      "state": st2,
+                                      "reservation": reservation,
+                                      "res_path": write_path,
+                                      "round": new_round,
+                                      "child_token": child_token,
+                                      "child_sid": child_sid_new}
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    except (OSError, ValueError):
+        return _review_error(8, "review_store_unavailable")
+    if phase1 is None:
+        return _review_error(8, "review_store_unavailable")
+    if "error" in phase1:
+        return _review_error_spec(phase1["error"])
+    if phase1.get("replay"):
+        res = phase1["reservation"]
+        rec2 = phase1["rec"]
+        child = res.get("child_sid")
+        failed_items = [c["id"] for c in norm["checks"]
+                        if c["state"] != "verified"]
+        pub = {
+            "ok": True,
+            "action": "rework",
+            "shortid": child,
+            "new_shortid": child,
+            "card_id": res.get("child_card_id"),
+            "round": res.get("round"),
+            "root_card_id": (res.get("root_card_id")
+                             or rec2.get("root_card_id")),
+            "previous_shortid": sid,
+            "failed_items": failed_items,
+            "review_state": (rec2.get("review_state")
+                             or "rework_requested"),
+            "already": True,
+        }
+        return _review_emit(pub)
+    rec_run = phase1["rec"]
+    spec = json.loads(json.dumps(rec_run.get("task_spec"),
+                                 ensure_ascii=False))
+    changes = _review_rework_changes(norm, spec)
+    failed_items = [c["id"] for c in norm["checks"]
+                    if c["state"] != "verified"]
+    new_round = phase1["round"]
+    rework_meta = {
+        "round": new_round,
+        "root_sid": root_sid,
+        "root_card_id": (rec_run.get("root_card_id")
+                         or rec_run.get("card_id")),
+        "parent_sid": sid,
+        "changes": changes,
+        "reply_to": rec_run.get("card_id"),
+        "result_policy": rec_run.get("result_policy") or "ordinary",
+        "child_sid": phase1.get("child_sid"),
+        "child_token": phase1.get("child_token"),
+        "target_snapshot": {
+            key: rec_run.get(key) for key in (
+                "target_pane", "target_label", "target_grant_id",
+                "target_agent_name", "target_agent_kind",
+                "target_anchor", "target_session_digest",
+                "target_terminal_id", "target_workspace",
+                "target_machine", "machine", "record_kind")
+        },
+    }
+    target = rec_run.get("target_pane")
+    machine = rec_run.get("machine") or rec_run.get("target_machine")
+    import io as _io
+    names = ("_JSON_HANDLED", "_JSON_OUTPUT", "_ERROR_DETAIL",
+             "_POLICY_ERROR", "_WAIT_DIAG", "_WAIT_MISSING_DONE",
+             "_DONE_RELOCATED_SKIP_TIDY")
+    missing = object()
+    saved = {name: globals().get(name, missing) for name in names}
+    buf = _io.StringIO()
+    ebuf = _io.StringIO()
+    nested_result = None
+    try:
+        with contextlib.redirect_stdout(buf), \
+                contextlib.redirect_stderr(ebuf):
+            nested_result = cmd_ask(
+                target=target, text=spec.get("objective"), wait=False,
+                mode=None, wake=None,
+                timeout=rec_run.get("timeout_s") or 1800,
+                machine=machine, strict_ledger=False, text_only=False,
+                max_lines=None, classification=None, as_human=False,
+                intent=None, ref=None, card=None, card_fields=None,
+                card_stdin=False, thread=None, feedback=None,
+                task=True, task_spec=spec, task_explicit=True,
+                rework_meta=rework_meta)
+    except Exception:
+        nested_result = None
+    finally:
+        for name, value in saved.items():
+            if value is missing:
+                globals().pop(name, None)
+            else:
+                globals()[name] = value
+    child_sid = None
+    child_card_id = None
+    child_payload = None
+    text_out = buf.getvalue().strip()
+    if text_out:
+        lines_out = [ln for ln in text_out.splitlines() if ln.strip()]
+        for line in lines_out[::-1]:
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                child_payload = obj
+                break
+    if isinstance(nested_result, dict):
+        rc_child = 0
+        if isinstance(nested_result.get("shortid"), str):
+            child_sid = nested_result["shortid"]
+        if isinstance(nested_result.get("card_id"), str):
+            child_card_id = nested_result["card_id"]
+    else:
+        if isinstance(nested_result, int) and not isinstance(
+                nested_result, bool):
+            rc_child = nested_result
+        else:
+            rc_child = 8
+        if isinstance(child_payload, dict):
+            if isinstance(child_payload.get("shortid"), str):
+                child_sid = child_payload["shortid"]
+            if isinstance(child_payload.get("card_id"), str):
+                child_card_id = child_payload["card_id"]
+    if (not isinstance(child_sid, str)
+            or not re.fullmatch(r"[0-9a-f]{12}", child_sid)):
+        child_sid = None
+    pre_sid = phase1.get("child_sid")
+    if (not isinstance(pre_sid, str)
+            or not re.fullmatch(r"[0-9a-f]{12}", pre_sid)):
+        pre_sid = None
+    attempted_sid = child_sid or pre_sid
+    if rc_child == 0 and child_sid is None:
+        rc_child = 8
+    if attempted_sid and not child_card_id:
+        child_record = _review_task_record_read(t_dir, attempted_sid)
+        if isinstance(child_record, dict) and isinstance(
+                child_record.get("card_id"), str):
+            child_card_id = child_record["card_id"]
+    res_path = phase1["res_path"]
+
+    def _update_reservation(updates, state_updates=None):
+        try:
+            with led.review_root_lock(t_dir, root_sid):
+                current = led.review_read_json(res_path)
+                if not isinstance(current, dict):
+                    raise led.ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "review_store")
+                current = dict(current)
+                current.update(updates)
+                current["updated_at"] = time.time()
+                led.review_write_atomic(res_path, current)
+                if state_updates is not None:
+                    spath = led.review_state_path(t_dir, root_sid)
+                    st = led.review_read_json(spath)
+                    if (not isinstance(st, dict)
+                            or not _review_state_valid(st, root_sid)):
+                        raise led.ControlledTransitionError(
+                            8, "E_ROUTE_DENIED", "review_store")
+                    st = dict(st)
+                    st.update(state_updates)
+                    led.review_write_atomic(spath, st)
+        except led.ControlledTransitionError:
+            raise
+        except Exception as exc:
+            raise led.ControlledTransitionError(
+                8, "E_ROUTE_DENIED", "review_store") from exc
+
+    if rc_child == 0 and child_sid is not None:
+        done_outcome = None
+        try:
+            with _trust_mutation_lock():
+                if _review_authorize(rec_run, in_trust_lock=True,
+                                     emit=False) is not None:
+                    _update_reservation({
+                        "status": "pending_verification",
+                        "child_sid": child_sid,
+                        "child_card_id": child_card_id,
+                        "delivery_state": "pending_verification",
+                    }, state_updates={
+                        "latest_sid": child_sid,
+                        "round": new_round,
+                        "review_state": "pending_review",
+                    })
+                    done_outcome = {"auth": True}
+                else:
+                    with led.review_root_lock(t_dir, root_sid):
+                        current = led.review_read_json(res_path)
+                        if not isinstance(current, dict):
+                            raise led.ControlledTransitionError(
+                                8, "E_ROUTE_DENIED", "review_store")
+                        rec2, st2 = _review_read_locked(
+                            t_dir, root_sid, sid)
+                        now = time.time()
+                        res_new = dict(current)
+                        res_new.update({
+                            "status": "completed",
+                            "child_sid": child_sid,
+                            "child_card_id": child_card_id,
+                            "delivery_state": "completed",
+                            "updated_at": now,
+                        })
+                        rec_new = _review_rework_rec_merge(
+                            rec2, norm, digest, new_round, child_sid, now)
+                        st_new = dict(st2)
+                        st_new["latest_sid"] = child_sid
+                        st_new["round"] = new_round
+                        st_new["review_state"] = "rework_requested"
+                        led.review_write_atomic(res_path, res_new)
+                        led.review_write_atomic(
+                            led.review_round_path(t_dir, root_sid, sid),
+                            rec_new)
+                        led.review_write_atomic(
+                            led.review_state_path(t_dir, root_sid),
+                            st_new)
+                        done_outcome = {"ok": True}
+        except led.ControlledTransitionError as exc:
+            return _review_ctrl_error(exc)
+        except Exception:
+            return _review_error(8, "review_store_unavailable")
+        if done_outcome and done_outcome.get("auth"):
+            return _review_error(11, "policy_blocked")
+        pub = {
+            "ok": True,
+            "action": "rework",
+            "shortid": child_sid,
+            "new_shortid": child_sid,
+            "card_id": child_card_id,
+            "round": new_round,
+            "root_card_id": (rec_run.get("root_card_id")
+                             or rec_run.get("card_id")),
+            "previous_shortid": sid,
+            "failed_items": failed_items,
+            "review_state": "rework_requested",
+        }
+        return _review_emit(pub)
+    pending = False
+    if rc_child != 0 and attempted_sid:
+        child_record = _review_task_record_read(t_dir, attempted_sid)
+        if (isinstance(child_record, dict)
+                and child_record.get("status") in (
+                    "running", "done", "consumed")):
+            pending = True
+    try:
+        with _trust_mutation_lock():
+            if _review_authorize(rec_run, in_trust_lock=True,
+                                 emit=False) is not None:
+                if pending:
+                    _update_reservation({
+                        "status": "pending_verification",
+                        "child_sid": attempted_sid,
+                        "child_card_id": child_card_id,
+                        "delivery_state": "pending_verification",
+                    }, state_updates={
+                        "latest_sid": attempted_sid,
+                        "round": new_round,
+                        "review_state": "pending_review",
+                    })
+                    return _review_error(11, "policy_blocked")
+                _update_reservation({
+                    "status": "failed",
+                    "child_sid": attempted_sid,
+                    "child_card_id": child_card_id,
+                    "delivery_state": "not_delivered",
+                })
+                return _review_error(11, "policy_blocked")
+            if pending:
+                _update_reservation({
+                    "status": "pending_verification",
+                    "child_sid": attempted_sid,
+                    "child_card_id": child_card_id,
+                    "delivery_state": "pending_verification",
+                }, state_updates={
+                    "latest_sid": attempted_sid,
+                    "round": new_round,
+                    "review_state": "pending_review",
+                })
+            else:
+                _update_reservation({
+                    "status": "failed",
+                    "child_sid": attempted_sid,
+                    "child_card_id": child_card_id,
+                    "delivery_state": "not_delivered",
+                })
+    except led.ControlledTransitionError as exc:
+        return _review_ctrl_error(exc)
+    except Exception:
+        return _review_error(8, "review_store_unavailable")
+    if pending:
+        return _review_error(8, "rework_pending_verification",
+                             shortid=attempted_sid)
+    rc_out = (rc_child if rc_child in (2, 3, 4, 6, 7, 8, 11) else 11)
+    return _review_error(rc_out, "rework_dispatch_failed")
+
+
+def _review_resolve_t_dir(sid):
+    led = _load_module("hao_ledger", "ledger.py")
+    cur = led.state_dir()
+    try:
+        cur_real = os.path.realpath(cur)
+    except Exception:
+        cur_real = cur
+    if os.path.lexists(os.path.join(cur, sid + ".json")):
+        return cur
+    try:
+        if led.review_validate_by_sid_dir(cur) and os.path.lexists(
+                led.review_by_sid_path(cur, sid)):
+            return cur
+    except Exception:
+        return cur
+    try:
+        locator = led.read_origin_locator(sid)
+    except Exception:
+        locator = None
+    if not isinstance(locator, dict) or locator.get("sid") != sid:
+        return cur
+    target = led._origin_ledger_dir_safe(locator.get("ledger_dir"))
+    if target is None or target == cur_real:
+        return cur
+    if os.path.lexists(os.path.join(target, sid + ".json")):
+        return target
+    try:
+        if (led.review_validate_by_sid_dir(target)
+                and os.path.lexists(led.review_by_sid_path(target, sid))):
+            return target
+    except Exception:
+        pass
+    return cur
+
+
+def cmd_review(shortid, action):
+    if _pull_restricted():
+        return _policy_fail("E_ROUTE_DENIED")
+    if action not in ("show", "hold", "accept", "rework"):
+        return _review_error(2, "invalid_review", field="action",
+                             expected="one of: show, hold, accept, rework")
+    try:
+        sid = normalize_id(shortid)
+    except ValueError:
+        return _review_error(2, "invalid_review", field="shortid",
+                             expected="12-hex shortid or hao- token")
+    led = _load_module("hao_ledger", "ledger.py")
+    target_dir = _review_resolve_t_dir(sid)
+    try:
+        cur_real = os.path.realpath(led.state_dir())
+        tgt_real = os.path.realpath(target_dir)
+    except Exception:
+        cur_real = tgt_real = None
+    changed_env = bool(tgt_real and cur_real and tgt_real != cur_real)
+    had = "HAO_STATE_DIR" in os.environ
+    old_env = os.environ.get("HAO_STATE_DIR")
+    if changed_env:
+        os.environ["HAO_STATE_DIR"] = target_dir
+    try:
+        ctx, err = _review_load_ctx(sid)
+        if err is not None:
+            return err
+        auth_err = _review_authorize(ctx["rec"], in_trust_lock=False)
+        if auth_err is not None:
+            return auth_err
+        if action == "show":
+            return _review_show(ctx)
+        norm, inp_err = _review_read_input(action, ctx["rec"])
+        if inp_err is not None:
+            return inp_err
+        digest = _review_mod().decision_digest(norm)
+        if action == "hold":
+            return _review_hold(ctx["t_dir"], ctx["root_sid"], sid,
+                                ctx["rec"], norm, digest)
+        if action == "accept":
+            return _review_accept(ctx["t_dir"], ctx["root_sid"], sid,
+                                  ctx["rec"], norm, digest)
+        return _review_rework(ctx["t_dir"], ctx["root_sid"], sid,
+                              ctx["rec"], norm, digest)
+    finally:
+        if changed_env:
+            if had and old_env is not None:
+                os.environ["HAO_STATE_DIR"] = old_env
+            else:
+                os.environ.pop("HAO_STATE_DIR", None)
+
+
+def _status_review_summary(led):
+    base = led.state_dir()
+    try:
+        if not led.review_validate_base(base):
+            return None
+        if not led.review_validate_by_sid_dir(base):
+            return None
+    except Exception:
+        return None
+    if not os.environ.get("HERDR_PANE_ID"):
+        return None
+    try:
+        actor = _caller_actor(read_only=True)
+    except Exception:
+        return None
+    if (actor.get("kind") != "trusted_coordinator"
+            or actor.get("binding") != "active"):
+        return None
+    cpane = actor.get("pane")
+    cgrant = actor.get("grant_id")
+    if (not isinstance(cpane, str) or not cpane
+            or not isinstance(cgrant, str) or not cgrant):
+        return None
+    counts = {}
+    try:
+        names = os.listdir(os.path.join(base, ".reviews", "by-sid"))
+    except OSError:
+        return None
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        sid = fn[:-5]
+        if not re.fullmatch(r"[0-9a-f]{12}", sid):
+            continue
+        try:
+            ptr = led.review_read_json(led.review_by_sid_path(base, sid))
+            if (not isinstance(ptr, dict) or ptr.get("sid") != sid):
+                continue
+            root = ptr.get("root_sid")
+            if (not isinstance(root, str)
+                    or not re.fullmatch(r"[0-9a-f]{12}", root)):
+                continue
+            if not led.review_validate_root_dir(base, root):
+                continue
+            rec = led.review_read_json(
+                led.review_round_path(base, root, sid))
+            if not _review_record_valid(rec, sid, root, base):
+                continue
+            o_rec = _review_task_record_read(base, sid)
+            try:
+                led.review_claim_verify_loaded(base, sid, rec, o_rec)
+            except Exception:
+                continue
+            if (rec.get("caller_pane") != cpane
+                    or rec.get("caller_grant_id") != cgrant):
+                continue
+            state = rec.get("review_state")
+            if state in _REVIEW_STATES:
+                counts[state] = counts.get(state, 0) + 1
+        except Exception:
+            continue
+    nonzero = {k: v for k, v in counts.items() if v > 0}
+    return nonzero or None
+
+
 _JSON_COMMANDS = {"name", "clear", "restore", "cancel", "abort", "stop",
-                  "status", "result", "done", "suggest", "list", "say", "doctor", "clean"}
+                  "status", "result", "done", "suggest", "list", "say",
+                  "doctor", "clean", "review"}
 
 def _json_out(obj):
     print(json.dumps(obj, ensure_ascii=False))
@@ -11286,8 +13874,627 @@ def _print_doctor_boundary(boundary):
         print(f"  {check['name']}: {check['status']}")
 
 
-def cmd_doctor(machine=None, boundary=False):
+_NEXT_NONE = "No action needed."
+_NEXT_CALLER_PANE = "Run this preflight inside the trusted coordinator pane with HERDR_PANE_ID set."
+_NEXT_CALLER = "Run this preflight as an active trusted coordinator on the origin host."
+_NEXT_CALLER_READ = "Verify the caller binding and trust files on this host, then retry."
+_NEXT_CALLER_REVOKED = "Run this preflight as an active, non-revoked trusted coordinator."
+_NEXT_PAIR_MISSING = "Configure herdr-pull.json for v2 task pull on the origin host."
+_NEXT_PAIR_INVALID = "Repair local herdr-pull.json for v2 task pull, then rerun."
+_NEXT_TARGET_NOT_PAIRED = "Add the target machine adapter entry to origin herdr-pull.json."
+_NEXT_QUESTION_MISSING = "Question pairing is optional; configure it only if plain questions are needed."
+_NEXT_QUESTION_INVALID = "Repair the local question pairing configuration, then rerun the preflight."
+_NEXT_REMOTE_VERSION = "Run hao doctor --task-pull on the executor host to check its local components."
+_NEXT_TARGET_REQUIRED = "Provide --target with the executor pane or run this preflight on the executor host."
+_NEXT_TARGET_READ = "Check read-only executor pane metadata with Herdr, then retry."
+_NEXT_TARGET_BINDING = "Ask the human administrator to review the target trust binding on the executor host."
+_NEXT_TRUST_READ = "Verify the trust domain files on this host, then retry the read-only preflight."
+_NEXT_EXECUTOR_REMOTE = "Run hao doctor --task-pull on the executor host to check its local pull config."
+_NEXT_EXECUTOR_INVALID = "Repair the executor-side v2 task pull configuration on this host."
+_NEXT_ADAPTER_UNCONFIGURED = "Configure an origin-side adapter pane before dispatching tasks."
+_NEXT_ADAPTER_MACHINE = "Pass --machine to select which configured executor adapter to check."
+_NEXT_ADAPTER_READ = "Check the configured adapter pane metadata with Herdr, then retry."
+_NEXT_ADAPTER_MISMATCH = "Restore the configured adapter pane to a clean unlabeled terminal, then retry."
+_NEXT_READBACK_FAIL = "Update Herdr to a version that supports recent-unwrapped pane reads."
+_NEXT_READBACK_UNVERIFIED = "Check Herdr pane read help support, then retry the preflight."
+_NEXT_CAPACITY = "Verify full-length synthetic frames in the real adapter pane before relying on readback."
+
+
+def _doctor_pull_item(side, check, result):
+    status, reason, next_text = result
+    return {"side": side, "check": check, "status": status,
+            "reason": reason, "next": next_text}
+
+
+def _doctor_task_pull_config_state():
+    try:
+        pull = _pull_module()
+        res = pull.diagnostic_config(globals())
+        if isinstance(res, tuple) and len(res) == 2:
+            mode, cfg = res
+            if mode in ("absent", "invalid", "origin", "executor"):
+                return mode, cfg
+    except Exception:
+        pass
+    return "invalid", None
+
+
+_DOCTOR_VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def _doctor_parse_version(text):
+    match = _DOCTOR_VERSION_RE.search(text or "")
+    if match is None:
+        return None
+    return (int(match.group(1)), int(match.group(2)),
+            int(match.group(3) or 0))
+
+
+def _doctor_local_version_item():
+    texts = []
+    for argv in (["python3", "--version"], ["herdr", "--version"]):
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True,
+                                  timeout=5)
+        except Exception:
+            texts.append(None)
+            continue
+        if proc.returncode != 0:
+            texts.append(None)
+            continue
+        texts.append((proc.stdout or "") + "\n" + (proc.stderr or ""))
+    if any(text is None for text in texts):
+        return ("unverified", "version_check_unverified",
+                "Verify python3 and herdr version commands run successfully, "
+                "then rerun.")
+    versions = [_doctor_parse_version(text) for text in texts]
+    if any(version is None for version in versions):
+        return ("unverified", "version_format_unrecognized",
+                "Check python3>=3.9 and herdr>=0.9.5 versions manually, "
+                "then rerun.")
+    python_version, herdr_version = versions
+    if python_version < (3, 9, 0) or herdr_version < (0, 9, 5):
+        return ("fail", "version_below_minimum",
+                "Upgrade to python3>=3.9 and herdr>=0.9.5, then rerun.")
+    if not _doctor_pull_interface_ok():
+        return ("fail", "pull_interface_missing",
+                "Restore the pull interface functions exchange, stage, "
+                "and main, then rerun.")
+    return ("pass", "versions_meet_minimum", "No action needed.")
+
+
+def _doctor_pull_interface_ok():
+    try:
+        pull = _pull_module()
+        return all(callable(getattr(pull, name, None))
+                   for name in ("exchange", "stage", "main"))
+    except Exception:
+        return False
+
+
+def _doctor_origin_trust_item(mode=None):
+    if mode == "executor":
+        return ("unverified", "origin_side_check_required",
+                "Run hao doctor --task-pull on the origin host to verify "
+                "origin trust.")
+    pane = os.environ.get("HERDR_PANE_ID")
+    if not pane:
+        return ("unverified", "caller_pane_unknown", _NEXT_CALLER_PANE)
+    try:
+        actor = _caller_actor(read_only=True)
+    except Exception:
+        return ("unverified", "caller_binding_unverified", _NEXT_CALLER_READ)
+    if not isinstance(actor, dict):
+        return ("unverified", "caller_binding_unverified", _NEXT_CALLER_READ)
+    if actor.get("unverified") is True and not actor.get("label"):
+        return ("unverified", "caller_binding_unverified", _NEXT_CALLER_READ)
+    if actor.get("kind") != "trusted_coordinator":
+        return ("fail", "caller_not_coordinator", _NEXT_CALLER)
+    if actor.get("binding") != "active":
+        return ("fail", "caller_binding_inactive", _NEXT_CALLER)
+    grant = actor.get("grant_id")
+    if not isinstance(grant, str) or not grant:
+        return ("fail", "caller_grant_missing", _NEXT_CALLER)
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        base = led.trust_dir()
+        if led._trust_dir_lstat(base) is None:
+            return ("unverified", "caller_revocation_unverified",
+                    _NEXT_CALLER_READ)
+        revoked = led.revoked_grant_ids()
+    except Exception:
+        return ("unverified", "caller_revocation_unverified",
+                _NEXT_CALLER_READ)
+    try:
+        if grant in set(revoked):
+            return ("fail", "caller_grant_revoked", _NEXT_CALLER_REVOKED)
+    except Exception:
+        return ("unverified", "caller_revocation_unverified",
+                _NEXT_CALLER_READ)
+    return ("pass", "caller_binding_active", _NEXT_NONE)
+
+
+def _doctor_question_pairing_item():
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        rcpt = _load_module("hao_receipt", "receipt.py")
+        base = led.trust_dir()
+        try:
+            if led._trust_dir_lstat(base) is None:
+                return ("unverified", "no_question_pairing",
+                        _NEXT_QUESTION_MISSING)
+        except Exception:
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        path = os.path.join(base, rcpt.PAIRINGS_NAME)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return ("unverified", "no_question_pairing",
+                    _NEXT_QUESTION_MISSING)
+        except Exception:
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        try:
+            cfg = rcpt.load_pairings(base)
+        except Exception:
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        if not isinstance(cfg, dict):
+            return ("fail", "question_pairing_invalid",
+                    _NEXT_QUESTION_INVALID)
+        remotes = cfg.get("remotes")
+        origins = cfg.get("origins")
+        if ((isinstance(remotes, dict) and remotes)
+                or (isinstance(origins, dict) and origins)):
+            return ("pass", "question_pairing_configured", _NEXT_NONE)
+        return ("unverified", "no_question_pairing", _NEXT_QUESTION_MISSING)
+    except Exception:
+        return ("fail", "question_pairing_invalid", _NEXT_QUESTION_INVALID)
+
+
+def _doctor_target_binding_item(pane, machine_id):
+    try:
+        rc, out, _ = run_herdr(["pane", "get", pane], machine_id)
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    if rc != 0 or not out:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    try:
+        pobj = json.loads(out)["result"]["pane"]
+        if not isinstance(pobj, dict):
+            raise ValueError("pane")
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    try:
+        rc2, out2, _ = run_herdr(["agent", "get", pane], machine_id)
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    if rc2 != 0 or not out2:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    try:
+        ag = json.loads(out2)["result"]["agent"]
+        if not isinstance(ag, dict):
+            raise ValueError("agent")
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                _NEXT_TARGET_READ)
+    if pobj.get("pane_id") != pane or (
+            ag.get("pane_id") not in (None, pane)):
+        return ("fail", "target_identity_mismatch", _NEXT_TARGET_BINDING)
+    if (pobj.get("workspace_id") is not None
+            and ag.get("workspace_id") is not None
+            and pobj.get("workspace_id") != ag.get("workspace_id")):
+        return ("fail", "target_identity_mismatch", _NEXT_TARGET_BINDING)
+    label = pobj.get("label")
+    parsed = _parse_label(label) if isinstance(label, str) else {}
+    if (not isinstance(label, str)
+            or parsed.get("trusted") is not True
+            or parsed.get("trust_state") != "active"
+            or parsed.get("trust_marker") != "trusted"
+            or not isinstance(parsed.get("name"), str)
+            or not parsed.get("name")
+            or _presence_for_boundary(label, ag) != "online"):
+        return ("fail", "target_label_mismatch", _NEXT_TARGET_BINDING)
+    record_machine = _trust_binding_record_machine(machine_id)
+    key = _trust_binding_key(record_machine, pane)
+    try:
+        led = _load_module("hao_ledger", "ledger.py")
+        base = led.trust_dir()
+        if led._trust_dir_lstat(base) is None:
+            return ("fail", "target_binding_missing", _NEXT_TARGET_BINDING)
+        table = led.load_trust_bindings()
+        revoked = led.revoked_grant_ids()
+    except Exception:
+        return ("unverified", "target_binding_unreadable", _NEXT_TRUST_READ)
+    if not isinstance(table, dict):
+        return ("fail", "target_binding_missing", _NEXT_TARGET_BINDING)
+    bindings = table.get("bindings")
+    if not isinstance(bindings, dict) or key not in bindings:
+        return ("fail", "target_binding_missing", _NEXT_TARGET_BINDING)
+    record = bindings.get(key)
+    if (not isinstance(record, dict)
+            or record.get("machine") != record_machine
+            or record.get("pane_id") != pane):
+        return ("fail", "target_binding_invalid", _NEXT_TARGET_BINDING)
+    grant = record.get("grant_id")
+    if not isinstance(grant, str) or not grant:
+        return ("fail", "target_binding_invalid", _NEXT_TARGET_BINDING)
+    if grant in revoked:
+        return ("fail", "target_binding_revoked", _NEXT_TARGET_BINDING)
+    try:
+        if (record.get("pending_cleanup") is True
+                or led.trust_pending_marker_exists(grant)):
+            return ("fail", "target_binding_cleanup",
+                    _NEXT_TARGET_BINDING)
+        status, _rec = _verify_trust_binding_record(
+            machine_id, pane, pobj, ag, _roles(),
+            record_machine=record_machine, read_only=True)
+    except Exception:
+        return ("unverified", "target_binding_unreadable", _NEXT_TRUST_READ)
+    if status == "active":
+        return ("pass", "target_binding_active", _NEXT_NONE)
+    return ("fail", "target_binding_mismatch", _NEXT_TARGET_BINDING)
+
+
+def _doctor_executor_local_target_item(cfg, target):
+    local_pane = (target if isinstance(target, str) and target
+                  else os.environ.get("HERDR_PANE_ID"))
+    if not local_pane:
+        return ("unverified", "target_pane_required",
+                "Provide --target with an allowed local executor pane or "
+                "set HERDR_PANE_ID.")
+    allowed = False
+    try:
+        origins = cfg.get("origins") if isinstance(cfg, dict) else None
+        if isinstance(origins, dict):
+            for entry in origins.values():
+                if not isinstance(entry, dict):
+                    continue
+                targets = entry.get("targets")
+                if isinstance(targets, list) and local_pane in targets:
+                    allowed = True
+                    break
+    except Exception:
+        allowed = False
+    if not allowed:
+        return ("fail", "target_not_allowed",
+                "Check allowed target panes in local pull origins config, "
+                "then rerun.")
+    try:
+        rc, out, _ = run_herdr(["pane", "get", local_pane], None)
+    except Exception:
+        return ("unverified", "herdr_target_read_unavailable",
+                "Check local Herdr pane metadata with read-only pane get, "
+                "then retry.")
+    if rc != 0 or not out:
+        return ("unverified", "herdr_target_read_unavailable",
+                "Check local Herdr pane metadata with read-only pane get, "
+                "then retry.")
+    try:
+        pane = json.loads(out)["result"]["pane"]
+        ok = isinstance(pane, dict) and pane.get("pane_id") == local_pane
+    except Exception:
+        ok = False
+    if ok:
+        return ("pass", "local_target_allowed", "No action needed.")
+    return ("unverified", "herdr_target_read_unavailable",
+            "Check local Herdr pane metadata with read-only pane get, "
+            "then retry.")
+
+
+def _doctor_executor_trust_item(mode, machine_id, target):
+    if machine_id is not None:
+        if not isinstance(target, str) or not target:
+            return ("unverified", "target_pane_required",
+                    _NEXT_TARGET_REQUIRED)
+        return _doctor_target_binding_item(target, machine_id)
+    if mode == "executor":
+        pane = target if isinstance(target, str) and target else \
+            os.environ.get("HERDR_PANE_ID")
+        if not pane:
+            return ("unverified", "target_pane_required",
+                    _NEXT_TARGET_REQUIRED)
+        return _doctor_target_binding_item(pane, None)
+    if isinstance(target, str) and target:
+        return _doctor_target_binding_item(target, None)
+    return ("unverified", "target_pane_required", _NEXT_TARGET_REQUIRED)
+
+
+def _doctor_origin_pairing_item(mode, cfg, machine_id):
+    if mode == "executor" and machine_id is None:
+        return ("unverified", "origin_config_on_origin_host",
+                "Run hao doctor --task-pull on the origin host to verify "
+                "origin pull config.")
+    if mode == "absent":
+        return ("fail", "not_configured", _NEXT_PAIR_MISSING)
+    if mode == "invalid":
+        return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+    try:
+        if mode == "origin":
+            remotes = cfg.get("remotes") if isinstance(cfg, dict) else None
+            if not isinstance(remotes, dict):
+                return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+            if machine_id is not None and machine_id not in remotes:
+                return ("fail", "target_not_configured",
+                        _NEXT_TARGET_NOT_PAIRED)
+            return ("pass", "local_config_valid", _NEXT_NONE)
+        if mode == "executor":
+            if machine_id is not None:
+                return ("fail", "target_not_configured",
+                        _NEXT_TARGET_NOT_PAIRED)
+            return ("pass", "local_config_valid", _NEXT_NONE)
+    except Exception:
+        return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+    return ("fail", "config_invalid", _NEXT_PAIR_INVALID)
+
+
+def _doctor_executor_pairing_item(mode, machine_id):
+    if machine_id is not None:
+        return ("unverified", "executor_local_config_unverified",
+                _NEXT_EXECUTOR_REMOTE)
+    if mode == "executor":
+        return ("pass", "executor_config_valid", _NEXT_NONE)
+    if mode == "invalid":
+        return ("fail", "executor_config_invalid", _NEXT_EXECUTOR_INVALID)
+    return ("unverified", "executor_local_config_unverified",
+            _NEXT_EXECUTOR_REMOTE)
+
+
+def _doctor_adapter_pane_item(mode, cfg, machine_id, target):
+    if mode == "absent":
+        return ("unverified", "adapter_unconfigured",
+                _NEXT_ADAPTER_UNCONFIGURED)
+    if mode == "invalid":
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    if mode == "executor":
+        return ("unverified", "adapter_unconfigured",
+                _NEXT_ADAPTER_UNCONFIGURED)
+    if mode != "origin" or not isinstance(cfg, dict):
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    remotes = cfg.get("remotes")
+    if not isinstance(remotes, dict) or not remotes:
+        return ("unverified", "adapter_unconfigured",
+                _NEXT_ADAPTER_UNCONFIGURED)
+    if machine_id is not None:
+        if machine_id not in remotes:
+            return ("unverified", "target_not_configured",
+                    _NEXT_TARGET_NOT_PAIRED)
+        ad_machine = machine_id
+        entry = remotes[machine_id]
+    else:
+        if len(remotes) != 1:
+            return ("unverified", "machine_required", _NEXT_ADAPTER_MACHINE)
+        ad_machine, entry = next(iter(remotes.items()))
+    if not isinstance(entry, dict):
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    pane_id = entry.get("adapter_pane")
+    terminal = entry.get("adapter_terminal_id")
+    if not isinstance(pane_id, str) or not pane_id:
+        return ("unverified", "config_invalid", _NEXT_ADAPTER_MACHINE)
+    if isinstance(target, str) and target and pane_id == target:
+        return ("fail", "adapter_metadata_mismatch",
+                _NEXT_ADAPTER_MISMATCH)
+    try:
+        rc, out, _ = run_herdr(["pane", "get", pane_id], ad_machine)
+    except Exception:
+        return ("unverified", "adapter_read_unavailable",
+                _NEXT_ADAPTER_READ)
+    if rc != 0 or not out:
+        return ("unverified", "adapter_read_unavailable",
+                _NEXT_ADAPTER_READ)
+    try:
+        pane_obj = json.loads(out)["result"]["pane"]
+        if not isinstance(pane_obj, dict):
+            raise ValueError("pane")
+    except Exception:
+        return ("unverified", "adapter_read_unavailable",
+                _NEXT_ADAPTER_READ)
+    if (pane_obj.get("pane_id") != pane_id
+            or pane_obj.get("terminal_id") != terminal
+            or pane_obj.get("label") not in ("", None)
+            or pane_obj.get("agent")
+            or pane_obj.get("agent_session")):
+        return ("fail", "adapter_metadata_mismatch",
+                _NEXT_ADAPTER_MISMATCH)
+    return ("pass", "adapter_pane_ready", _NEXT_NONE)
+
+
+def _doctor_adapter_capacity_item(mode, cfg, machine_id):
+    try:
+        if mode == "origin" and isinstance(cfg, dict):
+            remotes = cfg.get("remotes")
+            if isinstance(remotes, dict) and remotes:
+                entry = None
+                ad_machine = None
+                if machine_id is not None:
+                    if machine_id in remotes:
+                        entry = remotes[machine_id]
+                        ad_machine = machine_id
+                elif len(remotes) == 1:
+                    ad_machine, entry = next(iter(remotes.items()))
+                if isinstance(entry, dict):
+                    pane_id = entry.get("adapter_pane")
+                    if isinstance(pane_id, str) and pane_id:
+                        pane_width(pane_id, ad_machine)
+    except Exception:
+        pass
+    return ("unverified", "scrollback_retention_unproven", _NEXT_CAPACITY)
+
+
+def _doctor_read_source_item(machine_id):
+    status = _doctor_read_source_check(machine_id)
+    if status == "pass":
+        return ("pass", "readback_source_available", _NEXT_NONE)
+    if status == "fail":
+        return ("fail", "readback_source_unsupported", _NEXT_READBACK_FAIL)
+    return ("unverified", "readback_source_unavailable",
+            _NEXT_READBACK_UNVERIFIED)
+
+
+def _doctor_resolve_task_target(target, machine_id):
+    if target is None or target == "":
+        return None, None
+    if not isinstance(target, str):
+        return None, (
+            "unverified", "target_resolution_unavailable",
+            "Pass the explicit target pane ID to --target for this target check.")
+    prev = globals().get("_ERROR_DETAIL")
+    try:
+        resolved, _tab, rc = _resolve_trust_target(target, machine_id)
+    except Exception:
+        resolved, rc = None, "exception"
+    finally:
+        globals()["_ERROR_DETAIL"] = prev
+    if rc is None and isinstance(resolved, str) and resolved:
+        return resolved, None
+    if rc in (2, 3, 6):
+        return None, (
+            "unverified", "target_selector_not_resolved",
+            "Pass the explicit target pane ID to --target for this target check.")
+    return None, (
+        "unverified", "target_resolution_unavailable",
+        "Pass the explicit target pane ID to --target for this target check.")
+
+
+def _doctor_task_pull_report(machine=None, target=None, role=None):
+    mode, cfg = _doctor_task_pull_config_state()
+    local_role = role if machine is None else None
+    executor_view = bool(
+        local_role == "executor"
+        or (local_role is None and mode == "executor"))
+    executor_role_conflict = bool(
+        local_role == "executor" and mode not in ("executor", "absent"))
+    machine_id = None
+    if mode != "executor" and machine is not None:
+        try:
+            resolved, _rc, _entries = _resolve_canonical_machine_context(
+                machine, strict=False)
+            machine_id = (resolved if isinstance(resolved, str) and resolved
+                          else machine)
+        except Exception:
+            machine_id = machine if isinstance(machine, str) else None
+    if not isinstance(machine_id, str):
+        machine_id = None
+    resolved_target, target_issue = _doctor_resolve_task_target(
+        target, machine_id)
+    local_component = _doctor_local_version_item()
+    summary = dict(_task_pull_status_summary(machine_id))
+    summary["ready_for_dispatch"] = False
+    if executor_view:
+        origin_trust = (
+            "unverified", "origin_side_check_required",
+            "Run hao doctor --task-pull on the origin host to verify origin trust.")
+        origin_pairing = (
+            "unverified", "origin_config_on_origin_host",
+            "Run hao doctor --task-pull on the origin host to verify origin pull config.")
+    else:
+        trust_mode = (mode if local_role is None
+                      else ("origin" if mode == "origin" else None))
+        origin_trust = _doctor_origin_trust_item(trust_mode)
+        pairing_mode = ("invalid"
+                        if local_role == "origin" and mode == "executor"
+                        else mode)
+        origin_pairing = _doctor_origin_pairing_item(
+            pairing_mode, cfg, machine_id)
+    if executor_view:
+        if mode == "executor":
+            executor_pairing = ("pass", "executor_config_valid",
+                                "No action needed.")
+        elif mode == "absent":
+            executor_pairing = (
+                "fail", "not_configured",
+                "Configure local executor herdr-pull.json with executor_only true, then rerun.")
+        else:
+            executor_pairing = (
+                "fail", "config_invalid",
+                "Repair local herdr-pull.json to a valid executor_only configuration, then rerun.")
+    else:
+        executor_pairing = _doctor_executor_pairing_item(mode, machine_id)
+    if target_issue is not None:
+        executor_trust = target_issue
+    elif executor_view and mode == "executor" and machine_id is None:
+        executor_trust = _doctor_executor_local_target_item(
+            cfg, resolved_target)
+    elif executor_view and mode != "executor":
+        local_pane = (resolved_target if isinstance(resolved_target, str)
+                      and resolved_target
+                      else os.environ.get("HERDR_PANE_ID"))
+        if not local_pane:
+            executor_trust = (
+                "unverified", "target_pane_required",
+                "Provide --target with an allowed local executor pane or set HERDR_PANE_ID.")
+        else:
+            executor_trust = (
+                "unverified", "executor_config_required",
+                "Configure local executor herdr-pull.json before checking target allowlists.")
+    else:
+        executor_trust = _doctor_executor_trust_item(
+            mode, machine_id, resolved_target)
+    if executor_role_conflict:
+        adapter_pane = (
+            "unverified", "role_config_mismatch",
+            "Repair local herdr-pull.json to an executor_only configuration, then rerun.")
+        adapter_capacity = (
+            "unverified", "role_config_mismatch",
+            "Repair local herdr-pull.json first; scrollback retention is still unverified.")
+    else:
+        adapter_pane = _doctor_adapter_pane_item(
+            mode, cfg, machine_id, resolved_target)
+        adapter_capacity = _doctor_adapter_capacity_item(
+            mode, cfg, machine_id)
+    items = [
+        _doctor_pull_item("origin", "component_version", local_component),
+        _doctor_pull_item("origin", "trust_binding", origin_trust),
+        _doctor_pull_item("origin", "pull_config", origin_pairing),
+        _doctor_pull_item("origin", "question_pairing_config",
+                          _doctor_question_pairing_item()),
+        _doctor_pull_item(
+            "executor", "component_version",
+            (("unverified", "remote_version_requires_local_check",
+              _NEXT_REMOTE_VERSION) if machine_id is not None
+             else local_component)),
+        _doctor_pull_item("executor", "trust_binding", executor_trust),
+        _doctor_pull_item("executor", "pull_config", executor_pairing),
+        _doctor_pull_item("adapter", "adapter_pane", adapter_pane),
+        _doctor_pull_item("adapter", "readback_source",
+                          _doctor_read_source_item(machine_id)),
+        _doctor_pull_item("adapter", "readback_capacity", adapter_capacity),
+    ]
+    return {"ok": True, "task_pull": summary, "items": items}
+
+
+def _cmd_doctor_task_pull(machine=None, target=None, role=None):
+    payload = _doctor_task_pull_report(machine, target, role)
+    if _JSON_OUTPUT:
+        _json_out(payload)
+        globals()["_JSON_HANDLED"] = True
+    else:
+        t = payload["task_pull"]
+        print(
+            f"task_pull: {t['state']} configured="
+            f"{str(t['configured']).lower()} reason={t['reason']} "
+            f"end_to_end={t['end_to_end']} ready_for_dispatch="
+            f"{str(t['ready_for_dispatch']).lower()}")
+        for it in payload["items"]:
+            print(f"{it['side']} {it['check']}: {it['status']} "
+                  f"({it['reason']}) -> {it['next']}")
+    return 0
+
+
+def cmd_doctor(machine=None, boundary=False, task_pull=False, target=None,
+               role=None):
     global _JSON_HANDLED
+    if task_pull:
+        if (isinstance(machine, str) and machine
+                and _doctor_task_pull_config_state()[0] == "executor"):
+            return _policy_fail("E_ROUTE_DENIED")
+        return _cmd_doctor_task_pull(machine, target, role)
     remote_machines = _enabled_remote_machines()
     ledger_stats = {"removed": 0, "kept_running": 0}
     ledger_ok = True
@@ -11433,7 +14640,7 @@ def build_parser():
     sp = add("name", lambda a: cmd_name(a.target, a.name, a.role, a.force,
                                          a.dry_run, a.machine, a.trusted,
                                          a.untrusted), ["n"],
-             "Rename an agent and set its hao- pane label; keeps existing role unless overridden.")
+             "Name an agent and set its pane label.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("name", help="new agent name matching ^[a-z]{4,6}$")
     sp.add_argument("--role", metavar="ROLE",
@@ -11479,13 +14686,19 @@ def build_parser():
                                        a.text_only, a.max_lines,
                                        a.classification, a.as_human, a.intent,
                                        a.ref, a.card, a.card_fields,
-                                       a.card_stdin, a.thread, a.feedback), ["a"],
-             "Dispatch a task to an agent, optionally waiting for completion.")
+                                       a.card_stdin, a.thread, a.feedback,
+                                       task=a.task,
+                                       task_spec=getattr(a, "task_spec", None),
+                                       task_explicit=getattr(
+                                           a, "task_explicit", False),
+                                       protect_result=a.protect_result), ["a"],
+             "Ask a question or send a task.")
     sp.add_argument("target", help="pane id, label, or agent name")
     sp.add_argument("text", nargs="?", help="task text to send")
+    sp.add_argument("--protect-result", action="store_true", help="private local task result")
     sp.add_argument("--wait", action="store_true", help="wait inline for completion")
     sp.add_argument("--classification", choices=["ordinary", "sensitive"],
-                    help="boundary task classification (required for #trusted panes)")
+                    help="ordinary or sensitive routing policy")
     sp.add_argument("--intent", metavar="ID",
                     help="approved high-side intent id from the egress config")
     sp.add_argument("--ref", metavar="URI",
@@ -11500,23 +14713,24 @@ def build_parser():
     sp.add_argument("--thread", metavar="RELEASE_ID",
                     help="original card release id for follow-up budget")
     sp.add_argument("--as-human", dest="as_human", action="store_true",
-                    help="unlabeled interactive human terminal direct dispatch; "
-                         "requires --wait (sensitive #trusted targets)")
+                    help="direct human TTY only, requires --wait")
     sp.add_argument("--mode", metavar="MODE", default=None,
                     choices=["sentinel", "lifecycle", "file"],
                     help="completion mode: sentinel, lifecycle, or file")
     sp.add_argument("--feedback", default=None, metavar="CARD_ID",
-                    help="send result-linked feedback to a completed task (result card id)")
+                    help="interactive reply to a result card")
+    sp.add_argument("--task", action="store_true",
+                    help="dispatch task card from JSON")
     sp.add_argument("--wake", metavar="TARGET", help="same-machine target to wake on completion")
     sp.add_argument("--timeout", type=int, default=1800, metavar="SECONDS",
                     help="wait timeout in seconds; 0 means no timeout")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--strict-ledger", dest="strict_ledger", action="store_true",
-                    help="fail instead of degrading when the ledger write fails")
+                    help="require ledger persistence")
     sp.add_argument("--text-only", dest="text_only", action="store_true",
-                    help="omit the hao done command; completion via text sentinel only")
+                    help="use the text sentinel without done")
     sp.add_argument("--max-lines", type=int, default=None, metavar="N",
-                    help="max lines of the peer's reply; default by tier (top 15, mid 40, low unlimited), 0 = unlimited")
+                    help="reply line limit by tier, 0 for unlimited")
     sp.add_argument("--json", action="store_true", help="accepted; ask always emits JSON")
 
     sp = add("release", lambda a: cmd_release(a.ticket, a.choice), [],
@@ -11556,7 +14770,8 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="accepted; wait always emits JSON")
 
     def _done_run(a):
-        return cmd_done(a.token or a.token_opt, a.summary, a.final)
+        return cmd_done(a.token or a.token_opt, a.summary, a.final,
+                        summary_stdin=a.summary_stdin, share_result=a.share_result)
 
     sp = add("done", _done_run, ["d"],
              "Mark a task done, print its sentinel, and wake the caller.")
@@ -11564,6 +14779,8 @@ def build_parser():
     sp.add_argument("--token", dest="token_opt", metavar="TOKEN",
                     help="task token or 12-hex shortid (alternative to positional)")
     sp.add_argument("--summary", metavar="TEXT", help="summary to store/print")
+    sp.add_argument("--summary-stdin", action="store_true", help="read from non-TTY stdin")
+    sp.add_argument("--share-result", action="store_true", help="approve sanitized remote result")
     sp.add_argument("--final", action="store_true",
                     help="require the agent to be idle/done before writing done")
     sp.add_argument("--json", action="store_true",
@@ -11661,6 +14878,13 @@ def build_parser():
                     help="include trust_marker, effective_trust, and trust_state")
     sp.add_argument("--json", action="store_true", help="emit JSON with ok=true")
 
+    sp = add("review", lambda a: cmd_review(a.shortid, a.action), [],
+             "Review a delivered task.")
+    sp.add_argument("shortid", help="task token or 12-hex shortid")
+    sp.add_argument("action", choices=["show", "hold", "accept", "rework"],
+                    help="review action")
+    sp.add_argument("--json", action="store_true", help="emit JSON")
+
     def _say(a):
         if len(a.args) == 1:
             return cmd_say(None, a.args[0], a.strict, a.machine,
@@ -11669,7 +14893,7 @@ def build_parser():
                        a.classification)
 
     sp = add("say", _say, ["sy"],
-             "Send a plain prompt to a pane, without creating a task.")
+             "Send one message without creating a task.")
     sp.add_argument("args", nargs="+", metavar="TEXT", help="target and text, or just text")
     sp.add_argument("--strict", action="store_true", help="refuse to send while working")
     sp.add_argument("--classification", choices=["ordinary", "sensitive"],
@@ -11679,7 +14903,7 @@ def build_parser():
 
     sp = add("result", lambda a: cmd_result(a.shortid, a.target, a.file,
                                               a.allow_any_path), ["rs"],
-             "Read a completed task result, or an explicitly allowed file.")
+             "Read an allowed task result.")
     sp.add_argument("shortid", help="task token or 12-hex shortid")
     sp.add_argument("--target", metavar="PANE", help="pane id for future derivation")
     sp.add_argument("--file", metavar="PATH", help="result file path under the task root")
@@ -11695,11 +14919,18 @@ def build_parser():
     sp.add_argument("--dry-run", action="store_true", help="show what would be removed")
     sp.add_argument("--json", action="store_true", help="emit one JSON result line")
 
-    sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary), [],
+    sp = add("doctor", lambda a: cmd_doctor(a.machine, a.boundary,
+                                            a.task_pull, a.target, a.role), [],
              "Check python3, herdr, HERDR_ENV, XDG state, and optional machine.")
     sp.add_argument("--machine", metavar="MACHINE", help="remote herdr machine profile")
     sp.add_argument("--boundary", action="store_true",
                     help="read-only information-boundary self-check")
+    sp.add_argument("--task-pull", dest="task_pull", action="store_true",
+                    help="read-only v2 task pull preflight")
+    sp.add_argument("--target", metavar="PANE",
+                    help="target pane ID or unique name for task-pull preflight")
+    sp.add_argument("--role", choices=("origin", "executor"), default=None,
+                    help="expected local role for task-pull preflight")
     sp.add_argument("--json", action="store_true", help="emit JSON check results")
 
     return p
@@ -11818,15 +15049,52 @@ def main(argv=None):
                                   "exit": exc.code}, ensure_ascii=False))
         raise
     cmd = _CMD_ALIASES.get(args.cmd, args.cmd)
-    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED, _POLICY_ERROR
+    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED, _POLICY_ERROR, _PULL_ERROR_META
     _ERROR_DETAIL = None
     _POLICY_ERROR = None
+    _PULL_ERROR_META = None
     _JSON_OUTPUT = bool(getattr(args, "json", False))
     _JSON_HANDLED = False
     entry_token = None
     try:
         globals()["_DONE_RELOCATED_SKIP_TIDY"] = False
-        result = _explicit_name_local_precheck(cmd, args)
+        result = None
+        pull_state = _pull_policy_state()
+        machine_arg = getattr(args, "machine", None)
+        remote_executor_diag = bool(
+            pull_state == "executor" and isinstance(machine_arg, str)
+            and machine_arg)
+        task_pull_doctor = bool(
+            cmd == "doctor" and getattr(args, "task_pull", False)
+            and not remote_executor_diag)
+        show_trust_diagnostic = bool(
+            cmd == "status" and getattr(args, "show_trust", False)
+            and not remote_executor_diag)
+        if (cmd != "ask" and not task_pull_doctor
+                and not show_trust_diagnostic
+                and pull_state not in ("absent", "origin") and (
+                    cmd not in ("done", "status", "doctor")
+                    or getattr(args, "machine", None))):
+            result = _policy_fail(
+                "E_TRUST_BINDING" if pull_state == "trust_invalid"
+                else "E_ROUTE_DENIED")
+        if result is None:
+            result = _explicit_name_local_precheck(cmd, args)
+        if result is None and cmd == "ask":
+            result = _prepare_task_input_for_args(args)
+            if (result is None and getattr(args, "machine", None)
+                    and pull_state not in ("absent", "origin")):
+                result = _policy_fail(
+                    "E_TRUST_BINDING" if pull_state == "trust_invalid"
+                    else "E_ROUTE_DENIED")
+        if result is None and cmd == "ask" and getattr(args, "machine", None):
+            if getattr(args, "classification", None) == "sensitive":
+                try:
+                    canonical, rc, _ = _resolve_canonical_machine_context(args.machine, strict=True)
+                    if not rc and _pull_module().configured(globals(), canonical):
+                        result = _policy_fail("E_CHANNEL_DENIED")
+                except Exception:
+                    result = _policy_fail("E_CHANNEL_DENIED")
         if result is None:
             entry_token = _TRUST_CALLER_ENTRY.set(
                 _capture_trust_caller_entry(cmd, args))
@@ -11868,10 +15136,20 @@ def main(argv=None):
                     and not _JSON_HANDLED):
                 dest = sys.stderr if cmd == "done" else sys.stdout
                 payload = {"ok": False, "error": reason, "exit": result}
+                meta = _PULL_ERROR_META if result == 8 else None
+                if (meta is None and result == 8 and cmd == "wait"
+                        and reason in _PULL_WAIT_UNKNOWN_MESSAGES):
+                    meta = {"error_code": _PULL_CONFIRM_UNKNOWN,
+                            "hint": _PULL_CONFIRM_UNKNOWN_HINT}
+                if isinstance(meta, dict):
+                    payload["error"] = meta["hint"]
+                    payload["error_code"] = meta["error_code"]
+                    payload["hint"] = meta["hint"]
                 if cmd == "wait" and result == 4 and _WAIT_MISSING_DONE:
                     payload["suspected_missing_done"] = True
                 print(json.dumps(payload, ensure_ascii=False), file=dest)
             print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
+            _PULL_ERROR_META = None
             _JSON_OUTPUT = False
             _JSON_HANDLED = False
             return result
@@ -11880,6 +15158,7 @@ def main(argv=None):
         _JSON_HANDLED = False
         return 0
     finally:
+        _PULL_ERROR_META = None
         if entry_token is not None:
             _TRUST_CALLER_ENTRY.reset(entry_token)
 

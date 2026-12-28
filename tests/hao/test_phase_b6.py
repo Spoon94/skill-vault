@@ -61,19 +61,11 @@ def prompt_stub(calls, prompt_rc=0, prompt_err=""):
 
 class TestB6WriteAhead(unittest.TestCase):
     def test_strict_ledger_fails_before_prompt(self):
-        class BoomLedger:
-            def write_running(self, *args, **kwargs):
-                raise TimeoutError("ledger lock timeout")
-
-        class Mod:
-            Ledger = BoomLedger
-
-        original = hao._load_module
-        def fake_load(name, filename):
-            return Mod if name == "hao_ledger" else original(name, filename)
+        ledger = hao._load_module("hao_ledger", "ledger.py")
 
         calls = []
-        with mock.patch.object(hao, "_load_module", side_effect=fake_load), \
+        with mock.patch.object(ledger.Ledger, "write_running",
+                               side_effect=TimeoutError("ledger lock timeout")), \
                 mock.patch.object(hao, "run_herdr", side_effect=prompt_stub(calls)):
             rc, _, err = run_cli(["ask", "w2:p9", "task", "--strict-ledger"])
         self.assertEqual(rc, 8)
@@ -81,19 +73,11 @@ class TestB6WriteAhead(unittest.TestCase):
         self.assertIn("ledger write failed", err)
 
     def test_non_strict_ledger_dispatches_and_returns_token(self):
-        class BoomLedger:
-            def write_running(self, *args, **kwargs):
-                raise TimeoutError("ledger lock timeout")
-
-        class Mod:
-            Ledger = BoomLedger
-
-        original = hao._load_module
-        def fake_load(name, filename):
-            return Mod if name == "hao_ledger" else original(name, filename)
+        ledger = hao._load_module("hao_ledger", "ledger.py")
 
         calls = []
-        with mock.patch.object(hao, "_load_module", side_effect=fake_load), \
+        with mock.patch.object(ledger.Ledger, "write_running",
+                               side_effect=TimeoutError("ledger lock timeout")), \
                 mock.patch.object(hao, "run_herdr", side_effect=prompt_stub(calls)):
             rc, out, err = run_cli(["ask", "w2:p9", "task"])
         self.assertEqual(rc, 0)

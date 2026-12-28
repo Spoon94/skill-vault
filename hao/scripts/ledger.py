@@ -520,6 +520,7 @@ DOMAIN_MANIFEST_NAME = ".domain"
 TRUST_ORIGINS_DIR = "receipt-origins"
 TRUST_BINDINGS_TXN_NAME = ".bindings-txn.json"
 RECEIPT_OCCUPANCY_DIR = "receipt-occupancy"
+LOCAL_SEAT_MACHINE_KEY = "local-seat-internal"
 _OCCUPANCY_LOCK_NAME = ".occupancy.lock"
 _OCCUPANCY_LOCK_TIMEOUT = 3.0
 _BINDINGS_TXN_MAX_BYTES = 8 * 1024 * 1024
@@ -1138,6 +1139,24 @@ def _raw_fsync_dir(path):
         os.close(fd)
 
 
+def confirm_state_dir_sync():
+    """Re-fsync the current task directory after a possibly unconfirmed replace."""
+    dfd = None
+    try:
+        base = state_dir()
+        dfd = os.open(base, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        os.fsync(dfd)
+        return True
+    except Exception:
+        return False
+    finally:
+        if dfd is not None:
+            try:
+                os.close(dfd)
+            except OSError:
+                pass
+
+
 def _raw_atomic_write_file(dir_path, filename, raw_bytes):
     """Low-level atomic replace helper used by journal and rollback paths."""
     if not isinstance(raw_bytes, (bytes, bytearray)):
@@ -1409,7 +1428,20 @@ def _occupancy_owner_terminal(entry):
         return False
     if not isinstance(rec, dict):
         return False
-    return rec.get("status") in ("consumed", "cancelled", "failed")
+    status = rec.get("status")
+    if status in ("consumed", "cancelled", "failed"):
+        return True
+    if rec.get("record_kind") not in ("trusted_peer", "cross_tier_downlink"):
+        return False
+    if status == "done":
+        return True
+    if status == "running":
+        expires = rec.get("expires_at")
+        return (not isinstance(expires, bool)
+                and isinstance(expires, (int, float))
+                and math.isfinite(expires)
+                and time.time() >= expires)
+    return False
 
 
 def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
@@ -1501,6 +1533,45 @@ def acquire_receipt_occupancy(machine_id, target_pane, sid, expires_at):
     except Exception as exc:
         raise ControlledTransitionError(
             8, "E_ROUTE_DENIED", "bad_record") from exc
+
+
+def read_receipt_occupancy(machine_id, target_pane):
+    """Read one domain occupancy owner entry without creating any path."""
+    try:
+        key = _occupancy_key(machine_id, target_pane)
+        if key is None:
+            return None
+        base = trust_dir()
+        st = os.lstat(base)
+        if not _is_private_0700_dir(st):
+            return None
+        dir_path = os.path.join(base, RECEIPT_OCCUPANCY_DIR)
+        dst = os.lstat(dir_path)
+        if not _is_private_0700_dir(dst):
+            return None
+        path = os.path.join(dir_path, "occ-" + key + ".json")
+        raw = _read_private_raw_file(path, "receipt occupancy")
+        if raw is None:
+            return None
+        entry = json.loads(raw.decode("utf-8"),
+                           object_pairs_hook=_trust_binding_pairs)
+        if (not isinstance(entry, dict)
+                or entry.get("version") != 1
+                or isinstance(entry.get("version"), bool)
+                or entry.get("key") != key
+                or entry.get("machine_id") != machine_id
+                or entry.get("target_pane") != target_pane
+                or not isinstance(entry.get("sid"), str)
+                or not entry.get("sid")
+                or not isinstance(entry.get("ledger_dir"), str)
+                or not os.path.isabs(entry.get("ledger_dir"))
+                or isinstance(entry.get("expires_at"), bool)
+                or not isinstance(entry.get("expires_at"), (int, float))
+                or not math.isfinite(entry.get("expires_at"))):
+            return None
+        return entry
+    except Exception:
+        return None
 
 
 def release_receipt_occupancy(machine_id, target_pane, sid):
@@ -2586,6 +2657,681 @@ def remove_trust_pending_marker(grant_id):
     return True
 
 
+REVIEW_HIDDEN_DIRS = (".reviews",)
+_REVIEW_HEX12_RE = re.compile(r"^[0-9a-f]{12}$")
+_REVIEW_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+REVIEW_LOCK_TIMEOUT = 5.0
+
+
+def _review_bad():
+    return ControlledTransitionError(8, "E_ROUTE_DENIED", "review_store")
+
+
+def _review_dir_safe(path, missing_ok=False):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        if missing_ok:
+            return False
+        raise _review_bad()
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or (stat.S_IMODE(st.st_mode) & 0o077) != 0):
+        raise _review_bad()
+    return True
+
+
+_PRIVATE_HANDLE_RE = re.compile(r"^pr-[0-9a-f]{32}$")
+
+
+def new_private_result_handle():
+    return "pr-" + os.urandom(16).hex()
+
+
+def _private_results_dir(create=False):
+    base = state_dir()
+    try:
+        ensure_task_dir(private=True)
+        ost = os.lstat(base)
+    except Exception as exc:
+        raise _review_bad() from exc
+    if not _is_private_0700_dir(ost):
+        raise _review_bad()
+    directory = os.path.join(base, ".private-results")
+    try:
+        st = os.lstat(directory)
+    except FileNotFoundError:
+        if not create:
+            return directory
+        try:
+            directory, created = _review_ensure_one(base, ".private-results")
+            if created:
+                _raw_fsync_dir(base)
+            st = os.lstat(directory)
+        except ControlledTransitionError:
+            raise
+        except Exception as exc:
+            raise _review_bad() from exc
+    except OSError as exc:
+        raise _review_bad() from exc
+    if not _is_private_0700_dir(st):
+        raise _review_bad()
+    return directory
+
+
+def validate_private_results_dir():
+    """Validate the task dir and any existing .private-results before writes."""
+    _private_results_dir(create=False)
+    return True
+
+
+def _safe_remove_private_body(base, handle):
+    """Remove one known private body only under safe private storage."""
+    if not isinstance(handle, str) or _PRIVATE_HANDLE_RE.fullmatch(handle) is None:
+        return False
+    try:
+        base = os.path.abspath(base)
+    except Exception:
+        return False
+    try:
+        bst = os.lstat(base)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not _is_private_0700_dir(bst):
+        return False
+    directory = os.path.join(base, ".private-results")
+    fd = None
+    try:
+        try:
+            dst = os.lstat(directory)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if not _is_private_0700_dir(dst):
+            return False
+        flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(directory, flags)
+        fst = os.fstat(fd)
+        if (not _is_private_0700_dir(fst)
+                or fst.st_dev != dst.st_dev or fst.st_ino != dst.st_ino):
+            return False
+        name = handle + ".body"
+        try:
+            st = os.lstat(name, dir_fd=fd)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600
+                or st.st_nlink != 1):
+            return False
+        try:
+            os.unlink(name, dir_fd=fd)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _save_private_result(rec, summary):
+    try:
+        handle = rec.get("result_handle")
+        if (not isinstance(handle, str)
+                or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
+            handle = new_private_result_handle()
+        directory = _private_results_dir(create=True)
+        raw = summary.encode("utf-8")
+        _raw_atomic_write_file(directory, handle + ".body", raw)
+        _raw_fsync_dir(directory)
+        rec.update(result_handle=handle, result_protected=True,
+                   private_sha256=hashlib.sha256(raw).hexdigest())
+    except ControlledTransitionError as exc:
+        raise ControlledTransitionError(
+            8, "E_ROUTE_DENIED", "private_store") from exc
+    except Exception as exc:
+        raise ControlledTransitionError(8, "E_ROUTE_DENIED", "private_store") from exc
+
+
+def _verify_private_result(rec):
+    try:
+        handle = rec["result_handle"]
+        if (not isinstance(handle, str)
+                or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
+            raise ValueError("invalid handle")
+        directory = _private_results_dir(create=False)
+        path = os.path.join(directory, handle + ".body")
+        st = os.lstat(path)
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or st.st_nlink != 1):
+            raise ValueError("invalid links")
+        raw = _read_private_raw_file(path, "private result", 16384)
+        if not raw or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), rec["private_sha256"]):
+            raise ValueError("invalid body")
+    except Exception as exc:
+        raise ControlledTransitionError(8, "E_ROUTE_DENIED", "private_store") from exc
+
+
+def review_store_dir(t_dir):
+    return os.path.join(t_dir, ".reviews")
+
+
+def review_root_dir(t_dir, root_sid):
+    if (not isinstance(root_sid, str)
+            or _REVIEW_HEX12_RE.fullmatch(root_sid) is None):
+        raise _review_bad()
+    return os.path.join(review_store_dir(t_dir), root_sid)
+
+
+def review_by_sid_path(t_dir, sid):
+    if not isinstance(sid, str) or _REVIEW_HEX12_RE.fullmatch(sid) is None:
+        raise _review_bad()
+    return os.path.join(review_store_dir(t_dir), "by-sid", sid + ".json")
+
+
+def review_round_path(t_dir, root_sid, sid):
+    if not isinstance(sid, str) or _REVIEW_HEX12_RE.fullmatch(sid) is None:
+        raise _review_bad()
+    return os.path.join(review_root_dir(t_dir, root_sid),
+                        "round-" + sid + ".json")
+
+
+def review_state_path(t_dir, root_sid):
+    return os.path.join(review_root_dir(t_dir, root_sid), "state.json")
+
+
+def review_rework_path(t_dir, root_sid, digest):
+    if (not isinstance(digest, str)
+            or _REVIEW_DIGEST_RE.fullmatch(digest) is None):
+        raise _review_bad()
+    return os.path.join(review_root_dir(t_dir, root_sid),
+                        "rework-" + digest + ".json")
+
+
+def review_validate_base(t_dir):
+    if not isinstance(t_dir, str) or not t_dir:
+        raise _review_bad()
+    return _review_dir_safe(review_store_dir(t_dir), missing_ok=True)
+
+
+def review_validate_by_sid_dir(t_dir):
+    if not review_validate_base(t_dir):
+        return False
+    return _review_dir_safe(
+        os.path.join(review_store_dir(t_dir), "by-sid"), missing_ok=True)
+
+
+def review_validate_root_dir(t_dir, root_sid):
+    if not review_validate_base(t_dir):
+        return False
+    return _review_dir_safe(review_root_dir(t_dir, root_sid),
+                            missing_ok=True)
+
+
+def _review_ensure_one(parent, name):
+    path = os.path.join(parent, name)
+    created = False
+    try:
+        os.mkdir(path, 0o700)
+        created = True
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise _review_bad() from exc
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or (stat.S_IMODE(st.st_mode) & 0o077) != 0):
+        raise _review_bad()
+    if created and stat.S_IMODE(st.st_mode) != 0o700:
+        try:
+            os.chmod(path, 0o700)
+        except OSError as exc:
+            raise _review_bad() from exc
+        st = os.lstat(path)
+        if (not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
+                or stat.S_IMODE(st.st_mode) != 0o700):
+            raise _review_bad()
+    return path, created
+
+
+def review_ensure_dirs(t_dir, root_sid):
+    if (not isinstance(t_dir, str) or not os.path.isabs(t_dir)):
+        raise _review_bad()
+    try:
+        ost = os.lstat(t_dir)
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (not stat.S_ISDIR(ost.st_mode) or stat.S_ISLNK(ost.st_mode)
+            or ost.st_uid != os.geteuid()):
+        raise _review_bad()
+    base_dir, made_base = _review_ensure_one(t_dir, ".reviews")
+    _review_ensure_one(base_dir, root_sid)
+    _review_ensure_one(base_dir, "by-sid")
+    if made_base:
+        try:
+            _fsync_dir(t_dir)
+        except OSError:
+            pass
+    return base_dir
+
+
+def review_write_atomic(path, obj):
+    if not isinstance(path, str) or not path:
+        raise _review_bad()
+    parent = os.path.dirname(path)
+    name = os.path.basename(path)
+    if not name or name in (".", "..") or "/" in name or "\x00" in name:
+        raise _review_bad()
+    _review_dir_safe(parent, missing_ok=False)
+    try:
+        raw = json.dumps(obj, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+        _raw_atomic_write_file(parent, name, raw)
+    except ControlledTransitionError:
+        raise
+    except Exception as exc:
+        raise _review_bad() from exc
+
+
+def review_read_json(path):
+    if not isinstance(path, str) or not path:
+        raise _review_bad()
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise _review_bad() from exc
+    if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+            or st.st_size > 2 * 1024 * 1024):
+        raise _review_bad()
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode) or fst.st_uid != os.geteuid()
+                or stat.S_IMODE(fst.st_mode) != 0o600
+                or fst.st_size > 2 * 1024 * 1024):
+            raise _review_bad()
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(2 * 1024 * 1024 + 1)
+    except ControlledTransitionError:
+        raise
+    except OSError as exc:
+        raise _review_bad() from exc
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > 2 * 1024 * 1024:
+        raise _review_bad()
+    try:
+        def _pairs(items):
+            out = {}
+            for key, value in items:
+                if key in out:
+                    raise ValueError("duplicate key")
+                out[key] = value
+            return out
+
+        def _constant(_value):
+            raise ValueError("constant")
+
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+                          parse_constant=_constant)
+    except Exception as exc:
+        raise _review_bad() from exc
+    if not isinstance(data, dict):
+        raise _review_bad()
+    return data
+
+
+@contextlib.contextmanager
+def review_root_lock(t_dir, root_sid, timeout=None):
+    root_dir = review_root_dir(t_dir, root_sid)
+    _review_dir_safe(root_dir, missing_ok=False)
+    lock_path = os.path.join(root_dir, "root.lock")
+    fd = None
+    locked = False
+    try:
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fst = os.fstat(fd)
+            if (not stat.S_ISREG(fst.st_mode)
+                    or fst.st_uid != os.geteuid()
+                    or stat.S_IMODE(fst.st_mode) != 0o600):
+                raise _review_bad()
+            limit = (REVIEW_LOCK_TIMEOUT if timeout is None
+                     else float(timeout))
+            deadline = time.monotonic() + limit
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK,
+                                     errno.EACCES, errno.EINTR):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise ControlledTransitionError(
+                                6, "E_ROUTE_DENIED",
+                                "review_lock_busy") from exc
+                        time.sleep(min(0.01, remaining))
+                        continue
+                    raise _review_bad() from exc
+        except ControlledTransitionError:
+            raise
+        except OSError as exc:
+            raise _review_bad() from exc
+        yield lock_path
+    finally:
+        if fd is not None:
+            if locked:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+_REVIEW_SNAPSHOT_KEYS = (
+    "schema", "snapshot_version", "sid", "root_sid", "card_id",
+    "root_card_id", "round", "parent_sid", "task_spec", "domain_id",
+    "t_dir_hash", "caller_pane", "caller_grant_id", "caller_anchor",
+    "caller_label", "caller_role", "caller_agent_name",
+    "caller_agent_kind", "target_pane", "target_label", "target_grant_id",
+    "target_agent_name", "target_agent_kind", "target_anchor",
+    "target_session_digest", "target_terminal_id", "target_workspace",
+    "target_machine", "machine", "target_binding_key", "record_kind",
+    "route_class", "result_policy", "card_type", "timeout_s",
+)
+_REVIEW_CLAIM_FIELDS = (
+    "version", "schema", "sid", "t_dir_hash", "domain_id", "card_id",
+    "root_card_id", "root_sid", "round", "parent_sid", "caller_pane",
+    "caller_grant_id", "target_pane", "target_label", "target_grant_id",
+    "target_agent_name", "target_agent_kind", "target_session_digest",
+    "target_terminal_id", "target_machine", "machine", "snapshot_digest",
+)
+
+
+def _review_claim_bad():
+    return ControlledTransitionError(11, "E_ROUTE_DENIED", "review_claim")
+
+
+def review_t_dir_hash(t_dir):
+    if not isinstance(t_dir, str) or not t_dir:
+        raise _review_bad()
+    return hashlib.sha256(
+        os.path.realpath(t_dir).encode("utf-8")).hexdigest()
+
+
+def review_snapshot_payload(rec):
+    if not isinstance(rec, dict):
+        return {}
+    return {key: rec.get(key) for key in _REVIEW_SNAPSHOT_KEYS}
+
+
+def review_snapshot_digest(rec):
+    raw = json.dumps(review_snapshot_payload(rec), sort_keys=True,
+                     separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _review_claim_expected(t_dir, sid, source):
+    if not isinstance(source, dict):
+        raise _review_claim_bad()
+    return {
+        "t_dir_hash": review_t_dir_hash(t_dir),
+        "domain_id": source.get("domain_id"),
+        "card_id": source.get("card_id"),
+        "root_card_id": source.get("root_card_id") or source.get("card_id"),
+        "root_sid": source.get("root_sid") or sid,
+        "round": source.get("round", 1),
+        "parent_sid": source.get("parent_sid"),
+        "caller_pane": source.get("caller_pane"),
+        "caller_grant_id": source.get("caller_grant_id"),
+        "target_pane": source.get("target_pane") or source.get("target"),
+        "target_label": source.get("target_label"),
+        "target_grant_id": source.get("target_grant_id"),
+        "target_agent_name": source.get("target_agent_name"),
+        "target_agent_kind": source.get("target_agent_kind"),
+        "target_session_digest": source.get("target_session_digest"),
+        "target_terminal_id": source.get("target_terminal_id"),
+        "target_machine": source.get("target_machine"),
+        "machine": source.get("machine"),
+    }
+
+
+def review_claim_evidence(t_dir, review_rec):
+    if not isinstance(review_rec, dict):
+        raise _review_bad()
+    if review_rec.get("t_dir_hash") != review_t_dir_hash(t_dir):
+        raise _review_bad()
+    digest = review_rec.get("snapshot_digest")
+    if (not isinstance(digest, str)
+            or _REVIEW_DIGEST_RE.fullmatch(digest) is None
+            or digest != review_snapshot_digest(review_rec)):
+        raise _review_bad()
+    sid = review_rec.get("sid")
+    expected = _review_claim_expected(t_dir, sid, review_rec)
+    ev = {"version": 1, "schema": "hao-review-claim-v1", "sid": sid}
+    for key in ("t_dir_hash", "domain_id", "card_id", "root_card_id",
+                "root_sid", "round", "parent_sid", "caller_pane",
+                "caller_grant_id", "target_pane", "target_label",
+                "target_grant_id", "target_agent_name",
+                "target_agent_kind", "target_session_digest",
+                "target_terminal_id", "target_machine", "machine"):
+        ev[key] = expected[key]
+    ev["snapshot_digest"] = digest
+    return ev
+
+
+def review_claim_validate(ev, t_dir, sid, source, *, require_claimed_at=False,
+                          now=None):
+    if not isinstance(ev, dict):
+        raise _review_claim_bad()
+    required = set(_REVIEW_CLAIM_FIELDS)
+    allowed = required | {"claimed_at"}
+    keys = set(ev.keys())
+    if not required <= keys or not keys <= allowed:
+        raise _review_claim_bad()
+    if (isinstance(ev.get("version"), bool) or ev.get("version") != 1
+            or ev.get("schema") != "hao-review-claim-v1"
+            or ev.get("sid") != sid):
+        raise _review_claim_bad()
+    digest = ev.get("snapshot_digest")
+    if (not isinstance(digest, str)
+            or _REVIEW_DIGEST_RE.fullmatch(digest) is None):
+        raise _review_claim_bad()
+    expected = _review_claim_expected(t_dir, sid, source)
+    for key, value in expected.items():
+        if ev.get(key) != value:
+            raise _review_claim_bad()
+    out = {key: ev.get(key) for key in _REVIEW_CLAIM_FIELDS}
+    if now is not None:
+        out["claimed_at"] = now
+    elif require_claimed_at:
+        claimed_at = ev.get("claimed_at")
+        if (isinstance(claimed_at, bool)
+                or not isinstance(claimed_at, (int, float))):
+            raise _review_claim_bad()
+        out["claimed_at"] = claimed_at
+    elif "claimed_at" in ev:
+        out["claimed_at"] = ev.get("claimed_at")
+    return out
+
+
+def review_claim_verify_loaded(t_dir, sid, review_rec, o_rec):
+    if (not isinstance(o_rec, dict)
+            or o_rec.get("status") != "consumed"):
+        raise _review_claim_bad()
+    ev = o_rec.get("review_claim")
+    clean = review_claim_validate(ev, t_dir, sid, o_rec,
+                                  require_claimed_at=True)
+    clean_snap = review_claim_validate(ev, t_dir, sid, review_rec,
+                                       require_claimed_at=True)
+    if clean != clean_snap:
+        raise _review_claim_bad()
+    if (review_rec.get("snapshot_digest") != clean.get("snapshot_digest")
+            or review_snapshot_digest(review_rec)
+            != clean.get("snapshot_digest")):
+        raise _review_claim_bad()
+    return clean
+
+
+def _review_claim_snapshot_binding(t_dir, sid, rec, ev):
+    root_sid = rec.get("root_sid") or sid
+    if (not isinstance(root_sid, str)
+            or _REVIEW_HEX12_RE.fullmatch(root_sid) is None
+            or not review_validate_by_sid_dir(t_dir)
+            or not review_validate_root_dir(t_dir, root_sid)):
+        raise _review_claim_bad()
+    snap = review_read_json(review_round_path(t_dir, root_sid, sid))
+    ptr = review_read_json(review_by_sid_path(t_dir, sid))
+    if (not isinstance(snap, dict) or not isinstance(ptr, dict)
+            or ptr != {"root_sid": root_sid, "sid": sid}):
+        raise _review_claim_bad()
+    if (snap.get("schema") != "hao-review-v1"
+            or isinstance(snap.get("snapshot_version"), bool)
+            or snap.get("snapshot_version") != 1
+            or snap.get("sid") != sid or snap.get("root_sid") != root_sid
+            or snap.get("snapshot_digest") != ev.get("snapshot_digest")
+            or review_snapshot_digest(snap) != ev.get("snapshot_digest")):
+        raise _review_claim_bad()
+    expected_rec = _review_claim_expected(t_dir, sid, rec)
+    expected_snap = _review_claim_expected(t_dir, sid, snap)
+    for key in expected_rec:
+        if (expected_rec[key] != ev.get(key)
+                or expected_snap[key] != ev.get(key)):
+            raise _review_claim_bad()
+    return True
+
+
+def _cleanup_remove_private_body(base, rec):
+    if not isinstance(rec, dict):
+        return True
+    if not (rec.get("result_protected") is True
+            or rec.get("result_policy") == "private"):
+        return True
+    handle = rec.get("result_handle")
+    if handle is None:
+        return True
+    if (not isinstance(handle, str)
+            or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
+        return False
+    return _safe_remove_private_body(base, handle)
+
+
+def _cleanup_private_round_bodies(base, ttl_s, all_, now):
+    try:
+        bst = os.lstat(base)
+    except OSError:
+        return
+    if not _is_private_0700_dir(bst):
+        return
+    try:
+        if (not review_validate_base(base)
+                or not review_validate_by_sid_dir(base)):
+            return
+        bydir = os.path.join(review_store_dir(base), "by-sid")
+        names = sorted(
+            fn for fn in os.listdir(bydir)
+            if fn.endswith(".json")
+            and _REVIEW_HEX12_RE.fullmatch(fn[:-5]))
+    except Exception:
+        return
+    try:
+        pst = os.lstat(os.path.join(base, ".private-results"))
+    except OSError:
+        return
+    if not _is_private_0700_dir(pst):
+        return
+    for fn in names:
+        sid = fn[:-5]
+        try:
+            ptr = review_read_json(review_by_sid_path(base, sid))
+            if (not isinstance(ptr, dict)
+                    or set(ptr) != {"root_sid", "sid"}
+                    or ptr.get("sid") != sid):
+                continue
+            root = ptr.get("root_sid")
+            if (not isinstance(root, str)
+                    or _REVIEW_HEX12_RE.fullmatch(root) is None):
+                continue
+            if not review_validate_root_dir(base, root):
+                continue
+            rec = review_read_json(review_round_path(base, root, sid))
+            if (not isinstance(rec, dict) or rec.get("sid") != sid
+                    or rec.get("root_sid") != root):
+                continue
+            state = rec.get("review_state")
+            if state not in ("accepted", "rework_requested"):
+                continue
+            if not all_:
+                ts = (rec.get("accepted_at")
+                      if state == "accepted" else rec.get("updated_at"))
+                if (not isinstance(ts, (int, float))
+                        or isinstance(ts, bool) or not math.isfinite(ts)):
+                    ts = rec.get("updated_at")
+                if (not isinstance(ts, (int, float))
+                        or isinstance(ts, bool) or not math.isfinite(ts)):
+                    continue
+                if now - ts <= ttl_s:
+                    continue
+            raw = _read_private_raw_file(
+                os.path.join(base, sid + ".json"), "task record",
+                2 * 1024 * 1024)
+            if raw is None:
+                continue
+            t_rec = json.loads(raw.decode("utf-8"))
+            if (not isinstance(t_rec, dict)
+                    or t_rec.get("status") != "consumed"
+                    or t_rec.get("result_protected") is not True):
+                continue
+            review_claim_verify_loaded(base, sid, rec, t_rec)
+            handle = t_rec.get("result_handle")
+            if (not isinstance(handle, str)
+                    or _PRIVATE_HANDLE_RE.fullmatch(handle) is None):
+                continue
+            _safe_remove_private_body(base, handle)
+        except Exception:
+            continue
+
+
 class Ledger:
     def __init__(self):
         # Lazy on purpose: constructing a Ledger must not create anything.
@@ -2664,7 +3410,8 @@ class Ledger:
                 raise ControlledTransitionError(3, "E_ROUTE_DENIED", "missing")
             try:
                 with open(p, encoding="utf-8") as fh:
-                    rec = json.load(fh)
+                    raw_before = fh.read()
+                rec = json.loads(raw_before)
                 if not isinstance(rec, dict):
                     raise ValueError("record is not an object")
             except (OSError, ValueError):
@@ -2689,11 +3436,33 @@ class Ledger:
                         os.close(wfd)
                 os.replace(tmp, p)
                 tmp = None
-                dfd = os.open(base, os.O_RDONLY)
-                try:
-                    os.fsync(dfd)
-                finally:
-                    os.close(dfd)
+                synced = False
+                last_sync_error = None
+                for _attempt in range(2):
+                    dfd = None
+                    try:
+                        dfd = os.open(base, os.O_RDONLY)
+                        os.fsync(dfd)
+                        synced = True
+                    except Exception as exc:
+                        last_sync_error = exc
+                    finally:
+                        if dfd is not None:
+                            try:
+                                os.close(dfd)
+                            except OSError:
+                                pass
+                    if synced:
+                        break
+                if not synced:
+                    try:
+                        _raw_atomic_write_file(
+                            base, os.path.basename(p),
+                            raw_before.encode("utf-8"))
+                    except Exception:
+                        pass
+                    raise ControlledTransitionError(
+                        8, "E_ROUTE_DENIED", "write_failed") from last_sync_error
             except ControlledTransitionError:
                 raise
             except Exception:
@@ -2719,6 +3488,9 @@ class Ledger:
                 except OSError:
                     pass
 
+    def confirm_state_dir_sync(self):
+        return confirm_state_dir_sync()
+
     @staticmethod
     def _controlled_expiry_ok(rec, ts):
         expires = rec.get("expires_at")
@@ -2730,6 +3502,8 @@ class Ledger:
                                  expected_token, expected_caller_grant_id,
                                  expected_target_grant_id, expected_snapshot,
                                  summary, now=None):
+        captured = {}
+
         def mutate(rec, ts):
             if rec.get("record_kind") != expected_kind:
                 raise ControlledTransitionError(
@@ -2757,18 +3531,47 @@ class Ledger:
                     if rec.get(key) != value:
                         raise ControlledTransitionError(
                             11, "E_ROUTE_DENIED", "snapshot")
-            rec.update(status="done", summary=summary, done_at=ts,
+            if rec.get("result_policy") == "private":
+                _save_private_result(rec, summary)
+                stored_summary = None
+            else:
+                stored_summary = summary
+            rec.update(status="done", summary=stored_summary, done_at=ts,
                        updated=ts, reply_version=1)
+            captured.update({
+                "record_kind": rec.get("record_kind"),
+                "receipt_version": rec.get("receipt_version"),
+                "machine": rec.get("machine"),
+                "target_machine": rec.get("target_machine"),
+                "target_pane": rec.get("target_pane"),
+                "target": rec.get("target"),
+            })
             return ({"ok": True, "shortid": shortid, "status": "done",
                      "reply_version": 1, "done_at": ts}, True)
-        return self._controlled_txn(shortid, mutate, now=now)
+        result = self._controlled_txn(shortid, mutate, now=now)
+        if (isinstance(result, dict) and result.get("status") == "done"
+                and captured.get("record_kind") in (
+                    "trusted_peer", "cross_tier_downlink")
+                and captured.get("receipt_version") is None
+                and isinstance(shortid, str) and shortid):
+            try:
+                release_receipt_occupancy(
+                    captured.get("machine")
+                    or captured.get("target_machine")
+                    or LOCAL_SEAT_MACHINE_KEY,
+                    captured.get("target_pane") or captured.get("target"),
+                    shortid)
+            except Exception:
+                pass
+        return result
 
     def claim_and_consume_controlled(self, shortid, *, expected_kind,
                                      expected_token,
                                      expected_caller_grant_id,
                                      expected_target_grant_id,
                                      expected_snapshot,
-                                     expected_reply_version, now=None):
+                                     expected_reply_version, now=None,
+                                     review_claim=None):
         def mutate(rec, ts):
             if rec.get("record_kind") != expected_kind:
                 raise ControlledTransitionError(
@@ -2796,6 +3599,20 @@ class Ledger:
             if rec.get("reply_version") != expected_reply_version:
                 raise ControlledTransitionError(
                     11, "E_ROUTE_DENIED", "reply_version")
+            if rec.get("result_policy") == "private":
+                _verify_private_result(rec)
+            claim_copy = None
+            if review_claim is not None:
+                if (rec.get("task_version") != 2
+                        or rec.get("purpose") != "assignment"
+                        or not isinstance(rec.get("task_spec"), dict)):
+                    raise ControlledTransitionError(
+                        11, "E_ROUTE_DENIED", "review_claim")
+                t_dir = state_dir()
+                claim_copy = review_claim_validate(
+                    review_claim, t_dir, shortid, rec, now=ts)
+                _review_claim_snapshot_binding(
+                    t_dir, shortid, rec, claim_copy)
             out = {"shortid": shortid, "status": "done",
                    "summary": rec.get("summary"),
                    "reply_version": rec.get("reply_version")}
@@ -2804,9 +3621,23 @@ class Ledger:
                 "target_machine", "caller_pane", "caller_grant_id",
                 "target_grant_id", "target_label", "target_terminal_id",
                 "target_session_digest", "target_agent_name",
-                "target_role", "target_agent_kind", "target_anchor")}
+                "target_role", "target_agent_kind", "target_anchor",
+                "target_workspace", "target_binding_key", "domain_id",
+                "card_id", "root_card_id", "root_sid", "round",
+                "parent_sid", "task_version", "purpose", "route_class",
+                "card_type", "result_policy", "caller_label",
+                "caller_role", "caller_agent_name", "caller_agent_kind")}
+            private_handle = rec.get("result_handle") if rec.get("result_policy") == "private" else None
+            pull_ack = None
+            if rec.get("receipt_version") == 2:
+                pull_ack = {key: rec.get(key) for key in (
+                    "shortid", "receipt_ref", "machine", "target_pane", "card_id",
+                    "expires_at", "receipt_version", "caller_anchor", "domain_id",
+                    "target_binding_key", "target_label", "target_grant_id",
+                    "target_agent_name", "target_session_digest", "target_terminal_id",
+                    "target_anchor", "caller_pane", "caller_grant_id", "reply_version")}
             rec.clear()
-            rec.update({
+            tomb = {
                 "record_kind": saved["record_kind"],
                 "status": "consumed",
                 "shortid": shortid,
@@ -2826,7 +3657,24 @@ class Ledger:
                 "target_anchor": saved["target_anchor"],
                 "consumed_at": ts,
                 "updated": ts,
-            })
+            }
+            if claim_copy is not None:
+                for key in (
+                        "target_workspace", "target_binding_key",
+                        "domain_id", "card_id", "root_card_id", "root_sid",
+                        "round", "parent_sid", "task_version", "purpose",
+                        "route_class", "card_type", "result_policy",
+                        "caller_label", "caller_role", "caller_agent_name",
+                        "caller_agent_kind"):
+                    tomb[key] = saved.get(key)
+                tomb["review_claim"] = claim_copy
+            if private_handle is not None:
+                tomb["result_handle"] = private_handle
+                tomb["result_protected"] = True
+            if pull_ack is not None:
+                tomb["pull_ack"] = pull_ack
+                tomb["receipt_version"] = 2
+            rec.update(tomb)
             return (out, True)
         return self._controlled_txn(shortid, mutate, now=now)
 
@@ -3069,23 +3917,29 @@ class Ledger:
                 except OSError:
                     pass
 
-    def mark_controlled_failed(self, shortid, expected_token, delivery="failed"):
+    def mark_controlled_failed(self, shortid, expected_token, delivery="failed",
+                               delivery_state=None):
         """Mark one running controlled record failed after a prompt error."""
         def mutate(rec, ts):
-            if rec.get("status") != "running":
-                return ({"changed": False, "status": rec.get("status")}, False)
             if not hmac.compare_digest(str(rec.get("token") or ""),
                                        str(expected_token or "")):
                 raise ControlledTransitionError(11, "E_ROUTE_DENIED", "token")
+            if rec.get("status") != "running":
+                return ({"changed": False, "status": rec.get("status")}, False)
             rec["status"] = "cancelled"
             rec["delivery"] = delivery
+            if delivery_state is not None:
+                rec["delivery_state"] = delivery_state
             rec["updated"] = ts
             return ({"changed": True, "status": "cancelled"}, True)
         result = self._controlled_txn(shortid, mutate)
-        try:
-            remove_origin_locator(shortid)
-        except Exception:
-            pass
+        if (isinstance(result, dict)
+                and result.get("changed") is True
+                and result.get("status") == "cancelled"):
+            try:
+                remove_origin_locator(shortid)
+            except Exception:
+                pass
         return result
 
     def mark_controlled_delivery_unverified(self, shortid, expected_token):
@@ -3373,13 +4227,15 @@ class Ledger:
                 if not os.path.exists(os.path.join(base, sid + ".json")):
                     _remove(path)
             elif (os.path.isdir(path) and not os.path.islink(path)
-                  and not fn.startswith(".")):
+                  and not fn.startswith(".") and fn not in REVIEW_HIDDEN_DIRS):
                 if not os.path.exists(os.path.join(base, fn + ".json")):
                     _remove_tree(path)
         # legacy cleanup lock no longer used
         try:
             names = os.listdir(base)
         except OSError:
+            return
+        if any(fn in REVIEW_HIDDEN_DIRS for fn in names):
             return
         if any(fn.endswith(".json") for fn in names):
             return
@@ -3635,7 +4491,10 @@ class Ledger:
                                and math.isfinite(expires_at)
                                and now >= expires_at)
                     if status == "consumed":
-                        remove = all_ or aged
+                        if rec.get("review_claim") is not None:
+                            remove = False
+                        else:
+                            remove = all_ or aged
                     elif status == "cancelled":
                         remove = (all_ or aged
                                   or now - _cancelled_ts(rec) > 3600)
@@ -3656,6 +4515,11 @@ class Ledger:
                         if (_record_needs_occupancy_check(rec)
                                 and not _confirm_clear_and_release_for_record(
                                     base, sid)):
+                            continue
+                        if not _cleanup_remove_private_body(base, rec):
+                            stats["kept_protected"] = (
+                                stats.get("kept_protected", 0) + 1)
+                            stats["kept_running"] += 1
                             continue
                         try:
                             os.remove(path)
@@ -3711,6 +4575,9 @@ class Ledger:
                                 and not _confirm_clear_and_release_for_record(
                                     base, sid)):
                             continue
+                        if not _cleanup_remove_private_body(base, rec):
+                            stats["kept_running"] += 1
+                            continue
                         try:
                             os.remove(path)
                             stats["removed"] += 1
@@ -3718,6 +4585,7 @@ class Ledger:
                         except OSError:
                             pass
             if not dry_run:
+                _cleanup_private_round_bodies(base, ttl_s, all_, now)
                 for _removed_sid in removed_ids:
                     try:
                         remove_origin_locator(_removed_sid)
@@ -3733,7 +4601,9 @@ class Ledger:
                         stats["locks_removed"] += 1
                         if not dry_run and not _remove(path):
                             stats["locks_removed"] -= 1
-                elif os.path.isdir(path) and not os.path.islink(path) and not fn.startswith("."):
+                elif (os.path.isdir(path) and not os.path.islink(path)
+                      and not fn.startswith(".")
+                      and fn not in REVIEW_HIDDEN_DIRS):
                     if (fn in removed_ids
                             or not os.path.exists(os.path.join(base, fn + ".json"))):
                         stats["dirs_removed"] += 1

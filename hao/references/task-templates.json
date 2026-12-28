@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "non_inheritance": "Templates provide field-filling guidance only; never inherit raw materials, prior results, identities, grants, tokens, or card IDs from earlier tasks.",
+  "templates": [
+    {
+      "id": "engineering",
+      "scenario": "Software engineering change or bug fix",
+      "fields": {
+        "objective": "State the concrete code change, bug fix, or refactor goal and the expected observable behavior.",
+        "deliverables": [
+          "Changed file list with concise summary of behavior delta.",
+          "Targeted regression test results and verification evidence references.",
+          "Explicit list of unverified edge cases or remaining risks."
+        ],
+        "acceptance": [
+          "A1 Requested behavior matches specification and avoids regressions.",
+          "A2 Changes stay strictly within the authorized repository scope and tests pass."
+        ],
+        "scope": "Specify the exact commit or branch baseline, allowed directories or files, and out-of-scope modules.",
+        "constraints": [
+          "Do not modify files outside the listed scope or add third-party dependencies.",
+          "Do not push, merge, deploy, or alter shared configuration without separate approval."
+        ]
+      },
+      "requires_human": false,
+      "human_gate_hint": "Coordinator may accept directly when tests and diff evidence verify all criteria; escalate to a designated human reviewer if the change alters public interfaces, security boundaries, or irreversible release steps.",
+      "review_focus": [
+        "Verify diff boundaries match declared scope and baseline commit.",
+        "Verify test evidence covers both failure reproduction and positive controls.",
+        "Confirm single-card acceptance records the conclusion only and does not authorize merge or release."
+      ]
+    },
+    {
+      "id": "sre",
+      "scenario": "Site reliability diagnosis or operational runbook",
+      "fields": {
+        "objective": "State the incident symptom, reliability check, or runbook change to produce without unapproved live mutations.",
+        "deliverables": [
+          "Sanitized root-cause or impact summary with bounded blast radius.",
+          "Step-by-step mitigation or rollback checklist with verification signals.",
+          "Explicit list of unverified production conditions."
+        ],
+        "acceptance": [
+          "A1 Impact scope, operational limits, and rollback triggers are complete and unambiguous.",
+          "A2 Proposed steps stay within authorized read-only or staging boundaries."
+        ],
+        "scope": "Specify affected services, environment tier, time window, and synthetic or sanitized log excerpts provided in-card.",
+        "constraints": [
+          "Read-only analysis unless a separate operational change ticket authorizes writes.",
+          "Do not include raw credentials, private endpoints, or unredacted production logs."
+        ]
+      },
+      "requires_human": true,
+      "human_gate_hint": "Require a designated operations reviewer and manual opinion_ref before accepting runbooks or operational recommendations; opinion_ref records manual confirmation and is not a system-verified signature.",
+      "review_focus": [
+        "Verify blast radius, rollback preconditions, and abort criteria.",
+        "Confirm zero live mutation or secret leakage occurred.",
+        "Confirm designated human reviewer opinion_ref is recorded before accept."
+      ]
+    },
+    {
+      "id": "payment",
+      "scenario": "Payment and data reconciliation",
+      "fields": {
+        "objective": "State the reconciliation or numerical verification target, sign convention, and unit of measurement.",
+        "deliverables": [
+          "Per-row discrepancy identifiers with signed differences in the specified unit.",
+          "Recomputed net total and explicit reconciliation summary.",
+          "Explicit note of any missing records or unverified data ranges."
+        ],
+        "acceptance": [
+          "A1 Every discrepancy row is independently recomputed with no omissions, extras, or sign errors.",
+          "A2 Net total equals the exact sum of signed row differences under the stated formula."
+        ],
+        "scope": "Provide only the confirmed synthetic or sanitized dataset rows, column definitions, and calculation formula.",
+        "constraints": [
+          "Read-only: do not query live transaction ledgers or external production databases.",
+          "Follow the exact stated sign convention and integer or currency unit."
+        ]
+      },
+      "requires_human": false,
+      "human_gate_hint": "Allows direct coordinator acceptance once every discrepancy row and net total is independently recomputed and verified; hold for a designated finance or data owner opinion_ref only if downstream ledger adjustments are required.",
+      "review_focus": [
+        "Independently recompute every row difference and net total locally.",
+        "Reject summary-only replies that omit required row-level detail.",
+        "Verify strict read-only handling and confirm acceptance records the conclusion only."
+      ]
+    },
+    {
+      "id": "agent",
+      "scenario": "AI agent workflow or evaluation task",
+      "fields": {
+        "objective": "State the agent behavior, prompt/policy refinement, or offline evaluation task and target quality bar.",
+        "deliverables": [
+          "Sanitized evaluation report or behavior artifact tied to declared inputs.",
+          "Pass/fail breakdown against each rubric criterion with evidence references.",
+          "Explicit list of untested failure modes or capability limits."
+        ],
+        "acceptance": [
+          "A1 Output adheres strictly to declared tool permissions and input boundaries.",
+          "A2 Evaluation metrics and failure cases are reproducible from the stated rubric."
+        ],
+        "scope": "Specify allowed tools, synthetic input fixtures, target policy version, and evaluation rubric.",
+        "constraints": [
+          "Use only the listed tools and provided inputs; no unapproved network or side-effect calls.",
+          "Do not treat self-evaluation alone as final acceptance."
+        ]
+      },
+      "requires_human": false,
+      "human_gate_hint": "Coordinator may accept directly when objective rubric evidence is verified; hold for designated human review when rubric judgment is subjective or modifies safety boundaries.",
+      "review_focus": [
+        "Verify tool-permission compliance and input isolation.",
+        "Check independent evidence for every rubric item rather than accepting self-claims.",
+        "Confirm capability limits are stated honestly."
+      ]
+    },
+    {
+      "id": "product",
+      "scenario": "Product specification or requirement breakdown",
+      "fields": {
+        "objective": "State the user problem, target feature boundary, or requirement decision to clarify.",
+        "deliverables": [
+          "Structured user scenarios, in-scope vs out-of-scope boundaries, and open questions.",
+          "Testable acceptance criteria mapped cleanly to user outcomes.",
+          "Explicit list of unconfirmed assumptions."
+        ],
+        "acceptance": [
+          "A1 User scenarios, edge cases, and non-goals are explicit and testable.",
+          "A2 Every proposed requirement stays within stated product constraints."
+        ],
+        "scope": "List target user personas, existing product context, confirmed requirements, and excluded areas.",
+        "constraints": [
+          "Do not invent unconfirmed commitments, pricing, or external launch dates.",
+          "Flag missing stakeholder input as blocked rather than guessing."
+        ]
+      },
+      "requires_human": false,
+      "human_gate_hint": "Coordinator may accept directly for internal requirement breakdowns; hold for designated product owner opinion_ref when scope trade-offs or external commitments require sign-off.",
+      "review_focus": [
+        "Check that acceptance criteria are observable and verifiable.",
+        "Confirm unconfirmed assumptions are separated from confirmed scope.",
+        "Confirm single-card acceptance records the conclusion only and does not authorize external commitments."
+      ]
+    },
+    {
+      "id": "editorial",
+      "scenario": "Announcement, copywriting, or operations communication",
+      "fields": {
+        "objective": "State the communication goal, announcement type, and required factual elements to draft or review.",
+        "deliverables": [
+          "Draft communication text containing all required factual details.",
+          "Checklist confirming timezone, audience scope, contact point, and tone.",
+          "Explicit list of unconfirmed facts needing stakeholder verification."
+        ],
+        "acceptance": [
+          "A1 Audience scope, explicit timezone, contact person, and tone match all requirements.",
+          "A2 No prohibited claims, unapproved dates, or publishing actions are included."
+        ],
+        "scope": "Specify target audience, distribution channel, confirmed facts, timezone, contact point, and brand voice notes.",
+        "constraints": [
+          "Draft and review only: do not publish, schedule, or send externally.",
+          "Keep pending_review until the designated reviewer records manual opinion_ref."
+        ]
+      },
+      "requires_human": true,
+      "human_gate_hint": "Always hold for the designated human reviewer and require manual opinion_ref before accept; opinion_ref records manual confirmation and is not a system-verified signature, and acceptance still does not authorize publication.",
+      "review_focus": [
+        "Verify timezone, audience scope, and contact person are exact and unambiguous.",
+        "Confirm strict do-not-publish constraint is honored.",
+        "Verify designated reviewer matches and manual opinion_ref is recorded before accept."
+      ]
+    },
+    {
+      "id": "admin",
+      "scenario": "Administrative or non-engineering coordination",
+      "fields": {
+        "objective": "State the administrative deliverable, summary, or checklist to prepare and its intended recipient.",
+        "deliverables": [
+          "Completed document, schedule summary, or checklist in the requested format.",
+          "List of source items covered and any missing inputs or blockers."
+        ],
+        "acceptance": [
+          "A1 Deliverable matches the required format, completeness, and factual scope.",
+          "A2 Designated reviewer requirements and confidentiality rules are respected."
+        ],
+        "scope": "Specify allowed source materials, required output format, relevant dates or timezones, and designated reviewer.",
+        "constraints": [
+          "Use only provided materials; do not contact external parties or commit approvals.",
+          "Do not include personal or sensitive records beyond the authorized scope."
+        ]
+      },
+      "requires_human": true,
+      "human_gate_hint": "Require designated human reviewer opinion_ref for approvals, external communications, or policy-sensitive administrative items; opinion_ref records manual confirmation and is not a system-verified signature.",
+      "review_focus": [
+        "Verify output format and completeness against requested scope.",
+        "Confirm missing inputs are reported as blockers rather than invented.",
+        "Confirm human opinion_ref is recorded when required and no external action was taken."
+      ]
+    }
+  ]
+}

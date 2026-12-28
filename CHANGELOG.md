@@ -2,6 +2,25 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-27 · #51 unified task cards and review lifecycle (pending merge)
+
+- Remove the custom dual-end HMAC shared-key pairing from pull transport and config schema (`key` fields are rejected); verify receipts over Herdr using pinned adapter/target pane metadata, existing trust bindings, per-task private receipt capabilities, nonces/deadlines and request hashes.
+- State the trust boundary of the keyless pull transport accurately: reply authentication is weaker than with the removed key for principals that can write the adapter pane through Herdr without reading remote files, and list the five isolation conditions a trustworthy receipt depends on.
+- Rename the v2 pull diagnostics from pairing wording to configuration wording: reason codes `target_not_configured`, `origin_config_on_origin_host` and `executor_config_required`, the `pull_config` checks, and updated next-step hints. v1 question pairing terms are unchanged.
+- Report a wait budget that runs out on a v2 pull task as exit 4 with the task not claimed yet, bound probe retries with backoff before reporting exit 8 for an unresponsive adapter, keep timeouts of state-changing requests as exit 8, and classify transport lock wait timeouts separately from real refusals.
+- Add body-free staged error codes for v2 pull: executor `done` refusals name one of eight fixed `E_PULL_*` causes in a fixed order that does not reveal whether a task exists, and origin exit 8 distinguishes an unsent registration from an unknown confirmation. Exit codes are unchanged.
+- Apply the shared wait budget rules to the final verification before claiming a v2 pull result, keep the first round's necessary remote reads on the real remaining budget without a minimum floor, apply minimum budget floors only to later rounds, and distinguish unsent registration from an unknown outcome.
+- Validate task fields before dispatch and keep constraints visible across allowed routes. Add seven templates and examples for reconciling payments and reviewing announcements.
+- Check controlled seat occupancy across task directories in the same trust domain. Release the executor at delivery and exclude expired work from the running list.
+- Pull approved, sanitized task results over Herdr from the originating coordinator. Require an explicitly paired adapter. Keep protected results local and return only a handle. Physical two-machine verification is pending.
+- Record acceptance separately from delivery and claim. Link rework to the original card and preserve evidence, reviewer requirements, and the original task on uncertain delivery.
+- Separate v2 task-pull status from question readiness in status --show-trust, and add a strictly read-only deployment preflight (doctor --task-pull) and a repeatable synthetic first-acceptance sample.
+- Keep executor task-pull diagnostics strictly local and role-aware (reject cross-machine selection before resolution or Herdr calls, report origin items as unverified on executors, and verify local allowed targets), and parse component versions against minimum Python 3.9 and Herdr 0.9.5 requirements.
+- Resolve doctor --task-pull --target through unique trust target selection (pane ID, label, or unique agent name) with distinct unverified reasons for unresolved selectors, lookup failures, and unreachable targets, and document a minimal restricted adapter launcher and first-run checks.
+- Canonicalize machine selectors on trusted say paths so display labels deliver once to the right host while refusing unknown or ambiguous names, and compute status --show-trust sendability internally for non-coordinator viewers without exposing binding details.
+- Add a diagnostic-only --role origin/executor hint to doctor --task-pull local preflight so unconfigured executors report missing local pairing on executor items and keep origin items unverified without changing default output or executor isolation.
+- Keep adapter metadata and capacity checks strictly local during --role executor preflight so a misplaced origin configuration reports role_config_mismatch as unverified without selecting or probing remote machines.
+
 ## 2026-12-25 · #49 trust-domain credential reuse and cross-machine peer tasks (pending merge)
 
 - Moved trust bindings, `.trust-revoked` grant tombstones, `.boundary-egress` frozen config/quota, `boundary-audit.jsonl`, `.boundary.lock`, `.enhanced-required`, `receipt-pairings.json`, and the private receipt registry into the domain trust store D (`HAO_TRUST_DIR`/`HAO_TRUST_DOMAIN`, strict 0700/0600 ownership/no-symlink, never `HAO_STATE_DIR`/`TMPDIR`/cwd fallback) so credentials and quota are reused across task directories T while task records stay in T; switching T never resets quota and a missing state/latch/legacy-T egress file fails closed instead of silently downgrading enhanced mode.

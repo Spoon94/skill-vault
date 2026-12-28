@@ -1149,6 +1149,12 @@ def serve_loop(in_stream, out_stream, hao_mod=None, expected_peer=None,
                expected_machine=None):
     """Handle exactly one bounded JSON request line on stdio pipes."""
     try:
+        h = hao_mod if hao_mod is not None else _get_hao()
+        if h._pull_restricted():
+            return 11
+    except Exception:
+        return 11
+    try:
         raw = in_stream.readline(MAX_FRAME + 2)
     except Exception:
         return 2

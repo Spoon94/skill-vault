@@ -102,6 +102,12 @@ Four positions, each mapping to a role in the role catalog; other roles serve as
 - The coordinator reopens the agent for that position.
 - The coordinator uses `hao restore` to recover its name and role.
 
+## Task cards for hao and hao-team
+
+Use the [task card guide](task-cards.md) for each assignment. The coordinator turns a one-sentence goal into a card for one executor. Use a fresh template when available. Show the objective, deliverables, and acceptance criteria first. Keep constraints visible and expand the scope when needed. Confirm missing material before dispatch. A template carries no prior grants, inputs, or results.
+
+For `ask --task`, the executor delivers once. The original coordinator claims the result and checks each item. Record missing evidence or a pending human opinion with `review hold`. Use `review accept` for a pass and `review rework` for a linked correction. Keep the original constraints and highlight only the failed or unverified items. Use `ask --feedback` for ordinary interactive follow-up. A pass never authorizes publication or merge.
+
 ## The five gates
 
 **Requirements must exist before work and are written by the architect.** The tech lead both decomposes and gates; if it also set acceptance criteria, after G1 it would be grading its own criteria. The architect has little budget and cannot judge every task; the acceptance criteria it writes let its judgment keep working when it is absent. Number every criterion and split into two kinds: **machine-checkable** carries a command that verifies it; **human-judgment** states who judges it at which gate.
