@@ -2134,42 +2134,84 @@ def _pull_fetch_result_ok(ctx, rec, result):
 _PULL_RETRY_PROBE_MIN = 1.0
 _PULL_BUDGET_BACKOFFS = (0.5, 1.0, 2.0)
 
-def _pull_probe_remaining(ctx, deadline, first_round):
-    if deadline is None:
-        return 5
-    remaining = deadline - ctx.time.time()
-    if first_round:
-        if remaining <= 0:
+class WaitBudget:
+    """Shared wait-budget policy used by status/fetch/verify probes."""
+    MAX_STEP_S = 5.0
+    MIN_FOLLOWUP_S = 1.0
+    BACKOFFS = (0.5, 1.0)
+
+    def __init__(self, deadline=None, time_obj=None):
+        self.deadline = deadline
+        self.time = time_obj
+
+    def remaining(self):
+        if self.deadline is None:
             return None
-        return min(5, remaining)
-    if remaining < ctx._PULL_RETRY_PROBE_MIN:
+        try:
+            return self.deadline - self.time.time()
+        except Exception:
+            return None
+
+    def probe_timeout(self, first_round):
+        if self.deadline is None:
+            return self.MAX_STEP_S
+        remaining = self.remaining()
+        if remaining is None:
+            return None
+        if first_round:
+            if remaining <= 0:
+                return None
+            return min(self.MAX_STEP_S, remaining)
+        if remaining < self.MIN_FOLLOWUP_S:
+            return None
+        return min(self.MAX_STEP_S, remaining)
+
+    def handle_exhausted(self, state, attempted, fail_fn, sleep_fn):
+        if not attempted:
+            if self.deadline is not None:
+                remaining = self.remaining()
+                if remaining is not None and remaining > 0:
+                    sleep_fn(remaining)
+            return fail_fn(4, 'wait timed out')
+        if self.deadline is not None and self.time.time() >= self.deadline:
+            return fail_fn(4, 'wait timed out')
+        count = int(state.get('budget_count', 0)) + 1
+        state['budget_count'] = count
+        if count >= 3:
+            return fail_fn(8, 'remote task confirmation unavailable')
+        delay = self.BACKOFFS[min(count, len(self.BACKOFFS)) - 1]
+        if self.deadline is not None:
+            remaining = self.remaining()
+            if remaining is None or remaining <= 0:
+                return fail_fn(4, 'wait timed out')
+            delay = min(delay, remaining)
+        sleep_fn(max(0.0, delay))
+        if self.deadline is not None and self.time.time() >= self.deadline:
+            return fail_fn(4, 'wait timed out')
         return None
-    return min(5, remaining)
+
+
+def _wait_budget_for(ctx, deadline, state):
+    if isinstance(state, dict):
+        current = state.get('_wait_budget')
+        if (isinstance(current, WaitBudget)
+                and current.deadline == deadline
+                and current.time is ctx.time):
+            return current
+        budget = WaitBudget(deadline, ctx.time)
+        state['_wait_budget'] = budget
+        return budget
+    return WaitBudget(deadline, ctx.time)
+
+
+def _pull_probe_remaining(ctx, deadline, first_round, state=None):
+    return _wait_budget_for(ctx, deadline, state).probe_timeout(first_round)
+
 
 def _pull_budget_exhausted(ctx, deadline, state, attempted=True):
     """Apply shared overall-deadline and consecutive-timeout rules."""
-    if not attempted:
-        if deadline is not None:
-            remaining = deadline - ctx.time.time()
-            if remaining > 0:
-                ctx.time.sleep(remaining)
-        return ctx.fail(4, 'wait timed out')
-    if deadline is not None and ctx.time.time() >= deadline:
-        return ctx.fail(4, 'wait timed out')
-    count = int(state.get('budget_count', 0)) + 1
-    state['budget_count'] = count
-    if count >= 3:
-        return ctx.fail(8, 'remote task confirmation unavailable')
-    delay = ctx._PULL_BUDGET_BACKOFFS[min(count, 3) - 1]
-    if deadline is not None:
-        remaining = deadline - ctx.time.time()
-        if remaining <= 0:
-            return ctx.fail(4, 'wait timed out')
-        delay = min(delay, remaining)
-    ctx.time.sleep(max(0.0, delay))
-    if deadline is not None and ctx.time.time() >= deadline:
-        return ctx.fail(4, 'wait timed out')
-    return None
+    return _wait_budget_for(ctx, deadline, state).handle_exhausted(
+        state, attempted, ctx.fail, ctx.time.sleep)
 
 def _pull_remote_verify_done(ctx, rec, deadline=None, state=None):
     """Revalidate one imported O done record against signed R proof."""
@@ -2196,7 +2238,7 @@ def _pull_remote_verify_done(ctx, rec, deadline=None, state=None):
             if remaining <= 0:
                 return ctx.fail(4, 'wait timed out')
         else:
-            remaining = ctx._pull_probe_remaining(deadline, first_round)
+            remaining = ctx._pull_probe_remaining(deadline, first_round, state)
             if remaining is None:
                 return 'no_call'
             state['verify_probed'] = True
@@ -2237,7 +2279,7 @@ def _pull_import_probe(ctx, rec, deadline=None, state=None):
             return ('error', ctx._policy_fail('E_TRUST_AUTHORITY'), None)
         if not ctx._pull_target_anchor_ok(rec):
             return ('error', ctx._policy_fail('E_TRUST_BINDING'), None)
-        remaining = ctx._pull_probe_remaining(deadline, first_round)
+        remaining = ctx._pull_probe_remaining(deadline, first_round, state)
         if remaining is None:
             return ('no_call', None, None)
         state['probed'] = True
@@ -2247,7 +2289,7 @@ def _pull_import_probe(ctx, rec, deadline=None, state=None):
             return ('pending', None, None)
         if status['status'] != 'ready' or not ctx._pull_authorized(rec):
             return ('error', ctx._policy_fail('E_ROUTE_DENIED'), None)
-        remaining = ctx._pull_probe_remaining(deadline, first_round)
+        remaining = ctx._pull_probe_remaining(deadline, first_round, state)
         if remaining is None:
             return ('no_call', None, None)
         state['probed'] = True

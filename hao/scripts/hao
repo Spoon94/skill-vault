@@ -37,6 +37,65 @@ import threading
 
 import time
 
+class _WaitBudgetExpired(BaseException):
+    pass
+
+
+_WAIT_BUDGET_END = contextvars.ContextVar("hao_wait_budget_end", default=None)
+
+
+def _wait_budget_scope(timeout, start=None):
+    token = None
+    if type(timeout) is int and timeout > 0:
+        base = start if start is not None else time.monotonic()
+        new_end = base + timeout
+        cur = _WAIT_BUDGET_END.get()
+        end = new_end if cur is None else min(cur, new_end)
+        token = _WAIT_BUDGET_END.set(end)
+    return token
+
+
+def _arm_wait_alarm(end):
+    if end is None:
+        return None
+    try:
+        if threading.current_thread() is not threading.main_thread():
+            return None
+    except Exception:
+        return None
+
+    def _on_alarm(_signum, _frame):
+        raise _WaitBudgetExpired()
+
+    old = None
+    try:
+        old = signal.getsignal(signal.SIGALRM)
+        signal.signal(signal.SIGALRM, _on_alarm)
+        signal.setitimer(signal.ITIMER_REAL,
+                         max(0.001, end - time.monotonic() + 1.0))
+        return old
+    except Exception:
+        if old is not None:
+            try:
+                signal.signal(signal.SIGALRM, old)
+            except Exception:
+                pass
+        return None
+
+
+def _disarm_wait_alarm(old):
+    if old is None:
+        return
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+    except Exception:
+        pass
+    try:
+        signal.signal(signal.SIGALRM, old)
+    except Exception:
+        pass
+
+
 HAO_LABEL_RE = re.compile(r"^hao-([a-z]{4,6})(?:-([a-z0-9][a-z0-9-]{0,19}))?$")
 
 PANE_ID_RE = re.compile(r"^w\w+:p\w+$")
@@ -257,8 +316,32 @@ def _kill_herdr_group(p):
 
 def run_herdr(args, machine=None):
     """Run a herdr command with a bounded timeout and always reap its group."""
-    cmd = ["herdr"] + (["--machine", machine] if machine else []) + args
     limit = _herdr_timeout(args)
+    end = _WAIT_BUDGET_END.get()
+    timeout = limit
+    budget_bound = False
+    run_args = list(args)
+    if end is not None:
+        try:
+            rem = end - time.monotonic()
+        except Exception:
+            rem = -1.0
+        if not math.isfinite(rem) or rem <= 0:
+            raise _WaitBudgetExpired()
+        if rem < timeout:
+            timeout = rem
+            budget_bound = True
+        if (args[:2] in (["pane", "wait-output"], ["agent", "wait"])
+                and "--timeout" in args):
+            try:
+                idx = args.index("--timeout") + 1
+                ms = int(args[idx])
+                cap = max(1, int(timeout * 1000))
+                if ms > cap:
+                    run_args[idx] = str(cap)
+            except (ValueError, IndexError):
+                pass
+    cmd = ["herdr"] + (["--machine", machine] if machine else []) + run_args
     p = None
     old_handlers = {}
 
@@ -273,6 +356,17 @@ def run_herdr(args, machine=None):
                                  start_new_session=True)
         except OSError as e:
             return 8, "", f"herdr unavailable: {e}"
+        if end is not None:
+            try:
+                rem = end - time.monotonic()
+            except Exception:
+                rem = -1.0
+            if not math.isfinite(rem) or rem <= 0:
+                _kill_herdr_group(p)
+                raise _WaitBudgetExpired()
+            if rem < timeout:
+                timeout = rem
+                budget_bound = True
         for sig in (signal.SIGTERM, signal.SIGHUP):
             try:
                 old_handlers[sig] = signal.getsignal(sig)
@@ -280,13 +374,15 @@ def run_herdr(args, machine=None):
             except (ValueError, OSError):
                 pass
         try:
-            out, err = p.communicate(timeout=limit)
+            out, err = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill_herdr_group(p)
             try:
                 out, err = p.communicate(timeout=1)
             except Exception:
                 out, err = "", ""
+            if budget_bound:
+                raise _WaitBudgetExpired()
             msg = (f"herdr command timed out after {limit}s: "
                    f"{_herdr_summary(args)}")
             if len(msg) > 120:
@@ -16196,6 +16292,28 @@ def _install_waiting_bindings():
 _install_waiting_bindings()
 
 
+def cmd_wait(*args, **kwargs):
+    timeout = kwargs.get("timeout")
+    if timeout is None and len(args) > 2:
+        timeout = args[2]
+    if timeout is None:
+        timeout = 1800
+    _had_end = _WAIT_BUDGET_END.get() is not None
+    token = _wait_budget_scope(timeout)
+    alarm_old = None
+    if not _had_end and token is not None:
+        alarm_old = _arm_wait_alarm(_WAIT_BUDGET_END.get())
+    try:
+        try:
+            return _waiting_mod().cmd_wait(_waiting_ctx(), *args, **kwargs)
+        except _WaitBudgetExpired:
+            return fail(4, "wait timed out")
+    finally:
+        _disarm_wait_alarm(alarm_old)
+        if token is not None:
+            _WAIT_BUDGET_END.reset(token)
+
+
 def build_parser():
     import argparse
     p = argparse.ArgumentParser(
@@ -16629,15 +16747,18 @@ def _post_state_change(cmd, args, skip_tidy=False):
         _tidy_cancelled()
 
 def main(argv=None):
+    t0 = time.monotonic()
     argv = list(sys.argv[1:] if argv is None else argv)
     top_cmd = _CMD_ALIASES.get(argv[0], argv[0]) if argv else None
     if top_cmd == "doctor":
         with _no_bytecode_guard():
-            return _main_impl(argv)
-    return _main_impl(argv)
+            return _main_impl(argv, t0)
+    return _main_impl(argv, t0)
 
 
-def _main_impl(argv):
+def _main_impl(argv, _main_t0=None):
+    if _main_t0 is None:
+        _main_t0 = time.monotonic()
     p = build_parser()
     if not argv:
         p.print_help()
@@ -16678,7 +16799,17 @@ def _main_impl(argv):
     _JSON_OUTPUT = bool(getattr(args, "json", False))
     _JSON_HANDLED = False
     entry_token = None
+    _wait_ctx_token = None
+    _wait_alarm_old = None
     try:
+        if cmd == "wait":
+            _wt = getattr(args, "timeout", None)
+            if type(_wt) is int and _wt > 0:
+                _new_end = _main_t0 + _wt
+                _cur_end = _WAIT_BUDGET_END.get()
+                _end = _new_end if _cur_end is None else min(_cur_end, _new_end)
+                _wait_ctx_token = _WAIT_BUDGET_END.set(_end)
+                _wait_alarm_old = _arm_wait_alarm(_end)
         if cmd == "doctor" and _doctor_clock_conflict(
                 machine=getattr(args, "machine", None),
                 boundary=bool(getattr(args, "boundary", False)),
@@ -16796,7 +16927,22 @@ def _main_impl(argv):
         _JSON_OUTPUT = False
         _JSON_HANDLED = False
         return 0
+    except _WaitBudgetExpired:
+        reason = "wait timed out"
+        _set_error(reason)
+        if not _JSON_HANDLED:
+            dest = sys.stderr if cmd == "done" else sys.stdout
+            print(json.dumps({"ok": False, "error": reason, "exit": 4},
+                             ensure_ascii=False), file=dest)
+        print(f"hao {cmd}: {reason} (exit 4)", file=sys.stderr)
+        _PULL_ERROR_META = None
+        _JSON_OUTPUT = False
+        _JSON_HANDLED = False
+        return 4
     finally:
+        _disarm_wait_alarm(_wait_alarm_old)
+        if _wait_ctx_token is not None:
+            _WAIT_BUDGET_END.reset(_wait_ctx_token)
         _PULL_ERROR_META = None
         if entry_token is not None:
             _TRUST_CALLER_ENTRY.reset(entry_token)

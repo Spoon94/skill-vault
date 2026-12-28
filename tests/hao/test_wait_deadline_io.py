@@ -67,10 +67,12 @@ class WaitDeadlineIOCase(unittest.TestCase):
         self.assertIsNone(ctxvar.get())
         tok = ctxvar.set(time.monotonic() - 1.0)
         try:
+            real_run = getattr(RP.hao, "_TEST_REAL_RUN_HERDR",
+                               RP.hao.run_herdr)
             with mock.patch.object(RP.hao.subprocess, "Popen",
                                    side_effect=AssertionError("no popen")):
                 with self.assertRaises(exc):
-                    RP.hao.run_herdr(["pane", "get", "w2:p9"])
+                    real_run(["pane", "get", "w2:p9"])
         finally:
             ctxvar.reset(tok)
         self.assertIsNone(ctxvar.get())
