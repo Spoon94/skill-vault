@@ -2521,69 +2521,78 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
             if code in ('E_CHANNEL_DENIED', 'E_CONTRACT_INVALID'):
                 return ctx._policy_fail(code)
             return ctx._policy_fail('E_TRUST_BINDING')
-    pause_alarm = getattr(ctx, '_pause_wait_alarm', None)
-    if callable(pause_alarm):
+    alarm_tok = None
+    try:
+        pause_alarm = getattr(ctx, '_pause_wait_alarm', None)
+        if callable(pause_alarm):
+            try:
+                alarm_tok = pause_alarm()
+            except Exception:
+                alarm_tok = None
+        if not _wait_budget_available(ctx, deadline):
+            ctx._set_error(f'timeout after {timeout}s')
+            return 4
         try:
-            pause_alarm()
+            with ctx._trust_mutation_lock():
+                if ctx._boundary_mode_state()[0] != 'default':
+                    return ctx._policy_fail('E_CONTRACT_INVALID')
+                _caller, cerr = ctx._controlled_caller_check(rec, in_trust_lock=True)
+                if cerr is not None:
+                    return ctx._policy_fail(cerr)
+                if pull and _caller.get('kind') != 'trusted_coordinator':
+                    return ctx._policy_fail('E_TRUST_AUTHORITY')
+                if not ctx._remote_target_binding_ok(_led, rec):
+                    return ctx._policy_fail('E_TRUST_BINDING')
+                claim_ev = None
+                if ctx._is_assignment_record(rec):
+                    claim_ev, rfail = ctx._prepare_claim_review(rec)
+                    if rfail is not None:
+                        return rfail
+                claim_snapshot = {'caller_pane': rec.get('caller_pane'), 'target_pane': rec.get('target_pane'), 'machine': rec.get('machine'), 'created': rec.get('created'), 'expires_at': rec.get('expires_at'), 'receipt_version': rec['receipt_version'], 'summary': summary}
+                if pull:
+                    for key in ('receipt_ref', 'card_id', 'target_anchor', 'target_session_digest', 'target_terminal_id', 'domain_id'):
+                        claim_snapshot[key] = rec.get(key)
+                try:
+                    l.claim_and_consume_controlled(sid, expected_kind=kind, expected_token=rec.get('token'), expected_caller_grant_id=rec.get('caller_grant_id'), expected_target_grant_id=rec.get('target_grant_id'), expected_snapshot=claim_snapshot, expected_reply_version=rec.get('reply_version'), review_claim=claim_ev)
+                except _led.ControlledTransitionError as exc:
+                    if exc.exit_code == 3:
+                        return ctx.fail(3, 'task already consumed')
+                    if exc.exit_code == 11:
+                        return ctx._policy_fail(exc.code or 'E_ROUTE_DENIED')
+                    return ctx.fail(exc.exit_code, 'task ledger unavailable')
+                if ctx._is_assignment_record(rec):
+                    ctx._promote_claim_review(rec)
+        except (ctx._TrustLockBusy, ctx._TrustLockUnavailable) as exc:
+            return ctx._trust_lock_fail(exc)
+        try:
+            _led.release_receipt_occupancy(rec.get('machine') or rec.get('target_machine'), rec.get('target_pane') or rec.get('target'), sid)
         except Exception:
             pass
-    if not _wait_budget_available(ctx, deadline):
-        ctx._set_error(f'timeout after {timeout}s')
-        return 4
-    try:
-        with ctx._trust_mutation_lock():
-            if ctx._boundary_mode_state()[0] != 'default':
-                return ctx._policy_fail('E_CONTRACT_INVALID')
-            _caller, cerr = ctx._controlled_caller_check(rec, in_trust_lock=True)
-            if cerr is not None:
-                return ctx._policy_fail(cerr)
-            if pull and _caller.get('kind') != 'trusted_coordinator':
-                return ctx._policy_fail('E_TRUST_AUTHORITY')
-            if not ctx._remote_target_binding_ok(_led, rec):
-                return ctx._policy_fail('E_TRUST_BINDING')
-            claim_ev = None
-            if ctx._is_assignment_record(rec):
-                claim_ev, rfail = ctx._prepare_claim_review(rec)
-                if rfail is not None:
-                    return rfail
-            claim_snapshot = {'caller_pane': rec.get('caller_pane'), 'target_pane': rec.get('target_pane'), 'machine': rec.get('machine'), 'created': rec.get('created'), 'expires_at': rec.get('expires_at'), 'receipt_version': rec['receipt_version'], 'summary': summary}
-            if pull:
-                for key in ('receipt_ref', 'card_id', 'target_anchor', 'target_session_digest', 'target_terminal_id', 'domain_id'):
-                    claim_snapshot[key] = rec.get(key)
+        if not pull:
             try:
-                l.claim_and_consume_controlled(sid, expected_kind=kind, expected_token=rec.get('token'), expected_caller_grant_id=rec.get('caller_grant_id'), expected_target_grant_id=rec.get('target_grant_id'), expected_snapshot=claim_snapshot, expected_reply_version=rec.get('reply_version'), review_claim=claim_ev)
-            except _led.ControlledTransitionError as exc:
-                if exc.exit_code == 3:
-                    return ctx.fail(3, 'task already consumed')
-                if exc.exit_code == 11:
-                    return ctx._policy_fail(exc.code or 'E_ROUTE_DENIED')
-                return ctx.fail(exc.exit_code, 'task ledger unavailable')
-            if ctx._is_assignment_record(rec):
-                ctx._promote_claim_review(rec)
-    except (ctx._TrustLockBusy, ctx._TrustLockUnavailable) as exc:
-        return ctx._trust_lock_fail(exc)
-    try:
-        _led.release_receipt_occupancy(rec.get('machine') or rec.get('target_machine'), rec.get('target_pane') or rec.get('target'), sid)
-    except Exception:
-        pass
-    if not pull:
-        try:
-            _led.remove_origin_locator(sid)
-        except Exception:
-            pass
-    out = {'ok': True, 'shortid': sid, 'status': 'done', 'type': 'result', 'card_id': 'res-' + str(rec.get('shortid') or sid), 'reply_to': rec.get('card_id'), 'created_at': ctx._card_iso_from_ts(rec.get('done_at') or ctx.time.time()), 'summary': clean, 'reply_trust': 'trusted', 'via': 'ledger', 'mode': 'ledger', 'role': rec.get('role') or rec.get('target_role'), 'tier': rec.get('tier') or rec.get('target_tier'), 'max_lines': rec.get('max_lines')}
-    if pull:
-        if _wait_budget_available(ctx, deadline):
-            try:
-                ctx._pull_ack(rec)
-            except (Exception, ctx._WaitBudgetExpired):
+                _led.remove_origin_locator(sid)
+            except Exception:
                 pass
+        out = {'ok': True, 'shortid': sid, 'status': 'done', 'type': 'result', 'card_id': 'res-' + str(rec.get('shortid') or sid), 'reply_to': rec.get('card_id'), 'created_at': ctx._card_iso_from_ts(rec.get('done_at') or ctx.time.time()), 'summary': clean, 'reply_trust': 'trusted', 'via': 'ledger', 'mode': 'ledger', 'role': rec.get('role') or rec.get('target_role'), 'tier': rec.get('tier') or rec.get('target_tier'), 'max_lines': rec.get('max_lines')}
+        if pull:
+            if _wait_budget_available(ctx, deadline):
+                try:
+                    ctx._pull_ack(rec)
+                except (Exception, ctx._WaitBudgetExpired):
+                    pass
+            return ctx._assignment_wait_payload(out, rec)
+        try:
+            rcpt.rpc_call(entry['command'], {'peer': entry['peer'], 'op': 'close', 'sid': sid, 'ref': rec.get('receipt_ref')}, timeout_s=entry.get('timeout_s', 8.0))
+        except Exception:
+            pass
         return ctx._assignment_wait_payload(out, rec)
-    try:
-        rcpt.rpc_call(entry['command'], {'peer': entry['peer'], 'op': 'close', 'sid': sid, 'ref': rec.get('receipt_ref')}, timeout_s=entry.get('timeout_s', 8.0))
-    except Exception:
-        pass
-    return ctx._assignment_wait_payload(out, rec)
+    finally:
+        resume_alarm = getattr(ctx, '_resume_wait_alarm', None)
+        if alarm_tok is not None and callable(resume_alarm):
+            try:
+                resume_alarm(alarm_tok)
+            except Exception:
+                pass
 
 def _attach_result_card(ctx, result, sid, card_id):
     if isinstance(result, dict) and result.get('status') == 'done' and card_id and ('reply_to' not in result):
