@@ -352,14 +352,35 @@ Rules for administrators:
 
 | Exit | Output | Meaning | Next step |
 |---|---|---|---|
-| `4` | `wait timed out` | The caller's wait budget ran out, or one read-only probe did not finish inside its own budget. Records on both hosts are untouched and the task is still claimable. | Run `wait` again on the same task. |
-| `8` | `remote task confirmation unavailable` | Three probes in a row got no complete answer from the adapter, the transport lock could not be acquired in time, or a request that changes remote state (`register`, `ack`, `cancel`) timed out before or after it was sent. | Keep the original task. A timed-out `register` has already released the local seat, so the dispatch can be retried. For `ack` or `cancel`, reconcile the original task with `status` and the read-only preflight before any retry. |
+| `4` | `wait timed out` | The caller's wait budget ran out, or one read-only probe did not finish inside its own budget. The task is not claimed yet. | Resume with `wait` on the same task. When the timeout happens during the final verification before a claim, the local record has already moved from running to imported, so the next `wait` claims directly. |
+| `8` | `remote task confirmation unavailable` | Three probes in a row got no complete answer from the adapter, the transport lock could not be acquired in time, or a request that changes remote state (`register`, `ack`, `cancel`) timed out before or after it was sent. | Keep the original task. A `register` that timed out **before it was sent** has released the local seat, so the dispatch can be retried only when the command confirms both facts (`E_PULL_REGISTER_UNSENT`). A `register` that was already sent has an unknown outcome (`E_PULL_CONFIRM_UNKNOWN`): the original task and its seat stay, a new dispatch to the same executor returns `6` until you reconcile the original task with `status` or cancel it. For `ack` or `cancel`, reconcile the original task with `status` and the read-only preflight before any retry. |
 | `11` | `policy_blocked` with `E_CHANNEL_DENIED` or another policy code | A real refusal, such as adapter pane identity mismatch, a revoked binding or a changed target session. | Fix the reported cause. Do not simply retry. |
 
-- Each probe is a read-only `status` or `fetch` exchange. The adapter pane metadata read, the pane layout read and the readback are each followed by a deadline check.
-- A probe never starts with less than 1.0 s of budget left. The first probe of a `wait` may use the whole budget when the caller asked for less than that.
+- Each probe is a read-only `status` or `fetch` exchange. The adapter pane metadata read, the pane layout read and the readback are each followed by a deadline check. The final verification before a claim is such a probe and follows the same deadline, consecutive-timeout and backoff rules; nothing is claimed or acknowledged before it succeeds.
+- In the first round of a `wait` (the first `status` read, the `fetch` that follows a ready `status` in that round, and the first final verification `fetch`), every necessary remote read starts with whatever time is left on the overall deadline, with no minimum budget floor. Later rounds do not start a probe with less than 1.0 s of budget left.
 - When a probe runs out of budget and the overall deadline has not passed, `wait` backs off 0.5 s, 1 s and 2 s before the next attempts and stops with exit `8` after the third consecutive exhaustion, so a hung adapter is reported instead of retried forever.
+- Re-dispatch only after the dispatch is confirmed unsent and local cleanup succeeds; when the registration status is unknown (exit 8), keep the original task and check or cancel it first.
+- Exit 4 means the wait budget expired before the result was claimed (whether still running or imported awaiting claim); resume by waiting on the original task without re-dispatching.
 - A real refusal (exit `11`), or a damaged, duplicated or mismatched response frame (exit `8`), always wins over a timeout. A timeout never hides them.
+
+#### Executor `done` refusals (body-free staged codes)
+
+On an executor, `done <sid> --summary-stdin --share-result` refuses with exit 11 and one fixed `error_code`. The payload is printed to stderr with or without `--json`, has the shape `{"ok": false, "error": "policy_blocked", "exit": 11, "error_code": "...", "hint": "..."}`, and never contains the summary, a path, the task ID, the receipt capability or a pane ID. These codes belong to the v2 pull transport only; they are not registered in `boundary.py`.
+
+| `error_code` | Meaning | `hint` |
+|---|---|---|
+| `E_PULL_BOUNDARY_MODE` | The boundary mode is not `default`. | `Cross-machine staging requires default boundary mode.` |
+| `E_PULL_DOMAIN_CONFIG` | The trust directory or `herdr-pull.json` is missing or invalid, the configuration is not a valid `executor_only` one, or the receipt registry exists but has invalid permissions, ownership or type. A registry that does not exist yet is not an error; see the next row. | `Executor local pull configuration or trust domain is invalid.` |
+| `E_PULL_TARGET_BINDING` | The current pane is not in any `origins[*].targets` allowlist, or the registered binding fields do not match the local configuration. | `Target pane is not allowed or domain binding mismatch.` |
+| `E_PULL_TASK_UNREGISTERED` | No record of this task exists in this trust domain, including when the receipt registry does not exist yet because no task was ever registered here; or the record cannot be read; or the record belongs to another pane. These cases are deliberately one code. | `Task is not registered for this executor in this trust domain.` |
+| `E_PULL_TASK_STATE` | The record exists and belongs to this pane, but its status is not `registered` or it has expired. | `Task is not open for staging or has expired.` |
+| `E_PULL_CALLER_DRIFT` | The executor pane, label, session, terminal or process generation changed. | `Executor pane, session, or process generation changed.` |
+| `E_PULL_STDIN_TTY` | The summary was typed at a terminal instead of being redirected. | `Summary stdin must be redirected from a private file, not a TTY.` |
+| `E_PULL_SUMMARY_REJECTED` | The summary failed the shareable checks (empty, longer than 4000 characters, contains the receipt capability or `HAO_DONE`, not sanitizer-idempotent, or rejected by the egress check). A root-secret reference keeps `E_SECRET_REF_ONLY`. | `Summary failed shareable staging checks.` |
+
+The checks run in the table's order, and the allowlist check comes before any task file is read. A pane that is not allowlisted therefore gets the same answer whether or not a task exists, and an allowlisted pane gets `E_PULL_TASK_UNREGISTERED` for every task that is not its own, whatever state that task is in.
+
+On the origin, exit 8 keeps its meaning (nothing was confirmed) but names the situation: `E_PULL_REGISTER_UNSENT` with the hint `Remote registration failed before dispatch; local seat released.` means the registration request was not sent and the dispatch can be retried; `E_PULL_CONFIRM_UNKNOWN` with the hint `Remote task confirmation unavailable; check original task before retrying.` means a state-changing request was sent and its outcome is unknown, so reconcile the original task before any retry.
 
 - [ ] **Preflight and missing-config stop.** Run the preflight commands above. With missing v2 pull configuration on O, confirm `task_pull.state` is `not_configured` and `origin/pull_config` is `fail`, and that `ask --task` refuses before creating any task or occupying the seat. After an administrator provisions configuration on both hosts, re-run preflight and continue without changing D in shell history.
 
