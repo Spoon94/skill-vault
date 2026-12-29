@@ -484,5 +484,189 @@ class UpdateAvailableStatusLineTests(unittest.TestCase):
                 self.assertIs(got.get("safe_to_send"), True, got)
 
 
+def _round4_lease(machine, target, lease_id, run_id="run-1", state="active",
+                  adapter_pane=TP.ADAPTER, terminal="term-helper"):
+    now = time.time()
+    active = state in ("active", "closing")
+    return {
+        "version": 1, "run_id": run_id, "lease": lease_id,
+        "created_by_grant_id": "grant-1", "caller_pane": "w1:p1",
+        "caller_generation": "active", "domain_id": "d" * 32,
+        "machine": machine, "target_pane": target,
+        "resource_type": "loop_only", "pane_id": adapter_pane,
+        "terminal_id": terminal,
+        "foreground_pgid": 7000 if active else 6900,
+        "loop_pid": 7000 if active else None,
+        "remote_domain_id": "e" * 32 if active else "0" * 32,
+        "created_at": now, "last_used_at": now, "expires_at": now + 3600,
+        "state": state,
+    }
+
+
+class Round4LeaseOwnerTests(AL.AdapterUnitCase):
+    B_TARGET = "w9:p3"
+    B_TERM = "term-target-b"
+    B_SESS = "sess-target-b"
+
+    def setUp(self):
+        super().setUp()
+        self.b_pane = {
+            "pane_id": self.B_TARGET,
+            "label": AL._Remote.TARGET_LABEL,
+            "agent": "claude", "workspace_id": "w9",
+            "terminal_id": self.B_TERM,
+            "agent_session": {"agent": "claude", "kind": "id",
+                              "source": "herdr:agent",
+                              "value": self.B_SESS},
+        }
+        self.b_agent = {
+            "pane_id": self.B_TARGET, "name": "raven", "agent": "claude",
+            "agent_status": "idle", "workspace_id": "w9",
+            "terminal_id": self.B_TERM,
+            "agent_session": {"agent": "claude", "kind": "id",
+                              "source": "herdr:agent",
+                              "value": self.B_SESS},
+        }
+        salt = "1" * 64
+        key = "machine:lab|" + self.B_TARGET
+        digest = AL.hao._trust_digest(
+            salt, key, "session.value.id", self.B_SESS)
+        self.ledger.bindings_table["bindings"][key] = {
+            "grant_id": "c" * 32, "machine": "machine:lab",
+            "pane_id": self.B_TARGET, "name": "raven", "role": "analyst",
+            "agent_kind": "claude", "anchor_kind": "session",
+            "session": {"agent": "claude", "kind": "id",
+                        "source": "herdr:agent", "value": digest},
+            "terminal": None, "granted_by": "human",
+            "granted_at": "2026-12-25T00:00:00Z",
+        }
+
+    def _pull(self):
+        def eff(machine, target, timeout_s=5):
+            if self.remote.state == "running":
+                return dict(AL.PING, pending_count=self.remote.pending)
+            raise AL._PullError(11, unsent=True)
+        return AL._FakePull(probe_effect=eff)
+
+    def _herdr(self, fail_run=False):
+        def call(args, machine=None):
+            a = list(args)
+            if len(a) > 2 and a[:2] == ["pane", "get"] \
+                    and a[2] == self.B_TARGET:
+                return 0, json.dumps(
+                    {"result": {"pane": dict(self.b_pane)}}), ""
+            if len(a) > 2 and a[:2] == ["agent", "get"] \
+                    and a[2] == self.B_TARGET:
+                return 0, json.dumps(
+                    {"result": {"agent": dict(self.b_agent)}}), ""
+            if fail_run and a[:2] == ["pane", "run"]:
+                return 8, "", "herdr unavailable"
+            return self.remote(a, machine)
+        return call
+
+    def _start(self, target, pull, fail_run=False, lease=None):
+        argv = ["adapter", "start", "--machine", "lab",
+                "--target", target]
+        if lease is not None:
+            argv += ["--lease", lease]
+        return self._run(argv, pull, stdin=AL._TTY("y\n"),
+                         herdr=self._herdr(fail_run=fail_run))
+
+    def _write_lease(self, target, obj):
+        d = os.path.join(self.ledger.trust_dir(), ".managed-adapters")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        path = os.path.join(d, "lab-" + target.replace(":", "_") + ".json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh)
+        os.chmod(path, 0o600)
+        return path
+
+    def test_pending_starting_reservation_blocks_second_target_start(self):
+        pull = self._pull()
+        rc_a, p_a, o_a, e_a = self._start("w9:p2", pull, fail_run=True)
+        self.assertEqual(rc_a, 8, (o_a, e_a))
+        lease_a = p_a.get("lease")
+        self.assertRegex(lease_a or "", r"^[0-9a-f]{16}$")
+        self.assertEqual(self._lease_files().__len__(), 1)
+        la = json.loads(Path(self._lease_files()[0]).read_text())
+        self.assertEqual(la.get("state"), "starting")
+        self.assertIsNone(la.get("loop_pid"))
+        self.assertEqual(self.remote.launched, [])
+        rc_b, p_b, o_b, e_b = self._start(self.B_TARGET, pull)
+        self.assertEqual(rc_b, 6, (o_b, e_b))
+        self.assertEqual(p_b.get("reason"), "busy")
+        self.assertEqual(p_b.get("ownership"), "none")
+        self.assertEqual(self.remote.launched, [])
+        files = self._lease_files()
+        self.assertEqual(len(files), 1)
+        self.assertEqual(json.loads(Path(files[0]).read_text()).get("state"),
+                         "starting")
+
+    def test_conflicting_lease_rejects_recovery_and_release_stop(self):
+        pull = self._pull()
+        rc_a, p_a, o_a, e_a = self._start("w9:p2", pull, fail_run=True)
+        self.assertEqual(rc_a, 8, (o_a, e_a))
+        lease_a = p_a.get("lease")
+        path_a = self._lease_files()[0]
+        la_before = Path(path_a).read_bytes()
+        lb = _round4_lease("lab", self.B_TARGET, "b" * 16, run_id="run-b",
+                           state="active")
+        path_b = self._write_lease(self.B_TARGET, lb)
+        lb_before = Path(path_b).read_bytes()
+        self.remote.state = "running"
+        rc_r, p_r, o_r, e_r = self._start("w9:p2", pull, lease=lease_a)
+        self.assertEqual(rc_r, 8, (o_r, e_r))
+        self.assertEqual(p_r.get("state"), "unknown")
+        self.assertNotEqual(p_r.get("ownership"), "created")
+        self.assertEqual(Path(path_a).read_bytes(), la_before)
+        self.assertEqual(Path(path_b).read_bytes(), lb_before)
+
+        la = json.loads(la_before)
+        la.update(_round4_lease("lab", "w9:p2", lease_a, run_id=la["run_id"],
+                                state="active"))
+        path_a = self._write_lease("w9:p2", la)
+        la_active_before = Path(path_a).read_bytes()
+        rc_x, p_x, o_x, e_x = self._run(
+            ["adapter", "release", "--machine", "lab", "--target", "w9:p2",
+             "--lease", lease_a], pull, stdin=AL._TTY("y\n"),
+            herdr=self._herdr())
+        self.assertNotEqual(rc_x, 0, (o_x, e_x))
+        self.assertEqual(self.remote.keys, [])
+        self.assertEqual(Path(path_a).read_bytes(), la_active_before)
+        self.assertEqual(Path(path_b).read_bytes(), lb_before)
+        self.assertEqual(len(self._lease_files()), 2)
+
+    def test_active_lease_reverified_borrowed_for_new_target(self):
+        pull = self._pull()
+        rc_b, p_b, o_b, e_b = self._start(self.B_TARGET, pull)
+        self.assertEqual(rc_b, 0, (o_b, e_b))
+        self.assertEqual(p_b.get("ownership"), "created")
+        launched = len(self.remote.launched)
+        files_before = sorted(self._lease_files())
+        rc_a, p_a, o_a, e_a = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull, herdr=self._herdr())
+        self.assertEqual(rc_a, 0, (o_a, e_a))
+        self.assertEqual(p_a.get("state"), "active")
+        self.assertEqual(p_a.get("ownership"), "borrowed")
+        self.assertEqual(len(self.remote.launched), launched)
+        self.assertEqual(sorted(self._lease_files()), files_before)
+
+    def test_active_lease_with_dead_loop_blocks_new_start(self):
+        pull = self._pull()
+        rc_b, p_b, o_b, e_b = self._start(self.B_TARGET, pull)
+        self.assertEqual(rc_b, 0, (o_b, e_b))
+        self.remote.state = "shell"
+        launched = len(self.remote.launched)
+        lb_path = self._lease_files()[0]
+        lb_before = Path(lb_path).read_bytes()
+        rc_a, p_a, o_a, e_a = self._start("w9:p2", pull)
+        self.assertEqual(rc_a, 6, (o_a, e_a))
+        self.assertEqual(p_a.get("ownership"), "none")
+        self.assertEqual(len(self.remote.launched), launched)
+        self.assertEqual(self._lease_files(), [lb_path])
+        self.assertEqual(Path(lb_path).read_bytes(), lb_before)
+
+
 if __name__ == "__main__":
     unittest.main()
