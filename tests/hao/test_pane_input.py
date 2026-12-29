@@ -354,7 +354,7 @@ class TestPiStatusBarMatrix(unittest.TestCase):
         ]
         for line in "▁▂▃▄▅▆▇█":
             for pct in (0, 50, 100):
-                variants.append(["…demo | pi", f"3K/1M | 7.5M/1.5K | {line}{pct}%"])
+                variants.append(["…demo | pi", f"7.5M/1.5K | {line}{pct}%"])
         for footer in variants:
             for width in PI_BOX_WIDTHS:
                 with self.subTest(footer=footer, width=width):
@@ -384,7 +384,7 @@ class TestPiStatusBarMatrix(unittest.TestCase):
             ["…demo | main | section", "pi"],
         ]
         bad_metrics = [
-            "↑2K ↓1K | 3K/1M | ▄4% | 10s",
+            "↓2K ↑1K | 3K/1M | ▄4% | 10s",
             "↑1K | 3K/1M | ▄4% | 10s",
             "↓2K ↑1K | 3K/1M | ▄4%",
             "↑ 1K ↓2K | 3K/1M | ▄4%",
@@ -449,7 +449,8 @@ class TestPiStatusBarMatrix(unittest.TestCase):
         for footer in bad_sequences:
             self._unknown(pi_box_text(footer))
         self._unknown(pi_raw_box("\x1b[31;1Hbroken", PI_FULL_FOOTER))
-        self._unknown(pi_box_text(PI_FULL_FOOTER, width=24, interior=" " * 23))
+        self._unknown("\n".join(["─" * 24, " " * 24, "─" * 23]
+                                + PI_FULL_FOOTER) + "\n")
         self._unknown("\n".join(["─" * 69, " " * 69, "second line",
                                   "─" * 69] + PI_FULL_FOOTER) + "\n")
         self._unknown("\n".join(PI_FULL_FOOTER) + "\n")
