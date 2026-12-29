@@ -13680,6 +13680,94 @@ def _review_rework_target_reject(rec):
         proc_sample=live_proc, kind=kind)
 
 
+def _review_rework_remote_target_reject(rec):
+    if not isinstance(rec, dict) or rec.get("target_machine") is None:
+        return False
+    pane = rec.get("target_pane") or rec.get("target")
+    kind = rec.get("record_kind")
+    machine = rec.get("machine") or rec.get("target_machine")
+    if kind not in ("trusted_peer", "cross_tier_downlink"):
+        return True
+    if not isinstance(pane, str) or not pane:
+        return True
+    if not isinstance(machine, str) or not machine:
+        return True
+    try:
+        canonical, mrc, _entries = _resolve_canonical_machine_context(
+            machine, strict=True)
+    except Exception:
+        return True
+    if mrc or not isinstance(canonical, str) or not canonical:
+        return True
+    try:
+        _pull_module().preflight(globals(), canonical, pane)
+    except Exception:
+        return True
+    led = _load_module("hao_ledger", "ledger.py")
+    if kind == "trusted_peer":
+        box = {}
+        agent_obj, t_record, err = _verify_trusted_pane(
+            pane, machine=canonical,
+            expected_grant_id=rec.get("target_grant_id"),
+            expected_label=rec.get("target_label"),
+            expected_workspace=rec.get("target_workspace"),
+            require_trusted=True, read_only=True, pane_obj_out=box)
+        if err is not None:
+            return True
+        pobj = box.get("pane") if isinstance(box, dict) else None
+        if _trust_identity_conflict(pobj, agent_obj):
+            return True
+        if (not isinstance(t_record, dict)
+                or t_record.get("grant_id") != rec.get("target_grant_id")):
+            return True
+        if not _remote_target_binding_ok(led, rec):
+            return True
+        if not _receipt_target_live_check(
+                pobj, agent_obj,
+                expected_label=rec.get("target_label"),
+                expected_agent_name=rec.get("target_agent_name"),
+                expected_session_digest=rec.get("target_session_digest"),
+                expected_terminal_id=rec.get("target_terminal_id")):
+            return True
+        try:
+            width = pane_width(pane, canonical)
+        except Exception:
+            return True
+        if not isinstance(width, int) or isinstance(width, bool) or width < 80:
+            return True
+        return False
+    box = {}
+    agent_obj, _t_record, err = _verify_trusted_pane(
+        pane, machine=canonical, expected_label=rec.get("target_label"),
+        expected_workspace=rec.get("target_workspace"),
+        require_trusted=False, read_only=True, pane_obj_out=box)
+    if err is not None:
+        return True
+    pobj = box.get("pane") if isinstance(box, dict) else None
+    if _trust_identity_conflict(pobj, agent_obj):
+        return True
+    label = rec.get("target_label") or ""
+    agent_name = _controlled_agent_name(agent_obj, label, pane)
+    if (rec.get("target_agent_name")
+            and agent_name != rec.get("target_agent_name")):
+        return True
+    if (rec.get("target_session_digest")
+            and _target_session_digest_from(pobj, agent_obj)
+            != rec.get("target_session_digest")):
+        return True
+    if (rec.get("target_terminal_id")
+            and _target_terminal_id_from(pobj, agent_obj)
+            != rec.get("target_terminal_id")):
+        return True
+    try:
+        width = pane_width(pane, canonical)
+    except Exception:
+        return True
+    if not isinstance(width, int) or isinstance(width, bool) or width < 80:
+        return True
+    return False
+
+
 def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
     led = _load_module("hao_ledger", "ledger.py")
     rv = _review_mod()
@@ -13691,6 +13779,8 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
         with _trust_mutation_lock():
             if _review_authorize(rec0, in_trust_lock=True,
                                  emit=False) is not None:
+                return _review_error(11, "policy_blocked")
+            if _review_rework_remote_target_reject(rec0):
                 return _review_error(11, "policy_blocked")
             if _review_rework_target_reject(rec0):
                 return _review_error(11, "policy_blocked")

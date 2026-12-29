@@ -27,7 +27,11 @@ _STATUS_LINE_RE = re.compile(
     r"(?:\s*\(shift\+tab to cycle\))?"
     r"|·?\s*esc to (?:interrupt|cancel)"
     r"|for agents\b.*\? for shortcuts"
-    r"|Update available\b.*"
+    r"|Update available"
+    r"|Update available!\s+\S+\s+→\s+\S+"
+    r"|Update available!\s+Run:\s+claude update"
+    r"|Update available!\s+Run:\s+npm install -g @openai/codex"
+    r"|Update available!\s+Run:\s+npm install -g @anthropic-ai/claude-code"
     r"|(?:~?/[^|\s][^|]*|[A-Za-z0-9_.-]+)\s*\|\s*"
     r"(?:main|master|develop|dev)\s*(?:\|\s*[A-Za-z0-9_.-]+\s*){0,3}"
     r")$", re.I)
