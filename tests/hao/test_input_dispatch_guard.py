@@ -758,6 +758,59 @@ class FrontendInputGuardTests(InputGuardK1Case):
         self.assertEqual(self.prompts, [])
         self.assertEqual(self._running_records(), [])
 
+    def test_pi_unclear_status_initial_reject_keeps_old_records(self):
+        for status in ("working", "unknown", None):
+            for form, sample in (
+                    ("box_gt", _PANE.pi_raw_box(">", _PANE.PI_FULL_FOOTER)),
+                    ("box_gt2", _PANE.pi_raw_box("❯", _PANE.PI_FULL_FOOTER)),
+                    ("nobox_gt", ">\n")):
+                with self.subTest(status=status, form=form):
+                    case = self._fresh()
+                    os.makedirs(case.state, mode=0o700, exist_ok=True)
+                    old_path = os.path.join(case.state,
+                                            "abcd12345678.json")
+                    old_body = ('{"shortid":"abcd12345678",'
+                                '"status":"running","target":"w2:p9"}')
+                    with open(old_path, "w", encoding="utf-8") as fh:
+                        fh.write(old_body)
+                    before_files = sorted(os.listdir(case.state))
+                    rc, payload, out, err, reads = case._ask_meta(
+                        [sample], "pi", status)
+                    self.assertEqual(rc, 8, (out, err))
+                    self.assertEqual(payload.get("error"),
+                                     "input_unverified")
+                    self.assertEqual(case.prompts, [])
+                    self.assertEqual(sorted(os.listdir(case.state)),
+                                     before_files)
+                    with open(old_path, encoding="utf-8") as fh:
+                        self.assertEqual(fh.read(), old_body)
+
+    def test_pi_unclear_status_send_seam_final_reject_zero_prompt(self):
+        for status in ("working", "unknown", None):
+            for form, sample in (
+                    ("box_gt", _PANE.pi_raw_box(">", _PANE.PI_FULL_FOOTER)),
+                    ("box_gt2", _PANE.pi_raw_box("❯", _PANE.PI_FULL_FOOTER)),
+                    ("nobox_gt", ">\n")):
+                with self.subTest(status=status, form=form):
+                    case = self._fresh()
+                    with mock.patch.object(
+                            hao, "_read_input_snapshot",
+                            return_value=(0, sample)), \
+                            mock.patch.object(hao, "run_herdr",
+                                              side_effect=case._fake_herdr):
+                        res = hao._send_agent_prompt(
+                            "w2:p9", "ordinary task text",
+                            agent_status=status, agent_kind="pi")
+                        direct = hao._check_dispatch_input(
+                            "w2:p9", agent_status=status,
+                            agent_kind="pi")
+                    self.assertEqual(res[0], 8)
+                    self.assertEqual(hao._input_guard_message(res),
+                                     "input_unverified")
+                    self.assertEqual(direct[0:3:2],
+                                     (False, "input_unverified"))
+                    self.assertEqual(case.prompts, [])
+
     def test_pi_and_agy_initial_draft_or_approval_zero_records(self):
         cases = [
             (_PANE.PI_BOX_DRAFT, "pi", "idle", 6),

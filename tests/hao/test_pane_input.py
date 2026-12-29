@@ -484,6 +484,54 @@ class TestPiStatusBarMatrix(unittest.TestCase):
                               agent_kind="pi", agent_status="idle")
             self.assertEqual(got["kind"], want, (interior, got))
 
+    def test_pi_non_idle_cross_matrix_complete_dicts(self):
+        empty = {"kind": "empty", "safe_to_send": True,
+                 "reason": "prompt_empty"}
+        draft = {"kind": "draft", "safe_to_send": False,
+                 "reason": "unsent_text"}
+        unknown = {"kind": "unknown", "safe_to_send": False,
+                   "reason": "unverified_screen"}
+        approval = {"kind": "approval", "safe_to_send": False,
+                    "reason": "approval_modal"}
+        forms = {
+            "box_gt": pi_raw_box(">", PI_FULL_FOOTER),
+            "box_gt2": pi_raw_box("❯", PI_FULL_FOOTER),
+            "nobox_gt": ">\n",
+            "box_empty": pi_raw_box(" " * 69, PI_FULL_FOOTER),
+            "box_gt_draft": pi_raw_box("> draft text", PI_FULL_FOOTER),
+            "box_text": pi_raw_box("plain text", PI_FULL_FOOTER),
+        }
+        for status in ("working", "unknown", None):
+            expected = {
+                "box_gt": unknown, "box_gt2": unknown,
+                "nobox_gt": unknown, "box_empty": unknown,
+                "box_gt_draft": draft, "box_text": unknown,
+            }
+            for form, text in forms.items():
+                with self.subTest(status=status, form=form):
+                    self.assertEqual(
+                        self._check(text, agent_kind="pi",
+                                    agent_status=status),
+                        expected[form])
+        for status in ("idle", "done"):
+            expected = {
+                "box_gt": draft, "box_gt2": draft,
+                "nobox_gt": unknown, "box_empty": empty,
+                "box_gt_draft": draft, "box_text": draft,
+            }
+            for form, text in forms.items():
+                with self.subTest(status=status, form=form):
+                    self.assertEqual(
+                        self._check(text, agent_kind="pi",
+                                    agent_status=status),
+                        expected[form])
+        for form in ("box_gt", "box_gt2", "box_empty", "box_text"):
+            with self.subTest(status="blocked", form=form):
+                self.assertEqual(
+                    self._check(forms[form], agent_kind="pi",
+                                agent_status="blocked"),
+                    approval)
+
     def test_single_point_mutations_rejected(self):
         def line_join(slots, style):
             return pi_join(slots, style)
