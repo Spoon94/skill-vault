@@ -297,5 +297,63 @@ class TestTaskCardPipeline(_TR._IssueBase):
         self.assertIn("禁止发布", prompts[0][2])
 
 
+class SuggestConsecutiveNegationTests(SuggestCase):
+    def test_outer_consecutive_negation_task_card(self):
+        out = self._offline("撰写文案，不能发布，也不要做故障处置",
+                            task_card=True)
+        plain = self._offline("撰写文案")
+        self.assertEqual([r.get("role") for r in out.get("roles", [])][0],
+                         "copywriter")
+        self.assertEqual([r.get("role") for r in out.get("roles", [])],
+                         [r.get("role") for r in plain.get("roles", [])])
+        self.assertEqual(out.get("candidates"), plain.get("candidates"))
+        self.assertEqual(out.get("constraints"),
+                         ["不能发布", "也不要做故障处置"])
+        card = out.get("task_card")
+        self.assertIsInstance(card, dict)
+        self.assertEqual(card.get("objective"), "撰写文案")
+        self.assertEqual(card.get("constraints"),
+                         ["不能发布", "也不要做故障处置"])
+        tc = hao._load_module("hao_taskcard", "taskcard.py")
+        tc.parse_task_spec(card)
+
+    def test_unpunctuated_parallel_dedup_and_positive_ye_need(self):
+        out = self._offline("撰写文案不能发布也不要做故障处置")
+        self.assertEqual(out.get("constraints"),
+                         ["不能发布", "也不要做故障处置"])
+        self.assertEqual([r.get("role") for r in out.get("roles", [])][0],
+                         "copywriter")
+        card = self._offline(
+            "撰写文案不能发布也不要做故障处置", task_card=True)["task_card"]
+        self.assertNotIn("发布", card.get("objective"))
+        self.assertNotIn("故障处置", card.get("objective"))
+        multi = self._offline("撰写文案，禁止发布，严禁上线，不得外传")
+        self.assertEqual(multi.get("constraints"),
+                         ["禁止发布", "严禁上线", "不得外传"])
+        dedup = self._offline(
+            "撰写文案，不能发布，不能发布，也不要做故障处置，也不要做故障处置")
+        self.assertEqual(dedup.get("constraints"),
+                         ["不能发布", "也不要做故障处置"])
+        need = self._offline("撰写文案也需要做故障处置", task_card=True)
+        self.assertEqual(need.get("constraints"), [])
+        self.assertEqual(need["task_card"].get("objective"),
+                         "撰写文案也需要做故障处置")
+        self.assertIn("故障处置", need["task_card"].get("objective"))
+        self.assertIn("也需要做", need["task_card"].get("objective"))
+
+    def test_conjunction_combination_keeps_also_and_positive_domains(self):
+        for task in ("撰写文案但也禁止发布", "撰写文案同时也禁止发布"):
+            with self.subTest(task=task):
+                out = self._offline(task, task_card=True)
+                self.assertEqual(out.get("constraints"), ["也禁止发布"])
+                self.assertEqual(out["task_card"].get("objective"), "撰写文案")
+        for task in ("故障处置与根因排查", "灰度发布演练"):
+            with self.subTest(task=task):
+                out = self._offline(task)
+                self.assertEqual(out.get("constraints"), [])
+                self.assertTrue(out.get("roles"), out)
+                self.assertTrue(out.get("matched"), out)
+
+
 if __name__ == "__main__":
     unittest.main()
