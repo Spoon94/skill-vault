@@ -573,4 +573,8 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
                 if state is not None:
                     return state
     rest = _rest_after_prompt(lines[prompt_idx], prompt_col, boxed)
-    return _classify_rest(rest, agent_kind)
+    state = _classify_rest(rest, agent_kind)
+    if agent_kind == "pi" and state.get("safe_to_send"):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    return state
