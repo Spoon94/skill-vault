@@ -318,6 +318,19 @@ class SuggestConsecutiveNegationTests(SuggestCase):
         tc.parse_task_spec(card)
 
     def test_unpunctuated_parallel_dedup_and_positive_ye_need(self):
+        unpunct = self._offline("撰写文案不能发布也不要做故障处置",
+                                task_card=True)
+        self.assertEqual(unpunct.get("constraints"),
+                         ["不能发布", "也不要做故障处置"])
+        self.assertEqual([r.get("role") for r in unpunct.get("roles", [])][0],
+                         "copywriter")
+        ucard = unpunct.get("task_card")
+        self.assertEqual(ucard.get("objective"), "撰写文案")
+        self.assertEqual(ucard.get("constraints"),
+                         ["不能发布", "也不要做故障处置"])
+        self.assertNotIn("发布", ucard.get("objective"))
+        self.assertNotIn("故障处置", ucard.get("objective"))
+        hao._load_module("hao_taskcard", "taskcard.py").parse_task_spec(ucard)
         out = self._offline("撰写文案，不能发布也不要做故障处置")
         self.assertEqual(out.get("constraints"),
                          ["不能发布", "也不要做故障处置"])
@@ -331,6 +344,15 @@ class SuggestConsecutiveNegationTests(SuggestCase):
         pure = self._offline("不能发布也不要做故障处置")
         self.assertEqual(pure.get("constraints"),
                          ["不能发布", "也不要做故障处置"])
+        parallel = self._offline("撰写运营公告不要发布也不要改配置",
+                                 task_card=True)
+        self.assertEqual(parallel.get("constraints"),
+                         ["不要发布", "也不要改配置"])
+        pcard = parallel.get("task_card")
+        self.assertEqual(pcard.get("objective"), "撰写运营公告")
+        self.assertEqual(pcard.get("constraints"),
+                         ["不要发布", "也不要改配置"])
+        hao._load_module("hao_taskcard", "taskcard.py").parse_task_spec(pcard)
         multi = self._offline("撰写文案，禁止发布，严禁上线，不得外传")
         self.assertEqual(multi.get("constraints"),
                          ["禁止发布", "严禁上线", "不得外传"])
