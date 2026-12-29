@@ -6,6 +6,7 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import types
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -545,6 +546,223 @@ class AdapterAuthorizationTests(AdapterUnitCase):
         self.assertNotEqual(rc2, 0)
         self.assertNotEqual(p2.get("state"), "active")
         self.assertEqual(p2.get("probe"), "failed")
+
+
+class CustomLauncherLifecycleTests(AdapterUnitCase):
+    CUSTOM = "/opt/hao-admin/custom_loop.py"
+    OTHER = "/opt/hao-admin/other_loop.py"
+
+    def _install(self, launcher, pgid=7000, argv=None):
+        remote = self.remote
+
+        def proc_info(*a, **k):
+            if remote.state == "running":
+                shell = pgid - 100
+                cmd = argv or ["python3", launcher,
+                               "/opt/hao/scripts/pull.py", "w9:p8"]
+                return {"result": {"process_info": {
+                    "foreground_process_group_id": pgid,
+                    "shell_pid": shell,
+                    "foreground_processes": [{
+                        "pid": pgid, "name": "python3",
+                        "argv": list(cmd)}]}}}
+            shell = pgid - 100
+            return {"result": {"process_info": {
+                "foreground_process_group_id": shell,
+                "shell_pid": shell,
+                "foreground_processes": [{
+                    "pid": shell, "name": "bash"}]}}}
+        remote.process_info = proc_info
+
+        def eff(machine, target, timeout_s=5):
+            if remote.state == "running":
+                return dict(PING, loop_pid=pgid,
+                            pending_count=remote.pending)
+            raise _PullError(11, unsent=True)
+        return _FakePull(probe_effect=eff)
+
+    def _write_plan(self, launcher=hao._ADAPTER_DEFAULT_LAUNCHER,
+                    run_id="run-custom", target="w9:p2",
+                    filename=None, allow_start=True, allow_close=False):
+        d = os.path.join(self.ledger.trust_dir(), ".adapter-plans")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        path = os.path.join(
+            d, filename or ("lab-" + target.replace(":", "_") + ".json"))
+        plan = {
+            "version": 1, "run_id": run_id, "grant_id": "grant-1",
+            "caller_pane": "w1:p1", "machine": "lab",
+            "target_pane": target, "allow_start": allow_start,
+            "allow_close": allow_close, "launcher": launcher,
+            "expires_at": time.time() + 3600,
+        }
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(plan, fh)
+        os.chmod(path, 0o600)
+        return path
+
+    def _five_run(self, launcher, first_stdin):
+        pull = self._install(launcher)
+        if launcher != hao._ADAPTER_DEFAULT_LAUNCHER:
+            self._write_plan(launcher)
+        rc1, p1, o1, e1 = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull, stdin=first_stdin)
+        self.assertEqual(rc1, 0, (o1, e1))
+        self.assertEqual(p1.get("ownership"), "created")
+        lease_id = p1.get("lease")
+        self.assertRegex(lease_id or "", r"^[0-9a-f]{16}$")
+        self.assertEqual(len(self.remote.launched), 1)
+        self.assertIn(launcher, self.remote.launched[0][0][-1])
+        rc2, p2, o2, e2 = self._run(
+            ["adapter", "probe", "--machine", "lab", "--target", "w9:p2"],
+            pull)
+        self.assertEqual(rc2, 0, (o2, e2))
+        self.assertEqual(p2.get("state"), "active")
+        for _ in range(2):
+            rc3, p3, o3, e3 = self._run(
+                ["adapter", "start", "--machine", "lab",
+                 "--target", "w9:p2"], pull)
+            self.assertEqual(rc3, 0, (o3, e3))
+            self.assertEqual(p3.get("ownership"), "borrowed")
+            self.assertNotIn("lease", p3)
+        rc4, p4, o4, e4 = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2",
+             "--lease", lease_id], pull)
+        self.assertEqual(rc4, 0, (o4, e4))
+        self.assertEqual(p4.get("ownership"), "created")
+        self.assertEqual(p4.get("lease"), lease_id)
+        self.assertEqual(len(self.remote.launched), 1)
+        files = self._lease_files()
+        self.assertEqual(len(files), 1)
+        lease = json.loads(open(files[0], encoding="utf-8").read())
+        self.assertEqual(lease.get("lease"), lease_id)
+        self.assertEqual(lease.get("state"), "active")
+
+    def test_default_launcher_five_run_reuses_and_reconciles(self):
+        self._five_run(hao._ADAPTER_DEFAULT_LAUNCHER, _TTY("y\n"))
+
+    def test_custom_launcher_five_run_reuses_and_reconciles(self):
+        self._five_run(self.CUSTOM, None)
+
+    def test_wrong_launcher_path_arg_order_and_conflicting_plans(self):
+        pull = self._install(self.CUSTOM)
+        self._write_plan(self.CUSTOM)
+        self.remote.state = "running"
+        bad = "/tmp/evil/" + os.path.basename(self.CUSTOM)
+        pull_bad = self._install(bad)
+        self.remote.state = "running"
+        rc, p, o, e = self._run(
+            ["adapter", "probe", "--machine", "lab", "--target", "w9:p2"],
+            pull_bad)
+        self.assertEqual(rc, 11, (o, e))
+        self.assertNotEqual(p.get("state"), "active")
+        self.assertEqual(pull_bad.probe_calls, [])
+        self.remote.state = "running"
+        rc_s, p_s, o_s, e_s = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull_bad)
+        self.assertEqual(rc_s, 11, (o_s, e_s))
+        self.assertEqual(self.remote.launched, [])
+
+        # Arg position mismatch: launcher not at argv[1].
+        pull_pos = self._install(self.CUSTOM, argv=[
+            "python3", "/opt/hao/scripts/pull.py", self.CUSTOM, "w9:p8"])
+        self.remote.state = "running"
+        rc_p, p_p, o_p, e_p = self._run(
+            ["adapter", "probe", "--machine", "lab", "--target", "w9:p2"],
+            pull_pos)
+        self.assertEqual(rc_p, 11, (o_p, e_p))
+        self.assertEqual(pull_pos.probe_calls, [])
+
+        self.remote.state = "shell"
+        self._write_plan(self.OTHER, run_id="run-other",
+                         filename="lab-w9_p2-alt.json")
+        pull_conf = self._install(self.CUSTOM)
+        rc_c, p_c, o_c, e_c = self._run(
+            ["adapter", "probe", "--machine", "lab", "--target", "w9:p2"],
+            pull_conf)
+        self.assertEqual(rc_c, 11, (o_c, e_c))
+        self.assertEqual(p_c.get("reason"), "identity_changed")
+        self.assertEqual(p_c.get("next"), "revalidate_route")
+        self.assertEqual(pull_conf.probe_calls, [])
+        rc_cs, p_cs, o_cs, e_cs = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull_conf)
+        self.assertEqual(rc_cs, 11, (o_cs, e_cs))
+        self.assertEqual(self.remote.launched, [])
+
+    def test_custom_launcher_domain_change_rejected_without_writing(self):
+        pull = self._install(self.CUSTOM, pgid=7000)
+        self._write_plan(self.CUSTOM)
+        rc, p, o, e = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull)
+        self.assertEqual(rc, 0, (o, e))
+        lease_id = p.get("lease")
+        path = self._lease_files()[0]
+        before = open(path, "rb").read()
+        pull.probe_effect = dict(PING, loop_pid=7000, domain_id="f" * 32)
+        rc2, p2, o2, e2 = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2",
+             "--lease", lease_id], pull)
+        self.assertEqual(rc2, 11, (o2, e2))
+        self.assertEqual(open(path, "rb").read(), before)
+
+    def test_restart_new_lease_and_old_lease_cannot_close_new_loop(self):
+        old = self.CUSTOM
+        new = "/opt/hao-admin/next_loop.py"
+        pull1 = self._install(old, pgid=7000)
+        self._write_plan(old, run_id="run-old", target="w9:p2",
+                         filename="lab-w9_p2.json")
+        rc, p, o, e = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull1)
+        self.assertEqual(rc, 0, (o, e))
+        old_lease = p.get("lease")
+        self.assertEqual(len(self.remote.launched), 1)
+        rc_rel, p_rel, o_rel, e_rel = self._run(
+            ["adapter", "release", "--machine", "lab", "--target", "w9:p2",
+             "--lease", old_lease], pull1, stdin=_TTY("y\n"))
+        self.assertEqual(rc_rel, 0, (o_rel, e_rel))
+        self.assertEqual(p_rel.get("state"), "released")
+        self.assertEqual(len(self.remote.keys), 1)
+        self.assertEqual(self._lease_files(), [])
+        plans = self._plan_files()
+        if plans:
+            plan_obj = json.loads(open(plans[0], encoding="utf-8").read())
+            self.assertEqual(plan_obj.get("launcher"), old)
+
+        pull2 = self._install(new, pgid=7001)
+        self._write_plan(new, run_id="run-new", target="w9:p2",
+                         filename="lab-w9_p2.json")
+        rc2, p2, o2, e2 = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull2)
+        self.assertEqual(rc2, 0, (o2, e2))
+        new_lease = p2.get("lease")
+        self.assertNotEqual(new_lease, old_lease)
+        self.assertEqual(len(self.remote.launched), 2)
+        lease_file = self._lease_files()[0]
+        lease = json.loads(open(lease_file, encoding="utf-8").read())
+        self.assertEqual(lease.get("lease"), new_lease)
+        self.assertEqual(lease.get("loop_pid"), 7001)
+        self.assertEqual(lease.get("foreground_pgid"), 7001)
+        rc_probe, p_probe, o_probe, e_probe = self._run(
+            ["adapter", "probe", "--machine", "lab", "--target", "w9:p2"],
+            pull2)
+        self.assertEqual(rc_probe, 0, (o_probe, e_probe))
+        self.assertEqual(p_probe.get("state"), "active")
+        keys_before = len(self.remote.keys)
+        rc_old, p_old, o_old, e_old = self._run(
+            ["adapter", "release", "--machine", "lab", "--target", "w9:p2",
+             "--lease", old_lease], pull2, stdin=_TTY("y\n"))
+        self.assertEqual(rc_old, 6, (o_old, e_old))
+        self.assertNotEqual(p_old.get("state"), "released")
+        self.assertEqual(len(self.remote.keys), keys_before)
+        self.assertTrue(os.path.isfile(lease_file))
+        still = json.loads(open(lease_file, encoding="utf-8").read())
+        self.assertEqual(still.get("state"), "active")
+        self.assertEqual(still.get("loop_pid"), 7001)
 
 
 class AdapterParserDocTests(unittest.TestCase):
