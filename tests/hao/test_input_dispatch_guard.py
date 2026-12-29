@@ -8,6 +8,7 @@ import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
 from importlib.machinery import SourceFileLoader
 from unittest import mock
 
@@ -25,6 +26,8 @@ import test_pane_input as _PANE  # noqa: E402
 import test_task_review as _TR  # noqa: E402
 import test_egress as _EGRESS  # noqa: E402
 import test_boundary_routing as _BR  # noqa: E402
+import test_remote_peer as _RP  # noqa: E402
+import test_pull_lifecycle as _PL  # noqa: E402
 
 EMPTY_LINE = "\x1b[0m\x1b[38;2;168;168;168m❯\xa0\x1b[0m"
 EMPTY = EMPTY_LINE + "\n"
@@ -669,6 +672,28 @@ class FrontendInputGuardTests(InputGuardK1Case):
         self.assertGreaterEqual(len(reads), 2, reads)
         self.assertEqual(len(self.prompts), 1)
 
+    def test_strict_say_direct_pane_uses_pi_metadata_once(self):
+        case = self._fresh()
+        case.agent_kind = "pi"
+        case.agent_status = "idle"
+        rc, payload, out, err, reads = case._run_snapshots(
+            ["say", "w2:p9", "hi", "--strict", "--json"],
+            [_PANE.PI_BOX_P1])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(len(case.prompts), 1)
+        self.assertEqual(len(reads), 2, reads)
+        gets = [c for c in case.calls if c[0][:2] == ["agent", "get"]]
+        self.assertEqual(len(gets), 1)
+        case2 = self._fresh()
+        case2.agent_kind = "pi"
+        case2.agent_status = "idle"
+        rc2, _p2, out2, err2, reads2 = case2._run_snapshots(
+            ["say", "w2:p9", "hi", "--strict", "--json"],
+            [_PANE.PI_BOX_P1, _PANE.PI_BOX_DRAFT])
+        self.assertEqual(rc2, 6, (out2, err2))
+        self.assertEqual(case2.prompts, [])
+        self.assertEqual(len(reads2), 2, reads2)
+
     def test_pi_box_rejected_without_pi_kind(self):
         rc, payload, out, err, reads = self._ask_meta(
             [_PANE.PI_BOX_P1], "claude", "idle")
@@ -710,3 +735,336 @@ class FrontendInputGuardTests(InputGuardK1Case):
                 self.assertEqual(len(reads), 2, reads)
                 self.assertEqual(case.prompts, [])
                 self.assertEqual(case._running_records(), [])
+
+
+class FrontendReworkAndEgressGuardTests(_TR._IssueBase):
+    def _seed_pi_local(self):
+        self.case.reset_state()
+        os.makedirs(self.case.state, mode=0o700)
+        os.chmod(self.case.state, 0o700)
+        panes = [
+            {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
+             "agent": "claude", "cwd": "repo"},
+            {"pane_id": "w1:p2", "label": "hao-birch-developer",
+             "agent": "pi", "cwd": "repo"},
+            {"pane_id": "w1:p3", "label": "hao-raven-analyst-#trusted",
+             "agent": "claude", "cwd": "repo"},
+            {"pane_id": "w1:p4", "label": "hao-lumen-developer-#trusted",
+             "agent": "claude", "cwd": "repo"},
+            {"pane_id": "w1:p5", "label": "hao-alder-developer",
+             "agent": "claude", "cwd": "repo"},
+        ]
+        agents = [
+            {"pane_id": "w1:p1", "name": "cedar", "agent": "claude",
+             "agent_status": "idle"},
+            {"pane_id": "w1:p2", "name": "birch", "agent": "pi",
+             "agent_status": "idle"},
+            {"pane_id": "w1:p3", "name": "raven", "agent": "claude",
+             "agent_status": "idle"},
+            {"pane_id": "w1:p4", "name": "lumen", "agent": "claude",
+             "agent_status": "idle"},
+            {"pane_id": "w1:p5", "name": "alder", "agent": "claude",
+             "agent_status": "idle"},
+        ]
+        w = _BR.World(seed_fixture=False, local_panes=panes,
+                      local_agents=agents,
+                      widths={f"w1:p{i}": 120 for i in range(1, 6)})
+        with mock.patch.dict(os.environ, {"HAO_STATE_DIR": self.case.state}):
+            os.environ.pop("HERDR_PANE_ID", None)
+            os.environ.pop("HAO_EGRESS_CONFIG", None)
+            w.seed_fixture = True
+            _BR._seed_fixture_bindings(w)
+        w.seed_fixture = False
+        return w
+
+    def _claim_pi_local(self):
+        w = self._seed_pi_local()
+
+        def snap(pane, machine=None):
+            return 0, _PANE.PI_BOX_P1
+        with mock.patch.object(_TR.hao, "_read_input_snapshot",
+                               side_effect=snap):
+            info = self._claim_payment(w)
+        return w, info
+
+    def test_local_pi_rework_initial_check_draft_or_approval_zero_reserve(self):
+        for sample, want in ((_PANE.PI_BOX_DRAFT, 6),
+                             (_PANE.PI_BOX_APPROVAL, 5)):
+            w, info = self._claim_pi_local()
+            sid = info["sid"]
+            before_prompts = self._prompt_count(w)
+            before_res = list(self._rework_reservations(sid))
+            with mock.patch.object(_TR.hao, "_read_input_snapshot",
+                                   side_effect=lambda *a, **k: (0, sample)):
+                rc, out, err = self._review(
+                    w, sid, "rework", "w1:p1",
+                    stdin_text=self._rework_json())
+            self.assertEqual(rc, want, (out, err))
+            self.assertEqual(self._prompt_count(w), before_prompts)
+            self.assertEqual(self._rework_reservations(sid), before_res)
+
+    def test_local_pi_claim_then_rework_sends_once(self):
+        w, info = self._claim_pi_local()
+        sid = info["sid"]
+        before_prompts = self._prompt_count(w)
+        before_res = list(self._rework_reservations(sid))
+        reads = []
+
+        def snap(pane, machine=None):
+            reads.append((pane, machine))
+            return 0, _PANE.PI_BOX_P1
+        with mock.patch.object(_TR.hao, "_read_input_snapshot",
+                               side_effect=snap):
+            rc, out, err = self._review(
+                w, sid, "rework", "w1:p1",
+                stdin_text=self._rework_json())
+        self.assertEqual(rc, 0, (out, err))
+        data = self._json_one(out, err)
+        self.assertEqual(data.get("action"), "rework")
+        self.assertEqual(self._prompt_count(w), before_prompts + 1)
+        self.assertEqual(len(self._rework_reservations(sid)),
+                         len(before_res) + 1)
+        self.assertGreaterEqual(len(reads), 2)
+
+    def test_local_pi_rework_second_check_changes_zero_prompt(self):
+        for second, want in ((_PANE.PI_BOX_DRAFT, 6),
+                             (_PANE.PI_BOX_APPROVAL, 5),
+                             ((8, None), 8)):
+            w, info = self._claim_pi_local()
+            sid = info["sid"]
+            before_prompts = self._prompt_count(w)
+            seq = [_PANE.PI_BOX_P1, second]
+            reads = []
+
+            def snap(pane, machine=None):
+                reads.append((pane, machine))
+                value = seq.pop(0) if len(seq) > 1 else seq[0]
+                return value if isinstance(value, tuple) else (0, value)
+            with mock.patch.object(_TR.hao, "_read_input_snapshot",
+                                   side_effect=snap):
+                rc, out, err = self._review(
+                    w, sid, "rework", "w1:p1",
+                    stdin_text=self._rework_json())
+            self.assertEqual(rc, want, (out, err))
+            self.assertEqual(self._prompt_count(w), before_prompts)
+            self.assertEqual(len(reads), 2, reads)
+
+
+class FrontendReleaseGuardTests(_EGRESS.EgressCase):
+    def _world(self, kind, status="idle"):
+        panes = [
+            {"pane_id": "w1:p1", "label": "hao-cedar-techlead-#trusted",
+             "agent": "claude", "agent_status": "idle", "cwd": "repo"},
+            {"pane_id": "w1:p2", "label": "hao-birch-developer",
+             "agent": kind, "agent_status": status, "cwd": "repo"},
+            {"pane_id": "w1:p3", "label": "hao-alder-developer",
+             "agent": "claude", "agent_status": "idle", "cwd": "repo"},
+            {"pane_id": "w1:p4", "label": "hao-rowan-developer",
+             "agent": "claude", "agent_status": "idle", "cwd": "repo"},
+        ]
+        agents = [
+            {"pane_id": "w1:p1", "name": "cedar", "agent": "claude",
+             "agent_status": "idle"},
+            {"pane_id": "w1:p2", "name": "birch", "agent": kind,
+             "agent_status": status},
+            {"pane_id": "w1:p3", "name": "alder", "agent": "claude",
+             "agent_status": "idle"},
+            {"pane_id": "w1:p4", "name": "rowan", "agent": "claude",
+             "agent_status": "idle"},
+        ]
+        return _EGRESS.World(seed_fixture=True, local_panes=panes,
+                             local_agents=agents)
+
+    def test_release_pi_and_agy_placeholder_pass_final_check(self):
+        for kind, sample in (("pi", _PANE.PI_BOX_P1),
+                             ("agy", _PANE.AGY_PLACEHOLDER)):
+            self.reset_state()
+            world = self._world(kind)
+            reads = []
+
+            def snap(pane, machine=None):
+                reads.append((pane, machine))
+                return 0, sample
+            with mock.patch.object(_EGRESS.hao, "_read_input_snapshot",
+                                   side_effect=snap):
+                rc, out, err = self.run_world(
+                    world, ["release", "formatcheck", "ready"],
+                    env=self.coord_env())
+            self.assertEqual(rc, 0, (out, err))
+            self.assertEqual(len(world.prompt_calls()), 1)
+            self.assertGreaterEqual(len(reads), 2)
+
+    def test_release_pi_final_check_changes_zero_send(self):
+        for second, want in ((_PANE.PI_BOX_DRAFT, 6),
+                             (_PANE.PI_BOX_APPROVAL, 5),
+                             ((8, None), 8)):
+            self.reset_state()
+            world = self._world("pi")
+            seq = [_PANE.PI_BOX_P1, second]
+            reads = []
+
+            def snap(pane, machine=None):
+                reads.append((pane, machine))
+                value = seq.pop(0) if len(seq) > 1 else seq[0]
+                return value if isinstance(value, tuple) else (0, value)
+            with mock.patch.object(_EGRESS.hao, "_read_input_snapshot",
+                                   side_effect=snap):
+                rc, out, err = self.run_world(
+                    world, ["release", "formatcheck", "ready"],
+                    env=self.coord_env())
+            self.assertEqual(rc, want, (out, err))
+            self.assertEqual(world.prompt_calls(), [])
+            self.assertEqual(len(reads), 2, reads)
+
+    def test_card_pi_and_agy_placeholder_pass_final_check(self):
+        for kind, sample in (("pi", _PANE.PI_BOX_P1),
+                             ("agy", _PANE.AGY_PLACEHOLDER)):
+            self.reset_state()
+            world = self._world(kind)
+            reads = []
+
+            def snap(pane, machine=None):
+                reads.append((pane, machine))
+                return 0, sample
+            with mock.patch.object(_EGRESS.hao, "_read_input_snapshot",
+                                   side_effect=snap):
+                rc, out, err = self.run_world(
+                    world, self.card_argv(), env=self.coord_env())
+            self.assertEqual(rc, 0, (out, err))
+            self.assertEqual(len(world.prompt_calls()), 1)
+            self.assertGreaterEqual(len(reads), 2)
+
+
+class RemotePiReworkGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.f = _PL.PullCase("runTest")
+        self.f.setUp()
+        self.addCleanup(self.f.tearDown)
+        self.spec = {
+            "objective": "Reconcile synthetic rows",
+            "constraints": ["Read only"],
+            "scope": "A(1,1) B(2,1)",
+            "deliverables": ["Differences"],
+            "acceptance": ["All rows checked", "Net verified"],
+        }
+
+    def _make_pi(self):
+        for table in ("panes", "agents"):
+            obj = self.f.o_world[table][_RP.M][_RP.R_PANE]
+            obj["agent"] = "pi"
+            if isinstance(obj.get("agent_session"), dict):
+                obj["agent_session"]["agent"] = "pi"
+        self.f.o_world["agents"][_RP.M][_RP.R_PANE]["agent_status"] = "idle"
+        self.f.save_worlds()
+        led = _RP.hao._load_module("hao_ledger", "ledger.py")
+        saved = {k: os.environ.get(k) for k in
+                 ("HAO_TRUST_DIR", "HAO_TRUST_DOMAIN")}
+        os.environ["HAO_TRUST_DIR"] = self.f.o_root
+        os.environ["HAO_TRUST_DOMAIN"] = "local"
+        try:
+            data = led.load_trust_bindings()
+            for key, rec in data.get("bindings", {}).items():
+                if key.endswith("|" + _RP.R_PANE):
+                    rec["agent_kind"] = "pi"
+                    if isinstance(rec.get("session"), dict):
+                        rec["session"]["agent"] = "pi"
+            led.write_trust_bindings(data)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def _prompt_count(self):
+        path = Path(self.f.o_log)
+        if not path.exists():
+            return 0
+        return len(path.read_text(encoding="utf-8").splitlines())
+
+    def _rework_files(self):
+        root = Path(self.f.o_state) / ".reviews"
+        if not root.is_dir():
+            return []
+        return sorted(str(p) for p in root.rglob("rework-*.json"))
+
+    def _claim(self, sample):
+        with mock.patch.object(
+                _RP.hao, "_read_input_snapshot",
+                side_effect=lambda *a, **k: (0, sample)):
+            rc, out, err = self.f.run_side(
+                "o", ["ask", _RP.R_PANE, json.dumps(self.spec), "--task",
+                      "--machine", _RP.M, "--json"])
+            self.assertEqual(rc, 0, (out, err))
+            sid = self.f.last_json(out, err)["shortid"]
+        rc3, out3, err3 = self.f.r_done(sid, "Net -1 only")
+        self.assertEqual(rc3, 0, (out3, err3))
+        with mock.patch.object(
+                _RP.hao, "_read_input_snapshot",
+                side_effect=lambda *a, **k: (0, sample)):
+            rc4, out4, err4 = self.f.o_wait(sid, timeout=10)
+        self.assertEqual(rc4, 0, (out4, err4))
+        return sid
+
+    def _rework(self, sid, snap):
+        decision = {
+            "checks": [
+                {"id": "A1", "state": "failed", "note": "missing rows"},
+                {"id": "A2", "state": "verified", "evidence_ref": "net"}],
+            "reason": "redo rows",
+        }
+        reads = []
+        seq = list(snap) if isinstance(snap, list) else [snap]
+
+        def read_snapshot(pane, machine=None):
+            reads.append((pane, machine))
+            value = seq.pop(0) if len(seq) > 1 else seq[0]
+            return value if isinstance(value, tuple) else (0, value)
+        with mock.patch.object(_RP.hao, "_read_input_snapshot",
+                               side_effect=read_snapshot), \
+                mock.patch.object(sys, "stdin",
+                                  io.StringIO(json.dumps(decision))):
+            rc, out, err = self.f.run_side(
+                "o", ["review", sid, "rework", "--json"])
+        return rc, out, err, reads
+
+    def test_remote_pi_rework_initial_draft_zero_reserve(self):
+        self._make_pi()
+        sid = self._claim(_PANE.PI_BOX_P1)
+        before_prompts = self._prompt_count()
+        before_files = self._rework_files()
+        rc, out, err, reads = self._rework(sid, _PANE.PI_BOX_DRAFT)
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(self._prompt_count(), before_prompts)
+        self.assertEqual(self._rework_files(), before_files)
+
+    def test_remote_pi_rework_succeeds_once_and_second_check_blocks(self):
+        self._make_pi()
+        sid = self._claim(_PANE.PI_BOX_P1)
+        before_prompts = self._prompt_count()
+        before_files = self._rework_files()
+        rc, out, err, reads = self._rework(sid, _PANE.PI_BOX_P1)
+        self.assertEqual(rc, 0, (out, err))
+        data = self.f.last_json(out, err)
+        self.assertEqual(data.get("action"), "rework")
+        self.assertEqual(self._prompt_count(), before_prompts + 1)
+        self.assertEqual(len(self._rework_files()),
+                         len(before_files) + 1)
+        self.assertGreaterEqual(len(reads), 2)
+
+    def test_remote_pi_rework_second_check_change_zero_prompt(self):
+        for second, want in ((_PANE.PI_BOX_DRAFT, 6),
+                             (_PANE.PI_BOX_APPROVAL, 5),
+                             ((8, None), 8)):
+            self.f.tearDown()
+            self.f = _PL.PullCase("runTest")
+            self.f.setUp()
+            self._make_pi()
+            sid = self._claim(_PANE.PI_BOX_P1)
+            before_prompts = self._prompt_count()
+            rc, out, err, reads = self._rework(
+                sid, [_PANE.PI_BOX_P1, second])
+            self.assertEqual(rc, want, (out, err))
+            self.assertEqual(self._prompt_count(), before_prompts)
+            self.assertEqual(len(reads), 2, reads)
+
