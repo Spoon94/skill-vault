@@ -4,6 +4,7 @@ The `hao` skill records changes in reverse order by **merge date + PR number**, 
 
 ## 2026-12-29 · #53 external review fixes and pure refactors (pending merge)
 
+- Refine Pi prefix handling: version-prefixed footer words accept a single ASCII uppercase letter or lowercase `v` (other lowercase rejected), and the title prefix is fixed lowercase `pi` before slash/middle-dot suffix checks; old unversioned/compact forms remain unchanged.
 - Extend Pi status field grammar for refined formats: compact ordered `dhms` durations in T, two-decimal `N%/Q` only when the same line's U is the single-uppercase-prefixed K/M form (old `N/N` keeps one-decimal guard), and version-prefixed `V`/`v` footer left/right groups with conservative rejection of unproven unversioned multi-dot shapes.
 - Accept extended real Pi status bar fields without weakening the input guard: header `I +N` count, `pi · label` final slot, single-uppercase-prefixed K/M usage, `N%/Q` percentage/capacity, and `W V W · W` timing with optional `...`; old compact forms and conservative `unknown` rejection of unproven shapes remain, with no new permission or auto-clear/confirm behavior.
 - Parse Pi status bars with finite field-level grammar (2/3/4-slot header, strict lowercase `pi`, optional `↑N ↓N`, required `used/total`/`▄N%`, optional timing/dots suffixes, strict header/metrics footer sequence); known Pi outside idle/done never falls back to generic prompt acceptance, while malformed/unknown Pi frames return `unknown` and `agy`/other clients keep their existing rules.
