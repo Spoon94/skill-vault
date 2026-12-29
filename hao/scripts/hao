@@ -368,10 +368,12 @@ def _input_meta_from_objects(pane_obj, agent_obj):
         pane_obj if isinstance(pane_obj, dict) else None,
         agent_obj if isinstance(agent_obj, dict) else None)
     status = None
-    if isinstance(agent_obj, dict):
-        st = agent_obj.get("agent_status")
-        if isinstance(st, str) and st.strip():
-            status = st
+    for obj in (agent_obj, pane_obj):
+        if isinstance(obj, dict):
+            st = obj.get("agent_status")
+            if isinstance(st, str) and st.strip():
+                status = st
+                break
     return status, kind
 
 
@@ -9029,7 +9031,9 @@ def cmd_release(ticket_id, choice=None):
         return _policy_fail(_route_error_code(route, caller, target_actor))
     if bmode == "invalid":
         return _policy_fail("E_CONTRACT_INVALID")
-    _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+    _rel_status, _rel_kind = _input_meta_from_objects(pane_obj, None)
+    _ok_in, _rc_in, _msg_in = _check_dispatch_input(
+        pane, machine, agent_status=_rel_status, agent_kind=_rel_kind)
     if not _ok_in:
         return fail(_rc_in, _msg_in)
     nm = _load_module("names", "names.py")
@@ -12262,6 +12266,7 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         return fail(3, "target required (or HERDR_PANE_ID)")
     _latch_legacy_freeze_if_present()
     b = _boundary()
+    pane_obj = None
     label = label_hint
     if (label is None and not boundary_session
             and isinstance(target, str) and target.startswith("hao-")):
@@ -12356,7 +12361,7 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
             caller_agent_kind = caller_ag.get("agent")
         if _caller_process_binding(caller_pane, caller_agent_kind) is None:
             return _policy_fail("E_TRUST_AUTHORITY")
-        _tag, _trec, terr = _verify_trusted_pane(
+        _say_ag, _trec, terr = _verify_trusted_pane(
             pane, machine=machine, expected_label=label,
             require_trusted=True, in_trust_lock=False)
         if terr is not None:
@@ -12365,7 +12370,10 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                              if isinstance(_trec, dict) else None)
         if not isinstance(peer_target_grant, str) or not peer_target_grant:
             return _policy_fail("E_TRUST_BINDING")
-        _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+        _say_status, _say_kind = _input_meta_from_objects(None, _say_ag)
+        _ok_in, _rc_in, _msg_in = _check_dispatch_input(
+            pane, machine, agent_status=_say_status,
+            agent_kind=_say_kind)
         if not _ok_in:
             return fail(_rc_in, _msg_in)
         msg_card = {
@@ -12417,7 +12425,8 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
                     _led._unlock(lf)
                     lf = None
                     _say_res = _send_agent_prompt(
-                        pane, msg_text, machine)
+                        pane, msg_text, machine,
+                        agent_status=_say_status, agent_kind=_say_kind)
                     rc_p, _out_p, err_p = _say_res
                     _guard_msg = _input_guard_message(_say_res)
                     if _guard_msg is not None:
@@ -12447,10 +12456,14 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
             text = _render_card_yaml(peer_card)
         except ValueError:
             return _ask_usage_error()
-    _ok_in, _rc_in, _msg_in = _check_dispatch_input(pane, machine)
+    _say_status, _say_kind = _input_meta_from_objects(pane_obj, None)
+    _ok_in, _rc_in, _msg_in = _check_dispatch_input(
+        pane, machine, agent_status=_say_status, agent_kind=_say_kind)
     if not _ok_in:
         return fail(_rc_in, _msg_in)
-    _say_res = _send_agent_prompt(pane, text, machine)
+    _say_res = _send_agent_prompt(
+        pane, text, machine, agent_status=_say_status,
+        agent_kind=_say_kind)
     rc, _, err = _say_res
     _guard_msg = _input_guard_message(_say_res)
     if _guard_msg is not None:
