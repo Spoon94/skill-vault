@@ -466,17 +466,53 @@ def dedup_keywords(seq):
     return out
 
 
+_ZH_NEG_STEMS = ("禁止", "严禁", "不得", "不要", "不可", "不能", "不做",
+                 "勿", "切勿", "无需", "避免")
+_ZH_NEG_STEM_RX = "|".join(_ZH_NEG_STEMS)
 _ZH_NEG = re.compile(
-    r"^(?:但|但是|不过|且|并|请|务必|同时|另外)?"
-    r"(?:禁止|严禁|不得|不要|不可|不能|不做|勿|切勿|无需|避免)")
+    r"^(?:但也|同时也|也|但|但是|不过|且|并|请|务必|同时|另外)?"
+    r"(?:" + _ZH_NEG_STEM_RX + r")")
 _EN_NEG = re.compile(
     r"^(?:and\s+|but\s+)?(?:do\s+not|don't|must\s+not|mustn't|"
     r"never|avoid)\b", re.I)
 _INLINE_TURN = re.compile(
-    r"但(?=禁止|严禁|不得|不要|不可|不能)|"
+    r"(?:但|同时)(?=也?(?:" + _ZH_NEG_STEM_RX + r"))|"
     r"\s+(?:but|and)\s+(?=(?:do\s+not|don't|must\s+not|mustn't|"
     r"never|avoid)\b)", re.I)
 _CLAUSE_SEP = re.compile(r"[，,；;。\n]")
+
+
+def _split_cjk_inline(piece):
+    out = []
+    start = 0
+    i = 0
+    n = len(piece)
+    while i < n:
+        if piece[i] == "也":
+            tail = piece[i + 1:]
+            if any(tail.startswith(stem) for stem in _ZH_NEG_STEMS):
+                prefix = piece[start:i]
+                if (prefix.strip()
+                        and not prefix.endswith(("但", "同时"))):
+                    out.append(prefix)
+                    start = i
+                    i += 1
+                    continue
+        matched = None
+        for stem in _ZH_NEG_STEMS:
+            if piece.startswith(stem, i):
+                matched = stem
+                break
+        if matched is not None:
+            prefix = piece[start:i]
+            if prefix.strip() and not prefix.endswith("也"):
+                out.append(prefix)
+                start = i
+            i += len(matched)
+            continue
+        i += 1
+    out.append(piece[start:])
+    return out
 
 
 def split_task_clauses(task):
@@ -486,7 +522,8 @@ def split_task_clauses(task):
     pieces = _INLINE_TURN.split(task)
     clauses = []
     for piece in pieces:
-        clauses.extend(_CLAUSE_SEP.split(piece))
+        for part in _split_cjk_inline(piece):
+            clauses.extend(_CLAUSE_SEP.split(part))
     positive = []
     constraints = []
     seen = set()
