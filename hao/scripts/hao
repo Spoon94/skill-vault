@@ -363,6 +363,18 @@ def _check_dispatch_input(pane, machine=None, agent_status=None,
     return False, 8, "input_unverified"
 
 
+def _input_meta_from_objects(pane_obj, agent_obj):
+    kind = _target_agent_kind(
+        pane_obj if isinstance(pane_obj, dict) else None,
+        agent_obj if isinstance(agent_obj, dict) else None)
+    status = None
+    if isinstance(agent_obj, dict):
+        st = agent_obj.get("agent_status")
+        if isinstance(st, str) and st.strip():
+            status = st
+    return status, kind
+
+
 def _input_guard_message(result):
     if result is None:
         return None
@@ -5429,7 +5441,8 @@ class _TrustRecheckAbort(Exception):
 def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
                             caller, intent, ref, wait, timeout, max_lines,
                             as_human, route_class, workspace=None,
-                            machine_entries=None):
+                            machine_entries=None, input_agent_status=None,
+                            input_agent_kind=None):
     machine, machine_rc, machine_entries = _recheck_canonical_machine_context(
         machine, machine_entries)
     if machine_rc:
@@ -5608,7 +5621,9 @@ def _dispatch_sensitive_ask(pane, label, machine, role, tier, token, shortid,
         return _policy_fail("E_RELEASE_STATE")
     except Exception:
         return fail(8, "protected ledger reservation failed")
-    _send_res = _send_agent_prompt(pane, prompt, machine)
+    _send_res = _send_agent_prompt(
+        pane, prompt, machine, agent_status=input_agent_status,
+        agent_kind=input_agent_kind)
     rc, _, err = _send_res
     _guard_msg = _input_guard_message(_send_res)
     if _guard_msg is not None:
@@ -5702,9 +5717,13 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
         return _policy_fail("E_SECRET_REF_ONLY")
     one_way = (not wait
                and caller.get("kind") in ("untrusted", "human"))
-    submit_seq, st, snap_rc = _agent_snapshot(pane, machine)
+    input_box = {}
+    submit_seq, st, snap_rc = _agent_snapshot(
+        pane, machine, agent_box=input_box)
     if snap_rc:
         return snap_rc
+    _in_status, input_agent_kind = _input_meta_from_objects(
+        None, input_box.get("agent"))
     # A text-only prompt forbids commands and a remote target has no access
     # to the caller's local ledger: neither receiver can ever run the
     # body-free `done --token` release.  Deliver those one-way requests
@@ -5721,7 +5740,9 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
             return _policy_fail("E_ROUTE_DENIED")
         prompt = build_prompt(text, token, None, text_only=True, tier=tier,
                               max_lines=max_lines, role=role)
-        _send_res = _send_agent_prompt(pane, prompt, machine)
+        _send_res = _send_agent_prompt(
+            pane, prompt, machine, agent_status=st,
+            agent_kind=input_agent_kind)
         rc, _, err = _send_res
         _guard_msg = _input_guard_message(_send_res)
         if _guard_msg is not None:
@@ -5773,7 +5794,9 @@ def _dispatch_trusted_ordinary_ask(pane, label, machine, role, tier, token,
         return _policy_fail("E_ROUTE_DENIED")
     except Exception:
         return fail(8, "protected ledger reservation failed")
-    _send_res = _send_agent_prompt(pane, prompt, machine)
+    _send_res = _send_agent_prompt(
+        pane, prompt, machine, agent_status=st,
+        agent_kind=input_agent_kind)
     rc, _, err = _send_res
     _guard_msg = _input_guard_message(_send_res)
     if _guard_msg is not None:
@@ -6563,7 +6586,8 @@ def _pull_reconcile_seat(led, machine, pane):
     return sid
 
 
-def _dispatch_pull(rec, prompt, rework, wait, timeout):
+def _dispatch_pull(rec, prompt, rework, wait, timeout,
+                   agent_status=None, agent_kind=None):
     led = _load_module("hao_ledger", "ledger.py")
     ledger = led.Ledger()
     sid, pane, machine = rec["shortid"], rec["target_pane"], rec["machine"]
@@ -6707,7 +6731,9 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout):
             ledger, rec, timeout, preprompt_error)
     _send_res = None
     try:
-        _send_res = _send_agent_prompt(pane, prompt, machine)
+        _send_res = _send_agent_prompt(
+            pane, prompt, machine, agent_status=agent_status,
+            agent_kind=agent_kind)
         rc, out, err = _send_res
         _guard_msg = _input_guard_message(_send_res)
         if _guard_msg is not None:
@@ -6865,11 +6891,15 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         target_agent_kind = agent_obj.get("agent")
     record_machine = _trust_binding_record_machine(M)
     target_binding_key = _trust_binding_key(record_machine, pane)
+    input_agent_status, input_agent_kind = _input_meta_from_objects(
+        pobj, agent_obj)
     cols = pane_width(pane, M)
     if cols is None or cols < 80:
         return _policy_fail("E_CHANNEL_DENIED")
     _ok_in, _rc_in, _msg_in = _check_dispatch_input(
-        pane, M, pane_obj=pobj, label=label, agent_obj=agent_obj)
+        pane, M, agent_status=input_agent_status,
+        agent_kind=input_agent_kind, pane_obj=pobj, label=label,
+        agent_obj=agent_obj)
     if not _ok_in:
         return fail(_rc_in, _msg_in)
     target_workspace = (pobj.get("workspace_id")
@@ -7056,7 +7086,9 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
         fields, task_spec, task_explicit, card_info["card_id"], rework_meta)
     if pull:
         fields["delivery"] = "registering"
-        return _dispatch_pull(fields, cprompt, rework_meta, wait, timeout)
+        return _dispatch_pull(
+            fields, cprompt, rework_meta, wait, timeout,
+            agent_status=input_agent_status, agent_kind=input_agent_kind)
     led_mod = led
     l = led_mod.Ledger()
     lf = None
@@ -7167,7 +7199,9 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                     _prompt_res = None
                     try:
                         _prompt_res = _send_agent_prompt(
-                            pane, cprompt, M)
+                            pane, cprompt, M,
+                            agent_status=input_agent_status,
+                            agent_kind=input_agent_kind)
                         prompt_rc, prompt_out, prompt_err = _prompt_res
                         if type(prompt_rc) is not int:
                             prompt_rc = 8
@@ -7506,8 +7540,11 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                        if isinstance(agent_obj, dict) else None)
         if fb_ag_name2 != fb_name:
             return _policy_fail("E_ROUTE_DENIED")
+    input_agent_status, input_agent_kind = _input_meta_from_objects(
+        target_pane_obj, agent_obj)
     _ok_in, _rc_in, _msg_in = _check_dispatch_input(
-        pane, machine, pane_obj=target_pane_obj, label=label,
+        pane, machine, agent_status=input_agent_status,
+        agent_kind=input_agent_kind, pane_obj=target_pane_obj, label=label,
         agent_obj=agent_obj)
     if not _ok_in:
         return fail(_rc_in, _msg_in)
@@ -7755,7 +7792,9 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                 _prompt_res_p = None
                 try:
                     _prompt_res_p = _send_agent_prompt(
-                        pane, cprompt, machine)
+                        pane, cprompt, machine,
+                        agent_status=input_agent_status,
+                        agent_kind=input_agent_kind)
                     rc_p, _out_p, err_p = _prompt_res_p
                     if type(rc_p) is not int:
                         rc_p = 8
@@ -9432,8 +9471,20 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     if resolve_rc:
         return resolve_rc
 
+    def _input_meta():
+        return _input_meta_from_objects(
+            pane_obj if isinstance(pane_obj, dict) else None,
+            (target_agent_box.get("agent")
+             if isinstance(target_agent_box, dict) else None))
+
     def _input_preflight(agent_status=None, agent_kind=None):
         nonlocal _preflight_evidence
+        if agent_status is None or agent_kind is None:
+            meta_status, meta_kind = _input_meta()
+            if agent_status is None:
+                agent_status = meta_status
+            if agent_kind is None:
+                agent_kind = meta_kind
         if _preflight_evidence_matches(_preflight_evidence, pane, machine,
                                        agent_kind=agent_kind):
             return True, 0, ""
@@ -9639,11 +9690,13 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             _ok_in, _rc_in, _msg_in = _input_preflight()
             if not _ok_in:
                 return fail(_rc_in, _msg_in)
+            _in_status, _in_kind = _input_meta()
             return _dispatch_sensitive_ask(
                 pane, label, machine, role, tier, token, shortid, caller,
                 intent, ref, wait, timeout, max_lines, as_human,
                 route.get("route_class"), workspace=pane_workspace,
-                machine_entries=machine_entries)
+                machine_entries=machine_entries,
+                input_agent_status=_in_status, input_agent_kind=_in_kind)
         target_trusted = target_actor.get("kind") in (
             "trusted_coordinator", "trusted_handler")
         if classification == "ordinary" and target_trusted:
@@ -9697,7 +9750,9 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         mode = explicit_mode
         target_cols = pane_width(pane, machine)
         warn_narrow_pane("ask", pane, target_cols)
-    submit_seq, st, snapshot_rc = _agent_snapshot(pane, machine)
+    snap_box = {}
+    submit_seq, st, snapshot_rc = _agent_snapshot(
+        pane, machine, agent_box=snap_box)
     if snapshot_rc:
         return snapshot_rc
     if mode == "lifecycle" and not wait:
@@ -9709,14 +9764,19 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         deadline = time.time() + LIFECYCLE_SETTLE_SECONDS
         while time.time() < deadline:
             time.sleep(0.5)
-            submit_seq, st, snapshot_rc = _agent_snapshot(pane, machine)
+            submit_seq, st, snapshot_rc = _agent_snapshot(
+                pane, machine, agent_box=snap_box)
             if snapshot_rc or st != "working":
                 break
         if snapshot_rc:
             return snapshot_rc
     if mode == "lifecycle" and st in ("working", "blocked", "unknown"):
         return fail(6, f"lifecycle mode needs an idle agent; {pane} is {st}")
-    _ok_in, _rc_in, _msg_in = _input_preflight(agent_status=st)
+    _in_status, input_agent_kind = _input_meta_from_objects(
+        pane_obj if isinstance(pane_obj, dict) else None,
+        snap_box.get("agent"))
+    _ok_in, _rc_in, _msg_in = _input_preflight(
+        agent_status=st, agent_kind=input_agent_kind)
     if not _ok_in:
         return fail(_rc_in, _msg_in)
     # SG1-F1: one in-flight task per pane — cancel stale running records so
@@ -9780,7 +9840,9 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             return 8
         # B6: non-strict still dispatches, but the token must survive.
         _ledger_warn(e)
-    _send_res = _send_agent_prompt(pane, prompt, machine, agent_status=st)
+    _send_res = _send_agent_prompt(
+        pane, prompt, machine, agent_status=st,
+        agent_kind=input_agent_kind)
     rc, _, err = _send_res
     _guard_msg = _input_guard_message(_send_res)
     if _guard_msg is not None:
@@ -10887,7 +10949,7 @@ def current_state(target, machine=None):
     except Exception:
         return "unknown"
 
-def _agent_snapshot(pane, machine=None):
+def _agent_snapshot(pane, machine=None, agent_box=None):
     """One agent get for dispatch: returns (state_change_seq, status, error_rc)."""
     rc, out, err = run_herdr(["agent", "get", pane], machine)
     if rc != 0:
@@ -10897,6 +10959,8 @@ def _agent_snapshot(pane, machine=None):
         return 0, "unknown", code if code == 8 else None
     try:
         ag = json.loads(out)["result"]["agent"]
+        if isinstance(agent_box, dict) and isinstance(ag, dict):
+            agent_box["agent"] = ag
         return (ag.get("state_change_seq") or 0,
                 ag.get("agent_status", "unknown"), None)
     except Exception:

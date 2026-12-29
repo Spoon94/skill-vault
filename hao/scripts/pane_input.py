@@ -5,6 +5,9 @@ import unicodedata
 MAX_SNAPSHOT_CHARS = 131072
 _PROMPTS = ("❯", "›", ">")
 _PLACEHOLDER_TEXTS = frozenset({"ask anything", "ask codex to do anything"})
+_PLACEHOLDER_TEXTS_BY_KIND = {
+    "agy": frozenset({"auto mode: edits"}),
+}
 _PLACEHOLDER_SUFFIXES = ("...", "…")
 _APPROVAL_PATTERNS = (
     re.compile(r"\bdo you want to\b", re.I | re.S),
@@ -17,6 +20,10 @@ _APPROVAL_PATTERNS = (
     re.compile(r"❯\s*1[.)]\s*(yes|allow)\b", re.I | re.S),
     re.compile(r"\b1\.\s*yes\b.*\b2\.\s*no\b", re.I | re.S),
 )
+_PI_STATUS_RE = re.compile(
+    r"^(?:…[^\s|]*\s*\|\s*(?:[A-Za-z0-9_.:-]+\s*\|\s*)?pi"
+    r"|\d+(?:\.\d+)?[KM]?/\d+(?:\.\d+)?[KM]?\s*\|\s*"
+    r"[▁▂▃▄▅▆▇█]\d+%(?:(?:\s+⏱\d+(?:\.\d+)?)|(?:\|\.\.\.))?)$")
 _CSI_SGR_RE = re.compile(r"^\x1b\[[0-9;]*m$")
 _BORDER_CHARS = "│─┌┐└┘╭╮╰╯ "
 _BOX_EDGE_CHARS = "│┃║"
@@ -124,7 +131,9 @@ def _is_grey_style(dim, fg):
     if not isinstance(fg, tuple) or not fg:
         return False
     if fg[0] == "256":
-        return isinstance(fg[1], int) and 232 <= fg[1] <= 255
+        return isinstance(fg[1], int) and (fg[1] == 8 or 232 <= fg[1] <= 255)
+    if fg[0] == "basic":
+        return fg[1] == 90
     if fg[0] == "rgb":
         r, g, b = fg[1], fg[2], fg[3]
         return (abs(r - g) <= 12 and abs(g - b) <= 12
@@ -259,20 +268,37 @@ def _rest_after_prompt(chars, column, boxed):
     return rest
 
 
-def _placeholder_text(raw):
+def _placeholder_texts(agent_kind=None):
+    allowed = set(_PLACEHOLDER_TEXTS)
+    if isinstance(agent_kind, str):
+        allowed |= _PLACEHOLDER_TEXTS_BY_KIND.get(agent_kind, frozenset())
+    return allowed
+
+
+def _placeholder_text(raw, agent_kind=None):
     text = raw.strip()
     lower = text.lower()
-    if lower in _PLACEHOLDER_TEXTS:
+    allowed = _placeholder_texts(agent_kind)
+    if lower in allowed:
         return text, len(text)
     for suffix in _PLACEHOLDER_SUFFIXES:
         if lower.endswith(suffix):
             base = text[:-len(suffix)].rstrip()
-            if base.lower() in _PLACEHOLDER_TEXTS:
+            if base.lower() in allowed:
                 return base, len(base)
     return None, 0
 
 
-def _classify_rest(rest):
+def _placeholder_prefix(raw, agent_kind=None):
+    lower = raw.strip().lower()
+    if isinstance(agent_kind, str):
+        for phrase in _PLACEHOLDER_TEXTS_BY_KIND.get(agent_kind, ()):
+            if lower.startswith(phrase):
+                return True
+    return False
+
+
+def _classify_rest(rest, agent_kind=None):
     if not rest:
         return {"kind": "empty", "safe_to_send": True,
                 "reason": "prompt_empty"}
@@ -281,7 +307,7 @@ def _classify_rest(rest):
     if not non_ws:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
-    base, base_len = _placeholder_text(raw)
+    base, base_len = _placeholder_text(raw, agent_kind)
     if base is not None:
         stripped = raw.strip()
         # style check only the known placeholder text, not its fixed dots
@@ -294,6 +320,9 @@ def _classify_rest(rest):
                     "reason": "prompt_placeholder"}
         return {"kind": "draft", "safe_to_send": False,
                 "reason": "unsent_text"}
+    if _placeholder_prefix(raw, agent_kind):
+        return {"kind": "draft", "safe_to_send": False,
+                "reason": "unsent_text"}
     if any((not dim) and (not grey) for _ch, dim, grey in non_ws):
         return {"kind": "draft", "safe_to_send": False,
                 "reason": "unsent_text"}
@@ -301,7 +330,7 @@ def _classify_rest(rest):
             "reason": "unverified_screen"}
 
 
-def _classify_inside_line(chars):
+def _classify_inside_line(chars, agent_kind=None):
     cleaned = [item for item in chars
                if item[0] not in _BORDER_CHARS and item[0] not in "\xa0"]
     if not cleaned:
@@ -310,7 +339,7 @@ def _classify_inside_line(chars):
     if not non_ws:
         return None
     text = "".join(item[0] for item in cleaned)
-    base, _ = _placeholder_text(text)
+    base, _ = _placeholder_text(text, agent_kind)
     if base is not None:
         stripped = text.strip()
         offset = text.find(base)
@@ -324,6 +353,61 @@ def _classify_inside_line(chars):
                 "reason": "unsent_text"}
     return {"kind": "unknown", "safe_to_send": False,
             "reason": "unverified_screen"}
+
+
+def _pi_border_width(plain):
+    if not _is_horizontal_border(plain):
+        return None
+    stripped = plain.strip(" \xa0│┃║")
+    if not stripped or any(ch != "─" for ch in stripped):
+        return None
+    if len(stripped) < 4:
+        return None
+    return len(stripped)
+
+
+def _is_pi_status_line(plain):
+    return bool(_PI_STATUS_RE.match(plain.strip(" \xa0│┃║")))
+
+
+def _classify_pi_box(lines, start):
+    border_indices = []
+    widths = {}
+    for idx in range(start, len(lines)):
+        plain = _line_text(lines[idx])
+        width = _pi_border_width(plain)
+        if width is not None:
+            border_indices.append(idx)
+            widths[idx] = width
+    if not border_indices:
+        return None
+    if len(border_indices) != 2:
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    top_idx, bottom_idx = border_indices
+    if bottom_idx != top_idx + 2:
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    if widths[top_idx] != widths[bottom_idx]:
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    for idx in range(bottom_idx + 1, len(lines)):
+        plain = _line_text(lines[idx]).strip(" \xa0")
+        if not plain:
+            continue
+        if not _is_pi_status_line(plain):
+            return {"kind": "unknown", "safe_to_send": False,
+                    "reason": "unverified_screen"}
+    interior = lines[top_idx + 1]
+    non_ws = [item for item in interior if not item[0].isspace()]
+    if not non_ws:
+        return {"kind": "empty", "safe_to_send": True,
+                "reason": "prompt_empty"}
+    if all(dim or grey for _ch, dim, grey in non_ws):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    return {"kind": "draft", "safe_to_send": False,
+            "reason": "unsent_text"}
 
 
 def classify_visible_ansi(text, agent_status=None, agent_kind=None):
@@ -342,6 +426,10 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
     if _is_approval(lines, agent_status, prompt_idx):
         return {"kind": "approval", "safe_to_send": False,
                 "reason": "approval_modal"}
+    if agent_kind == "pi" and agent_status in ("idle", "done"):
+        pi_state = _classify_pi_box(lines, start)
+        if pi_state is not None:
+            return pi_state
     if not candidates or len(candidates) > 1:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
@@ -378,7 +466,7 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
                 "reason": "unverified_screen"}
     if not boxed and below_lines:
         for idx, plain in below_lines:
-            state = _classify_inside_line(lines[idx])
+            state = _classify_inside_line(lines[idx], agent_kind)
             if state is not None:
                 return state
     if boxed:
@@ -386,8 +474,8 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
             for idx in range(top_idx + 1, bottom_idx):
                 if idx == prompt_idx:
                     continue
-                state = _classify_inside_line(lines[idx])
+                state = _classify_inside_line(lines[idx], agent_kind)
                 if state is not None:
                     return state
     rest = _rest_after_prompt(lines[prompt_idx], prompt_col, boxed)
-    return _classify_rest(rest)
+    return _classify_rest(rest, agent_kind)
