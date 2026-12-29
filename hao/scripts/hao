@@ -18054,6 +18054,7 @@ _WAIT_POLICY_GETTERS = {
     '_wait_budget_remaining': lambda: _wait_budget_remaining,
     '_pause_wait_alarm': lambda: _pause_wait_alarm,
     '_resume_wait_alarm': lambda: _resume_wait_alarm,
+    '_herdr_call_deadline_scope': lambda: _herdr_call_deadline_scope,
 }
 _WAITING_FUNCTION_NAMES = (
     '_rejoin_split_token',
