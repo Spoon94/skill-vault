@@ -1067,4 +1067,3 @@ class RemotePiReworkGuardTests(unittest.TestCase):
             self.assertEqual(rc, want, (out, err))
             self.assertEqual(self._prompt_count(), before_prompts)
             self.assertEqual(len(reads), 2, reads)
-
