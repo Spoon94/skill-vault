@@ -111,6 +111,51 @@ class TestNegationMatrix(unittest.TestCase):
 
 
 
+TRANSITION_EN_ROWS = [
+    ("写公告，不能延期但 do not publish", "写公告",
+     ["不能延期", "do not publish"]),
+    ("写公告，不能延期但是 do not publish", "写公告",
+     ["不能延期", "do not publish"]),
+    ("写公告，不能延期不过 never publish", "写公告",
+     ["不能延期", "never publish"]),
+    ("写公告，不能延期但 MUST NOT post", "写公告",
+     ["不能延期", "MUST NOT post"]),
+    ("写公告，不能延期但 do not publish and never delete", "写公告",
+     ["不能延期", "do not publish", "never delete"]),
+    ("写公告，不能延期 but avoid edits", "写公告",
+     ["不能延期", "avoid edits"]),
+    ("写公告，不能延期但需要复盘", "写公告 但需要复盘", ["不能延期"]),
+    ("写公告，不能延期但是需要复盘", "写公告 但是需要复盘", ["不能延期"]),
+    ("写公告，不能延期不过需要复核", "写公告 不过需要复核", ["不能延期"]),
+    ("写公告，不能延期但 publish later", "写公告 但 publish later",
+     ["不能延期"]),
+    ("写公告 do not publish", "写公告 do not publish", []),
+]
+
+
+class TestTransitionEnglishNegation(unittest.TestCase):
+    def _suggest(self, task):
+        with mock.patch.object(hao, "run_herdr",
+                               side_effect=AssertionError("no herdr")):
+            return hao.cmd_suggest(task, True, live_names=[],
+                                   label_roles=[], task_card=True)
+
+    def test_transition_english_negation_parser_and_card(self):
+        tc = hao._load_module("hao_taskcard", "taskcard.py")
+        for task, want_positive, want_cons in TRANSITION_EN_ROWS:
+            with self.subTest(task=task):
+                positive, constraints = names.split_task_clauses(task)
+                self.assertEqual(positive, want_positive)
+                self.assertEqual(constraints, want_cons)
+                out = self._suggest(task)
+                card = out.get("task_card")
+                self.assertIsInstance(card, dict)
+                self.assertEqual(card.get("objective"), want_positive)
+                self.assertEqual(out.get("constraints"), want_cons)
+                self.assertEqual(card.get("constraints"), want_cons)
+                tc.parse_task_spec(card)
+
+
 class TestNegationParserLayers(unittest.TestCase):
     STEMS = ("禁止", "严禁", "不得", "不要", "不可", "不能", "不做",
              "勿", "切勿", "无需", "避免")
