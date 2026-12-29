@@ -1,11 +1,15 @@
 """E1 round-3 guards: commit deadline, adapter proofs/locks, remote rework gate."""
+import contextlib
 import fcntl
 import io
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -116,6 +120,288 @@ class DelayedSnapshotCommitTests(_ClaimedPullCase):
         rc3, out3, err3 = self.f.o_wait(sid_a, timeout=10)
         self.assertEqual(rc3, 3, (rc3, out3, err3))
         self.assertNotIn("Net -1 only", out3 + err3)
+
+
+def _active_lease(machine, target, adapter_pane=TP.ADAPTER,
+                  terminal="term-helper", state="active"):
+    now = time.time()
+    return {
+        "version": 1, "run_id": "run-1", "lease": "0" * 16,
+        "created_by_grant_id": RP.O_CALLER_GRANT, "caller_pane": RP.O_PANE,
+        "caller_generation": "active", "domain_id": RP.O_DOMAIN_ID,
+        "machine": machine, "target_pane": target,
+        "resource_type": "loop_only", "pane_id": adapter_pane,
+        "terminal_id": terminal, "foreground_pgid": 7000,
+        "loop_pid": 7000, "remote_domain_id": RP.R_DOMAIN_ID,
+        "created_at": now, "last_used_at": now, "expires_at": now + 3600,
+        "state": state,
+    }
+
+
+class Round3AdapterTests(AL.AdapterUnitCase):
+    def _probe(self, pull):
+        return self._run(
+            ["adapter", "probe", "--machine", "lab", "--target", "w9:p2"],
+            pull)
+
+    def _start_pull(self):
+        def eff(machine, target, timeout_s=5):
+            if self.remote.state == "running":
+                return dict(AL.PING, pending_count=self.remote.pending)
+            raise AL._PullError(11, unsent=True)
+        return AL._FakePull(probe_effect=eff)
+
+    def test_same_name_launcher_other_path_rejected_before_ping(self):
+        self.remote.process_info = lambda *a, **k: {
+            "result": {"process_info": {
+                "foreground_process_group_id": 7000, "shell_pid": 6900,
+                "foreground_processes": [{
+                    "pid": 7000, "name": "python3",
+                    "argv": ["python3",
+                             "/tmp/evil/restricted_pull_loop.py",
+                             "/opt/hao/scripts/pull.py", "w9:p8"]}]}}}
+        pull = AL._FakePull(probe_effect=AL.PING)
+        rc, payload, out, err = self._probe(pull)
+        self.assertNotEqual(rc, 0, (out, err))
+        self.assertNotEqual(payload.get("state"), "active")
+        self.assertEqual(pull.probe_calls, [])
+
+    def test_wrong_script_or_pane_position_rejected_before_ping(self):
+        for argv in (
+                ["python3", "/opt/hao-admin/restricted_pull_loop.py",
+                 "/tmp/other_pull.py", "w9:p8"],
+                ["python3", "/opt/hao-admin/restricted_pull_loop.py",
+                 "w9:p8", "/opt/hao/scripts/pull.py"]):
+            with self.subTest(argv=argv):
+                self.remote.process_info = lambda *a, _argv=argv, **k: {
+                    "result": {"process_info": {
+                        "foreground_process_group_id": 7000,
+                        "shell_pid": 6900,
+                        "foreground_processes": [{
+                            "pid": 7000, "name": "python3",
+                            "argv": list(_argv)}]}}}
+                pull = AL._FakePull(probe_effect=AL.PING)
+                rc, payload, out, err = self._probe(pull)
+                self.assertNotEqual(rc, 0, (out, err))
+                self.assertNotEqual(payload.get("state"), "active")
+                self.assertEqual(pull.probe_calls, [])
+
+    def test_start_lost_ping_retry_recovers_full_lease_then_releases(self):
+        state = {"lost": True}
+
+        def eff(machine, target, timeout_s=5):
+            if self.remote.state != "running":
+                raise AL._PullError(11, unsent=True)
+            if state["lost"]:
+                raise AL._PullError(8, unsent=True)
+            return dict(AL.PING, pending_count=self.remote.pending)
+        pull = AL._FakePull(probe_effect=eff)
+        rc, payload, out, err = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull, stdin=AL._TTY("y\n"))
+        self.assertEqual(rc, 8, (out, err))
+        lease_id = payload.get("lease")
+        self.assertRegex(lease_id or "", r"^[0-9a-f]{16}$")
+        lease_files = self._lease_files()
+        self.assertEqual(len(lease_files), 1)
+        before = json.loads(Path(lease_files[0]).read_text(encoding="utf-8"))
+        self.assertEqual(before.get("state"), "starting")
+        self.assertIsNone(before.get("loop_pid"))
+        state["lost"] = False
+        rc2, payload2, out2, err2 = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2",
+             "--lease", lease_id], pull)
+        self.assertEqual(rc2, 0, (out2, err2))
+        self.assertEqual(payload2.get("state"), "active")
+        self.assertEqual(payload2.get("ownership"), "created")
+        self.assertEqual(payload2.get("reason"), "ready")
+        after = json.loads(Path(lease_files[0]).read_text(encoding="utf-8"))
+        self.assertEqual(after.get("state"), "active")
+        self.assertEqual(after.get("loop_pid"), 7000)
+        self.assertEqual(after.get("foreground_pgid"), 7000)
+        self.assertEqual(after.get("remote_domain_id"), "e" * 32)
+        rc3, payload3, out3, err3 = self._run(
+            ["adapter", "release", "--machine", "lab", "--target", "w9:p2",
+             "--lease", lease_id], pull, stdin=AL._TTY("y\n"))
+        self.assertEqual(rc3, 0, (out3, err3))
+        self.assertEqual(payload3.get("state"), "released")
+        self.assertEqual(len(self.remote.keys), 1)
+        self.assertEqual(self._lease_files(), [])
+
+    def test_release_lock_open_failure_rejected_zero_keys(self):
+        pull = self._start_pull()
+        rc, payload, out, err = self._run(
+            ["adapter", "start", "--machine", "lab", "--target", "w9:p2"],
+            pull, stdin=AL._TTY("y\n"))
+        self.assertEqual(rc, 0, (out, err))
+        lease_id = payload["lease"]
+        lease_path = self._lease_files()[0]
+        before = Path(lease_path).read_bytes()
+        orig_open = os.open
+
+        def fail_lock_open(path, flags, *a, **k):
+            if (isinstance(path, str) and ".adapter-instance-locks" in path
+                    and path.endswith(".lock")):
+                raise PermissionError("lock denied")
+            return orig_open(path, flags, *a, **k)
+        with mock.patch.object(os, "open", side_effect=fail_lock_open):
+            rc2, p2, o2, e2 = self._run(
+                ["adapter", "release", "--machine", "lab", "--target",
+                 "w9:p2", "--lease", lease_id], pull,
+                stdin=AL._TTY("y\n"))
+        self.assertIn(rc2, (6, 8), (o2, e2))
+        self.assertIn(p2.get("reason"), ("busy", "unknown"))
+        self.assertEqual(self.remote.keys, [])
+        self.assertEqual(Path(lease_path).read_bytes(), before)
+
+
+class InstanceLockDispatchTests(_ClaimedPullCase):
+    def setUp(self):
+        super().setUp()
+        self.lease_dir = Path(self.f.o_domain) / ".managed-adapters"
+        self.lease_dir.mkdir(mode=0o700, exist_ok=True)
+        self.lease_path = self.lease_dir / "lab-id-w9_p2.json"
+        self.lease_path.write_text(
+            json.dumps(_active_lease(RP.M, RP.R_PANE)), encoding="utf-8")
+        self.lease_path.chmod(0o600)
+
+    def test_dispatch_lock_open_failure_rejected_zero_sides(self):
+        before = self.lease_path.read_bytes()
+        orig_open = os.open
+
+        def fail_lock_open(path, flags, *a, **k):
+            if (isinstance(path, str) and ".adapter-instance-locks" in path
+                    and path.endswith(".lock")):
+                raise PermissionError("lock denied")
+            return orig_open(path, flags, *a, **k)
+        with mock.patch.object(os, "open", side_effect=fail_lock_open):
+            rc, out, err = self.f.run_side(
+                "o", ["ask", RP.R_PANE, json.dumps(self.spec), "--task",
+                      "--machine", RP.M, "--json"])
+        self.assertIn(rc, (6, 8), (out, err))
+        self.assertEqual(self.f.o_task_files(), [])
+        self.assertEqual(self.f.r_files(), [])
+        occ_dir = Path(self.f.o_domain) / "receipt-occupancy"
+        if occ_dir.is_dir():
+            self.assertEqual(list(occ_dir.glob("occ-*.json")), [])
+        self.assertEqual(self.lease_path.read_bytes(), before)
+        self.assertFalse(Path(self.f.o_log).exists())
+
+
+class QueuedDispatchAfterCloseTests(unittest.TestCase):
+    def test_queued_dispatch_after_release_rechecks_loop_no_register(self):
+        hao = RP.hao
+        with tempfile.TemporaryDirectory() as td:
+            trust = os.path.join(td, "trust")
+            state = os.path.join(td, "state")
+            lease_dir = os.path.join(trust, ".managed-adapters")
+            os.makedirs(lease_dir, mode=0o700)
+            os.makedirs(state, mode=0o700)
+            path = os.path.join(lease_dir, "lab-w9_p2.json")
+            lease = _active_lease(RP.M, RP.R_PANE)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(lease, fh)
+            os.chmod(path, 0o600)
+            entry = {"adapter_pane": TP.ADAPTER,
+                     "adapter_terminal_id": "term-helper",
+                     "script": "/opt/hao/scripts/pull.py"}
+            lock_dir = os.path.join(trust, ".adapter-instance-locks")
+            os.makedirs(lock_dir, mode=0o700)
+            lock_path = os.path.join(
+                lock_dir, hao._adapter_instance_key(RP.M, entry) + ".lock")
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            os.chmod(lock_path, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            calls = {"exchange": [], "occupancy": [], "record": []}
+
+            class FakeLedgerObj:
+                def seat_busy_controlled(self, *a, **k):
+                    return False
+
+                def create_controlled_exclusive(self, *a, **k):
+                    calls["record"].append(1)
+
+            class FakeLed:
+                def trust_dir(self):
+                    return trust
+
+                def state_dir(self):
+                    return state
+
+                def Ledger(self):
+                    return FakeLedgerObj()
+
+                def acquire_receipt_occupancy(self, *a, **k):
+                    calls["occupancy"].append(1)
+                    return (True, None)
+
+                def write_origin_locator(self, *a, **k):
+                    return None
+
+            fake_pull = types.SimpleNamespace(
+                PullError=AL._PullError,
+                exchange=lambda *a, **k: calls["exchange"].append(1) or
+                {"status": "registered", "target_process": {}})
+            orig_load = hao._load_module
+
+            def fake_load(name, filename):
+                if name == "hao_ledger":
+                    return FakeLed()
+                return orig_load(name, filename)
+            rec = {"shortid": "c123456789ab", "target_pane": RP.R_PANE,
+                   "machine": RP.M, "expires_at": time.time() + 3600,
+                   "token": "a" * 32, "caller_grant_id": RP.O_CALLER_GRANT,
+                   "target_grant_id": RP.O_TARGET_GRANT,
+                   "card_id": "card-c123456789ab", "receipt_ref": "1" * 32,
+                   "target_label": RP.TARGET_LABEL,
+                   "target_agent_name": "raven", "target_agent_kind": "claude",
+                   "target_grant_id": RP.O_TARGET_GRANT,
+                   "target_session_digest": "0" * 64,
+                   "target_terminal_id": "term-r-target",
+                   "target_binding_key": "machine:" + RP.M + "|" + RP.R_PANE,
+                   "domain_id": RP.O_DOMAIN_ID, "receipt_version": 2,
+                   "target_workspace": "w9", "target_anchor": {}}
+            box = {}
+            shell_proc = {"known": True, "foreground_pgid": 6900,
+                          "shell_pid": 6900, "foreground_pids": [6900]}
+            adapter_pane = {"pane_id": TP.ADAPTER,
+                            "terminal_id": "term-helper", "label": "",
+                            "agent": None, "agent_session": None}
+
+            def worker():
+                box["rc"] = hao._dispatch_pull(rec, "prompt", None, False, 5)
+            with mock.patch.object(hao, "_load_module",
+                                   side_effect=fake_load), \
+                    mock.patch.object(hao, "_pull_module",
+                                      return_value=fake_pull), \
+                    mock.patch.object(hao, "_pull_authorized",
+                                      return_value=True), \
+                    mock.patch.object(hao, "_pull_reconcile_seat",
+                                      return_value=None), \
+                    mock.patch.object(hao, "_trust_mutation_lock",
+                                      side_effect=lambda: contextlib.nullcontext()), \
+                    mock.patch.object(hao, "_adapter_config_ready",
+                                      return_value=("ok", {}, entry)), \
+                    mock.patch.object(hao, "_adapter_process_info",
+                                      return_value=shell_proc), \
+                    mock.patch.object(hao, "_adapter_get_pane",
+                                      return_value=(adapter_pane, "ok")), \
+                    mock.patch.object(hao, "_adapter_check_pane",
+                                      return_value=True):
+                thread = threading.Thread(target=worker)
+                thread.start()
+                time.sleep(0.25)
+                os.unlink(path)
+                time.sleep(0.1)
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+                thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+            self.assertIn(box.get("rc"), (6, 8))
+            self.assertEqual(calls["exchange"], [])
+            self.assertEqual(calls["occupancy"], [])
+            self.assertEqual(calls["record"], [])
+            self.assertEqual(rec.get("delivery_state"), "registering")
 
 
 if __name__ == "__main__":
