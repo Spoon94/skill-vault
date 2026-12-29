@@ -17401,13 +17401,23 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
     return _adapter_emit("release", 0, "released", "created", "passed",
                          "observed", "released", "none")
 
-class _NamespaceCtx:
-    """Dynamic proxy over hao's original module globals dictionary."""
+_CTX_WRITABLE_GLOBALS = frozenset({
+    "_CONFIRM_DEEP", "_DONE_RELOCATED_SKIP_TIDY", "_JSON_HANDLED",
+    "_LAST_PANE_TEXT", "_LAST_PANE_VISIBLE", "_LEDGER_WARNED",
+    "_POLICY_ERROR", "_WAIT_COMMITTED_RESULT", "_WAIT_DIAG",
+    "_WAIT_GUARD_RC", "_WAIT_MISSING_DONE", "_WAIT_PANE",
+    "_WAIT_READ_GUARD",
+})
 
-    __slots__ = ("_ns",)
+
+class _NamespaceCtx:
+    """Read-only dynamic view over hao globals with explicit state writes."""
+
+    __slots__ = ("_ns", "_writable")
 
     def __init__(self, namespace):
         object.__setattr__(self, "_ns", namespace)
+        object.__setattr__(self, "_writable", _CTX_WRITABLE_GLOBALS)
 
     def __getattr__(self, name):
         try:
@@ -17419,12 +17429,14 @@ class _NamespaceCtx:
         return self._ns[name]
 
     def __setattr__(self, name, value):
-        if name == "_ns":
-            object.__setattr__(self, name, value)
-        else:
-            self._ns[name] = value
+        raise AttributeError("context is read-only")
+
+    def __setitem__(self, name, value):
+        raise TypeError("context is read-only")
 
     def set_global(self, name, value):
+        if not isinstance(name, str) or name not in self._writable:
+            raise AttributeError(f"disallowed global write: {name!r}")
         self._ns[name] = value
 
 

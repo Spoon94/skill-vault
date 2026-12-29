@@ -92,6 +92,94 @@ class TestWaitingStandalone(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         slept.assert_called_once_with(0.4)
 
+
+    def test_ctx_set_global_keys_are_literal_allowlist(self):
+        WAIT_ALLOWED = {
+            "_CONFIRM_DEEP", "_DONE_RELOCATED_SKIP_TIDY", "_JSON_HANDLED",
+            "_LAST_PANE_TEXT", "_LAST_PANE_VISIBLE", "_LEDGER_WARNED",
+            "_POLICY_ERROR", "_WAIT_COMMITTED_RESULT", "_WAIT_DIAG",
+            "_WAIT_GUARD_RC", "_WAIT_MISSING_DONE", "_WAIT_PANE",
+            "_WAIT_READ_GUARD",
+        }
+        tree = ast.parse(open(WAIT_PATH, encoding="utf-8").read())
+        seen = set()
+        calls = 0
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "set_global"):
+                calls += 1
+                self.assertTrue(node.args, ast.dump(node))
+                first = node.args[0]
+                self.assertIsInstance(first, ast.Constant, ast.dump(node))
+                self.assertIsInstance(first.value, str, ast.dump(node))
+                seen.add(first.value)
+        self.assertGreater(calls, 0)
+        self.assertEqual(seen, WAIT_ALLOWED)
+
+    def _load_hao(self):
+        ldr = SourceFileLoader("hao_wait_ctx_test", HAO_PATH)
+        mod = types.ModuleType(ldr.name)
+        ldr.exec_module(mod)
+        return mod
+
+    def test_namespace_ctx_readonly_allowlist_and_isolation(self):
+        ldr = SourceFileLoader("hao_wait_ctx_test", HAO_PATH)
+        hao = types.ModuleType(ldr.name)
+        ldr.exec_module(hao)
+        ctx = hao._waiting_ctx()
+        ctx2 = hao._waiting_ctx()
+        self.assertIs(ctx, ctx2)
+        self.assertIs(ctx.run_herdr, hao.run_herdr)
+        self.assertIs(ctx["run_herdr"], hao.run_herdr)
+        sentinel = object()
+        with mock.patch.object(hao, "run_herdr", sentinel):
+            self.assertIs(ctx.run_herdr, sentinel)
+            self.assertIs(ctx["run_herdr"], sentinel)
+        self.assertIs(ctx.run_herdr, hao.run_herdr)
+        with self.assertRaises(AttributeError):
+            ctx.run_herdr = sentinel
+        with self.assertRaises(AttributeError):
+            ctx._ns = {}
+        with self.assertRaises(AttributeError):
+            ctx.extra = 1
+        with self.assertRaises(TypeError):
+            ctx["run_herdr"] = sentinel
+        for bad in ("run_herdr", "time", "_trust_gate", "anything"):
+            with self.subTest(bad=bad):
+                before = getattr(hao, bad, None)
+                with self.assertRaises(AttributeError):
+                    ctx.set_global(bad, sentinel)
+                self.assertIs(getattr(hao, bad, None), before)
+        old = getattr(hao, "_WAIT_DIAG", None)
+        try:
+            ctx.set_global("_WAIT_DIAG", "ctx-ok")
+            self.assertEqual(hao._WAIT_DIAG, "ctx-ok")
+            self.assertEqual(ctx._WAIT_DIAG, "ctx-ok")
+            self.assertEqual(ctx["_WAIT_DIAG"], "ctx-ok")
+        finally:
+            hao._WAIT_DIAG = old
+        ns1 = {"_WAIT_DIAG": "a"}
+        ns2 = {"_WAIT_DIAG": "b"}
+        c1 = hao._NamespaceCtx(ns1)
+        c2 = hao._NamespaceCtx(ns2)
+        c1.set_global("_WAIT_DIAG", "changed")
+        self.assertEqual(ns1["_WAIT_DIAG"], "changed")
+        self.assertEqual(ns2["_WAIT_DIAG"], "b")
+        self.assertEqual(c2._WAIT_DIAG, "b")
+        with self.assertRaises(AttributeError):
+            c1.set_global("run_herdr", sentinel)
+        self.assertNotIn("run_herdr", ns1)
+
+    def test_ctx_dynamic_patch_after_ctx_creation(self):
+        hao = self._load_hao()
+        ctx = hao._waiting_ctx()
+        sentinel = object()
+        with mock.patch.object(hao, "time", sentinel):
+            self.assertIs(ctx.time, sentinel)
+            self.assertIs(ctx["time"], sentinel)
+        self.assertIs(ctx.time, hao.time)
+
     def test_two_independent_ctx_do_not_share_state(self):
         mod = _load_waiting()
         class FakeCtx(SimpleNamespace):
