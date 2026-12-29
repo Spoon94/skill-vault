@@ -8466,8 +8466,11 @@ def _check_card_live_identity(recipient, pane, machine, snapshot=None,
 
 
 def _send_egress(l, b, audit, shortid, pane, machine, prompt, ticket_id,
-                 action, route_class, policy_version):
-    _send_res = _send_agent_prompt(pane, prompt, machine)
+                 action, route_class, policy_version, agent_status=None,
+                 agent_kind=None):
+    _send_res = _send_agent_prompt(
+        pane, prompt, machine, agent_status=agent_status,
+        agent_kind=agent_kind)
     rc, _, err = _send_res
     _guard_msg = _input_guard_message(_send_res)
     if _guard_msg is not None:
@@ -8638,6 +8641,8 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
         fields["egress_group"] = ticket["group"]
         return {"prompt": prompt, "config": config, "ticket_id": tid}
 
+    egress_meta = {}
+
     def busy_check():
         rc = _recheck_caller_grant(("trusted_coordinator",),
                                    caller_grant_id)
@@ -8654,6 +8659,8 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
             raise led.EgressTransport(ident_rc, "target snapshot failed")
         if ident_code:
             raise b.PolicyError(ident_code, "target", "identity_changed")
+        egress_meta["status"], egress_meta["kind"] = \
+            _input_meta_from_objects(None, agent_obj)
         st = agent_obj.get("agent_status", "unknown")
         if st == "working":
             raise led.EgressBusy("working")
@@ -8700,7 +8707,9 @@ def _dispatch_egress_release(ticket_id, choice, pane, label, machine, role,
     policy_version = ctx["config"].get("contract_id") or "contract"
     failed = _send_egress(l, b, audit, shortid, pane, machine, ctx["prompt"],
                           ctx["ticket_id"], "release", route_class,
-                          policy_version)
+                          policy_version,
+                          agent_status=egress_meta.get("status"),
+                          agent_kind=egress_meta.get("kind"))
     if failed is not None:
         return failed
     cap = _effective_cap(tier, None)
@@ -8870,6 +8879,8 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
         fields["egress_template"] = card
         return {"prompt": prompt, "config": config, "card": out}
 
+    egress_meta = {}
+
     def busy_check():
         fresh_rc = _recheck_caller_grant(
             ("trusted_coordinator",), caller_grant_id)
@@ -8888,6 +8899,8 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
             raise led.EgressTransport(ident_rc, "target snapshot failed")
         if ident_code:
             raise b.PolicyError(ident_code, "target", "identity_changed")
+        egress_meta["status"], egress_meta["kind"] = \
+            _input_meta_from_objects(None, agent_obj)
         st = agent_obj.get("agent_status", "unknown")
         if st == "working":
             raise led.EgressBusy("working")
@@ -8931,7 +8944,9 @@ def _dispatch_egress_card(pane, label, machine, role, tier, token, shortid,
         return fail(8, "egress ledger reservation failed")
     policy_version = ctx["config"].get("contract_id") or "contract"
     failed = _send_egress(l, b, audit, shortid, pane, machine, ctx["prompt"],
-                          None, "card", route_class, policy_version)
+                          None, "card", route_class, policy_version,
+                          agent_status=egress_meta.get("status"),
+                          agent_kind=egress_meta.get("kind"))
     if failed is not None:
         return failed
     cap = _effective_cap(tier, max_lines)
@@ -10953,6 +10968,19 @@ def current_state(target, machine=None):
     except Exception:
         return "unknown"
 
+def _current_agent_meta(pane, machine=None):
+    """One agent get for strict say: return (status, kind) without extras."""
+    rc, out, _err = run_herdr(["agent", "get", pane], machine)
+    try:
+        ag = json.loads(out)["result"]["agent"]
+    except Exception:
+        return "unknown", None
+    if not isinstance(ag, dict):
+        return "unknown", None
+    status, kind = _input_meta_from_objects(None, ag)
+    return status or "unknown", kind
+
+
 def _agent_snapshot(pane, machine=None, agent_box=None):
     """One agent get for dispatch: returns (state_change_seq, status, error_rc)."""
     rc, out, err = run_herdr(["agent", "get", pane], machine)
@@ -12345,8 +12373,10 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
     if peer_say:
         if b.scan_root_secrets(text or ""):
             return _policy_fail("E_SECRET_REF_ONLY")
-        if strict and current_state(pane, machine) == "working":
-            return fail(6, f"agent {pane} is working; --strict refuses")
+        if strict:
+            _strict_status, _strict_kind = _current_agent_meta(pane, machine)
+            if _strict_status == "working":
+                return fail(6, f"agent {pane} is working; --strict refuses")
         if not _trusted_caller_allowed(
                 caller, ("trusted_coordinator", "trusted_handler")):
             return _policy_fail("E_TRUST_AUTHORITY")
@@ -12443,8 +12473,12 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
         return 0
     if b.scan_root_secrets(text or ""):
         return _policy_fail("E_SECRET_REF_ONLY")
-    if strict and current_state(pane, machine) == "working":
-        return fail(6, f"agent {pane} is working; --strict refuses")
+    _say_status = None
+    _say_kind = None
+    if strict:
+        _say_status, _say_kind = _current_agent_meta(pane, machine)
+        if _say_status == "working":
+            return fail(6, f"agent {pane} is working; --strict refuses")
     peer_card = None
     if (target and PANE_ID_RE.fullmatch(pane) and os.environ.get("HERDR_PANE_ID")
             and (not boundary_needed
@@ -12456,7 +12490,11 @@ def cmd_say(target, text, strict=False, machine=None, classification=None):
             text = _render_card_yaml(peer_card)
         except ValueError:
             return _ask_usage_error()
-    _say_status, _say_kind = _input_meta_from_objects(pane_obj, None)
+    _pane_status, _pane_kind = _input_meta_from_objects(pane_obj, None)
+    if _say_kind is None:
+        _say_kind = _pane_kind
+    if _say_status in (None, "unknown"):
+        _say_status = _pane_status or _say_status
     _ok_in, _rc_in, _msg_in = _check_dispatch_input(
         pane, machine, agent_status=_say_status, agent_kind=_say_kind)
     if not _ok_in:
@@ -13674,7 +13712,7 @@ def _review_rework_changes(norm, spec):
     return changes
 
 
-def _review_rework_target_reject(rec):
+def _review_rework_target_reject(rec, agent_info=None):
     if rec.get("target_machine") is not None:
         return False
     pane = rec.get("target_pane")
@@ -13724,15 +13762,21 @@ def _review_rework_target_reject(rec):
     live_proc = _target_process_binding(pane, live_kind)
     if not isinstance(live_proc, dict):
         return True
-    return not _rework_target_matches(
-        rec, pane=pane, label=label, agent_name=agent_name,
-        agent_kind=live_kind, target_grant_id=live_grant,
-        session_digest=_target_session_digest_from(pobj, agent_obj),
-        terminal_id=_target_terminal_id_from(pobj, agent_obj),
-        proc_sample=live_proc, kind=kind)
+    if not _rework_target_matches(
+            rec, pane=pane, label=label, agent_name=agent_name,
+            agent_kind=live_kind, target_grant_id=live_grant,
+            session_digest=_target_session_digest_from(pobj, agent_obj),
+            terminal_id=_target_terminal_id_from(pobj, agent_obj),
+            proc_sample=live_proc, kind=kind):
+        return True
+    if isinstance(agent_info, dict):
+        status, input_kind = _input_meta_from_objects(pobj, agent_obj)
+        agent_info["status"] = status
+        agent_info["kind"] = input_kind
+    return False
 
 
-def _review_rework_remote_target_reject(rec):
+def _review_rework_remote_target_reject(rec, agent_info=None):
     if not isinstance(rec, dict) or rec.get("target_machine") is None:
         return False
     pane = rec.get("target_pane") or rec.get("target")
@@ -13787,6 +13831,10 @@ def _review_rework_remote_target_reject(rec):
             return True
         if not isinstance(width, int) or isinstance(width, bool) or width < 80:
             return True
+        if isinstance(agent_info, dict):
+            status, input_kind = _input_meta_from_objects(pobj, agent_obj)
+            agent_info["status"] = status
+            agent_info["kind"] = input_kind
         return False
     box = {}
     agent_obj, _t_record, err = _verify_trusted_pane(
@@ -13817,6 +13865,10 @@ def _review_rework_remote_target_reject(rec):
         return True
     if not isinstance(width, int) or isinstance(width, bool) or width < 80:
         return True
+    if isinstance(agent_info, dict):
+        status, input_kind = _input_meta_from_objects(pobj, agent_obj)
+        agent_info["status"] = status
+        agent_info["kind"] = input_kind
     return False
 
 
@@ -13832,13 +13884,18 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
             if _review_authorize(rec0, in_trust_lock=True,
                                  emit=False) is not None:
                 return _review_error(11, "policy_blocked")
-            if _review_rework_remote_target_reject(rec0):
+            rework_agent_info = {}
+            if _review_rework_remote_target_reject(
+                    rec0, agent_info=rework_agent_info):
                 return _review_error(11, "policy_blocked")
-            if _review_rework_target_reject(rec0):
+            if _review_rework_target_reject(
+                    rec0, agent_info=rework_agent_info):
                 return _review_error(11, "policy_blocked")
             if isinstance(_target, str) and _target:
                 _ok_in, _rc_in, _msg_in = _check_dispatch_input(
-                    _target, _machine)
+                    _target, _machine,
+                    agent_status=rework_agent_info.get("status"),
+                    agent_kind=rework_agent_info.get("kind"))
                 if not _ok_in:
                     return _review_error(_rc_in, _msg_in)
                 _preflight_evidence = _InputPreflightEvidence(
