@@ -318,15 +318,19 @@ class SuggestConsecutiveNegationTests(SuggestCase):
         tc.parse_task_spec(card)
 
     def test_unpunctuated_parallel_dedup_and_positive_ye_need(self):
-        out = self._offline("撰写文案不能发布也不要做故障处置")
+        out = self._offline("撰写文案，不能发布也不要做故障处置")
         self.assertEqual(out.get("constraints"),
                          ["不能发布", "也不要做故障处置"])
         self.assertEqual([r.get("role") for r in out.get("roles", [])][0],
                          "copywriter")
         card = self._offline(
-            "撰写文案不能发布也不要做故障处置", task_card=True)["task_card"]
+            "撰写文案，不能发布也不要做故障处置", task_card=True)["task_card"]
+        self.assertEqual(card.get("objective"), "撰写文案")
         self.assertNotIn("发布", card.get("objective"))
         self.assertNotIn("故障处置", card.get("objective"))
+        pure = self._offline("不能发布也不要做故障处置")
+        self.assertEqual(pure.get("constraints"),
+                         ["不能发布", "也不要做故障处置"])
         multi = self._offline("撰写文案，禁止发布，严禁上线，不得外传")
         self.assertEqual(multi.get("constraints"),
                          ["禁止发布", "严禁上线", "不得外传"])
@@ -353,6 +357,31 @@ class SuggestConsecutiveNegationTests(SuggestCase):
                 self.assertEqual(out.get("constraints"), [])
                 self.assertTrue(out.get("roles"), out)
                 self.assertTrue(out.get("matched"), out)
+
+
+    def test_positive_buke_yong_and_qing_prefix_constraints(self):
+        nm = hao._load_module("names", "names.py")
+        self.assertEqual(nm.split_task_clauses("复盘服务不可用的原因"),
+                         ("复盘服务不可用的原因", []))
+        out = self._offline("复盘服务不可用的原因", task_card=True)
+        self.assertEqual(out.get("constraints"), [])
+        card = out.get("task_card")
+        self.assertEqual(card.get("objective"), "复盘服务不可用的原因")
+        self.assertEqual(card.get("constraints"), [])
+        out2 = self._offline(
+            "撰写文案，请不要发布，也不要做故障处置", task_card=True)
+        self.assertEqual([r.get("role") for r in out2.get("roles", [])][0],
+                         "copywriter")
+        self.assertEqual(out2.get("constraints"),
+                         ["请不要发布", "也不要做故障处置"])
+        card2 = out2.get("task_card")
+        self.assertEqual(card2.get("objective"), "撰写文案")
+        self.assertEqual(card2.get("constraints"),
+                         ["请不要发布", "也不要做故障处置"])
+        self.assertEqual(out2.get("constraints"),
+                         card2.get("constraints"))
+        tc = hao._load_module("hao_taskcard", "taskcard.py")
+        tc.parse_task_spec(card2)
 
 
 if __name__ == "__main__":
