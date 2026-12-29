@@ -1,7 +1,10 @@
 """G3 P0: post-claim ACK timeout must never drop the one-time result body."""
 import json
+import os
 from pathlib import Path
 import signal
+import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
@@ -86,6 +89,68 @@ class PostClaimAckCase(unittest.TestCase):
 
     def test_post_claim_ack_slow_returns_body_once(self):
         self._run_post_claim_ack_failure("slow")
+
+    def test_post_claim_slow_occupancy_release_returns_body_once(self):
+        sid = self.ask()
+        self.stage(sid)
+        lock_path = (Path(self.f.o_domain) / "receipt-occupancy"
+                     / ".occupancy.lock")
+        self.assertTrue(lock_path.exists(), lock_path)
+        timeout = 2
+        started = time.monotonic()
+        holder = {}
+        orig_prepare = RP.hao._prepare_claim_review
+        orig_promote = RP.hao._promote_claim_review
+        holder_code = (
+            "import fcntl, os, sys, time\n"
+            "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            "print('LOCKED', flush=True)\n"
+            "time.sleep(float(sys.argv[2]))\n"
+            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "os.close(fd)\n")
+
+        def slow_prepare(*a, **k):
+            out = orig_prepare(*a, **k)
+            target = started + timeout - 0.35
+            left = target - time.monotonic()
+            if left > 0:
+                time.sleep(left)
+            return out
+
+        def promote_with_holder(*a, **k):
+            out = orig_promote(*a, **k)
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-c", holder_code,
+                 str(lock_path), "1.4"],
+                stdout=subprocess.PIPE, text=True)
+            holder["proc"] = proc
+            line = proc.stdout.readline().strip()
+            self.assertEqual(line, "LOCKED")
+            time.sleep(0.6)
+            return out
+
+        try:
+            with mock.patch.object(RP.hao, "_prepare_claim_review",
+                                   side_effect=slow_prepare), \
+                    mock.patch.object(RP.hao, "_promote_claim_review",
+                                      side_effect=promote_with_holder):
+                rc, out, err = self.f.o_wait(sid, timeout=timeout)
+        finally:
+            proc = holder.get("proc")
+            if proc is not None:
+                proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+        self.assertEqual(rc, 0, (out, err))
+        payload = self.f.last_json(out, err)
+        self.assertEqual(payload.get("summary"), "Net -1 only")
+        self.assertEqual(out.count("Net -1 only"), 1)
+        self.assertNotIn("Net -1 only", err)
+        self.assertEqual(self.f.o_record(sid).get("status"), "consumed")
+        rc2, out2, err2 = self.f.o_wait(sid, timeout=10)
+        self.assertEqual(rc2, 3, (rc2, out2, err2))
+        self.assertNotIn("Net -1 only", out2 + err2)
 
     def test_wait_restores_paused_alarm_after_claim(self):
         sid = self.ask()
