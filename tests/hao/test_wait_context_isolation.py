@@ -467,7 +467,7 @@ class TestWaitOutcomeGuards(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(data, {"status": "done"})
         self.assertEqual(observed.get("step_end"), 105.0)
-        self.assertIsNone(observed.get("call_end"))
+        self.assertEqual(observed.get("call_end"), 105.0)
         self.assertEqual(observed.get("timeout"), 5)
         self.assertIsNone(hao._HERDR_CALL_DEADLINE.get())
         self.assertIsNone(hao._WAIT_BUDGET_END.get())
