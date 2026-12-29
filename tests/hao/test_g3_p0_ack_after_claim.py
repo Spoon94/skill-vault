@@ -93,6 +93,8 @@ class PostClaimAckCase(unittest.TestCase):
     def test_post_claim_slow_occupancy_release_returns_body_once(self):
         sid = self.ask()
         self.stage(sid)
+        self.ask()
+        self.assertEqual(self.f.o_record(sid).get("status"), "done")
         lock_path = (Path(self.f.o_domain) / "receipt-occupancy"
                      / ".occupancy.lock")
         self.assertTrue(lock_path.exists(), lock_path)
