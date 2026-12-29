@@ -11,14 +11,303 @@ SENTINEL_RE = re.compile(f'^\\s*(?:[{_PREFIX_CHARS}]|\\d+\\.|\\|)*\\s*HAO_DONE:?
 SENTINEL_RE_WIDE = re.compile(f'^\\s*(?:[{_PREFIX_CHARS}]|\\d+\\.|\\|)*\\s*HAO_DONE:?\\s+((?:hao-)?[0-9a-f]{{8}}-[0-9a-f]{{8}}|(?:hao-)?[0-9a-f]{{12,32}})[{_TAIL_CHARS}]*$')
 _SPLIT_TOKEN_RE = re.compile(f'^(\\s*(?:[{_PREFIX_CHARS}]|\\d+\\.|\\|)*\\s*HAO_DONE:?\\s+(?:hao-)?[0-9a-f]{{8}})-([0-9a-f]{{8}})([{_TAIL_CHARS}]*)$')
 
+_WAIT_STATE_KEYS = frozenset({
+    "_LAST_PANE_TEXT", "_LAST_PANE_VISIBLE", "_CONFIRM_DEEP",
+    "_WAIT_READ_GUARD", "_WAIT_GUARD_RC",
+    "_WAIT_PANE", "_WAIT_DIAG", "_WAIT_MISSING_DONE", "_LEDGER_WARNED",
+    "_WAIT_COMMITTED_RESULT",
+})
+_OUTCOME_WRITABLE_KEYS = frozenset({
+    "_JSON_HANDLED", "_POLICY_ERROR", "_DONE_RELOCATED_SKIP_TIDY",
+})
+_OUTCOME_KEYS = frozenset({
+    "_JSON_OUTPUT", "_JSON_HANDLED", "_POLICY_ERROR",
+    "_DONE_RELOCATED_SKIP_TIDY", "_ERROR_DETAIL", "_PULL_ERROR_META",
+})
+_CTX_WRITABLE_KEYS = _WAIT_STATE_KEYS | _OUTCOME_WRITABLE_KEYS
+
+
+class WaitState:
+    __slots__ = tuple(sorted(_WAIT_STATE_KEYS))
+
+    def __init__(self, **overrides):
+        defaults = {
+            "_LAST_PANE_TEXT": None,
+            "_LAST_PANE_VISIBLE": False,
+            "_CONFIRM_DEEP": False,
+            "_WAIT_READ_GUARD": None,
+            "_WAIT_GUARD_RC": None,
+            "_WAIT_PANE": None,
+            "_WAIT_DIAG": None,
+            "_WAIT_MISSING_DONE": False,
+            "_LEDGER_WARNED": False,
+            "_WAIT_COMMITTED_RESULT": None,
+        }
+        defaults.update(overrides)
+        for key, value in defaults.items():
+            setattr(self, key, value)
+
+
+class CommandOutcome:
+    __slots__ = ("_JSON_OUTPUT", "_JSON_HANDLED", "_POLICY_ERROR",
+                 "_DONE_RELOCATED_SKIP_TIDY", "_ERROR_DETAIL",
+                 "_PULL_ERROR_META", "_locked")
+
+    def __init__(self, _JSON_OUTPUT=False, _JSON_HANDLED=False,
+                 _POLICY_ERROR=None, _DONE_RELOCATED_SKIP_TIDY=False,
+                 _ERROR_DETAIL=None, _PULL_ERROR_META=None):
+        object.__setattr__(self, "_JSON_OUTPUT", bool(_JSON_OUTPUT))
+        object.__setattr__(self, "_JSON_HANDLED", _JSON_HANDLED)
+        object.__setattr__(self, "_POLICY_ERROR", _POLICY_ERROR)
+        object.__setattr__(self, "_DONE_RELOCATED_SKIP_TIDY",
+                           _DONE_RELOCATED_SKIP_TIDY)
+        object.__setattr__(self, "_ERROR_DETAIL", _ERROR_DETAIL)
+        object.__setattr__(self, "_PULL_ERROR_META", _PULL_ERROR_META)
+
+    def __setattr__(self, name, value):
+        if name == "_JSON_OUTPUT":
+            raise AttributeError("_JSON_OUTPUT is read-only")
+        object.__setattr__(self, name, value)
+
+
+class WaitConfig:
+    __slots__ = ("_values", "_locked")
+
+    def __init__(self, **overrides):
+        defaults = {
+            "FAST_PATH_SECONDS": FAST_PATH_SECONDS,
+            "FILE_GRACE_SECONDS": FILE_GRACE_SECONDS,
+            "MISSING_RECORD_GRACE_SECONDS": MISSING_RECORD_GRACE_SECONDS,
+            "RESPONSE_WARN_S": RESPONSE_WARN_S,
+            "SETTLED_SCAN_INTERVAL": SETTLED_SCAN_INTERVAL,
+            "SETTLED_RESCAN_BACKOFF": SETTLED_RESCAN_BACKOFF,
+            "WORKING_SCAN_INTERVAL": WORKING_SCAN_INTERVAL,
+            "_PROTECTED_FRAME_EXPAND_RULES": _PROTECTED_FRAME_EXPAND_RULES,
+            "_TRUST_BINDING_MESSAGES": {},
+        }
+        defaults.update(overrides)
+        object.__setattr__(self, "_values", defaults)
+        object.__setattr__(self, "_locked", True)
+
+    def __getattr__(self, name):
+        try:
+            return self._values[name]
+        except KeyError:
+            raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("WaitConfig is read-only")
+
+    def get(self, name, default=None):
+        return self._values.get(name, default)
+
+
+class Clock:
+    def __init__(self, source=None, monotonic=None, time=None, sleep=None,
+                 getters=None):
+        self._source = source
+        self._monotonic = monotonic
+        self._time = time
+        self._sleep = sleep
+        self._getters = dict(getters or {})
+
+    def _resolve(self, name):
+        getter = self._getters.get(name)
+        if getter is not None:
+            return getter()
+        if self._source is not None:
+            return getattr(self._source, name)
+        fn = {"monotonic": self._monotonic, "time": self._time,
+              "sleep": self._sleep}.get(name)
+        if fn is None:
+            raise AttributeError(name)
+        return fn
+
+    def monotonic(self):
+        return self._resolve("monotonic")()
+
+    def time(self):
+        return self._resolve("time")()
+
+    def sleep(self, seconds):
+        return self._resolve("sleep")(seconds)
+
+
+class _GetterGroup:
+    def __init__(self, getters=None, **direct):
+        self._getters = dict(getters or {})
+        self._direct = dict(direct)
+
+    def _resolve(self, name):
+        if name in self._direct:
+            return self._direct[name]
+        getter = self._getters.get(name)
+        if getter is not None:
+            return getter()
+        raise AttributeError(name)
+
+    def __getattr__(self, name):
+        return self._resolve(name)
+
+
+class Transport(_GetterGroup):
+    def run_herdr(self, args, machine=None):
+        return self._resolve("run_herdr")(args, machine)
+
+    def current_state(self, target, machine=None):
+        return self._resolve("current_state")(target, machine)
+
+    def pane_width(self, pane, machine=None):
+        return self._resolve("pane_width")(pane, machine)
+
+    def safe_read(self, shortid, path):
+        return self._resolve("safe_read")(shortid, path)
+
+
+class Store(_GetterGroup):
+    _ALIASES = (
+        ("load_module", "_load_module"),
+        ("pull_module", "_pull_module"),
+        ("trust_mutation_lock", "_trust_mutation_lock"),
+    )
+
+    def _resolve(self, name):
+        try:
+            return super()._resolve(name)
+        except AttributeError:
+            for public, private in self._ALIASES:
+                if name == public:
+                    return super()._resolve(private)
+                if name == private:
+                    return super()._resolve(public)
+            raise
+
+    def load_module(self, name, filename):
+        return self._resolve("_load_module")(name, filename)
+
+    def pull_module(self):
+        return self._resolve("_pull_module")()
+
+    def trust_mutation_lock(self):
+        return self._resolve("_trust_mutation_lock")()
+
+
+class Policy(_GetterGroup):
+    pass
+
+
+class WaitDeps:
+    def __init__(self, clock=None, transport=None, store=None, policy=None,
+                 seam_lookup=None):
+        self.clock = clock if clock is not None else Clock()
+        self.transport = transport if transport is not None else Transport()
+        self.store = store if store is not None else Store()
+        self.policy = policy if policy is not None else Policy()
+        self.seam_lookup = seam_lookup
+
+
+class WaitContext:
+    __slots__ = ("state", "outcome", "config", "deps", "_seam_lookup")
+
+    def __init__(self, state, outcome, config, deps, seam_lookup=None):
+        object.__setattr__(self, "state", state)
+        object.__setattr__(self, "outcome", outcome)
+        object.__setattr__(self, "config", config)
+        object.__setattr__(self, "deps", deps)
+        if seam_lookup is None:
+            seam_lookup = getattr(deps, "seam_lookup", None)
+        object.__setattr__(self, "_seam_lookup", seam_lookup)
+
+    def __getattr__(self, name):
+        if name in _WAIT_STATE_KEYS:
+            return getattr(self.state, name)
+        if name in _OUTCOME_KEYS:
+            return getattr(self.outcome, name)
+        if name in _WAITING_FUNCTIONS:
+            lookup = self._seam_lookup
+            if lookup is not None:
+                replacement = lookup(name)
+                if replacement is not None:
+                    return replacement
+            fn = _WAITING_FUNCTIONS[name]
+
+            def bound(*args, **kwargs):
+                return fn(self, *args, **kwargs)
+            return bound
+        if name == "time":
+            return self.deps.clock
+        if name in ("monotonic", "sleep"):
+            return getattr(self.deps.clock, name)
+        if name in ("run_herdr", "current_state", "pane_width", "safe_read"):
+            transport = self.deps.transport
+            if hasattr(transport, "_resolve"):
+                try:
+                    return transport._resolve(name)
+                except AttributeError:
+                    pass
+            return getattr(transport, name)
+        for group_name in ("transport", "store", "policy"):
+            group = getattr(self.deps, group_name, None)
+            if group is None:
+                continue
+            try:
+                return getattr(group, name)
+            except AttributeError:
+                continue
+        cfg = self.config
+        if hasattr(cfg, "get"):
+            marker = object()
+            value = cfg.get(name, marker)
+            if value is not marker:
+                return value
+        elif hasattr(cfg, name):
+            return getattr(cfg, name)
+        raise AttributeError(name)
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("context is read-only")
+
+    def __setitem__(self, name, value):
+        raise TypeError("context is read-only")
+
+    def set_global(self, name, value):
+        if not isinstance(name, str) or name not in _CTX_WRITABLE_KEYS:
+            raise AttributeError(f"disallowed global write: {name!r}")
+        if name in _WAIT_STATE_KEYS:
+            setattr(self.state, name, value)
+        else:
+            setattr(self.outcome, name, value)
+
+    def _set_error(self, detail):
+        self.outcome._ERROR_DETAIL = detail
+
+    def fail(self, rc, msg):
+        self._set_error(msg)
+        return rc
+
+    def _policy_fail(self, error_code, field=None, rule_id=None):
+        self.outcome._POLICY_ERROR = {
+            "error_code": error_code, "field": field, "rule_id": rule_id,
+        }
+        self.outcome._ERROR_DETAIL = "policy blocked"
+        return 11
+
+    def _policy_payload(self):
+        info = self.outcome._POLICY_ERROR or {}
+        code = info.get("error_code") or "E_ROUTE_DENIED"
+        return self._boundary().policy_error_payload(
+            code, info.get("field"), info.get("rule_id"))
+
+    def _json_out(self, obj):
+        print(json.dumps(obj, ensure_ascii=False))
+
+
 def _rejoin_split_token(ctx, line):
     """Drop a hyphen joining the token's two 8-hex halves; other lines unchanged."""
     return _SPLIT_TOKEN_RE.sub('\\1\\2\\3', line, count=1)
-_LEDGER_WARNED = False
-_WAIT_PANE = None
-_WAIT_MISSING_DONE = False
-_WAIT_READ_GUARD = None
-_WAIT_GUARD_RC = None
 
 def _wait_read_guard_rc(ctx):
     """Re-verify target trust immediately before a screen or body read.
@@ -3339,3 +3628,94 @@ def cmd_done(ctx, token, summary, final=False, _ledger_pinned=False, summary_std
     if release_failed:
         ctx._set_error('one-way task release failed')
     return wake_rc
+
+_WAITING_FUNCTIONS = {
+    '_rejoin_split_token': _rejoin_split_token,
+    '_wait_read_guard_rc': _wait_read_guard_rc,
+    '_timeout_detail': _timeout_detail,
+    '_wait_timeout': _wait_timeout,
+    '_ledger_warn': _ledger_warn,
+    '_safe_get': _safe_get,
+    '_wait_round_rec': _wait_round_rec,
+    '_wait_record_gone': _wait_record_gone,
+    '_ledger_healthy_and_missing': _ledger_healthy_and_missing,
+    '_superseded_by_newer_running': _superseded_by_newer_running,
+    '_missing_record_verdict': _missing_record_verdict,
+    '_wait_consumed': _wait_consumed,
+    '_deadline_passed': _deadline_passed,
+    '_wait_common_check': _wait_common_check,
+    '_agent_status_gate': _agent_status_gate,
+    '_agent_gate': _agent_gate,
+    '_token_matches': _token_matches,
+    '_sentinel_check': _sentinel_check,
+    '_join_wrapped_sentinels': _join_wrapped_sentinels,
+    '_strip_tui_line': _strip_tui_line,
+    '_is_harness_noise': _is_harness_noise,
+    '_set_blocked_hint': _set_blocked_hint,
+    '_normalize_for_match': _normalize_for_match,
+    '_prompt_end_line': _prompt_end_line,
+    '_tail_from_pane_text': _tail_from_pane_text,
+    '_read_pane_text': _read_pane_text,
+    '_completion_tail': _completion_tail,
+    '_sentinel_scan_tail': _sentinel_scan_tail,
+    '_sentinel_scan_settled': _sentinel_scan_settled,
+    '_confirm_sentinel': _confirm_sentinel,
+    '_pane_revision': _pane_revision,
+    '_pane_quiet': _pane_quiet,
+    '_finish_sentinel': _finish_sentinel,
+    '_finish_done': _finish_done,
+    '_wait_unified': _wait_unified,
+    '_wait_sentinel': _wait_sentinel,
+    '_wait_lifecycle': _wait_lifecycle,
+    '_maybe_warn_unresponsive': _maybe_warn_unresponsive,
+    '_finish_file': _finish_file,
+    '_settled_sentinel': _settled_sentinel,
+    '_wait_file': _wait_file,
+    '_reply_payload': _reply_payload,
+    '_protected_pane_read': _protected_pane_read,
+    '_protected_target_check': _protected_target_check,
+    '_protected_expired': _protected_expired,
+    '_protected_claim_check': _protected_claim_check,
+    '_protected_status_reject': _protected_status_reject,
+    '_protected_delivery_recheck': _protected_delivery_recheck,
+    '_wait_consume_cancelled': _wait_consume_cancelled,
+    '_wait_protected': _wait_protected,
+    '_wait_live_target_label': _wait_live_target_label,
+    '_read_controlled_rec_strict': _read_controlled_rec_strict,
+    '_originator_anchor_ok': _originator_anchor_ok,
+    '_controlled_caller_check': _controlled_caller_check,
+    '_is_assignment_record': _is_assignment_record,
+    '_assignment_round': _assignment_round,
+    '_assignment_review_timeout': _assignment_review_timeout,
+    '_safe_review_token': _safe_review_token,
+    '_build_claim_review_record': _build_claim_review_record,
+    '_prepare_claim_review': _prepare_claim_review,
+    '_promote_claim_review': _promote_claim_review,
+    '_assignment_wait_payload': _assignment_wait_payload,
+    '_controlled_target_recheck': _controlled_target_recheck,
+    '_controlled_domain_ok': _controlled_domain_ok,
+    '_maybe_done_remote_receipt': _maybe_done_remote_receipt,
+    '_done_controlled': _done_controlled,
+    '_locate_receipt_ledger_dir': _locate_receipt_ledger_dir,
+    '_resolve_consumed_ack_machine': _resolve_consumed_ack_machine,
+    '_wait_controlled_task': _wait_controlled_task,
+    '_wait_remote_receipt_task': _wait_remote_receipt_task,
+    '_pull_target_anchor_ok': _pull_target_anchor_ok,
+    '_pull_fetch_result_ok': _pull_fetch_result_ok,
+    '_wait_budget_for': _wait_budget_for,
+    '_wait_budget_available': _wait_budget_available,
+    '_wait_mono_deadline': _wait_mono_deadline,
+    '_pull_probe_remaining': _pull_probe_remaining,
+    '_pull_budget_exhausted': _pull_budget_exhausted,
+    '_pull_remote_verify_done': _pull_remote_verify_done,
+    '_pull_import_probe': _pull_import_probe,
+    '_pull_import': _pull_import,
+    '_pull_ack': _pull_ack,
+    '_wait_remote_receipt_task_pinned': _wait_remote_receipt_task_pinned,
+    '_attach_result_card': _attach_result_card,
+    'cmd_wait': cmd_wait,
+    '_verify_wake_target': _verify_wake_target,
+    '_protected_done_generation_error': _protected_done_generation_error,
+    '_find_controlled_ledger_dir': _find_controlled_ledger_dir,
+    'cmd_done': cmd_done,
+}

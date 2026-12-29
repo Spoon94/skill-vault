@@ -47,6 +47,42 @@ _HERDR_CALL_DEADLINE = contextvars.ContextVar(
     "hao_herdr_call_deadline", default=None)
 
 
+_ACTIVE_OUTCOME = contextvars.ContextVar("hao_active_outcome", default=None)
+_ACTIVE_WAIT_CTX = contextvars.ContextVar("hao_active_wait_ctx", default=None)
+_COMMAND_SCOPE_ACTIVE = contextvars.ContextVar("hao_command_scope", default=False)
+_MODULE_NS = globals()
+
+# Legacy compatibility globals only; active commands use WaitState/outcome.
+_LEDGER_WARNED = False
+_WAIT_PANE = None
+_WAIT_MISSING_DONE = False
+_WAIT_READ_GUARD = None
+_WAIT_GUARD_RC = None
+_LAST_PANE_TEXT = None
+_LAST_PANE_VISIBLE = False
+_CONFIRM_DEEP = False
+_WAIT_COMMITTED_RESULT = None
+
+
+def _outcome_get(name, default=None):
+    out = _ACTIVE_OUTCOME.get()
+    if out is not None:
+        return getattr(out, name, default)
+    return _MODULE_NS.get(name, default)
+
+
+def _outcome_set(name, value):
+    out = _ACTIVE_OUTCOME.get()
+    if out is not None:
+        setattr(out, name, value)
+    else:
+        _MODULE_NS[name] = value
+
+
+def _set_json_handled(value=True):
+    _outcome_set("_JSON_HANDLED", bool(value))
+
+
 @contextlib.contextmanager
 def _herdr_call_deadline_scope(deadline):
     token = _HERDR_CALL_DEADLINE.set(deadline)
@@ -1168,7 +1204,7 @@ def _trust_selector_recheck(target, original_pane, machine):
         return None
     resolved, _tab, rc = _resolve_trust_target(target, machine)
     if rc:
-        detail = (_ERROR_DETAIL
+        detail = (_outcome_get("_ERROR_DETAIL")
                   or f"trust target {target!r} could not be revalidated")
         _set_error(f"{detail}; nothing was written")
         return rc
@@ -1279,14 +1315,14 @@ def _trust_fields_for(label, presence="online"):
     return _boundary().trust_fields(label or "", _roles(), presence)
 
 def _policy_fail(error_code, field=None, rule_id=None):
-    global _POLICY_ERROR
-    _POLICY_ERROR = {"error_code": error_code, "field": field,
-                     "rule_id": rule_id}
+    _outcome_set("_POLICY_ERROR",
+                 {"error_code": error_code, "field": field,
+                  "rule_id": rule_id})
     _set_error("policy blocked")
     return 11
 
 def _policy_payload():
-    info = _POLICY_ERROR or {}
+    info = _outcome_get("_POLICY_ERROR") or {}
     code = info.get("error_code") or "E_ROUTE_DENIED"
     return _boundary().policy_error_payload(code, info.get("field"),
                                             info.get("rule_id"))
@@ -4012,12 +4048,12 @@ def cmd_formation(name, pairs, names_list, force=False, dry_run=False,
             _JSON_OUTPUT = saved_json
         if rc != 0:
             failed = {"position": position, "pane_id": target,
-                      "error": _ERROR_DETAIL or f"exit {rc}"}
+                      "error": _outcome_get("_ERROR_DETAIL") or f"exit {rc}"}
             if saved_json:
                 _json_out({"ok": False, "formation": name,
                            "applied": applied, "failed": failed,
                            "exit": rc})
-                _JSON_HANDLED = True
+                _set_json_handled(True)
             else:
                 print(f"formation {name}: applied "
                       f"{', '.join(a['position'] for a in applied) or '-'}; "
@@ -4043,7 +4079,7 @@ def _formation_fail(rc, msg):
     _set_error(msg)
     if _JSON_OUTPUT:
         _json_out({"ok": False, "error": msg, "exit": rc})
-        _JSON_HANDLED = True
+        _set_json_handled(True)
     return rc
 
 
@@ -4304,7 +4340,7 @@ def _cmd_restore_locked(workspace=None, all_=False, adopt=True, dry_run=False,
                             "exit": 6})
         _json_out(payload)
         if failures:
-            _JSON_HANDLED = True
+            _set_json_handled(True)
     else:
         print(summary)
         if failures:
@@ -5910,7 +5946,7 @@ def _process_generation_matches(sample, current):
 
 
 def _policy_code_or(default="E_ROUTE_DENIED"):
-    pol = globals().get("_POLICY_ERROR")
+    pol = _outcome_get("_POLICY_ERROR")
     code = pol.get("error_code") if isinstance(pol, dict) else None
     if isinstance(code, str) and re.fullmatch(r"E_[A-Z0-9_]{1,60}", code):
         return code
@@ -6261,16 +6297,16 @@ def _pull_restricted():
 
 
 def _pull_confirm_unknown():
-    globals()["_PULL_ERROR_META"] = {
+    _outcome_set("_PULL_ERROR_META", {
         "error_code": _PULL_CONFIRM_UNKNOWN,
-        "hint": _PULL_CONFIRM_UNKNOWN_HINT}
+        "hint": _PULL_CONFIRM_UNKNOWN_HINT})
     return fail(8, _PULL_CONFIRM_UNKNOWN_HINT)
 
 
 def _pull_register_unsent():
-    globals()["_PULL_ERROR_META"] = {
+    _outcome_set("_PULL_ERROR_META", {
         "error_code": _PULL_REGISTER_UNSENT,
-        "hint": _PULL_REGISTER_UNSENT_HINT}
+        "hint": _PULL_REGISTER_UNSENT_HINT})
     return fail(8, _PULL_REGISTER_UNSENT_HINT)
 
 
@@ -6345,7 +6381,7 @@ def _pull_pending(rec, timeout, status):
                "shortid": rec["shortid"],
                "status": status, "delivery_state": status, "task_status": "running",
                "next": cmd})
-    globals()["_JSON_HANDLED"] = True
+    _set_json_handled(True)
     return fail(8, _PULL_CONFIRM_UNKNOWN_HINT)
 
 
@@ -7289,7 +7325,7 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
                     "next": next_cmd,
                 }
                 print(json.dumps(payload, ensure_ascii=False))
-                globals()["_JSON_HANDLED"] = True
+                _set_json_handled(True)
                 _set_error(msg)
                 return rc_out
             _remote_close_best_effort(rcpt, entry, csid, receipt_ref)
@@ -7858,7 +7894,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
                         "next": next_cmd,
                     }
                     print(json.dumps(payload, ensure_ascii=False))
-                    globals()["_JSON_HANDLED"] = True
+                    _set_json_handled(True)
                     _set_error(msg)
                     return rc_out
                 local_dispatch_ok = True
@@ -9087,7 +9123,7 @@ def _emit_invalid_task(field, expected):
         "expected": expected,
     }
     print(json.dumps(payload, ensure_ascii=False))
-    globals()["_JSON_HANDLED"] = True
+    _set_json_handled(True)
     _set_error("invalid task card input")
     return 2
 
@@ -12985,7 +13021,7 @@ def _review_mod():
 
 def _review_emit(payload):
     print(json.dumps(payload, ensure_ascii=False))
-    globals()["_JSON_HANDLED"] = True
+    _set_json_handled(True)
     return 0
 
 
@@ -12998,7 +13034,7 @@ def _review_error(rc, error, field=None, expected=None, shortid=None):
     if shortid is not None:
         payload["shortid"] = shortid
     print(json.dumps(payload, ensure_ascii=False))
-    globals()["_JSON_HANDLED"] = True
+    _set_json_handled(True)
     _set_error(_REVIEW_STDERR.get(error, "review failed"))
     return rc
 
@@ -14069,15 +14105,14 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
     target = rec_run.get("target_pane")
     machine = rec_run.get("machine") or rec_run.get("target_machine")
     import io as _io
-    names = ("_JSON_HANDLED", "_JSON_OUTPUT", "_ERROR_DETAIL",
-             "_POLICY_ERROR", "_WAIT_DIAG", "_WAIT_MISSING_DONE",
-             "_DONE_RELOCATED_SKIP_TIDY")
-    missing = object()
-    saved = {name: globals().get(name, missing) for name in names}
     buf = _io.StringIO()
     ebuf = _io.StringIO()
     nested_result = None
     _guard_msg = None
+    child_outcome = _new_command_outcome(
+        _outcome_get("_JSON_OUTPUT", False))
+    child_out_token = _ACTIVE_OUTCOME.set(child_outcome)
+    child_cmd_token = _COMMAND_SCOPE_ACTIVE.set(True)
     try:
         with contextlib.redirect_stdout(buf), \
                 contextlib.redirect_stderr(ebuf):
@@ -14093,17 +14128,14 @@ def _review_rework(t_dir, root_sid, sid, rec0, norm, digest):
                 rework_meta=rework_meta,
                 _preflight_evidence=_preflight_evidence)
             if isinstance(nested_result, int) and nested_result in (5, 6, 8):
-                _detail = globals().get("_ERROR_DETAIL")
+                _detail = child_outcome._ERROR_DETAIL
                 if _detail in _INPUT_GUARD_MESSAGES:
                     _guard_msg = _detail
     except Exception:
         nested_result = None
     finally:
-        for name, value in saved.items():
-            if value is missing:
-                globals().pop(name, None)
-            else:
-                globals()[name] = value
+        _COMMAND_SCOPE_ACTIVE.reset(child_cmd_token)
+        _ACTIVE_OUTCOME.reset(child_out_token)
     child_sid = None
     child_card_id = None
     child_payload = None
@@ -14608,7 +14640,7 @@ def _cmd_status_tasks(text_mode=False, machine=None):
     rows = tv.collect_task_rows(records, review_infos)
     if _JSON_OUTPUT:
         _json_out(tv.render_task_list_json(rows))
-        globals()["_JSON_HANDLED"] = True
+        _set_json_handled(True)
     else:
         print(tv.render_task_list_text(rows), end="")
     return 0
@@ -14622,18 +14654,16 @@ def _json_out(obj):
     print(json.dumps(obj, ensure_ascii=False))
 
 def _set_error(detail):
-    global _ERROR_DETAIL
-    _ERROR_DETAIL = detail
+    _outcome_set("_ERROR_DETAIL", detail)
 
 def fail(rc, msg):
     _set_error(msg)
     return rc
 
 def _error_reason(cmd, rc):
-    global _ERROR_DETAIL
-    reason = (_ERROR_DETAIL or _EXIT_REASON.get((cmd, rc))
+    reason = (_outcome_get("_ERROR_DETAIL") or _EXIT_REASON.get((cmd, rc))
               or _GENERIC_REASON.get(rc, "failed"))
-    _ERROR_DETAIL = None
+    _outcome_set("_ERROR_DETAIL", None)
     return reason
 
 def _emit_error(cmd, rc):
@@ -15426,13 +15456,13 @@ def _doctor_resolve_task_target(target, machine_id):
         return None, (
             "unverified", "target_resolution_unavailable",
             "Pass the explicit target pane ID to --target for this target check.")
-    prev = globals().get("_ERROR_DETAIL")
+    prev = _outcome_get("_ERROR_DETAIL")
     try:
         resolved, _tab, rc = _resolve_trust_target(target, machine_id)
     except Exception:
         resolved, rc = None, "exception"
     finally:
-        globals()["_ERROR_DETAIL"] = prev
+        _outcome_set("_ERROR_DETAIL", prev)
     if rc is None and isinstance(resolved, str) and resolved:
         return resolved, None
     if rc in (2, 3, 6):
@@ -15555,7 +15585,7 @@ def _cmd_doctor_task_pull(machine=None, target=None, role=None):
     payload = _doctor_task_pull_report(machine, target, role)
     if _JSON_OUTPUT:
         _json_out(payload)
-        globals()["_JSON_HANDLED"] = True
+        _set_json_handled(True)
     else:
         t = payload["task_pull"]
         print(
@@ -15593,7 +15623,7 @@ def _cmd_doctor_clock_impl():
     data = payload["clock"]
     if _JSON_OUTPUT:
         _json_out(payload)
-        globals()["_JSON_HANDLED"] = True
+        _set_json_handled(True)
     else:
         print(f"clock: comparison={data['comparison']} "
               f"legacy_monotonic={data['legacy_monotonic']} "
@@ -15670,7 +15700,7 @@ def _cmd_doctor_impl(machine=None, boundary=False, task_pull=False,
             payload["boundary"] = boundary_payload
         if _JSON_OUTPUT:
             _json_out(payload)
-            _JSON_HANDLED = True
+            _set_json_handled(True)
         if not ok:
             return fail(7, f"machine {machine} unavailable")
         if not ledger_ok:
@@ -15713,7 +15743,7 @@ def _cmd_doctor_impl(machine=None, boundary=False, task_pull=False,
         payload["boundary"] = boundary_payload
     if _JSON_OUTPUT:
         _json_out(payload)
-        _JSON_HANDLED = True
+        _set_json_handled(True)
     else:
         for c in checks:
             print(c["name"], "ok" if c["ok"] else "MISSING")
@@ -16060,7 +16090,7 @@ def _adapter_emit(action, rc, state, ownership, probe, end_to_end, reason,
     payload = _adapter_payload(action, rc == 0, state, ownership, probe,
                                end_to_end, reason, next_, lease=lease)
     _json_out(payload)
-    globals()["_JSON_HANDLED"] = True
+    _set_json_handled(True)
     if rc:
         _set_error(reason)
     return rc
@@ -17806,7 +17836,7 @@ _CTX_WRITABLE_GLOBALS = frozenset({
 
 
 class _NamespaceCtx:
-    """Read-only dynamic view over hao globals with explicit state writes."""
+    """Read-only dynamic view over an explicit namespace with state writes."""
 
     __slots__ = ("_ns", "_writable")
 
@@ -17835,8 +17865,43 @@ class _NamespaceCtx:
         self._ns[name] = value
 
 
+class _LegacyGlobalsMap:
+    """Compatibility view only: dynamic reads of legacy hao globals."""
+
+    __slots__ = ()
+    _DEFAULTS = {
+        "_LAST_PANE_TEXT": None,
+        "_LAST_PANE_VISIBLE": False,
+        "_CONFIRM_DEEP": False,
+        "_WAIT_READ_GUARD": None,
+        "_WAIT_GUARD_RC": None,
+        "_WAIT_PANE": None,
+        "_WAIT_DIAG": None,
+        "_WAIT_MISSING_DONE": False,
+        "_LEDGER_WARNED": False,
+        "_WAIT_COMMITTED_RESULT": None,
+        "_JSON_OUTPUT": False,
+        "_JSON_HANDLED": False,
+        "_POLICY_ERROR": None,
+        "_DONE_RELOCATED_SKIP_TIDY": False,
+        "_ERROR_DETAIL": None,
+        "_PULL_ERROR_META": None,
+    }
+
+    def __getitem__(self, name):
+        if name in _MODULE_NS:
+            return _MODULE_NS[name]
+        if name in self._DEFAULTS:
+            return self._DEFAULTS[name]
+        raise KeyError(name)
+
+    def __setitem__(self, name, value):
+        _MODULE_NS[name] = value
+
+
 _WAIT_MODULE = None
 _WAIT_CTX = None
+_WAITING_STANDARD_WRAPPERS = {}
 
 
 def _waiting_mod():
@@ -17849,7 +17914,7 @@ def _waiting_mod():
 def _waiting_ctx():
     global _WAIT_CTX
     if _WAIT_CTX is None:
-        _WAIT_CTX = _NamespaceCtx(globals())
+        _WAIT_CTX = _NamespaceCtx(_LegacyGlobalsMap())
     return _WAIT_CTX
 
 
@@ -17861,30 +17926,328 @@ class _ReadGate:
         return getattr(self._impl, name)
 
 
+_WAIT_CLOCK_GETTERS = {
+    "monotonic": lambda: time.monotonic,
+    "time": lambda: time.time,
+    "sleep": lambda: time.sleep,
+}
+_WAIT_TRANSPORT_GETTERS = {
+    "run_herdr": lambda: run_herdr,
+    "current_state": lambda: current_state,
+    "pane_width": lambda: pane_width,
+    "safe_read": lambda: safe_read,
+}
+_WAIT_STORE_GETTERS = {
+    "_load_module": lambda: _load_module,
+    "_pull_module": lambda: _pull_module,
+    "_trust_mutation_lock": lambda: _trust_mutation_lock,
+}
+_WAIT_POLICY_GETTERS = {
+    '_TrustLockBusy': lambda: _TrustLockBusy,
+    '_TrustLockUnavailable': lambda: _TrustLockUnavailable,
+    '_WaitBudgetExpired': lambda: _WaitBudgetExpired,
+    '_any_active_protected_records': lambda: _any_active_protected_records,
+    '_boundary': lambda: _boundary,
+    '_boundary_mode_state': lambda: _boundary_mode_state,
+    '_boundary_strict_context': lambda: _boundary_strict_context,
+    '_caller_actor': lambda: _caller_actor,
+    '_caller_process_binding': lambda: _caller_process_binding,
+    '_card_iso_from_ts': lambda: _card_iso_from_ts,
+    '_check_dispatch_input': lambda: _check_dispatch_input,
+    '_controlled_process_matches': lambda: _controlled_process_matches,
+    '_fetch_agent_dict': lambda: _fetch_agent_dict,
+    '_herdr_err_code': lambda: _herdr_err_code,
+    '_input_guard_message': lambda: _input_guard_message,
+    '_is_new_controlled': lambda: _is_new_controlled,
+    '_is_protected_rec': lambda: _is_protected_rec,
+    '_json_out': lambda: _json_out,
+    '_live_pane_label': lambda: _live_pane_label,
+    '_machine_record_matcher': lambda: _machine_record_matcher,
+    '_machine_selector_relation': lambda: _machine_selector_relation,
+    '_now_card_iso': lambda: _now_card_iso,
+    '_output_payload_secret_rc': lambda: _output_payload_secret_rc,
+    '_pane_get_metadata': lambda: _pane_get_metadata,
+    '_parse_enabled_machine_profiles_out': lambda: _parse_enabled_machine_profiles_out,
+    '_parse_label': lambda: _parse_label,
+    '_policy_fail': lambda: _policy_fail,
+    '_policy_from': lambda: _policy_from,
+    '_policy_payload': lambda: _policy_payload,
+    '_process_generation_matches': lambda: _process_generation_matches,
+    '_pull_authorized': lambda: _pull_authorized,
+    '_pull_error': lambda: _pull_error,
+    '_pull_restricted': lambda: _pull_restricted,
+    '_receipt_fetch_target_live': lambda: _receipt_fetch_target_live,
+    '_receipt_target_live_check': lambda: _receipt_target_live_check,
+    '_remote_target_binding_ok': lambda: _remote_target_binding_ok,
+    '_resolve_canonical_machine_context': lambda: _resolve_canonical_machine_context,
+    '_resolve_target_full': lambda: _resolve_target_full,
+    '_roles': lambda: _roles,
+    '_root_secret_output_block': lambda: _root_secret_output_block,
+    '_send_agent_prompt': lambda: _send_agent_prompt,
+    '_set_error': lambda: _set_error,
+    '_target_process_binding': lambda: _target_process_binding,
+    '_target_session_digest_from': lambda: _target_session_digest_from,
+    '_target_terminal_id_from': lambda: _target_terminal_id_from,
+    '_trust_binding_record_machine': lambda: _trust_binding_record_machine,
+    '_trust_identity_conflict': lambda: _trust_identity_conflict,
+    '_trust_lock_fail': lambda: _trust_lock_fail,
+    '_trust_read_error_rc': lambda: _trust_read_error_rc,
+    '_trusted_caller_allowed': lambda: _trusted_caller_allowed,
+    '_verify_trust_binding_record': lambda: _verify_trust_binding_record,
+    '_verify_trusted_pane': lambda: _verify_trusted_pane,
+    'fail': lambda: fail,
+    'hao_command': lambda: hao_command,
+    'herdr_error_rc': lambda: herdr_error_rc,
+    'normalize_id': lambda: normalize_id,
+    '_wait_budget_remaining': lambda: _wait_budget_remaining,
+    '_pause_wait_alarm': lambda: _pause_wait_alarm,
+    '_resume_wait_alarm': lambda: _resume_wait_alarm,
+}
+_WAITING_FUNCTION_NAMES = (
+    '_rejoin_split_token',
+    '_wait_read_guard_rc',
+    '_timeout_detail',
+    '_wait_timeout',
+    '_ledger_warn',
+    '_safe_get',
+    '_wait_round_rec',
+    '_wait_record_gone',
+    '_ledger_healthy_and_missing',
+    '_superseded_by_newer_running',
+    '_missing_record_verdict',
+    '_wait_consumed',
+    '_deadline_passed',
+    '_wait_common_check',
+    '_agent_status_gate',
+    '_agent_gate',
+    '_token_matches',
+    '_sentinel_check',
+    '_join_wrapped_sentinels',
+    '_strip_tui_line',
+    '_is_harness_noise',
+    '_set_blocked_hint',
+    '_normalize_for_match',
+    '_prompt_end_line',
+    '_tail_from_pane_text',
+    '_read_pane_text',
+    '_completion_tail',
+    '_sentinel_scan_tail',
+    '_sentinel_scan_settled',
+    '_confirm_sentinel',
+    '_pane_revision',
+    '_pane_quiet',
+    '_finish_sentinel',
+    '_finish_done',
+    '_wait_unified',
+    '_wait_sentinel',
+    '_wait_lifecycle',
+    '_maybe_warn_unresponsive',
+    '_finish_file',
+    '_settled_sentinel',
+    '_wait_file',
+    '_reply_payload',
+    '_protected_pane_read',
+    '_protected_target_check',
+    '_protected_expired',
+    '_protected_claim_check',
+    '_protected_status_reject',
+    '_protected_delivery_recheck',
+    '_wait_consume_cancelled',
+    '_wait_protected',
+    '_wait_live_target_label',
+    '_read_controlled_rec_strict',
+    '_originator_anchor_ok',
+    '_controlled_caller_check',
+    '_is_assignment_record',
+    '_assignment_round',
+    '_assignment_review_timeout',
+    '_safe_review_token',
+    '_build_claim_review_record',
+    '_prepare_claim_review',
+    '_promote_claim_review',
+    '_assignment_wait_payload',
+    '_controlled_target_recheck',
+    '_controlled_domain_ok',
+    '_maybe_done_remote_receipt',
+    '_done_controlled',
+    '_locate_receipt_ledger_dir',
+    '_resolve_consumed_ack_machine',
+    '_wait_controlled_task',
+    '_wait_remote_receipt_task',
+    '_pull_target_anchor_ok',
+    '_pull_fetch_result_ok',
+    '_wait_budget_for',
+    '_wait_budget_available',
+    '_wait_mono_deadline',
+    '_pull_probe_remaining',
+    '_pull_budget_exhausted',
+    '_pull_remote_verify_done',
+    '_pull_import_probe',
+    '_pull_import',
+    '_pull_ack',
+    '_wait_remote_receipt_task_pinned',
+    '_attach_result_card',
+    'cmd_wait',
+    '_verify_wake_target',
+    '_protected_done_generation_error',
+    '_find_controlled_ledger_dir',
+    'cmd_done',
+)
+_WAITING_VALUE_NAMES = (
+    '_PREFIX_CHARS',
+    '_TAIL_CHARS',
+    'SENTINEL_RE',
+    'SENTINEL_RE_WIDE',
+    '_SPLIT_TOKEN_RE',
+    'MISSING_RECORD_GRACE_SECONDS',
+    '_PREFIX_LINE_RE',
+    '_HEX_CONT_RE',
+    '_LAST_PANE_TEXT',
+    '_LAST_PANE_VISIBLE',
+    '_TUI_BORDERS',
+    '_TUI_MARKERS',
+    '_TAIL_ANSI_RE',
+    '_PROTOCOL_ECHO_PREFIXES_EN',
+    '_PROTOCOL_ECHO_PREFIXES_LEGACY_ZH',
+    '_PROTOCOL_ECHO_PREFIXES',
+    '_TASK_END_EN',
+    '_TASK_END_LEGACY_ZH',
+    '_MATCH_DECO',
+    '_MATCH_TAIL',
+    '_CONFIRM_DEEP',
+    'FAST_PATH_SECONDS',
+    'WORKING_SCAN_INTERVAL',
+    'SETTLED_SCAN_INTERVAL',
+    'FILE_GRACE_SECONDS',
+    'SETTLED_RESCAN_BACKOFF',
+    '_NO_SEQ',
+    'RESPONSE_WARN_S',
+    '_PROTECTED_FRAME_EXPAND_RULES',
+    '_PULL_RETRY_PROBE_MIN',
+    '_PULL_BUDGET_BACKOFFS',
+)
+
+
+def _waiting_seam_lookup(name):
+    standard = _WAITING_STANDARD_WRAPPERS.get(name)
+    if standard is None:
+        return None
+    current = _MODULE_NS.get(name)
+    if current is None or current is standard:
+        return None
+    return current
+
+
+def _make_wait_deps():
+    mod = _waiting_mod()
+    return mod.WaitDeps(
+        clock=mod.Clock(getters=_WAIT_CLOCK_GETTERS),
+        transport=mod.Transport(getters=_WAIT_TRANSPORT_GETTERS),
+        store=mod.Store(getters=_WAIT_STORE_GETTERS),
+        policy=mod.Policy(getters=_WAIT_POLICY_GETTERS),
+        seam_lookup=_waiting_seam_lookup)
+
+
+def _make_wait_config():
+    mod = _waiting_mod()
+    keys = (
+        "FAST_PATH_SECONDS", "FILE_GRACE_SECONDS",
+        "MISSING_RECORD_GRACE_SECONDS", "RESPONSE_WARN_S",
+        "SETTLED_SCAN_INTERVAL", "SETTLED_RESCAN_BACKOFF",
+        "WORKING_SCAN_INTERVAL", "_PROTECTED_FRAME_EXPAND_RULES",
+        "_TRUST_BINDING_MESSAGES",
+    )
+    overrides = {key: _MODULE_NS[key] for key in keys if key in _MODULE_NS}
+    overrides.setdefault("_TRUST_BINDING_MESSAGES",
+                         _TRUST_BINDING_MESSAGES)
+    return mod.WaitConfig(**overrides)
+
+
+def _new_command_outcome(json_output=False):
+    return _waiting_mod().CommandOutcome(_JSON_OUTPUT=bool(json_output))
+
+
+def _make_wait_context(state=None, outcome=None):
+    mod = _waiting_mod()
+    if state is None:
+        state = mod.WaitState()
+    if outcome is None:
+        outcome = _new_command_outcome(_outcome_get("_JSON_OUTPUT", False))
+    return mod.WaitContext(state, outcome, _make_wait_config(),
+                           _make_wait_deps())
+
+
+def _run_scoped_wait_call(name, args, kwargs):
+    mod = _waiting_mod()
+    outer = _ACTIVE_OUTCOME.get()
+    if outer is not None and _COMMAND_SCOPE_ACTIVE.get():
+        outcome = outer
+        own = False
+    else:
+        outcome = _new_command_outcome(_outcome_get("_JSON_OUTPUT", False))
+        own = True
+    _MODULE_NS["_WAIT_MISSING_DONE"] = False
+    _MODULE_NS["_WAIT_DIAG"] = None
+    ctx = _make_wait_context(outcome=outcome)
+    tok_ctx = _ACTIVE_WAIT_CTX.set(ctx)
+    tok_out = _ACTIVE_OUTCOME.set(outcome)
+    result = None
+    try:
+        try:
+            result = getattr(mod, name)(ctx, *args, **kwargs)
+        except _WaitBudgetExpired:
+            committed = ctx.state._WAIT_COMMITTED_RESULT
+            if isinstance(committed, dict):
+                result = committed
+            else:
+                if not outcome._ERROR_DETAIL:
+                    ctx._set_error(ctx.state._WAIT_DIAG or "wait timed out")
+                result = 4
+    finally:
+        _ACTIVE_WAIT_CTX.reset(tok_ctx)
+        _ACTIVE_OUTCOME.reset(tok_out)
+        if (_MODULE_NS.get("_WAIT_MISSING_DONE")
+                and not ctx.state._WAIT_MISSING_DONE):
+            ctx.state._WAIT_MISSING_DONE = True
+        if ctx.state._WAIT_MISSING_DONE:
+            _MODULE_NS["_WAIT_MISSING_DONE"] = True
+        if (ctx.state._WAIT_DIAG is not None
+                and _MODULE_NS.get("_WAIT_DIAG") is None):
+            _MODULE_NS["_WAIT_DIAG"] = ctx.state._WAIT_DIAG
+        if own:
+            if outcome._ERROR_DETAIL is not None:
+                _MODULE_NS["_ERROR_DETAIL"] = outcome._ERROR_DETAIL
+            if outcome._POLICY_ERROR is not None:
+                _MODULE_NS["_POLICY_ERROR"] = outcome._POLICY_ERROR
+            if outcome._PULL_ERROR_META is not None:
+                _MODULE_NS["_PULL_ERROR_META"] = outcome._PULL_ERROR_META
+            if outcome._JSON_HANDLED:
+                _MODULE_NS["_JSON_HANDLED"] = True
+    return result
+
+
 def _install_waiting_bindings():
     mod = _waiting_mod()
     _waiting_ctx()
-    for name, value in sorted(vars(mod).items()):
-        if name.startswith("__"):
+    for value_name in _WAITING_VALUE_NAMES:
+        if value_name not in _MODULE_NS:
+            _MODULE_NS[value_name] = getattr(mod, value_name)
+    for name in _WAITING_FUNCTION_NAMES:
+        existing = _MODULE_NS.get(name)
+        if existing is not None and getattr(existing, "_waiting_wrapper", False):
             continue
-        if hasattr(value, "__code__"):
-            if name in globals() and getattr(
-                    globals()[name], "_waiting_wrapper", False):
-                continue
-
+        if name in ("cmd_wait", "cmd_done", "_wait_controlled_task"):
+            def _wrapper(*args, _name=name, **kwargs):
+                return _run_scoped_wait_call(_name, args, kwargs)
+        else:
             def _wrapper(*args, _name=name, **kwargs):
                 return getattr(_waiting_mod(), _name)(
                     _waiting_ctx(), *args, **kwargs)
-            _wrapper.__name__ = name
-            _wrapper._waiting_wrapper = True
-            globals()[name] = _wrapper
-        elif isinstance(value, type):
-            continue
-        elif getattr(value, "__spec__", None) is not None:
-            continue
-        else:
-            if name not in globals():
-                globals()[name] = value
+        _wrapper.__name__ = name
+        _wrapper._waiting_wrapper = True
+        _wrapper._waiting_func_name = name
+        _MODULE_NS[name] = _wrapper
+        _WAITING_STANDARD_WRAPPERS[name] = _wrapper
 
 
 with _no_bytecode_guard():
@@ -17898,21 +18261,12 @@ def cmd_wait(*args, **kwargs):
     if timeout is None:
         timeout = 1800
     _had_end = _WAIT_BUDGET_END.get() is not None
-    globals()["_WAIT_COMMITTED_RESULT"] = None
     token = _wait_budget_scope(timeout)
     alarm_old = None
     if not _had_end and token is not None:
         alarm_old = _arm_wait_alarm(_WAIT_BUDGET_END.get())
     try:
-        try:
-            return _waiting_mod().cmd_wait(_waiting_ctx(), *args, **kwargs)
-        except _WaitBudgetExpired:
-            committed = globals().get("_WAIT_COMMITTED_RESULT")
-            if isinstance(committed, dict):
-                return committed
-            if not _ERROR_DETAIL:
-                _set_error(globals().get("_WAIT_DIAG") or "wait timed out")
-            return 4
+        return _run_scoped_wait_call("cmd_wait", args, kwargs)
     finally:
         _disarm_wait_alarm(alarm_old)
         if token is not None:
@@ -18397,12 +18751,11 @@ def _main_impl(argv, _main_t0=None):
                                   "exit": exc.code}, ensure_ascii=False))
         raise
     cmd = _CMD_ALIASES.get(args.cmd, args.cmd)
-    global _ERROR_DETAIL, _JSON_OUTPUT, _JSON_HANDLED, _POLICY_ERROR, _PULL_ERROR_META
-    _ERROR_DETAIL = None
-    _POLICY_ERROR = None
-    _PULL_ERROR_META = None
-    _JSON_OUTPUT = bool(getattr(args, "json", False))
-    _JSON_HANDLED = False
+    outcome = _new_command_outcome(bool(getattr(args, "json", False)))
+    outcome_tok = _ACTIVE_OUTCOME.set(outcome)
+    command_tok = _COMMAND_SCOPE_ACTIVE.set(True)
+    global _JSON_OUTPUT
+    _JSON_OUTPUT = outcome._JSON_OUTPUT
     entry_token = None
     _wait_ctx_token = None
     _wait_alarm_old = None
@@ -18424,14 +18777,15 @@ def _main_impl(argv, _main_t0=None):
                 clock=bool(getattr(args, "clock", False))):
             reason = "--clock cannot be combined with other doctor options"
             _set_error(reason)
-            if _JSON_OUTPUT and cmd in _JSON_COMMANDS and not _JSON_HANDLED:
+            if (outcome._JSON_OUTPUT and cmd in _JSON_COMMANDS
+                    and not outcome._JSON_HANDLED):
                 print(json.dumps({"ok": False, "error": reason, "exit": 2},
                                  ensure_ascii=False))
             print(f"hao {cmd}: {reason} (exit 2)", file=sys.stderr)
             _JSON_OUTPUT = False
-            _JSON_HANDLED = False
+            outcome._JSON_HANDLED = False
             return 2
-        globals()["_DONE_RELOCATED_SKIP_TIDY"] = False
+        outcome._DONE_RELOCATED_SKIP_TIDY = False
         result = None
         pull_state = _pull_policy_state()
         machine_arg = getattr(args, "machine", None)
@@ -18477,41 +18831,41 @@ def _main_impl(argv, _main_t0=None):
                 result = _machine_preflight(args.machine)
         if result is None:
             result = args.func(args)
-        _skip_post_tidy = bool(
-            globals().pop("_DONE_RELOCATED_SKIP_TIDY", False))
+        _skip_post_tidy = bool(outcome._DONE_RELOCATED_SKIP_TIDY)
+        outcome._DONE_RELOCATED_SKIP_TIDY = False
         if isinstance(result, dict):
             _post_state_change(cmd, args, skip_tidy=_skip_post_tidy)
             print(json.dumps(result, ensure_ascii=False))
             _JSON_OUTPUT = False
-            _JSON_HANDLED = False
+            outcome._JSON_HANDLED = False
             return 0
         if isinstance(result, int) and result == 11:
-            if not _JSON_HANDLED:
+            if not outcome._JSON_HANDLED:
                 payload = _policy_payload()
                 dest = sys.stderr if cmd == "done" else sys.stdout
                 print(json.dumps(payload, ensure_ascii=False), file=dest)
-            policy_info = _POLICY_ERROR or {}
+            policy_info = outcome._POLICY_ERROR or {}
             if (policy_info.get("error_code") == "E_TRUST_AUTHORITY"
                     and policy_info.get("field") == "trust_write_lock"
-                    and _ERROR_DETAIL):
-                print(f"hao {cmd}: {_ERROR_DETAIL} (exit 11)",
+                    and outcome._ERROR_DETAIL):
+                print(f"hao {cmd}: {outcome._ERROR_DETAIL} (exit 11)",
                       file=sys.stderr)
             else:
-                print(f"hao {cmd}: policy_blocked (exit 11)",
-                      file=sys.stderr)
-            _POLICY_ERROR = None
-            _ERROR_DETAIL = None
+                print(f"hao {cmd}: policy_blocked (exit 11)", file=sys.stderr)
+            outcome._POLICY_ERROR = None
+            outcome._ERROR_DETAIL = None
             _JSON_OUTPUT = False
-            _JSON_HANDLED = False
+            outcome._JSON_HANDLED = False
             return 11
         if isinstance(result, int) and result:
             reason = _error_reason(cmd, result)
             always_json = cmd in ("ask", "wait", "release")
-            if ((always_json or (_JSON_OUTPUT and cmd in _JSON_COMMANDS))
-                    and not _JSON_HANDLED):
+            if ((always_json or (outcome._JSON_OUTPUT
+                                 and cmd in _JSON_COMMANDS))
+                    and not outcome._JSON_HANDLED):
                 dest = sys.stderr if cmd == "done" else sys.stdout
                 payload = {"ok": False, "error": reason, "exit": result}
-                meta = _PULL_ERROR_META if result == 8 else None
+                meta = outcome._PULL_ERROR_META if result == 8 else None
                 if (meta is None and result == 8 and cmd == "wait"
                         and reason in _PULL_WAIT_UNKNOWN_MESSAGES):
                     meta = {"error_code": _PULL_CONFIRM_UNKNOWN,
@@ -18520,55 +18874,58 @@ def _main_impl(argv, _main_t0=None):
                     payload["error"] = meta["hint"]
                     payload["error_code"] = meta["error_code"]
                     payload["hint"] = meta["hint"]
-                if cmd == "wait" and result == 4 and _WAIT_MISSING_DONE:
+                if (cmd == "wait" and result == 4
+                        and _MODULE_NS.get("_WAIT_MISSING_DONE")):
                     payload["suspected_missing_done"] = True
                 print(json.dumps(payload, ensure_ascii=False), file=dest)
             print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
-            _PULL_ERROR_META = None
+            outcome._PULL_ERROR_META = None
             _JSON_OUTPUT = False
-            _JSON_HANDLED = False
+            outcome._JSON_HANDLED = False
             return result
         _post_state_change(cmd, args, skip_tidy=_skip_post_tidy)
         _JSON_OUTPUT = False
-        _JSON_HANDLED = False
+        outcome._JSON_HANDLED = False
         return 0
     except _WaitBudgetExpired:
-        committed = globals().get("_WAIT_COMMITTED_RESULT")
+        committed = _MODULE_NS.get("_WAIT_COMMITTED_RESULT")
         if isinstance(committed, dict):
             try:
                 _post_state_change(cmd, args, skip_tidy=False)
             except Exception:
                 pass
-            if not _JSON_HANDLED:
+            if not outcome._JSON_HANDLED:
                 print(json.dumps(committed, ensure_ascii=False))
-            _ERROR_DETAIL = None
-            _POLICY_ERROR = None
-            _PULL_ERROR_META = None
+            outcome._ERROR_DETAIL = None
+            outcome._POLICY_ERROR = None
+            outcome._PULL_ERROR_META = None
             _JSON_OUTPUT = False
-            _JSON_HANDLED = False
+            outcome._JSON_HANDLED = False
             return 0
-        if not _ERROR_DETAIL:
-            _set_error(globals().get("_WAIT_DIAG") or "wait timed out")
-        reason = _ERROR_DETAIL or "wait timed out"
-        if not _JSON_HANDLED:
+        if not outcome._ERROR_DETAIL:
+            _set_error(_MODULE_NS.get("_WAIT_DIAG") or "wait timed out")
+        reason = outcome._ERROR_DETAIL or "wait timed out"
+        if not outcome._JSON_HANDLED:
             dest = sys.stderr if cmd == "done" else sys.stdout
             payload = {"ok": False, "error": reason, "exit": 4}
-            if cmd == "wait" and _WAIT_MISSING_DONE:
+            if (cmd == "wait"
+                    and _MODULE_NS.get("_WAIT_MISSING_DONE")):
                 payload["suspected_missing_done"] = True
             print(json.dumps(payload, ensure_ascii=False), file=dest)
         print(f"hao {cmd}: {reason} (exit 4)", file=sys.stderr)
-        _PULL_ERROR_META = None
+        outcome._PULL_ERROR_META = None
         _JSON_OUTPUT = False
-        _JSON_HANDLED = False
+        outcome._JSON_HANDLED = False
         return 4
     finally:
         _disarm_wait_alarm(_wait_alarm_old)
         if _wait_ctx_token is not None:
             _WAIT_BUDGET_END.reset(_wait_ctx_token)
-        globals()["_WAIT_COMMITTED_RESULT"] = None
-        _PULL_ERROR_META = None
+        outcome._PULL_ERROR_META = None
         if entry_token is not None:
             _TRUST_CALLER_ENTRY.reset(entry_token)
+        _COMMAND_SCOPE_ACTIVE.reset(command_tok)
+        _ACTIVE_OUTCOME.reset(outcome_tok)
 
 if __name__ == "__main__":
     raise SystemExit(main())
