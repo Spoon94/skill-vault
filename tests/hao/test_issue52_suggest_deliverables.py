@@ -367,6 +367,29 @@ class SuggestConsecutiveNegationTests(SuggestCase):
         self.assertIn("故障处置", need["task_card"].get("objective"))
         self.assertIn("也需要做", need["task_card"].get("objective"))
 
+    def test_parallel_first_prohibition_object_containing_negation_stem(self):
+        cases = [
+            ("撰写文案不能提及服务不可用也不要发布", "撰写文案",
+             ["不能提及服务不可用", "也不要发布"]),
+            ("复盘服务不可用的原因也不要改配置", "复盘服务不可用的原因",
+             ["也不要改配置"]),
+            ("撰写文档不能引用不可靠的来源也不要省略引用", "撰写文档",
+             ["不能引用不可靠的来源", "也不要省略引用"]),
+        ]
+        tc = hao._load_module("hao_taskcard", "taskcard.py")
+        for task, objective, constraints in cases:
+            with self.subTest(task=task):
+                out = self._offline(task, task_card=True)
+                self.assertEqual(out.get("constraints"), constraints)
+                card = out.get("task_card")
+                self.assertEqual(card.get("objective"), objective)
+                self.assertEqual(card.get("constraints"), constraints)
+                tc.parse_task_spec(card)
+                if task.startswith("撰写文案"):
+                    self.assertEqual(
+                        [r.get("role") for r in out.get("roles", [])][0],
+                        "copywriter")
+
     def test_conjunction_combination_keeps_also_and_positive_domains(self):
         for task in ("撰写文案但也禁止发布", "撰写文案同时也禁止发布"):
             with self.subTest(task=task):
