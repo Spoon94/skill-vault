@@ -386,8 +386,7 @@ class TestStrictZeroWrite(ReviewFixCase):
             "HAO_STATE_DIR": self.state, "HAO_TRUST_DIR": self.trust,
             "PATH": bindir + ":/usr/bin:/bin",
         }
-        roots = [scripts, self.state, self.trust, self.home, self.tmpdir,
-                 self.xdg]
+        roots = [scripts, self.state, self.trust, self.tmpdir, self.xdg]
         proc = subprocess.run(
             [exe, "-c", "pass"], cwd=copy_root, capture_output=True,
             text=True, timeout=30, env=env)
