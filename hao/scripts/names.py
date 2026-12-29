@@ -574,6 +574,17 @@ def _match_zh_head(text, i, hi):
     }
 
 
+def _match_turn_head(text, j, hi):
+    head = _match_zh_head(text, j, hi)
+    if head is not None:
+        return head
+    match = _EN_NEG_BODY.match(text, j, hi)
+    if match is None:
+        return None
+    return {"start": j, "head_end": match.end(), "k": "__en__",
+            "has_also": False}
+
+
 def _match_turn(text, i, hi, lo):
     if i > lo and text[i - 1] == "不" and text.startswith("但", i):
         return None
@@ -586,12 +597,12 @@ def _match_turn(text, i, hi, lo):
         j = _skip_ws(text, i + tlen, hi)
         if j >= hi:
             return None
-        return (tlen, j, _match_zh_head(text, j, hi))
+        return (tlen, j, _match_turn_head(text, j, hi))
     if i + 2 <= hi and text.startswith("同时", i):
         j = _skip_ws(text, i + 2, hi)
         if j >= hi:
             return None
-        head = _match_zh_head(text, j, hi)
+        head = _match_turn_head(text, j, hi)
         if head is None:
             return None
         return (2, j, head)
