@@ -185,8 +185,17 @@ class Store(_GetterGroup):
     def load_module(self, name, filename):
         return self._resolve("_load_module")(name, filename)
 
+    def ledger(self):
+        return self.load_module("hao_ledger", "ledger.py")
+
+    def receipt(self):
+        return self.load_module("hao_receipt", "receipt.py")
+
     def pull_module(self):
         return self._resolve("_pull_module")()
+
+    def pull(self):
+        return self.pull_module()
 
     def trust_mutation_lock(self):
         return self._resolve("_trust_mutation_lock")()
