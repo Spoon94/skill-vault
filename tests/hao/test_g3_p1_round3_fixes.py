@@ -404,5 +404,85 @@ class QueuedDispatchAfterCloseTests(unittest.TestCase):
             self.assertEqual(rec.get("delivery_state"), "registering")
 
 
+class RemoteReworkGateTests(_ClaimedPullCase):
+    def _claimed(self):
+        sid = self.ask()
+        self.stage(sid)
+        rc, out, err = self.f.o_wait(sid, timeout=10)
+        self.assertEqual(rc, 0, (rc, out, err))
+        self.assertEqual(self.f.o_record(sid)["status"], "consumed")
+        return sid
+
+    def _rework_files(self):
+        return sorted(str(p) for p in
+                      (Path(self.f.o_state) / ".reviews").rglob(
+                          "rework-*.json"))
+
+    def _rework(self, sid):
+        decision = {
+            "checks": [
+                {"id": "A1", "state": "failed", "note": "missing rows"},
+                {"id": "A2", "state": "verified", "evidence_ref": "net"}],
+            "reason": "redo rows",
+        }
+        calls = []
+        orig_snapshot = RP.hao._read_input_snapshot
+
+        def snapshot(*a, **k):
+            calls.append(1)
+            return orig_snapshot(*a, **k)
+        with mock.patch.object(RP.hao, "_read_input_snapshot",
+                               side_effect=snapshot), \
+                mock.patch.object(sys, "stdin",
+                                  io.StringIO(json.dumps(decision))):
+            rc, out, err = self.f.run_side(
+                "o", ["review", sid, "rework", "--json"])
+        return rc, out, err, calls
+
+    def test_removed_pairing_blocks_rework_before_screen_read(self):
+        sid = self._claimed()
+        before = self._rework_files()
+        (Path(self.f.o_domain) / "herdr-pull.json").unlink()
+        rc, out, err, calls = self._rework(sid)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(calls, [])
+        self.assertEqual(self._rework_files(), before)
+        self.assertEqual(self.f.o_record(sid)["status"], "consumed")
+
+    def test_changed_target_session_blocks_rework_before_screen_read(self):
+        sid = self._claimed()
+        before = self._rework_files()
+        for table in ("panes", "agents"):
+            obj = self.f.o_world[table][RP.M][RP.R_PANE]
+            obj["agent_session"]["value"] = "sess-r-changed"
+        self.f.save_worlds()
+        rc, out, err, calls = self._rework(sid)
+        self.assertEqual(rc, 11, (out, err))
+        self.assertEqual(calls, [])
+        self.assertEqual(self._rework_files(), before)
+        self.assertEqual(self.f.o_record(sid)["status"], "consumed")
+
+
+class UpdateAvailableStatusLineTests(unittest.TestCase):
+    def setUp(self):
+        self.pane_input = RP.hao._load_module("pane_input", "pane_input.py")
+
+    def test_update_available_for_draft_rejected_repeatedly(self):
+        text = "❯ \nUpdate available for the draft\n"
+        for _ in range(2):
+            got = self.pane_input.classify_visible_ansi(text)
+            self.assertIs(got.get("safe_to_send"), False, got)
+            self.assertIn(got.get("kind"), ("draft", "unknown"), got)
+
+    def test_real_update_status_lines_remain_safe(self):
+        for line in ("Update available",
+                     "Update available! 1.2.3 → 1.2.4",
+                     "Update available! Run: claude update"):
+            with self.subTest(line=line):
+                got = self.pane_input.classify_visible_ansi(
+                    line + "\n❯\n")
+                self.assertIs(got.get("safe_to_send"), True, got)
+
+
 if __name__ == "__main__":
     unittest.main()
