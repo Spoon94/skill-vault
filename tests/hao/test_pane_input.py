@@ -17,6 +17,22 @@ CODEX_PLACEHOLDER = (
 AGY_EMPTY = "\x1b[0m\x1b[38;5;12m>\x1b[0m"
 
 
+PI_BOX_P1 = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                       \n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n'
+PI_BOX_P3 = '\x1b[0m\x1b[38;2;255;85;85m───────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                      \n\x1b[0m\x1b[38;2;255;85;85m───────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n'
+PI_BOX_DRAFT = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7mdraft text\x1b[0m\n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n'
+PI_BOX_PROMPT = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7m>\x1b[0m               \n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n'
+PI_BOX_GREY = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;8mhidden gray\x1b[0m\n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n'
+PI_BOX_MISSING_TOP = '\x1b[0m\x1b[7m \x1b[0m                       \n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n'
+PI_BOX_MISSING_BOTTOM = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                       \n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n'
+PI_BOX_DOUBLE = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                       \n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                       \n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\n'
+PI_BOX_BAD_TAIL = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                       \n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\nWARNING: unknown overlay text\n'
+PI_BOX_APPROVAL = '\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[7m \x1b[0m                       \n\x1b[0m\x1b[38;2;255;85;85m────────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mwG:t1:p1\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164mpi\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m49.9M/1.3M\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▄44%\x1b[0m|...\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n'
+AGY_PLACEHOLDER = '\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;8mAuto mode: edits...\x1b[0m\n\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164magy\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m3.1M/355K\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▂17%\x1b[0m \x1b[0m\x1b[38;2;80;250;123m⏱0\x1b[0m\n'
+AGY_WHITE = '\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;15mAuto mode: edits...\x1b[0m\n\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164magy\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m3.1M/355K\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▂17%\x1b[0m \x1b[0m\x1b[38;2;80;250;123m⏱0\x1b[0m\n'
+AGY_SUFFIX = '\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;8mAuto mode: edits... my draft\x1b[0m\n\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164magy\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m3.1M/355K\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▂17%\x1b[0m \x1b[0m\x1b[38;2;80;250;123m⏱0\x1b[0m\n'
+AGY_OTHER = '\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;8msome other gray text\x1b[0m\n\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164magy\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m3.1M/355K\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▂17%\x1b[0m \x1b[0m\x1b[38;2;80;250;123m⏱0\x1b[0m\n'
+
+
 class TestPaneInputParser(unittest.TestCase):
     def test_parse_claude_empty_line(self):
         ok, lines = pane_input.parse_ansi_lines(CLAUDE_EMPTY)
@@ -150,6 +166,72 @@ class TestPaneInputHardening(unittest.TestCase):
                     "empty", True, "prompt_empty")
         self._check("❯\n", "empty", True, "prompt_empty",
                     agent_status="idle", agent_kind="claude")
+
+
+class TestRealFrontendSamples(unittest.TestCase):
+    def _check(self, text, **kw):
+        return pane_input.classify_visible_ansi(text, **kw)
+
+    def test_pi_empty_boxes_only_with_verified_pi_idle(self):
+        for sample in (PI_BOX_P1, PI_BOX_P3):
+            with self.subTest(sample=sample[:20]):
+                got = self._check(sample, agent_status="idle",
+                                  agent_kind="pi")
+                self.assertEqual(got, {"kind": "empty", "safe_to_send": True,
+                                       "reason": "prompt_empty"})
+                for kw in ({"agent_status": "idle"},
+                           {"agent_status": "idle", "agent_kind": "claude"},
+                           {"agent_status": "working", "agent_kind": "pi"},
+                           {"agent_kind": "pi"}):
+                    with self.subTest(kw=kw):
+                        bad = self._check(sample, **kw)
+                        self.assertIs(bad["safe_to_send"], False, bad)
+                        self.assertNotEqual(bad["kind"], "empty", bad)
+
+    def test_pi_box_draft_prompt_grey_and_malformed_rejected(self):
+        base = {"agent_status": "idle", "agent_kind": "pi"}
+        for sample, expect_kind in (
+                (PI_BOX_DRAFT, "draft"),
+                (PI_BOX_PROMPT, "draft"),
+                (PI_BOX_GREY, "unknown")):
+            with self.subTest(sample=sample[:20]):
+                got = self._check(sample, **base)
+                self.assertEqual(got["kind"], expect_kind, got)
+                self.assertIs(got["safe_to_send"], False, got)
+        for sample in (PI_BOX_MISSING_TOP, PI_BOX_MISSING_BOTTOM,
+                       PI_BOX_DOUBLE, PI_BOX_BAD_TAIL):
+            with self.subTest(sample=sample[:20]):
+                got = self._check(sample, **base)
+                self.assertEqual(got["kind"], "unknown", got)
+                self.assertIs(got["safe_to_send"], False, got)
+        blocked = self._check(PI_BOX_P1, agent_status="blocked",
+                              agent_kind="pi")
+        self.assertEqual(blocked["kind"], "approval")
+        self.assertIs(blocked["safe_to_send"], False)
+        modal = self._check(PI_BOX_APPROVAL, **base)
+        self.assertEqual(modal["kind"], "approval", modal)
+        self.assertIs(modal["safe_to_send"], False)
+
+    def test_agy_real_placeholder_styles_and_suffix_rejected(self):
+        got = self._check(AGY_PLACEHOLDER, agent_status="idle",
+                          agent_kind="agy")
+        self.assertEqual(got, {"kind": "placeholder",
+                               "safe_to_send": True,
+                               "reason": "prompt_placeholder"})
+        none_kind = self._check(AGY_PLACEHOLDER, agent_status="idle")
+        self.assertIs(none_kind["safe_to_send"], False, none_kind)
+        white = self._check(AGY_WHITE, agent_status="idle",
+                            agent_kind="agy")
+        self.assertEqual(white["kind"], "draft", white)
+        self.assertIs(white["safe_to_send"], False)
+        suffix = self._check(AGY_SUFFIX, agent_status="idle",
+                             agent_kind="agy")
+        self.assertEqual(suffix["kind"], "draft", suffix)
+        self.assertIs(suffix["safe_to_send"], False)
+        other = self._check(AGY_OTHER, agent_status="idle",
+                            agent_kind="agy")
+        self.assertIs(other["safe_to_send"], False, other)
+        self.assertIn(other["kind"], ("unknown", "draft"))
 
 
 if __name__ == "__main__":

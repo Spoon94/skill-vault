@@ -21,6 +21,7 @@ from hao_test_guard import install_offline_guard  # noqa: E402
 REAL_READ_INPUT_SNAPSHOT = hao._read_input_snapshot
 install_offline_guard(hao)
 import pane_input  # noqa: E402
+import test_pane_input as _PANE  # noqa: E402
 import test_task_review as _TR  # noqa: E402
 import test_egress as _EGRESS  # noqa: E402
 import test_boundary_routing as _BR  # noqa: E402
@@ -57,6 +58,7 @@ class InputGuardCase(unittest.TestCase):
         self.prompts = []
         self.prompt_reply = (0, "{}", "")
         self.agent_status = "idle"
+        self.agent_kind = "claude"
 
     def _fake_herdr(self, args, machine=None):
         a = list(args)
@@ -66,7 +68,8 @@ class InputGuardCase(unittest.TestCase):
                 "pane_id": a[2], "label": "", "workspace_id": "w2"}}}), ""
         if a[:2] == ["agent", "get"]:
             return 0, json.dumps({"result": {"agent": {
-                "agent": "claude", "agent_status": self.agent_status,
+                "agent": self.agent_kind,
+                "agent_status": self.agent_status,
                 "name": "buddy"}}}), ""
         if a[:2] == ["pane", "layout"]:
             pane = a[a.index("--pane") + 1] if "--pane" in a else a[-1]
@@ -622,3 +625,88 @@ class WakeGuardTests(_BR.BoundaryCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrontendInputGuardTests(InputGuardK1Case):
+    def _ask_meta(self, snapshots, agent_kind, agent_status="idle",
+                  argv=None):
+        self.agent_kind = agent_kind
+        self.agent_status = agent_status
+        return self._run_snapshots(
+            argv or ["ask", "w2:p9", "ordinary task text", "--json"],
+            snapshots)
+
+    def _fresh(self):
+        case = FrontendInputGuardTests("runTest")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.addCleanup(case.tearDown)
+        return case
+
+    def test_pi_empty_boxes_two_reads_one_prompt(self):
+        for sample in (_PANE.PI_BOX_P1, _PANE.PI_BOX_P3):
+            case = self._fresh()
+            with self.subTest(sample=sample[:20]):
+                rc, payload, out, err, reads = case._ask_meta(
+                    [sample], "pi", "idle")
+                self.assertEqual(rc, 0, (out, err))
+                self.assertGreaterEqual(len(reads), 2, reads)
+                self.assertEqual(len(case.prompts), 1)
+
+    def test_agy_placeholder_two_reads_one_prompt(self):
+        rc, payload, out, err, reads = self._ask_meta(
+            [_PANE.AGY_PLACEHOLDER], "agy", "idle")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertGreaterEqual(len(reads), 2, reads)
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_pi_text_only_two_reads_one_prompt(self):
+        rc, payload, out, err, reads = self._ask_meta(
+            [_PANE.PI_BOX_P1], "pi", "idle",
+            argv=["ask", "w2:p9", "ordinary task text", "--text-only",
+                  "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertGreaterEqual(len(reads), 2, reads)
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_pi_box_rejected_without_pi_kind(self):
+        rc, payload, out, err, reads = self._ask_meta(
+            [_PANE.PI_BOX_P1], "claude", "idle")
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(payload.get("error"), "input_unverified")
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self._running_records(), [])
+
+    def test_pi_and_agy_initial_draft_or_approval_zero_records(self):
+        cases = [
+            (_PANE.PI_BOX_DRAFT, "pi", "idle", 6),
+            (_PANE.PI_BOX_APPROVAL, "pi", "idle", 5),
+            (_PANE.AGY_WHITE, "agy", "idle", 6),
+            (_PANE.AGY_SUFFIX, "agy", "idle", 6),
+        ]
+        for sample, kind, status, want_rc in cases:
+            case = self._fresh()
+            with self.subTest(kind=kind, want=want_rc):
+                rc, payload, out, err, reads = case._ask_meta(
+                    [sample], kind, status)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(case.prompts, [])
+                self.assertEqual(case._running_records(), [])
+
+    def test_pi_agy_toctou_second_read_draft_approval_failure(self):
+        cases = [
+            (_PANE.PI_BOX_P1, _PANE.PI_BOX_DRAFT, "pi", 6),
+            (_PANE.PI_BOX_P1, _PANE.PI_BOX_APPROVAL, "pi", 5),
+            (_PANE.PI_BOX_P1, (8, None), "pi", 8),
+            (_PANE.AGY_PLACEHOLDER, _PANE.AGY_SUFFIX, "agy", 6),
+            (_PANE.AGY_PLACEHOLDER, (8, None), "agy", 8),
+        ]
+        for first, second, kind, want_rc in cases:
+            case = self._fresh()
+            with self.subTest(kind=kind, want=want_rc):
+                rc, payload, out, err, reads = case._ask_meta(
+                    [first, second], kind, "idle")
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(len(reads), 2, reads)
+                self.assertEqual(case.prompts, [])
+                self.assertEqual(case._running_records(), [])
