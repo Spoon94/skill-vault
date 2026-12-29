@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sys
+import subprocess
 import types
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -349,6 +350,173 @@ class TestHaoContextWiring(unittest.TestCase):
         self.assertNotIn("getattr(globals", hao_src)
         self.assertNotIn("globals()[name]", hao_src)
 
+
+
+
+def _load_fresh_hao():
+    loader = SourceFileLoader("hao_wait_guards_fresh", HAO_PATH)
+    mod = types.ModuleType(loader.name)
+    mod.__file__ = HAO_PATH
+    loader.exec_module(mod)
+    return mod
+
+
+def _wait_json(hao, pane="w2:p9", timeout=10):
+    out = io.StringIO()
+    err = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = hao.main(["wait", pane, "aabbccddeeff",
+                       "--timeout", str(timeout), "--json"])
+    return rc, json.loads(out.getvalue())
+
+
+class TestWaitOutcomeGuards(unittest.TestCase):
+    def _prepare_hao(self):
+        hao = _load_fresh_hao()
+        fake_time = SimpleNamespace(monotonic=lambda: 100.0,
+                                    time=lambda: 100.0,
+                                    sleep=lambda _s: (_ for _ in ()).throw(
+                                        AssertionError("unexpected sleep")))
+        patches = [
+            mock.patch.object(hao, "time", fake_time),
+            mock.patch.object(hao, "_arm_wait_alarm", lambda end: None),
+            mock.patch.object(hao, "_pull_policy_state", lambda: "absent"),
+            mock.patch.object(hao, "_capture_trust_caller_entry",
+                              lambda *a: None),
+            mock.patch.object(hao, "_explicit_name_local_precheck",
+                              lambda *a: None),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return hao
+
+    def test_committed_result_survives_pre_output_timeout_once(self):
+        hao = self._prepare_hao()
+        hao.run_herdr = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("unexpected herdr"))
+        waiting = hao._waiting_mod()
+        payload = {"status": "done", "synthetic": True}
+        events = []
+
+        def claim(ctx, *args, **kwargs):
+            ctx.set_global("_WAIT_COMMITTED_RESULT", payload)
+            events.append("committed")
+            return payload
+
+        def late_once(cmd, args, **kwargs):
+            self.assertEqual(cmd, "wait")
+            self.assertEqual(events, ["committed"])
+            events.append("before_output")
+            hao._post_state_change = lambda *a, **kw: None
+            raise hao._WaitBudgetExpired()
+
+        with mock.patch.object(waiting, "cmd_wait", claim), \
+                mock.patch.object(hao, "_post_state_change", late_once):
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                rc = hao.main(["wait", "w2:p9", "aabbccddeeff",
+                               "--timeout", "10", "--json"])
+        self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
+        self.assertEqual(json.loads(out.getvalue()), payload)
+        self.assertEqual(events, ["committed", "before_output"])
+
+    def test_pull_send_receives_single_call_herdr_deadline(self):
+        hao = self._prepare_hao()
+        waiting = hao._waiting_mod()
+        pull = hao._pull_module()
+        pull.time = hao.time
+        fake_signal = SimpleNamespace(
+            SIGTERM=15, SIGHUP=1, getsignal=lambda sig: None,
+            signal=lambda sig, handler: None)
+        observed = {}
+
+        class Process:
+            returncode = 0
+
+            def __init__(self, argv, **kwargs):
+                observed["argv"] = argv
+
+            def communicate(self, timeout):
+                observed["timeout"] = timeout
+                return "synthetic", ""
+
+            def poll(self):
+                return self.returncode
+
+        def transport(ctx, machine, entry, req, timeout, deadline):
+            observed["step_end"] = deadline
+            observed["call_end"] = hao._HERDR_CALL_DEADLINE.get()
+            rc, text, err = ctx.run_herdr(
+                ["pane", "read", "synthetic"], machine)
+            self.assertEqual((rc, text, err), (0, "synthetic", ""))
+            return {"status": "done"}
+
+        def probe(ctx, *args, **kwargs):
+            self.assertEqual(hao.time.monotonic(), 100.0)
+            self.assertEqual(hao._WAIT_BUDGET_END.get(), 119.0)
+            return pull._send(ctx, "stub", {}, {}, 5.0)
+
+        with mock.patch.object(hao, "signal", fake_signal), \
+                mock.patch.object(waiting, "cmd_wait", probe), \
+                mock.patch.object(pull, "_send_with_deadline", transport), \
+                mock.patch.object(subprocess, "Popen", Process):
+            rc, data = _wait_json(hao, timeout=19)
+        self.assertEqual(rc, 0)
+        self.assertEqual(data, {"status": "done"})
+        self.assertEqual(observed.get("step_end"), 105.0)
+        self.assertIsNone(observed.get("call_end"))
+        self.assertEqual(observed.get("timeout"), 5)
+        self.assertIsNone(hao._HERDR_CALL_DEADLINE.get())
+        self.assertIsNone(hao._WAIT_BUDGET_END.get())
+
+    def test_nested_main_and_direct_wait_diagnostics_stay_isolated(self):
+        hao = self._prepare_hao()
+        hao.run_herdr = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("unexpected herdr"))
+        waiting = hao._waiting_mod()
+        seen = {}
+
+        def inner_timeout(b, *args, **kwargs):
+            b.set_global("_WAIT_PANE", "B")
+            return waiting._wait_timeout(b, True, "idle", 2, True)
+
+        def outer_timeout(a, *args, **kwargs):
+            with mock.patch.object(waiting, "cmd_wait", inner_timeout):
+                seen["B_main"] = _wait_json(hao, "w2:p8", 2)
+            a.set_global("_WAIT_PANE", "A")
+            waiting._wait_timeout(a, False, "working", 10, True)
+            a._set_error(a._WAIT_DIAG)
+            return 4
+
+        with mock.patch.object(waiting, "cmd_wait", outer_timeout):
+            rc1, first = _wait_json(hao)
+        b_rc, b_json = seen["B_main"]
+        self.assertEqual((rc1, b_rc), (4, 4))
+        self.assertTrue(b_json.get("suspected_missing_done"))
+        self.assertIn("never observed working", first["error"])
+        self.assertNotIn("suspected_missing_done", first)
+        self.assertIsNone(getattr(hao, "_WAIT_DIAG", None))
+
+        def inner_deny(b, *args, **kwargs):
+            return b._policy_fail("E_ROUTE_DENIED")
+
+        def outer_policy(a, *args, **kwargs):
+            seen["before"] = a._POLICY_ERROR
+            with mock.patch.object(waiting, "cmd_wait", inner_deny):
+                seen["B_direct_rc"] = hao.cmd_wait(
+                    "B", "aabbccddeeff", 1)
+            seen["after"] = a._POLICY_ERROR
+            return 4
+
+        with mock.patch.object(waiting, "cmd_wait", outer_policy):
+            rc2, second = _wait_json(hao)
+        self.assertEqual((rc2, seen["B_direct_rc"]), (4, 11))
+        self.assertIsNone(seen["before"])
+        self.assertIsNone(seen["after"])
+        self.assertNotEqual(second.get("error"), "policy blocked")
 
 if __name__ == "__main__":
     unittest.main()
