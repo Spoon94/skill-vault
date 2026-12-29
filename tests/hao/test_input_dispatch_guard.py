@@ -1415,4 +1415,3 @@ class TestPiExtendedDispatch(unittest.TestCase):
                             self.assertEqual(rc, 0, (out, err))
                         else:
                             self.assertNotEqual(rc, 0, (out, err))
-
