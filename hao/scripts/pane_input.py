@@ -393,7 +393,7 @@ _PI_NEW_E_RE = re.compile(
     r"[A-Za-z][A-Za-z0-9]{0,15}(?:\.\.\.)?$")
 _PI_E_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,15}$")
 _PI_VERSION_TOKEN_RE = re.compile(
-    r"^[Vv][0-9]{1,3}(?:\.[0-9]{1,3}){1,2}$")
+    r"^[A-Zv][0-9]{1,3}(?:\.[0-9]{1,3}){1,2}$")
 _PI_DIGIT_WORD_RE = re.compile(r"^[0-9]{1,6}$")
 _PI_T_H = " \xa0"
 
@@ -468,7 +468,8 @@ def _pi_t_ok(slot):
         return False
     if slot == "pi":
         return True
-    if (len(slot) < 6 or slot[2] not in _PI_T_H or slot[3] != "·"
+    if (slot[:2] != "pi" or len(slot) < 6
+            or slot[2] not in _PI_T_H or slot[3] != "·"
             or slot[4] not in _PI_T_H):
         return False
     rest = slot[5:]
