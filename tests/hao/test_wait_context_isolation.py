@@ -427,7 +427,9 @@ class TestWaitOutcomeGuards(unittest.TestCase):
         hao = self._prepare_hao()
         waiting = hao._waiting_mod()
         pull = hao._pull_module()
-        pull.time = hao.time
+        time_patch = mock.patch.object(pull, "time", hao.time)
+        time_patch.start()
+        self.addCleanup(time_patch.stop)
         fake_signal = SimpleNamespace(
             SIGTERM=15, SIGHUP=1, getsignal=lambda sig: None,
             signal=lambda sig, handler: None)
