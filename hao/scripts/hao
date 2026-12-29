@@ -17916,6 +17916,15 @@ class _NamespaceCtx:
             raise AttributeError(f"disallowed global write: {name!r}")
         self._ns[name] = value
 
+    def _ledger(self):
+        return self._ns["_load_module"]("hao_ledger", "ledger.py")
+
+    def _receipt(self):
+        return self._ns["_load_module"]("hao_receipt", "receipt.py")
+
+    def _pull(self):
+        return self._ns["_pull_module"]()
+
 
 class _LegacyGlobalsMap:
     """Compatibility view only: dynamic reads of legacy hao globals."""
