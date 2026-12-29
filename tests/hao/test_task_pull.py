@@ -88,7 +88,7 @@ def child():
     def event(name):
         line = role + " " + name
         if w.get("trace_times"):
-            line += " %.6f" % time.monotonic()
+            line += " %.6f" % time.clock_gettime(time.CLOCK_MONOTONIC)
         with open(Path(root) / "events", "ab") as log:
             log.write((line + "\n").encode())
         if name == "blocked":
@@ -109,7 +109,8 @@ def child():
         a = list(args)
         op = tuple(a[:2])
         if machine is None or (role == "o" and machine == RP.M):
-            if op in {("pane", "get"), ("agent", "get"), ("pane", "layout")} or (
+            if op in {("pane", "get"), ("agent", "get"), ("pane", "layout"),
+                      ("pane", "process-info")} or (
                     role == "o" and op in {("machine", "list"), ("machine", "status"),
                                             ("agent", "list"), ("pane", "list")}):
                 if (role == "o" and op == ("pane", "get")
@@ -123,6 +124,22 @@ def child():
                                 if "--pane" in a else None)
                     if pane_arg == ADAPTER:
                         slow_hit("layout")
+                if role == "o" and op == ("pane", "process-info"):
+                    pane_arg = (a[a.index("--pane") + 1]
+                                if "--pane" in a and len(a) > a.index("--pane") + 1
+                                else None)
+                    if pane_arg == ADAPTER:
+                        pid = os.getpid()
+                        shell = os.getppid()
+                        return 0, json.dumps({"result": {"process_info": {
+                            "foreground_process_group_id": pid,
+                            "shell_pid": shell,
+                            "foreground_processes": [{
+                                "pid": pid, "name": "python3",
+                                "argv": [
+                                    "python3",
+                                    "/opt/hao-admin/restricted_pull_loop.py",
+                                    SCRIPT, ADAPTER]}]}}}), ""
                 return f._fake(side, a, machine)
         if role == "o" and machine == RP.M:
             if a[:3] == ["agent", "prompt", RP.R_PANE]:
@@ -181,6 +198,10 @@ def child():
                     reply = reply[:-6] + "AAAA\n"
                 screen = a[-1] + "\n" + reply
                 return 0, "{}", ""
+            if (a[:2] == ["pane", "read"] and len(a) > 2
+                    and a[2] != ADAPTER and "--source" in a
+                    and a[a.index("--source") + 1] == "visible"):
+                return 0, "\u276f\n", ""
             if a[:5] == ["pane", "read", ADAPTER, "--source", "recent-unwrapped"]:
                 slow_hit("readback")
                 event("read")
@@ -225,6 +246,8 @@ def child():
             result = pull.stage(vars(h), argv[1], Unreadable(), share=True)
         elif argv[0] == "@stage":
             result = pull.stage(h, argv[1], sys.stdin.buffer, share=argv[2] == "yes")
+        elif argv[0] == "@probe":
+            result = pull.probe(vars(h), RP.M, RP.R_PANE, timeout_s=2)
         else:
             result = pull.exchange(vars(h), RP.M, argv[0][1:], json.load(sys.stdin),
                                    timeout_s=2)

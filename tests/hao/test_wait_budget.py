@@ -127,8 +127,8 @@ class WaitBudgetCase(unittest.TestCase):
                 if line.startswith("o run ")]
 
     def wait_for_event_time(self, prefix, timeout=5.0):
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        end = time.clock_gettime(time.CLOCK_MONOTONIC) + timeout
+        while time.clock_gettime(time.CLOCK_MONOTONIC) < end:
             for line in self.event_lines():
                 if line.startswith(prefix):
                     return float(line.split()[-1])
@@ -303,7 +303,7 @@ class WaitBudgetCase(unittest.TestCase):
         events = self.events_path()
         events.unlink(missing_ok=True)
         result = self.wait_long_outer(sid, 25, expected=8)
-        returned = time.monotonic()
+        returned = time.clock_gettime(time.CLOCK_MONOTONIC)
         self.assertNotIn("summary", json.dumps(result))
         self.assertEqual(self.bytes_of(sid), before)
         self.assertEqual(self.record(sid)["status"], "running")
@@ -399,7 +399,7 @@ class WaitBudgetCase(unittest.TestCase):
         proc = pull.invoke(
             self.f, "o", ["wait", RP.R_PANE, sid, "--machine", RP.M,
                           "--timeout", "3", "--json"], b"")
-        returned = time.monotonic()
+        returned = time.clock_gettime(time.CLOCK_MONOTONIC)
         self.assertEqual(proc.returncode, 4, (proc.stdout, proc.stderr))
         lines = events.read_text(encoding="utf-8").splitlines()
         self.assertTrue(any(line.startswith("o main-start ")
@@ -550,7 +550,7 @@ class WaitBudgetCase(unittest.TestCase):
         self.trace_on()
         self.set_slow("auth", 1.1, once=True)
         result = self.wait(sid, 1, expected=4)
-        returned = time.monotonic()
+        returned = time.clock_gettime(time.CLOCK_MONOTONIC)
         self.assertNotIn("summary", json.dumps(result))
         self.assertEqual(self.bytes_of(sid), before)
         self.assertEqual(self.record(sid)["status"], "running")
@@ -573,7 +573,7 @@ class WaitBudgetCase(unittest.TestCase):
                 thread, box = self.start_wait_thread(sid_a, 12)
                 first_ts = self.wait_for_event_time("o op fetch ")
                 target = first_ts + 5.2
-                while time.monotonic() < target:
+                while time.clock_gettime(time.CLOCK_MONOTONIC) < target:
                     time.sleep(0.01)
                 self.assertTrue(thread.is_alive())
                 rec = self.record(sid_a)
@@ -619,7 +619,7 @@ class WaitBudgetCase(unittest.TestCase):
         self.f.o_world["hang_readback"] = True
         self.f.save_worlds()
         result = self.wait_long_outer(sid_a, 25, expected=8)
-        returned = time.monotonic()
+        returned = time.clock_gettime(time.CLOCK_MONOTONIC)
         self.assertNotIn("summary", json.dumps(result))
         lines = self.event_lines()
         runs = self.run_times(lines)

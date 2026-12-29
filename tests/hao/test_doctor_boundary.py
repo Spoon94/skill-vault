@@ -501,6 +501,8 @@ class TestDoctorBoundary(DoctorBoundaryCase):
         rec_path = os.path.join(self.state, "aaaaaaaaaaaa.json")
         with open(rec_path, "w", encoding="utf-8") as fh:
             json.dump(old, fh)
+        with open(rec_path, "rb") as fh:
+            before_bytes = fh.read()
         rc, data, _err = self.json_doctor(trusted_world())
         self.assertEqual(rc, 0)
         self.assertEqual(data["boundary"]["state"], "valid")
@@ -509,6 +511,12 @@ class TestDoctorBoundary(DoctorBoundaryCase):
             self.state, ".boundary.lock")))
         rc, data2, _err = self.json_doctor(
             trusted_world(), ("doctor", "--json"))
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(rec_path))
+        with open(rec_path, "rb") as fh:
+            self.assertEqual(fh.read(), before_bytes)
+        rc, _out, _err = self.run_doctor(
+            trusted_world(), ["clean", "--ttl", "0", "--json"])
         self.assertEqual(rc, 0)
         self.assertFalse(os.path.exists(rec_path))
 

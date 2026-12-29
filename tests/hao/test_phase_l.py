@@ -182,20 +182,53 @@ class TestL1Clean(unittest.TestCase):
 
 
 class TestL2Doctor(unittest.TestCase):
-    def test_doctor_runs_cleanup_and_reports_ledger(self):
+    def test_doctor_is_read_only_and_reports_ledger(self):
         with tempfile.TemporaryDirectory() as d:
-            os.makedirs(os.path.join(d, "hao", "tasks"))
-            os.environ["HAO_STATE_DIR"] = os.path.join(d, "hao", "tasks")
+            state = os.path.join(d, "hao", "tasks")
+            os.makedirs(state)
+            os.environ["HAO_STATE_DIR"] = state
             try:
                 make_record("bbbb11112222", "done", 90000)
+
+                def snapshot():
+                    names = sorted(os.listdir(state))
+                    data = {}
+                    for name in names:
+                        with open(os.path.join(state, name), "rb") as fh:
+                            data[name] = fh.read()
+                    return names, data
+
+                before = snapshot()
                 run = SimpleNamespace(returncode=0, stdout="ok", stderr="")
                 with mock.patch.object(hao.subprocess, "run", return_value=run):
                     rc, out, _ = run_cli(["doctor", "--json"],
-                                         {"HAO_STATE_DIR": os.path.join(d, "hao", "tasks"), "HERDR_ENV": "1"})
+                                         {"HAO_STATE_DIR": state,
+                                          "HERDR_ENV": "1"})
                 data = json.loads(out)
                 self.assertEqual(rc, 0)
-                ledger = next(c for c in data["checks"] if c["name"] == "ledger")
-                self.assertEqual(ledger["removed"], 1)
+                ledger = next(c for c in data["checks"]
+                              if c["name"] == "ledger")
+                self.assertEqual(ledger["removed"], 0)
+                self.assertEqual(ledger["kept"], 0)
+                self.assertEqual(snapshot(), before)
+                rec = Ledger().get("bbbb11112222")
+                self.assertIsNotNone(rec)
+                self.assertEqual(rec["status"], "done")
+            finally:
+                os.environ.pop("HAO_STATE_DIR", None)
+
+    def test_clean_ttl_zero_removes_aged_done_and_reports_removed(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "hao", "tasks")
+            os.makedirs(state)
+            os.environ["HAO_STATE_DIR"] = state
+            try:
+                make_record("bbbb11112222", "done", 90000)
+                rc, out, _ = run_cli(["clean", "--ttl", "0", "--json"],
+                                     {"HAO_STATE_DIR": state,
+                                      "HERDR_ENV": "1"})
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(out)["removed"], 1)
                 self.assertIsNone(Ledger().get("bbbb11112222"))
             finally:
                 os.environ.pop("HAO_STATE_DIR", None)

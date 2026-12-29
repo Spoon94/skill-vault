@@ -177,8 +177,9 @@ class TestC2CancelledRetention(unittest.TestCase):
         Ledger().cancel(self.sid)
         with mock.patch.object(hao, "run_herdr",
                                side_effect=state_stub("idle")):
-            rc, _out, _err = run_cli(["clean", "--json"], self.env)
+            rc, out, _err = run_cli(["clean", "--json"], self.env)
         self.assertEqual(rc, 0)
+        self.assertGreaterEqual(json.loads(out)["removed"], 1)
         self.assertIsNone(Ledger().get(self.sid))
 
     def test_clean_removes_cancelled_even_while_target_working(self):
@@ -215,18 +216,35 @@ class TestC2CancelledRetention(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(Ledger().get(self.sid)["status"], "cancelled")
 
-    def test_doctor_removes_cancelled_when_target_not_working(self):
+    def test_doctor_keeps_cancelled_without_writing(self):
         Ledger().write_running(self.sid, target="w2:p9")
         Ledger().cancel(self.sid)
+
+        def snapshot():
+            names = sorted(os.listdir(self.state))
+            data = {}
+            for name in names:
+                with open(os.path.join(self.state, name), "rb") as fh:
+                    data[name] = fh.read()
+            return names, data
+
+        before = snapshot()
         run = types.SimpleNamespace(returncode=0, stdout="ok", stderr="")
         with mock.patch.object(hao, "run_herdr",
                                side_effect=state_stub("idle")), \
                 mock.patch.object(hao.subprocess, "run", return_value=run):
-            rc, _out, _err = run_cli(
+            rc, out, _err = run_cli(
                 ["doctor", "--json"], {"HAO_STATE_DIR": self.state,
                                        "HERDR_ENV": "1"})
         self.assertEqual(rc, 0)
-        self.assertIsNone(Ledger().get(self.sid))
+        rec = Ledger().get(self.sid)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["status"], "cancelled")
+        self.assertEqual(snapshot(), before)
+        ledger = next(c for c in json.loads(out)["checks"]
+                      if c["name"] == "ledger")
+        self.assertEqual(ledger["removed"], 0)
+        self.assertEqual(ledger["kept"], 0)
 
     def test_clean_dry_run_keeps_cancelled(self):
         Ledger().write_running(self.sid, target="w2:p9")

@@ -6,13 +6,18 @@ import math
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 from functools import wraps
 from types import SimpleNamespace
 
-_OPS = {"register", "status", "fetch", "ack", "cancel"}
-_READ_ONLY_OPS = {"status", "fetch"}
+_OPS = {"register", "status", "fetch", "ack", "cancel", "ping"}
+_READ_ONLY_OPS = {"status", "fetch", "ping"}
+_PING_RESULT_KEYS = frozenset({
+    "ok", "op", "receiver", "domain_id", "adapter", "terminal",
+    "target_allowed", "executor_only", "loop_pid", "pending_count",
+})
 _STATES = {"registered", "ready", "acked", "cancelled"}
 _TARGET = {"target_label", "target_agent_name", "target_session_digest",
            "target_terminal_id"}
@@ -480,9 +485,140 @@ def _seat_free(led, rc, directory, target):
             raise PullError(6)
 
 
+def _ping_target_live(h, target):
+    _check(_name(target))
+    ret, raw, _ = h.run_herdr(["pane", "get", target], None)
+    _check(ret == 0)
+    try:
+        pane = _modules(h)[1]._strict_json_loads(raw)["result"]["pane"]
+    except Exception:
+        raise PullError(11) from None
+    _check(isinstance(pane, dict) and pane.get("pane_id") == target
+           and pane.get("agent"))
+    rc2, raw2, _ = h.run_herdr(["agent", "get", target], None)
+    _check(rc2 == 0)
+    try:
+        agent = _modules(h)[1]._strict_json_loads(raw2)["result"]["agent"]
+    except Exception:
+        raise PullError(11) from None
+    _check(isinstance(agent, dict) and agent.get("name")
+           and agent.get("agent"))
+    pt, at = pane.get("terminal_id"), agent.get("terminal_id")
+    if pt is not None and at is not None:
+        _check(pt == at)
+
+
+def _ping_operate(h, led, rc, pinned):
+    directory = os.path.join(
+        led.trust_dir(), getattr(rc, "RECEIPTS_DIR", "receipts"))
+    pending = 0
+    if os.path.lexists(directory):
+        try:
+            st = os.lstat(directory)
+        except Exception:
+            raise PullError(11) from None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise PullError(11)
+        try:
+            names = os.listdir(directory)
+        except Exception:
+            raise PullError(11) from None
+        for name in names:
+            if name.startswith("."):
+                continue
+            if not re.fullmatch(r"[0-9a-f]{12}\.json", name):
+                continue
+            path = os.path.join(directory, name)
+            try:
+                fd = os.open(path, os.O_RDONLY
+                             | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    fst = os.fstat(fd)
+                    if (not stat.S_ISREG(fst.st_mode)
+                            or (hasattr(os, "geteuid")
+                                and fst.st_uid != os.geteuid())
+                            or fst.st_size > _LIMIT):
+                        raise PullError(11)
+                    raw = b""
+                    while len(raw) <= _LIMIT:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        raw += chunk
+                finally:
+                    os.close(fd)
+                if len(raw) > _LIMIT:
+                    raise PullError(11)
+                rec = rc._strict_json_loads(raw)
+            except PullError:
+                raise
+            except Exception:
+                raise PullError(11) from None
+            if not isinstance(rec, dict):
+                raise PullError(11)
+            if rec.get("status") in ("registered", "ready"):
+                pending = 1
+    ppid = os.getppid()
+    if type(ppid) is not int or ppid <= 0:
+        raise PullError(11)
+    return {
+        "ok": True, "op": "ping", "receiver": pinned["receiver"],
+        "domain_id": pinned["domain_id"], "adapter": pinned["adapter"],
+        "terminal": pinned["terminal"], "target_allowed": True,
+        "executor_only": True, "loop_pid": ppid,
+        "pending_count": pending,
+    }
+
+
+@_public
+def probe(h, machine, target_pane, timeout_s=5):
+    cfg = _config(h)
+    _check(cfg is not None and not cfg["executor_only"])
+    entry = cfg["remotes"][machine]
+    _check(_name(target_pane) and target_pane != entry["adapter_pane"]
+           and type(timeout_s) in (int, float)
+           and math.isfinite(timeout_s) and timeout_s > 0)
+    caller = h._caller_actor(strict=True, read_only=True)
+    if not (isinstance(caller, dict)
+            and caller.get("kind") == "trusted_coordinator"
+            and caller.get("binding") == "active"
+            and caller.get("grant_id")):
+        raise PullError(11, "E_TRUST_AUTHORITY")
+    timeout = min(timeout_s, 10)
+    req = dict(version=2, origin=cfg["self_peer"], receiver=entry["peer"],
+               machine=machine, op="ping", nonce=secrets.token_hex(16),
+               deadline=math.ceil(time.time() + timeout + 1),
+               data={"target_pane": target_pane},
+               adapter=entry["adapter_pane"],
+               terminal=entry["adapter_terminal_id"])
+    result = _send(h, machine, entry, req, timeout)
+    if (isinstance(result, dict)
+            and set(result) == {"ok", "exit"}
+            and result.get("ok") is False and result.get("exit") == 11):
+        raise PullError(11, definite=True)
+    _check(isinstance(result, dict)
+           and set(result) == _PING_RESULT_KEYS
+           and result.get("ok") is True and result.get("op") == "ping"
+           and result.get("receiver") == entry["peer"]
+           and isinstance(result.get("domain_id"), str)
+           and _hex(result["domain_id"], 32)
+           and result.get("adapter") == entry["adapter_pane"]
+           and result.get("terminal") == entry["adapter_terminal_id"]
+           and result.get("target_allowed") is True
+           and result.get("executor_only") is True
+           and type(result.get("loop_pid")) is int
+           and result["loop_pid"] > 0
+           and type(result.get("pending_count")) is int
+           and result["pending_count"] in (0, 1)
+           and time.time() < req["deadline"])
+    return result
+
+
 def _operate(h, req, pinned):
     led, rc = _modules(h)
     data, op = req["data"], req["op"]
+    if op == "ping":
+        return _ping_operate(h, led, rc, pinned)
     extra = {"expected_process"} if op in ("ack", "cancel") else set()
     if op == "register":
         _check(set(data) == (_ID | _TARGET))
@@ -552,14 +688,28 @@ def _handle(h, frame):
            and req["terminal"] == entry["adapter_terminal_id"]
            and _hex(req["nonce"], 32) and type(req["deadline"]) is int)
     _check(time.time() < req["deadline"])
-    _check(isinstance(req["data"], dict) and _hex(req["data"].get("ref"), 32))
-    _adapter(h, entry, None, req["data"]["target_pane"])
-    try:
-        result = _operate(h, req, _binding(h, cfg, entry, req["origin"]))
-    except PullError as exc:
-        result = dict(ok=False, exit=exc.exit_code)
-        if exc.code == "E_TASK_READY" and exc.exit_code == 11:
-            result["reason"] = "ready"
+    if req["op"] == "ping":
+        try:
+            data = req["data"]
+            _check(isinstance(data, dict) and set(data) == {"target_pane"}
+                   and _name(data["target_pane"])
+                   and data["target_pane"] in entry["targets"])
+            _adapter(h, entry, None, data["target_pane"])
+            _ping_target_live(h, data["target_pane"])
+            result = _operate(h, req,
+                              _binding(h, cfg, entry, req["origin"]))
+        except PullError:
+            result = {"ok": False, "exit": 11}
+    else:
+        _check(isinstance(req["data"], dict)
+               and _hex(req["data"].get("ref"), 32))
+        _adapter(h, entry, None, req["data"]["target_pane"])
+        try:
+            result = _operate(h, req, _binding(h, cfg, entry, req["origin"]))
+        except PullError as exc:
+            result = dict(ok=False, exit=exc.exit_code)
+            if exc.code == "E_TASK_READY" and exc.exit_code == 11:
+                result["reason"] = "ready"
     response = dict(request_hash=hashlib.sha256(frame.encode()).hexdigest(), result=result)
     return _PREFIX + req["nonce"] + ":" + _pack(response)
 
@@ -599,8 +749,16 @@ def _send_deadline_error(read_only, unsent):
 
 
 def _send(h, machine, entry, req, timeout):
-    led, rc = _modules(h)
     deadline = time.monotonic() + timeout
+    scope = getattr(h, "_herdr_call_deadline_scope", None)
+    if callable(scope):
+        with scope(deadline):
+            return _send_with_deadline(h, machine, entry, req, timeout, deadline)
+    return _send_with_deadline(h, machine, entry, req, timeout, deadline)
+
+
+def _send_with_deadline(h, machine, entry, req, timeout, deadline):
+    led, rc = _modules(h)
     attempted = False
     read_only = req.get("op") in _READ_ONLY_OPS
     try:
@@ -611,34 +769,68 @@ def _send(h, machine, entry, req, timeout):
         with rc._registry_lock(led.trust_dir(), ".pull-transport", timeout):
             if time.monotonic() >= deadline:
                 _send_deadline_error(read_only, True)
-            _adapter(h, entry, machine, req["data"]["target_pane"])
+            try:
+                _adapter(h, entry, machine, req["data"]["target_pane"])
+            except PullError:
+                if time.monotonic() >= deadline:
+                    _send_deadline_error(read_only, True)
+                raise
             if time.monotonic() >= deadline:
                 _send_deadline_error(read_only, True)
-            read_lines = _adapter_read_lines(h, entry, machine)
+            try:
+                read_lines = _adapter_read_lines(h, entry, machine)
+            except PullError:
+                if time.monotonic() >= deadline:
+                    _send_deadline_error(read_only, True)
+                raise
             if time.monotonic() >= deadline:
                 _send_deadline_error(read_only, True)
             attempted = True
+            pause = getattr(h, "_pause_wait_alarm", None)
+            resume = getattr(h, "_resume_wait_alarm", None)
             try:
                 ret, _, _ = h.run_herdr(["pane", "run", pane, command], machine)
+                if ret != 0 and time.monotonic() >= deadline:
+                    _send_deadline_error(read_only, False)
                 _check(ret == 0)
-                while time.monotonic() < deadline:
-                    read_lines = _adapter_read_lines(h, entry, machine)
-                    ret, text, _ = h.run_herdr(["pane", "read", pane, "--source",
-                                                "recent-unwrapped", "--lines",
-                                                str(read_lines)], machine)
-                    _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
-                    lines = [line for line in text.splitlines() if line.startswith(prefix)]
-                    if lines:
-                        _check(len(lines) == 1)
-                        reply = lines[0][len(prefix):]
-                        obj = _unpack(rc, reply)
-                        _check(set(obj) == {"request_hash", "result"}
-                               and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest())
-                        if (time.monotonic() >= deadline
-                                or time.time() >= req["deadline"]):
+                alarm_token = None
+                if callable(pause):
+                    try:
+                        alarm_token = pause()
+                    except Exception:
+                        alarm_token = None
+                try:
+                    while time.monotonic() < deadline:
+                        try:
+                            read_lines = _adapter_read_lines(h, entry, machine)
+                        except PullError:
+                            if time.monotonic() >= deadline:
+                                _send_deadline_error(read_only, False)
+                            raise
+                        ret, text, _ = h.run_herdr(["pane", "read", pane, "--source",
+                                                    "recent-unwrapped", "--lines",
+                                                    str(read_lines)], machine)
+                        if ret != 0 and time.monotonic() >= deadline:
                             _send_deadline_error(read_only, False)
-                        return obj["result"]
-                    time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                        _check(ret == 0 and isinstance(text, str) and len(text) <= _LIMIT * 2)
+                        lines = [line for line in text.splitlines() if line.startswith(prefix)]
+                        if lines:
+                            _check(len(lines) == 1)
+                            reply = lines[0][len(prefix):]
+                            obj = _unpack(rc, reply)
+                            _check(set(obj) == {"request_hash", "result"}
+                                   and obj["request_hash"] == hashlib.sha256(frame.encode()).hexdigest())
+                            if (time.monotonic() >= deadline
+                                    or time.time() >= req["deadline"]):
+                                _send_deadline_error(read_only, False)
+                            return obj["result"]
+                        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                finally:
+                    if callable(resume):
+                        try:
+                            resume(alarm_token)
+                        except Exception:
+                            pass
             except PullError as exc:
                 if exc.code == "E_WAIT_TIMEOUT":
                     raise
@@ -662,7 +854,6 @@ def _send(h, machine, entry, req, timeout):
             raise PullError(8) from None
         raise PullError(11, "E_CHANNEL_DENIED", unsent=True) from None
     raise PullError(8, unsent=not attempted)
-
 
 @_public
 def exchange(h, machine, op, rec, timeout_s=5, require_anchor=False):
