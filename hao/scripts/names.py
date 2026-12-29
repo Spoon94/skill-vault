@@ -469,84 +469,272 @@ def dedup_keywords(seq):
 _ZH_NEG_STEMS = ("禁止", "严禁", "不得", "不要", "不可", "不能", "不做",
                  "勿", "切勿", "无需", "避免")
 _ZH_NEG_STEM_RX = "|".join(_ZH_NEG_STEMS)
-_ZH_NEG = re.compile(
-    r"^(?:但也|同时也|也|但|但是|不过|且|并|请|务必|同时|另外)?"
-    r"(?:" + _ZH_NEG_STEM_RX + r")")
+_ZH_NEG_STEM_SORTED = tuple(
+    sorted(_ZH_NEG_STEMS, key=lambda stem: (-len(stem), stem)))
+_ZH_NEG_PREFIX_A = ("另外", "且", "并")
+_ZH_NEG_POLITE = ("请务必", "务必", "请")
+_ZH_DESC_WORDS = (
+    "不可用", "不可靠", "不可逆", "不可及", "不可比", "不可测",
+    "不可见", "不可信", "不可达", "不可控", "不可变", "不得不",
+    "未授权", "未公开", "不确定",
+)
+_ZH_DESC_SORTED = tuple(
+    sorted(_ZH_DESC_WORDS, key=lambda word: (-len(word), word)))
+_ZH_V_ACTIONS = tuple(sorted({
+    "发布", "上线", "延期", "外传", "提及", "提", "引用", "使用", "省略",
+    "修改", "改", "删除", "删", "执行", "运行", "部署", "发送", "提交",
+    "公开", "透露", "转发", "安装", "登录", "覆盖", "清空", "做", "处置",
+    "访问", "写入", "输出",
+}, key=lambda word: (-len(word), word)))
+_ZH_TURNS = ("但是", "不过", "但")
 _EN_NEG = re.compile(
     r"^(?:and\s+|but\s+)?(?:do\s+not|don't|must\s+not|mustn't|"
     r"never|avoid)\b", re.I)
-_INLINE_TURN = re.compile(
-    r"(?:但|同时)(?=也?(?:" + _ZH_NEG_STEM_RX + r"))|"
+_EN_NEG_BODY = re.compile(
+    r"(?<![A-Za-z0-9_])(?:do\s+not|don't|must\s+not|mustn't|"
+    r"never|avoid)\b", re.I)
+_EN_NEG_SENT = re.compile(
+    r"(?<![A-Za-z0-9_])(?:and\s+|but\s+)?(?:do\s+not|don't|"
+    r"must\s+not|mustn't|never|avoid)\b", re.I)
+_EN_TURN = re.compile(
     r"\s+(?:but|and)\s+(?=(?:do\s+not|don't|must\s+not|mustn't|"
     r"never|avoid)\b)", re.I)
-_ZH_INLINE_ALSO = re.compile(r"也(?=(?:" + _ZH_NEG_STEM_RX + r"))")
+_ZH_NEG = re.compile(
+    r"^(?:(?:且|并|另外)?(?:也)?(?:请务必|务必|请)?)"
+    r"(?:" + _ZH_NEG_STEM_RX + r")")
+_ZH_INLINE_ALSO = re.compile(
+    r"也(?=(?:请务必|务必|请)?(?:" + _ZH_NEG_STEM_RX + r"))")
+_INLINE_TURN = re.compile(
+    r"(?:但是|不过|但|同时(?=(?:(?:且|并|另外)?(?:也)?(?:请务必|务必|请)?)"
+    r"(?:" + _ZH_NEG_STEM_RX + r")))|"
+    r"\s+(?:but|and)\s+(?=(?:do\s+not|don't|must\s+not|mustn't|"
+    r"never|avoid)\b)", re.I)
 _CLAUSE_SEP = re.compile(r"[，,；;。\n]")
 
 
-def _split_zh_negation_clause(text):
-    parts = []
-    rest = text
-    while rest:
-        matched = _ZH_NEG.match(rest)
-        if not matched:
-            parts.append(rest.strip())
-            break
-        nxt = _ZH_INLINE_ALSO.search(rest, matched.end())
-        if nxt is None:
-            parts.append(rest.strip())
-            break
-        head = rest[:nxt.start()].strip()
-        if head:
-            parts.append(head)
-        rest = rest[nxt.start():]
-    return [part for part in parts if part]
+def _skip_ws(text, i, hi):
+    while i < hi and text[i] in " \t\xa0\u3000":
+        i += 1
+    return i
 
 
-def _split_positive_inline(text):
-    matches = list(_ZH_INLINE_ALSO.finditer(text))
-    if not matches:
-        return [text]
+def _match_description(text, i, hi):
+    for word in _ZH_DESC_SORTED:
+        if i + len(word) <= hi and text.startswith(word, i):
+            return word
+    return None
+
+
+def _match_zh_k(text, i, hi):
+    for stem in _ZH_NEG_STEM_SORTED:
+        if i + len(stem) <= hi and text.startswith(stem, i):
+            return stem
+    return None
+
+
+def _match_v(text, i, hi):
+    for action in _ZH_V_ACTIONS:
+        if i + len(action) <= hi and text.startswith(action, i):
+            return action
+    return None
+
+
+def _match_zh_head(text, i, hi):
+    pos = i
+    for cand in _ZH_NEG_PREFIX_A:
+        if pos + len(cand) <= hi and text.startswith(cand, pos):
+            pos += len(cand)
+            break
+    has_also = False
+    if pos < hi and text[pos] == "也":
+        has_also = True
+        pos += 1
+    for cand in _ZH_NEG_POLITE:
+        if pos + len(cand) <= hi and text.startswith(cand, pos):
+            pos += len(cand)
+            break
+    if pos >= hi or _match_description(text, pos, hi) is not None:
+        return None
+    stem = _match_zh_k(text, pos, hi)
+    if stem is None:
+        return None
+    k_end = pos + len(stem)
+    if stem == "不可":
+        if _match_v(text, k_end, hi) is None:
+            return None
+    elif not text[k_end:hi].strip():
+        return None
+    return {
+        "start": i,
+        "head_end": k_end,
+        "k_start": pos,
+        "k_end": k_end,
+        "k": stem,
+        "has_also": has_also,
+    }
+
+
+def _match_turn(text, i, hi, lo):
+    if i > lo and text[i - 1] == "不" and text.startswith("但", i):
+        return None
+    tlen = 0
+    for word in _ZH_TURNS:
+        if i + len(word) <= hi and text.startswith(word, i):
+            tlen = len(word)
+            break
+    if tlen:
+        j = _skip_ws(text, i + tlen, hi)
+        if j >= hi:
+            return None
+        return (tlen, j, _match_zh_head(text, j, hi))
+    if i + 2 <= hi and text.startswith("同时", i):
+        j = _skip_ws(text, i + 2, hi)
+        if j >= hi:
+            return None
+        head = _match_zh_head(text, j, hi)
+        if head is None:
+            return None
+        return (2, j, head)
+    return None
+
+
+def _match_en_turn(text, i, hi):
+    match = _EN_TURN.match(text, i, hi)
+    if match is None:
+        return None
+    return match.end()
+
+
+def _head_can_candidate(text, head, hi):
+    if head["k"] == "不可":
+        return True
+    if head["k"] == "不做":
+        return bool(text[head["head_end"]:hi].strip())
+    return _match_v(text, head["head_end"], hi) is not None
+
+
+def _scan_clause(text, lo=0, hi=None):
+    if hi is None:
+        hi = len(text)
+    if lo >= hi or not text[lo:hi].strip():
+        return []
+    first_nonws = _skip_ws(text, lo, hi)
     out = []
-    start = 0
-    for match in matches:
-        pos = match.start()
-        if pos <= start:
-            continue
-        prefix = text[start:pos]
-        if not prefix.strip() or prefix.endswith(("但", "同时")):
-            continue
-        candidates = []
-        for stem in _ZH_NEG_STEMS:
-            start = 0
-            while True:
-                idx = prefix.find(stem, start)
-                if idx < 0:
-                    break
-                candidates.append((idx, stem))
-                start = idx + 1
-        filtered = []
-        for idx, stem in candidates:
-            end = idx + len(stem)
-            if (stem == "不可" and end < len(prefix)
-                    and prefix[end] in "用靠逆及比测见信"):
+
+    def emit(kind, start, end):
+        if end > start:
+            out.append((kind, start, end))
+
+    state = "POS"
+    seg_start = lo
+    pending = None
+    i = lo
+    while i < hi:
+        turn = _match_turn(text, i, hi, lo)
+        if turn is not None:
+            tlen, j, head_after = turn
+            t = i
+            if head_after is not None and head_after["has_also"]:
+                if state == "POS":
+                    if pending is not None and seg_start < pending < t:
+                        emit("POS", seg_start, pending)
+                        emit("NEG", pending, t)
+                    else:
+                        emit("POS", seg_start, t)
+                else:
+                    emit("NEG", seg_start, t)
+                pending = None
+                state = "NEG"
+                seg_start = j
+                i = head_after["head_end"]
                 continue
-            covered = False
-            for idx2, stem2 in candidates:
-                end2 = idx2 + len(stem2)
-                if ((idx2 < idx or (idx2 == idx and len(stem2) > len(stem)))
-                        and end2 >= end):
-                    covered = True
-                    break
-            if not covered:
-                filtered.append(idx)
-        cut = max(filtered) if filtered else -1
-        if cut > 0 and prefix[:cut].strip():
-            out.append(prefix[:cut])
-            out.append(prefix[cut:])
-        else:
-            out.append(prefix)
-        start = pos
-    out.append(text[start:])
+            if head_after is not None:
+                if state == "POS":
+                    emit("POS", seg_start, t)
+                else:
+                    emit("NEG", seg_start, t)
+                pending = None
+                state = "NEG"
+                seg_start = j
+                i = head_after["head_end"]
+                continue
+            if state == "POS":
+                emit("POS", seg_start, t)
+            else:
+                emit("NEG", seg_start, t)
+            pending = None
+            state = "POS"
+            seg_start = t
+            i = j
+            continue
+        en_j = _match_en_turn(text, i, hi)
+        if en_j is not None:
+            t = i
+            if state == "POS":
+                if pending is not None and seg_start < pending < t:
+                    emit("POS", seg_start, pending)
+                    emit("NEG", pending, t)
+                else:
+                    emit("POS", seg_start, t)
+            else:
+                emit("NEG", seg_start, t)
+            pending = None
+            state = "NEG"
+            seg_start = en_j
+            match = _EN_NEG_BODY.match(text, en_j, hi)
+            i = match.end() if match is not None else en_j + 1
+            continue
+        if _match_description(text, i, hi) is not None:
+            i += 1
+            continue
+        head = _match_zh_head(text, i, hi)
+        if head is not None:
+            if state == "POS":
+                if (i == first_nonws and seg_start == lo
+                        and pending is None):
+                    state = "NEG"
+                    seg_start = i
+                    i = head["head_end"]
+                    continue
+                if head["has_also"]:
+                    y = i
+                    if pending is not None and seg_start < pending < y:
+                        emit("POS", seg_start, pending)
+                        emit("NEG", pending, y)
+                    else:
+                        emit("POS", seg_start, y)
+                    pending = None
+                    state = "NEG"
+                    seg_start = y
+                    i = head["head_end"]
+                    continue
+                if (pending is None and text[seg_start:i].strip()
+                        and _head_can_candidate(text, head, hi)):
+                    pending = i
+                i = head["head_end"]
+                continue
+            if head["has_also"]:
+                y = i
+                emit("NEG", seg_start, y)
+                seg_start = y
+                pending = None
+                i = head["head_end"]
+                continue
+            i = head["head_end"]
+            continue
+        if (state == "POS" and pending is None and i == first_nonws
+                and seg_start == lo):
+            match = _EN_NEG_SENT.match(text, i, hi)
+            if match is not None:
+                state = "NEG"
+                seg_start = i
+                i = match.end()
+                continue
+        i += 1
+    if state == "POS":
+        emit("POS", seg_start, hi)
+    else:
+        emit("NEG", seg_start, hi)
     return out
 
 
@@ -554,48 +742,30 @@ def split_task_clauses(task):
     """Split positive task clauses from negative constraints."""
     if not isinstance(task, str):
         return task, []
-    pieces = _INLINE_TURN.split(task)
-    clauses = []
-    for piece in pieces:
-        clauses.extend(_CLAUSE_SEP.split(piece))
-    positive = []
+    positive_parts = []
     constraints = []
     seen = set()
-
-    def _add_clause(raw):
-        text = raw.strip()
-        if text.endswith("。"):
-            text = text[:-1].strip()
-        if not text:
-            return
-        if _EN_NEG.match(text):
-            if text not in seen:
-                seen.add(text)
-                constraints.append(text)
-            return
-        if _ZH_NEG.match(text):
-            for part in _split_zh_negation_clause(text):
-                if part not in seen:
-                    seen.add(part)
-                    constraints.append(part)
-            return
-        for part in _split_positive_inline(text):
-            part = part.strip()
-            if not part:
+    separators = list(_CLAUSE_SEP.finditer(task))
+    lo = 0
+    bounds = [(m.start(), m.end()) for m in separators] + [(len(task), len(task))]
+    for start, end in bounds:
+        intervals = _scan_clause(task, lo, start)
+        clause_positive = []
+        for kind, a, b in intervals:
+            piece = task[a:b].strip()
+            if not piece:
                 continue
-            if _ZH_NEG.match(part):
-                for sub in _split_zh_negation_clause(part):
-                    if sub not in seen:
-                        seen.add(sub)
-                        constraints.append(sub)
-            else:
-                positive.append(part)
-
-    for raw in clauses:
-        _add_clause(raw)
+            if kind == "POS":
+                clause_positive.append(piece)
+            elif piece not in seen:
+                seen.add(piece)
+                constraints.append(piece)
+        if clause_positive:
+            positive_parts.append("".join(clause_positive))
+        lo = end
     if not constraints:
         return task, []
-    return " ".join(positive), constraints
+    return " ".join(positive_parts), constraints
 
 
 def score_keywords(task, kw_zh, kw_en):
