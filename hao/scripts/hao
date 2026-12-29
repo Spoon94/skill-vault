@@ -16992,6 +16992,7 @@ def cmd_wait(*args, **kwargs):
     if timeout is None:
         timeout = 1800
     _had_end = _WAIT_BUDGET_END.get() is not None
+    globals()["_WAIT_COMMITTED_RESULT"] = None
     token = _wait_budget_scope(timeout)
     alarm_old = None
     if not _had_end and token is not None:
@@ -17000,6 +17001,9 @@ def cmd_wait(*args, **kwargs):
         try:
             return _waiting_mod().cmd_wait(_waiting_ctx(), *args, **kwargs)
         except _WaitBudgetExpired:
+            committed = globals().get("_WAIT_COMMITTED_RESULT")
+            if isinstance(committed, dict):
+                return committed
             if not _ERROR_DETAIL:
                 _set_error(globals().get("_WAIT_DIAG") or "wait timed out")
             return 4
@@ -17623,6 +17627,20 @@ def _main_impl(argv, _main_t0=None):
         _JSON_HANDLED = False
         return 0
     except _WaitBudgetExpired:
+        committed = globals().get("_WAIT_COMMITTED_RESULT")
+        if isinstance(committed, dict):
+            try:
+                _post_state_change(cmd, args, skip_tidy=False)
+            except Exception:
+                pass
+            if not _JSON_HANDLED:
+                print(json.dumps(committed, ensure_ascii=False))
+            _ERROR_DETAIL = None
+            _POLICY_ERROR = None
+            _PULL_ERROR_META = None
+            _JSON_OUTPUT = False
+            _JSON_HANDLED = False
+            return 0
         if not _ERROR_DETAIL:
             _set_error(globals().get("_WAIT_DIAG") or "wait timed out")
         reason = _ERROR_DETAIL or "wait timed out"
@@ -17641,6 +17659,7 @@ def _main_impl(argv, _main_t0=None):
         _disarm_wait_alarm(_wait_alarm_old)
         if _wait_ctx_token is not None:
             _WAIT_BUDGET_END.reset(_wait_ctx_token)
+        globals()["_WAIT_COMMITTED_RESULT"] = None
         _PULL_ERROR_META = None
         if entry_token is not None:
             _TRUST_CALLER_ENTRY.reset(entry_token)

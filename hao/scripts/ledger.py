@@ -3433,6 +3433,9 @@ class Ledger:
             result, changed = mutate_fn(rec, ts)
             if not changed:
                 return result
+            if deadline_mono is not None and time.monotonic() >= deadline_mono:
+                raise ControlledTransitionError(
+                    4, "E_WAIT_TIMEOUT", "claim_deadline")
             try:
                 tmp = f"{p}.tmp.{os.getpid()}.{os.urandom(4).hex()}"
                 wfd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY
