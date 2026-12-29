@@ -17970,9 +17970,17 @@ def _waiting_ctx():
     return _WAIT_CTX
 
 
+def _active_or_legacy_wait_ctx():
+    active = _ACTIVE_WAIT_CTX.get()
+    if active is not None:
+        return active
+    return _waiting_ctx()
+
+
 class _ReadGate:
     def __init__(self, pane=None):
-        self._impl = _waiting_mod()._ReadGate(_waiting_ctx(), pane)
+        self._impl = _waiting_mod()._ReadGate(
+            _active_or_legacy_wait_ctx(), pane)
 
     def __getattr__(self, name):
         return getattr(self._impl, name)
@@ -18232,15 +18240,24 @@ def _make_wait_context(state=None, outcome=None):
 
 def _run_scoped_wait_call(name, args, kwargs):
     mod = _waiting_mod()
-    outer = _ACTIVE_OUTCOME.get()
-    if outer is not None and _COMMAND_SCOPE_ACTIVE.get():
+    current = _ACTIVE_OUTCOME.get()
+    active_wait = _ACTIVE_WAIT_CTX.get()
+    outer = current if (current is not None
+                        and _COMMAND_SCOPE_ACTIVE.get()) else None
+    standalone = (outer is None and active_wait is None
+                  and current is None and not _COMMAND_SCOPE_ACTIVE.get())
+    if outer is not None and (active_wait is None
+                              or active_wait.outcome is not outer):
         outcome = outer
         own = False
     else:
         outcome = _new_command_outcome(_outcome_get("_JSON_OUTPUT", False))
         own = True
-    _MODULE_NS["_WAIT_MISSING_DONE"] = False
-    _MODULE_NS["_WAIT_DIAG"] = None
+    sentinel_patched = _waiting_seam_lookup("_wait_sentinel") is not None
+    if sentinel_patched:
+        _MODULE_NS["_WAIT_MISSING_DONE"] = False
+    outcome._WAIT_DIAG = None
+    outcome._WAIT_MISSING_DONE = False
     ctx = _make_wait_context(outcome=outcome)
     tok_ctx = _ACTIVE_WAIT_CTX.set(ctx)
     tok_out = _ACTIVE_OUTCOME.set(outcome)
@@ -18261,23 +18278,13 @@ def _run_scoped_wait_call(name, args, kwargs):
     finally:
         _ACTIVE_WAIT_CTX.reset(tok_ctx)
         _ACTIVE_OUTCOME.reset(tok_out)
-        if (_MODULE_NS.get("_WAIT_MISSING_DONE")
-                and not ctx.state._WAIT_MISSING_DONE):
-            ctx.state._WAIT_MISSING_DONE = True
-        if ctx.state._WAIT_MISSING_DONE:
-            _MODULE_NS["_WAIT_MISSING_DONE"] = True
-        if (ctx.state._WAIT_DIAG is not None
-                and _MODULE_NS.get("_WAIT_DIAG") is None):
-            _MODULE_NS["_WAIT_DIAG"] = ctx.state._WAIT_DIAG
-        if own:
-            if outcome._ERROR_DETAIL is not None:
-                _MODULE_NS["_ERROR_DETAIL"] = outcome._ERROR_DETAIL
-            if outcome._POLICY_ERROR is not None:
-                _MODULE_NS["_POLICY_ERROR"] = outcome._POLICY_ERROR
-            if outcome._PULL_ERROR_META is not None:
-                _MODULE_NS["_PULL_ERROR_META"] = outcome._PULL_ERROR_META
-            if outcome._JSON_HANDLED:
-                _MODULE_NS["_JSON_HANDLED"] = True
+        if sentinel_patched:
+            if _MODULE_NS.get("_WAIT_MISSING_DONE"):
+                ctx.state._WAIT_MISSING_DONE = True
+                outcome._WAIT_MISSING_DONE = True
+            _MODULE_NS["_WAIT_MISSING_DONE"] = False
+        if standalone and outcome._ERROR_DETAIL is not None:
+            _MODULE_NS["_ERROR_DETAIL"] = outcome._ERROR_DETAIL
     return result
 
 
@@ -18297,7 +18304,7 @@ def _install_waiting_bindings():
         else:
             def _wrapper(*args, _name=name, **kwargs):
                 return getattr(_waiting_mod(), _name)(
-                    _waiting_ctx(), *args, **kwargs)
+                    _active_or_legacy_wait_ctx(), *args, **kwargs)
         _wrapper.__name__ = name
         _wrapper._waiting_wrapper = True
         _wrapper._waiting_func_name = name
@@ -18933,7 +18940,7 @@ def _main_impl(argv, _main_t0=None):
                     payload["error_code"] = meta["error_code"]
                     payload["hint"] = meta["hint"]
                 if (cmd == "wait" and result == 4
-                        and _MODULE_NS.get("_WAIT_MISSING_DONE")):
+                        and outcome._WAIT_MISSING_DONE):
                     payload["suspected_missing_done"] = True
                 print(json.dumps(payload, ensure_ascii=False), file=dest)
             print(f"hao {cmd}: {reason} (exit {result})", file=sys.stderr)
@@ -18961,13 +18968,12 @@ def _main_impl(argv, _main_t0=None):
             outcome._JSON_HANDLED = False
             return 0
         if not outcome._ERROR_DETAIL:
-            _set_error(_MODULE_NS.get("_WAIT_DIAG") or "wait timed out")
+            _set_error(outcome._WAIT_DIAG or "wait timed out")
         reason = outcome._ERROR_DETAIL or "wait timed out"
         if not outcome._JSON_HANDLED:
             dest = sys.stderr if cmd == "done" else sys.stdout
             payload = {"ok": False, "error": reason, "exit": 4}
-            if (cmd == "wait"
-                    and _MODULE_NS.get("_WAIT_MISSING_DONE")):
+            if cmd == "wait" and outcome._WAIT_MISSING_DONE:
                 payload["suspected_missing_done"] = True
             print(json.dumps(payload, ensure_ascii=False), file=dest)
         print(f"hao {cmd}: {reason} (exit 4)", file=sys.stderr)
@@ -18981,6 +18987,8 @@ def _main_impl(argv, _main_t0=None):
             _WAIT_BUDGET_END.reset(_wait_ctx_token)
         outcome._PULL_ERROR_META = None
         outcome._WAIT_COMMITTED_RESULT = None
+        outcome._WAIT_DIAG = None
+        outcome._WAIT_MISSING_DONE = False
         if entry_token is not None:
             _TRUST_CALLER_ENTRY.reset(entry_token)
         _COMMAND_SCOPE_ACTIVE.reset(command_tok)

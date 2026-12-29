@@ -51,12 +51,14 @@ class WaitState:
 class CommandOutcome:
     __slots__ = ("_JSON_OUTPUT", "_JSON_HANDLED", "_POLICY_ERROR",
                  "_DONE_RELOCATED_SKIP_TIDY", "_ERROR_DETAIL",
-                 "_PULL_ERROR_META", "_WAIT_COMMITTED_RESULT", "_locked")
+                 "_PULL_ERROR_META", "_WAIT_COMMITTED_RESULT",
+                 "_WAIT_DIAG", "_WAIT_MISSING_DONE", "_locked")
 
     def __init__(self, _JSON_OUTPUT=False, _JSON_HANDLED=False,
                  _POLICY_ERROR=None, _DONE_RELOCATED_SKIP_TIDY=False,
                  _ERROR_DETAIL=None, _PULL_ERROR_META=None,
-                 _WAIT_COMMITTED_RESULT=None):
+                 _WAIT_COMMITTED_RESULT=None, _WAIT_DIAG=None,
+                 _WAIT_MISSING_DONE=False):
         object.__setattr__(self, "_JSON_OUTPUT", bool(_JSON_OUTPUT))
         object.__setattr__(self, "_JSON_HANDLED", _JSON_HANDLED)
         object.__setattr__(self, "_POLICY_ERROR", _POLICY_ERROR)
@@ -66,6 +68,9 @@ class CommandOutcome:
         object.__setattr__(self, "_PULL_ERROR_META", _PULL_ERROR_META)
         object.__setattr__(self, "_WAIT_COMMITTED_RESULT",
                            _WAIT_COMMITTED_RESULT)
+        object.__setattr__(self, "_WAIT_DIAG", _WAIT_DIAG)
+        object.__setattr__(self, "_WAIT_MISSING_DONE",
+                           bool(_WAIT_MISSING_DONE))
 
     def __setattr__(self, name, value):
         if name == "_JSON_OUTPUT":
@@ -290,8 +295,9 @@ class WaitContext:
             raise AttributeError(f"disallowed global write: {name!r}")
         if name in _WAIT_STATE_KEYS:
             setattr(self.state, name, value)
-            if name == "_WAIT_COMMITTED_RESULT":
-                setattr(self.outcome, "_WAIT_COMMITTED_RESULT", value)
+            if name in ("_WAIT_COMMITTED_RESULT", "_WAIT_DIAG",
+                        "_WAIT_MISSING_DONE"):
+                setattr(self.outcome, name, value)
         else:
             setattr(self.outcome, name, value)
 
