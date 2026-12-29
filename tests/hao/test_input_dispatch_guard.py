@@ -1415,3 +1415,116 @@ class TestPiExtendedDispatch(unittest.TestCase):
                             self.assertEqual(rc, 0, (out, err))
                         else:
                             self.assertNotEqual(rc, 0, (out, err))
+
+    R5_HEADER = "…demo | main +2 | section | pi · 12h34m"
+
+    def _r5_lines(self, tag, version, suffix=" · 12h34m", bad_e=False):
+        header = f"…demo | main +2 | section | {tag}{suffix}"
+        e = "A V1.2 · b... draft" if bad_e else f"Demo {version}1.2 Alpha · beta · abc"
+        metric = f"↑1.2M ↓30K | R12.3M | 12.34%/1.2M | {e}"
+        return [header, metric]
+
+    def _r5_screen(self, tag, version, bad_e=False):
+        return _PANE.pi_box_text(self._r5_lines(tag, version, bad_e=bad_e))
+
+    def _r5_variants(self, version):
+        lines = self._r5_lines("pi", version)
+        box = _PANE.pi_box_text(lines)
+        draft = _PANE.pi_raw_box("draft text", lines)
+        approval = box + "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+        bad_footer = self._r5_screen("pi", version, bad_e=True)
+        return [
+            ("valid", box, 0, 1),
+            ("draft", draft, 6, 0),
+            ("approval", approval, 5, 0),
+            ("bad_footer", bad_footer, 8, 0),
+            ("read_fail", (8, None), 8, 0),
+        ]
+
+    def test_r5_bad_title_prefix_guard_ordinary(self):
+        for version in ("V", "Q"):
+            initial = self._r5_screen("pi", version)
+            for bad_tag in ("PI", "ab"):
+                final = self._r5_screen(bad_tag, version)
+                with self.subTest(version=version, bad_tag=bad_tag):
+                    case = self._input_case()
+                    (rc, out, err), state = self._run_send_variant(
+                        hao, initial,
+                        lambda c=case: c._run_cli(
+                            ["ask", "w2:p9", "ordinary task text", "--json"]),
+                        final)
+                    self.assertEqual(rc, 8, (out, err))
+                    self.assertGreaterEqual(state["initial_reads"], 1)
+                    self.assertEqual(state["final_reads"], 1)
+                    self.assertEqual(state["guard_code"], 8)
+                    self.assertEqual(case.prompts, [])
+
+    def test_r5_bad_title_prefix_guard_controlled(self):
+        for version in ("V", "Q"):
+            initial = self._r5_screen("pi", version)
+            for bad_tag in ("PI", "ab"):
+                final = self._r5_screen(bad_tag, version)
+                with self.subTest(version=version, bad_tag=bad_tag):
+                    case = FrontendReworkAndEgressGuardTests("runTest")
+                    case.setUp()
+                    self.addCleanup(case.doCleanups)
+                    self.addCleanup(case.tearDown)
+                    w, info = case._claim_pi_local(sample=initial)
+                    sid = info["sid"]
+                    before = case._prompt_count(w)
+                    (rc, out, err), state = self._run_send_variant(
+                        _TR.hao, initial,
+                        lambda c=case, ww=w, ssid=sid: c._review(
+                            ww, ssid, "rework", "w1:p1",
+                            stdin_text=c._rework_json()),
+                        final)
+                    self.assertGreaterEqual(state["initial_reads"], 1)
+                    self.assertEqual(state["final_reads"], 1)
+                    self.assertEqual(state["guard_code"], 8)
+                    self.assertEqual(case._prompt_count(w), before)
+                    self.assertNotEqual(rc, 0, (out, err))
+
+    def test_r5_refined_prefix_variants_ordinary(self):
+        for version in ("V", "Q"):
+            initial = self._r5_screen("pi", version)
+            for name, variant, want_rc, want_prompts in self._r5_variants(version):
+                with self.subTest(version=version, name=name):
+                    case = self._input_case()
+                    (rc, out, err), state = self._run_send_variant(
+                        hao, initial,
+                        lambda c=case: c._run_cli(
+                            ["ask", "w2:p9", "ordinary task text", "--json"]),
+                        variant)
+                    self.assertEqual(rc, want_rc, (out, err))
+                    self.assertGreaterEqual(state["initial_reads"], 1)
+                    self.assertEqual(state["final_reads"], 1)
+                    self.assertEqual(state["guard_code"], want_rc)
+                    self.assertEqual(len(case.prompts), want_prompts)
+
+    def test_r5_refined_prefix_variants_controlled(self):
+        for version in ("V", "Q"):
+            initial = self._r5_screen("pi", version)
+            for name, variant, want_rc, want_delta in self._r5_variants(version):
+                with self.subTest(version=version, name=name):
+                    case = FrontendReworkAndEgressGuardTests("runTest")
+                    case.setUp()
+                    self.addCleanup(case.doCleanups)
+                    self.addCleanup(case.tearDown)
+                    w, info = case._claim_pi_local(sample=initial)
+                    sid = info["sid"]
+                    before = case._prompt_count(w)
+                    (rc, out, err), state = self._run_send_variant(
+                        _TR.hao, initial,
+                        lambda c=case, ww=w, ssid=sid: c._review(
+                            ww, ssid, "rework", "w1:p1",
+                            stdin_text=c._rework_json()),
+                        variant)
+                    self.assertGreaterEqual(state["initial_reads"], 1)
+                    self.assertEqual(state["final_reads"], 1)
+                    self.assertEqual(state["guard_code"], want_rc)
+                    self.assertEqual(case._prompt_count(w) - before,
+                                     want_delta, (name, rc, out, err))
+                    if want_delta:
+                        self.assertEqual(rc, 0, (out, err))
+                    else:
+                        self.assertNotEqual(rc, 0, (out, err))

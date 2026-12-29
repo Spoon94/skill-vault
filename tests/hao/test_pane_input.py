@@ -1080,6 +1080,78 @@ class TestPiRefinedFooter(unittest.TestCase):
 
 
 
+class TestPiPrefixRevision(unittest.TestCase):
+    EMPTY = {"kind": "empty", "safe_to_send": True,
+             "reason": "prompt_empty"}
+    UNKNOWN = {"kind": "unknown", "safe_to_send": False,
+               "reason": "unverified_screen"}
+
+    def _classify(self, tag, version_word, suffix=" · 12h34m",
+                  state="done"):
+        header = f"…demo | main +2 | section | {tag}{suffix}"
+        metrics = ("↑1.2M ↓30K | R12.3M | 12.34%/1.2M | "
+                   f"Demo {version_word} Alpha · beta · abc")
+        text = "\n".join(["─" * 69, " " * 69, "─" * 69,
+                            header, metrics]) + "\n"
+        return pane_input.classify_visible_ansi(
+            text, agent_kind="pi", agent_status=state)
+
+    def _check_prefix(self, tag, prefix, suffix=" · 12h34m", state="done"):
+        return self._classify(tag, prefix + "1.2", suffix, state)
+
+    def test_three_architect_calls_with_full_dict(self):
+        self.assertEqual(self._check_prefix("pi", "V"), self.EMPTY)
+        self.assertEqual(self._check_prefix("pi", "Q"), self.EMPTY)
+        self.assertEqual(self._check_prefix("ab", "V"), self.UNKNOWN)
+
+    def test_version_prefix_uppercase_and_lowercase_matrix(self):
+        uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        lowercase = "abcdefghijklmnopqrstuvwxyz"
+        for state in ("idle", "done"):
+            for prefix in uppercase:
+                with self.subTest(state=state, prefix=prefix):
+                    self.assertEqual(
+                        self._check_prefix("pi", prefix, state=state),
+                        self.EMPTY)
+            with self.subTest(state=state, prefix="v"):
+                self.assertEqual(self._check_prefix("pi", "v", state=state),
+                                 self.EMPTY)
+            for prefix in list(lowercase.replace("v", "")) + [
+                    "VV", "Qq", "Vv", "1", "", "Ｑ"]:
+                with self.subTest(state=state, bad_prefix=prefix):
+                    self.assertEqual(
+                        self._check_prefix("pi", prefix, state=state),
+                        self.UNKNOWN)
+
+    def test_version_word_variants(self):
+        for word in ("R001.02.3", "Z1.2", "v1.2"):
+            for state in ("idle", "done"):
+                with self.subTest(word=word, state=state):
+                    self.assertEqual(
+                        self._classify("pi", word, state=state), self.EMPTY)
+        for word in ("Q1", "Q1..2", "Q1.2.3.4", "Q1234.2", "Q 1.2"):
+            for state in ("idle", "done"):
+                with self.subTest(word=word, state=state):
+                    self.assertEqual(
+                        self._classify("pi", word, state=state), self.UNKNOWN)
+
+    def test_title_prefix_shared_check_matrix(self):
+        bad_tags = ["ab", "PI", "pI", "Pi", "??", "00", "正文", "xi",
+                    "pxi", "p", "pix", "p i", "pi x", "pii", "xx"]
+        for state in ("idle", "done"):
+            for suffix in ("", " · demo", " · 12h34m"):
+                with self.subTest(state=state, tag="pi", suffix=suffix):
+                    self.assertEqual(
+                        self._classify("pi", "V1.2", suffix, state),
+                        self.EMPTY)
+                for tag in bad_tags:
+                    with self.subTest(state=state, tag=tag, suffix=suffix):
+                        self.assertEqual(
+                            self._classify(tag, "V1.2", suffix, state),
+                            self.UNKNOWN)
+
+
+
 if __name__ == "__main__":
     unittest.main()
 
