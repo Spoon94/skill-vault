@@ -479,39 +479,45 @@ _INLINE_TURN = re.compile(
     r"(?:但|同时)(?=也?(?:" + _ZH_NEG_STEM_RX + r"))|"
     r"\s+(?:but|and)\s+(?=(?:do\s+not|don't|must\s+not|mustn't|"
     r"never|avoid)\b)", re.I)
+_ZH_INLINE_ALSO = re.compile(r"也(?=(?:" + _ZH_NEG_STEM_RX + r"))")
 _CLAUSE_SEP = re.compile(r"[，,；;。\n]")
 
 
-def _split_cjk_inline(piece):
+def _split_zh_negation_clause(text):
+    parts = []
+    rest = text
+    while rest:
+        matched = _ZH_NEG.match(rest)
+        if not matched:
+            parts.append(rest.strip())
+            break
+        nxt = _ZH_INLINE_ALSO.search(rest, matched.end())
+        if nxt is None:
+            parts.append(rest.strip())
+            break
+        head = rest[:nxt.start()].strip()
+        if head:
+            parts.append(head)
+        rest = rest[nxt.start():]
+    return [part for part in parts if part]
+
+
+def _split_positive_inline(text):
+    matches = list(_ZH_INLINE_ALSO.finditer(text))
+    if not matches:
+        return [text]
     out = []
     start = 0
-    i = 0
-    n = len(piece)
-    while i < n:
-        if piece[i] == "也":
-            tail = piece[i + 1:]
-            if any(tail.startswith(stem) for stem in _ZH_NEG_STEMS):
-                prefix = piece[start:i]
-                if (prefix.strip()
-                        and not prefix.endswith(("但", "同时"))):
-                    out.append(prefix)
-                    start = i
-                    i += 1
-                    continue
-        matched = None
-        for stem in _ZH_NEG_STEMS:
-            if piece.startswith(stem, i):
-                matched = stem
-                break
-        if matched is not None:
-            prefix = piece[start:i]
-            if prefix.strip() and not prefix.endswith("也"):
-                out.append(prefix)
-                start = i
-            i += len(matched)
+    for match in matches:
+        pos = match.start()
+        if pos <= start:
             continue
-        i += 1
-    out.append(piece[start:])
+        prefix = text[start:pos]
+        if not prefix.strip() or prefix.endswith(("但", "同时")):
+            continue
+        out.append(prefix)
+        start = pos
+    out.append(text[start:])
     return out
 
 
@@ -522,23 +528,42 @@ def split_task_clauses(task):
     pieces = _INLINE_TURN.split(task)
     clauses = []
     for piece in pieces:
-        for part in _split_cjk_inline(piece):
-            clauses.extend(_CLAUSE_SEP.split(part))
+        clauses.extend(_CLAUSE_SEP.split(piece))
     positive = []
     constraints = []
     seen = set()
-    for raw in clauses:
+
+    def _add_clause(raw):
         text = raw.strip()
         if text.endswith("。"):
             text = text[:-1].strip()
         if not text:
-            continue
-        if _ZH_NEG.match(text) or _EN_NEG.match(text):
+            return
+        if _EN_NEG.match(text):
             if text not in seen:
                 seen.add(text)
                 constraints.append(text)
-        else:
-            positive.append(text)
+            return
+        if _ZH_NEG.match(text):
+            for part in _split_zh_negation_clause(text):
+                if part not in seen:
+                    seen.add(part)
+                    constraints.append(part)
+            return
+        for part in _split_positive_inline(text):
+            part = part.strip()
+            if not part:
+                continue
+            if _ZH_NEG.match(part):
+                for sub in _split_zh_negation_clause(part):
+                    if sub not in seen:
+                        seen.add(sub)
+                        constraints.append(sub)
+            else:
+                positive.append(part)
+
+    for raw in clauses:
+        _add_clause(raw)
     if not constraints:
         return task, []
     return " ".join(positive), constraints
