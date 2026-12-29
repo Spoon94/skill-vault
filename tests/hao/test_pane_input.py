@@ -588,8 +588,9 @@ class TestPiExtendedFooter(unittest.TestCase):
     M1 = ["↑1K ↓2K", "R3.2M", "4.5%/100K", "Demo 1.0 test · X..."]
 
     def _box(self, footer, width=69, interior=None, sgr=False):
-        return pi_box_text([" | ".join(f) for f in footer],
-                           width=width, interior=interior, sgr=sgr)
+        lines = [" | ".join(f) if isinstance(f, list) else f
+                 for f in footer]
+        return pi_box_text(lines, width=width, interior=interior, sgr=sgr)
 
     def _check(self, footer, want, width=69, status="idle",
                interior=None, sgr=False):
@@ -647,7 +648,7 @@ class TestPiExtendedFooter(unittest.TestCase):
             [["…it", "pi · demo"], ["R3.2M", "4.5%/100K"]],
             [["…demo", "pi · demo"], ["↑1K ↓2K", "3K/1M", "▄4%"]],
             [["…demo", "main +2", "pi · demo"], ["3K/1M", "▄4%"]],
-            [self.H0, ["↑1.2K", "R3.2M", "4.5%/100K",
+            [self.H0, ["↑1.2K ↓340", "R3.2M", "4.5%/100K",
                        "Demo 1.0 test · X..."]],
             [self.H0, ["↑0 ↓0", "3K/1M", "▄4%", "10s"]],
         ]
