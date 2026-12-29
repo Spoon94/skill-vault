@@ -98,6 +98,12 @@ def validate_lease(obj):
         value = obj.get(key)
         if value is not None and (type(value) is not int or value <= 0):
             return False
+    if obj.get("state") in ("active", "closing"):
+        for key in ("foreground_pgid", "loop_pid"):
+            if type(obj.get(key)) is not int or obj[key] <= 0:
+                return False
+        if obj.get("remote_domain_id") == "0" * 32:
+            return False
     for key in ("created_at", "last_used_at", "expires_at"):
         if not _finite(obj.get(key)) or obj[key] < 0:
             return False
