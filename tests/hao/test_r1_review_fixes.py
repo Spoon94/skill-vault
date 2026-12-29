@@ -295,43 +295,117 @@ class TestClockValidationFixes(unittest.TestCase):
 
 
 class TestStrictZeroWrite(ReviewFixCase):
-    def test_cold_doctor_and_clock_subprocesses_write_nothing(self):
+    def _setup_cold_copy(self):
         copy_root = os.path.join(self.root, "cold")
         scripts = os.path.join(copy_root, "scripts")
         shutil.copytree(os.path.join(SKILL, "scripts"), scripts,
                         ignore=shutil.ignore_patterns("__pycache__",
                                                       "*.pyc"))
-        empty_tmp = os.path.join(self.root, "empty_tmp")
-        empty_xdg = os.path.join(self.root, "empty_xdg")
-        empty_home = os.path.join(self.root, "empty_home")
         bindir = os.path.join(self.root, "bin")
-        for p in (empty_tmp, empty_xdg, empty_home, bindir):
-            os.makedirs(p, mode=0o700, exist_ok=True)
+        os.makedirs(bindir, mode=0o700, exist_ok=True)
+        exe = os.path.abspath(sys.executable)
+        os.symlink(exe, os.path.join(bindir, "python3"))
         fake_herdr = os.path.join(bindir, "herdr")
         with open(fake_herdr, "w", encoding="utf-8") as fh:
-            fh.write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo fake; "
-                     "else echo '{}'; fi\n")
+            fh.write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then "
+                     "echo fake; else echo '{}'; fi\n")
         os.chmod(fake_herdr, 0o755)
+        return copy_root, scripts, bindir, exe
+
+    def _cold_env(self, bindir, **extra):
         env = {
-            "HOME": empty_home,
-            "TMPDIR": empty_tmp,
-            "XDG_STATE_HOME": empty_xdg,
+            "HOME": self.home,
+            "TMPDIR": self.tmpdir,
+            "XDG_STATE_HOME": self.xdg,
             "HERDR_ENV": "1",
-            "PATH": bindir + ":/usr/local/bin:/usr/bin:/bin",
+            "PATH": bindir + ":/usr/bin:/bin",
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
-        before = (_snapshot(scripts), _snapshot(empty_tmp),
-                  _snapshot(empty_xdg), _snapshot(empty_home))
+        env.update(extra)
+        return env
+
+    def _assert_no_bytecode_or_residue(self, scripts):
+        for base, dirs, files in os.walk(scripts):
+            self.assertNotIn("__pycache__", dirs)
+            for name in files:
+                self.assertFalse(name.endswith(".pyc"), name)
+                self.assertFalse(name.endswith(".lock"), name)
+                self.assertFalse(name.startswith(".loc-"), name)
+                self.assertFalse(".tmp." in name, name)
+
+    def _run_cold_checks(self, copy_root, scripts, env, exe, snap_roots,
+                         extra_env_prefix=("-B",)):
+        before_empty = tuple(_snapshot(r) for r in snap_roots)
+        proc = subprocess.run(
+            [exe, "-B", "-c", "pass"], cwd=copy_root, capture_output=True,
+            text=True, timeout=30, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        before = tuple(_snapshot(r) for r in snap_roots)
+        self.assertEqual(_snapshot(scripts), before_empty[0])
+        for argv, key in (
+                (["doctor", "--json"], "checks"),
+                (["doctor", "--clock", "--json"], "clock")):
+            cmd = [exe, *extra_env_prefix, os.path.join(scripts, "hao"),
+                   *argv]
+            proc = subprocess.run(
+                cmd, cwd=copy_root, capture_output=True, text=True,
+                timeout=30, env=env)
+            self.assertIn(proc.returncode, (0, 8),
+                          (argv, proc.stdout, proc.stderr))
+            data = json.loads(proc.stdout)
+            self.assertIsInstance(data, dict)
+            self.assertIn(key, data)
+            if key == "checks":
+                self.assertIsInstance(data[key], list)
+                self.assertTrue(data[key])
+            else:
+                self.assertIsInstance(data[key], dict)
+                self.assertIn("source", data[key])
+                self.assertIn("comparison", data[key])
+            after = tuple(_snapshot(r) for r in snap_roots)
+            self.assertEqual(after, before, argv)
+            self._assert_no_bytecode_or_residue(scripts)
+
+    def test_cold_doctor_and_clock_subprocesses_write_nothing(self):
+        copy_root, scripts, bindir, exe = self._setup_cold_copy()
+        env = self._cold_env(bindir)
+        roots = [scripts, self.home, self.tmpdir, self.xdg]
+        self._run_cold_checks(copy_root, scripts, env, exe, roots)
+        env_explicit = self._cold_env(
+            bindir, HAO_STATE_DIR=self.state, HAO_TRUST_DIR=self.trust)
+        roots_explicit = [scripts, self.state, self.trust, self.home,
+                          self.tmpdir, self.xdg]
+        self._run_cold_checks(copy_root, scripts, env_explicit, exe,
+                              roots_explicit)
+
+    def test_cold_doctor_suppresses_bytecode_without_env_flags(self):
+        copy_root, scripts, bindir, exe = self._setup_cold_copy()
+        env = {
+            "HOME": self.home, "TMPDIR": self.tmpdir,
+            "XDG_STATE_HOME": self.xdg, "HERDR_ENV": "1",
+            "HAO_STATE_DIR": self.state, "HAO_TRUST_DIR": self.trust,
+            "PATH": bindir + ":/usr/bin:/bin",
+        }
+        roots = [scripts, self.state, self.trust, self.home, self.tmpdir,
+                 self.xdg]
+        proc = subprocess.run(
+            [exe, "-c", "pass"], cwd=copy_root, capture_output=True,
+            text=True, timeout=30, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        before = tuple(_snapshot(r) for r in roots)
         for argv in (["doctor", "--json"], ["doctor", "--clock", "--json"]):
             proc = subprocess.run(
-                ["python3", os.path.join(scripts, "hao"), *argv],
-                capture_output=True, text=True, timeout=30, env=env)
-            self.assertIn(proc.returncode, (0, 8), (argv, proc.stdout,
-                                                     proc.stderr))
-            after = (_snapshot(scripts), _snapshot(empty_tmp),
-                     _snapshot(empty_xdg), _snapshot(empty_home))
-            self.assertEqual(after, before, argv)
-            self.assertFalse(
-                [p for p in os.listdir(scripts) if p == "__pycache__"])
+                [exe, os.path.join(scripts, "hao"), *argv],
+                cwd=copy_root, capture_output=True, text=True,
+                timeout=30, env=env)
+            self.assertIn(proc.returncode, (0, 8),
+                          (argv, proc.stdout, proc.stderr))
+            data = json.loads(proc.stdout)
+            self.assertIsInstance(data, dict)
+            self.assertTrue("checks" in data or "clock" in data)
+            self.assertEqual(tuple(_snapshot(r) for r in roots), before,
+                             argv)
+            self._assert_no_bytecode_or_residue(scripts)
 
 
 class TestKeptRules(ReviewFixCase):
