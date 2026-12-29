@@ -50,87 +50,59 @@ def bundle_ask_params(**kwargs) -> Tuple[DispatchRequest, CardContext]:
     return DispatchRequest(**req_kwargs), CardContext(**card_kwargs)
 
 
-def build_role_plan(positive_text, constraints, roles_catalog,
-                    selected_role=None, max_roles=4):
-    """Normalize a pure role recommendation plan without I/O or side effects."""
-    text = positive_text if isinstance(positive_text, str) else ""
-    cons = [c for c in (constraints or []) if isinstance(c, str)]
-    if isinstance(roles_catalog, dict):
-        names = list(roles_catalog)
-    elif isinstance(roles_catalog, (list, tuple)):
-        names = [r for r in roles_catalog if isinstance(r, str)]
-    else:
-        names = []
-    ordered = []
-    if isinstance(selected_role, str) and selected_role in names:
-        ordered.append(selected_role)
-    for role in names:
-        if role not in ordered:
-            ordered.append(role)
-    try:
-        cap = int(max_roles)
-    except Exception:
-        cap = 4
-    if cap < 0:
-        cap = 0
+def build_role_plan(task, explicit_role, nm):
+    """Single production role-plan computation for suggest (pure, no I/O)."""
+    positive_text, constraints = nm.split_task_clauses(task)
+    positive = (positive_text.strip()
+                if isinstance(positive_text, str) else "")
+    scored = []
+    for group, info in nm.NAMES.items():
+        if positive:
+            score, matched = nm.score_keywords(
+                positive, info["keywords_zh"], info["keywords_en"])
+        else:
+            score, matched = 0, []
+        scored.append((group, score, list(dict.fromkeys(matched))))
+    ordered = sorted(scored, key=lambda row: -row[1])
+    best, best_score, _best_m = ordered[0]
+    matched_domain = best_score > 0 if positive else False
+    roles = (nm.suggest_roles_for(positive, best if matched_domain else None)
+             if positive else [])
+    explicit = (explicit_role
+                if isinstance(explicit_role, str)
+                and explicit_role in nm.ROLES else None)
+    if explicit is not None:
+        selected = None
+        rest = []
+        for item in roles:
+            if item.get("role") == explicit and selected is None:
+                selected = dict(item)
+            else:
+                rest.append(item)
+        if selected is None:
+            selected = dict(role=explicit, **nm.ROLES[explicit],
+                            matched_by=["explicit_role"])
+        roles = ([selected] + rest)[:4]
+    selected_role = (explicit if explicit is not None
+                     else (roles[0].get("role") if roles else None))
+    role_priority = {}
+    if selected_role is not None:
+        role_priority[selected_role] = 3
+    listed = [r.get("role") for r in roles
+              if isinstance(r, dict) and r.get("role")]
+    for idx, rname in enumerate(listed):
+        if rname not in role_priority:
+            role_priority[rname] = 2 if idx else max(
+                role_priority.get(rname, 0), 2)
+    selected_group = (nm.ROLES.get(selected_role, {}).get("group")
+                      if selected_role else None)
     return {
-        "positive_text": text.strip(),
-        "constraints": cons,
-        "selected_role": (selected_role
-                          if isinstance(selected_role, str)
-                          and selected_role in names else None),
-        "ordered_roles": ordered[:cap],
+        "positive_text": positive,
+        "constraints": constraints,
+        "ordered": ordered,
+        "matched": matched_domain,
+        "roles": roles,
+        "selected_role": selected_role,
+        "role_priority": role_priority,
+        "selected_group": selected_group,
     }
-
-
-_TRUSTED_CALLER = frozenset({"trusted_coordinator", "trusted_handler"})
-_ALLOWED_ROUTES = frozenset({
-    "trusted_to_trusted_free",
-    "trusted_to_untrusted_default",
-    "untrusted_to_untrusted",
-    "coord_to_untrusted_card",
-})
-
-
-def plan_route(snapshot):
-    """Pure route-category plan from an already verified caller/target snapshot."""
-    if not isinstance(snapshot, dict):
-        return {"allowed": False, "route_class": None,
-                "reason": "invalid_snapshot"}
-    pull_state = snapshot.get("pull_state")
-    if pull_state not in (None, "absent", "origin"):
-        return {"allowed": False, "route_class": None,
-                "reason": "E_ROUTE_DENIED"}
-    if snapshot.get("denied") is True:
-        return {"allowed": False, "route_class": None,
-                "reason": snapshot.get("deny_reason") or "E_ROUTE_DENIED"}
-    caller = snapshot.get("caller_kind")
-    target = snapshot.get("target_kind")
-    explicit = snapshot.get("route_class")
-    if explicit in _ALLOWED_ROUTES and caller in _TRUSTED_CALLER:
-        return {"allowed": True, "route_class": explicit, "reason": "ok"}
-    if snapshot.get("card") is True:
-        if caller == "trusted_coordinator" and target == "untrusted":
-            return {"allowed": True,
-                    "route_class": "coord_to_untrusted_card",
-                    "reason": "ok"}
-        return {"allowed": False, "route_class": None,
-                "reason": "E_ROUTE_DENIED"}
-    if snapshot.get("classification") == "sensitive":
-        if caller in _TRUSTED_CALLER and target in _TRUSTED_CALLER:
-            return {"allowed": True,
-                    "route_class": "trusted_to_trusted_free",
-                    "reason": "ok"}
-        return {"allowed": False, "route_class": None,
-                "reason": "E_ROUTE_DENIED"}
-    if caller in _TRUSTED_CALLER and target in _TRUSTED_CALLER:
-        return {"allowed": True, "route_class": "trusted_to_trusted_free",
-                "reason": "ok"}
-    if caller in _TRUSTED_CALLER and target == "untrusted":
-        return {"allowed": True,
-                "route_class": "trusted_to_untrusted_default",
-                "reason": "ok"}
-    if caller == "untrusted" and target == "untrusted":
-        return {"allowed": True, "route_class": "untrusted_to_untrusted",
-                "reason": "ok"}
-    return {"allowed": False, "route_class": None, "reason": "E_ROUTE_DENIED"}

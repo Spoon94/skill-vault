@@ -1,13 +1,26 @@
 """Pure tests for dispatch_plan bundles and planning helpers."""
 import os
 import sys
+import types
 import unittest
 from dataclasses import FrozenInstanceError
+from importlib.machinery import SourceFileLoader
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "hao", "scripts"))
+SCRIPTS = os.path.realpath(os.path.join(HERE, "..", "..", "hao", "scripts"))
+sys.path.insert(0, SCRIPTS)
+import boundary  # noqa: E402
 import dispatch_plan  # noqa: E402
+import names  # noqa: E402
 import review  # noqa: E402
+
+_loader = SourceFileLoader("hao_dispatch_plan_test",
+                           os.path.join(SCRIPTS, "hao"))
+hao = types.ModuleType("hao_dispatch_plan_test")
+_loader.exec_module(hao)
+PLAN_KEYS = {"positive_text", "constraints", "ordered", "matched", "roles",
+             "selected_role", "role_priority", "selected_group"}
 
 
 class TestDispatchPlan(unittest.TestCase):
@@ -40,59 +53,125 @@ class TestDispatchPlan(unittest.TestCase):
         with self.assertRaises(TypeError):
             dispatch_plan.bundle_ask_params(unknown_key=1)
 
-    def test_build_role_plan_pure(self):
+    def test_build_role_plan_contract_before_refactor_scenarios(self):
+        plan = dispatch_plan.build_role_plan("审查 PR", None, names)
+        self.assertEqual(set(plan), PLAN_KEYS)
+        self.assertEqual(plan["positive_text"], "审查 PR")
+        self.assertEqual(plan["constraints"], [])
+        self.assertTrue(plan["matched"])
+        self.assertEqual(plan["ordered"][0][0], "Verification & Review")
+        self.assertEqual(plan["ordered"][0][1], 2)
+        self.assertEqual(plan["ordered"][0][2], ["审查"])
+        self.assertEqual([r["role"] for r in plan["roles"]], ["reviewer"])
+        self.assertEqual(plan["selected_role"], "reviewer")
+        self.assertEqual(plan["role_priority"].get("reviewer"), 3)
+        self.assertEqual(plan["selected_group"], "Design Review")
+        ordered_scores = [row[1] for row in plan["ordered"]]
+        self.assertEqual(ordered_scores, sorted(ordered_scores, reverse=True))
+        self.assertTrue(all(len(row[2]) == len(set(row[2]))
+                            for row in plan["ordered"]))
+
+    def test_build_role_plan_explicit_constraints_cap_and_negation(self):
         plan = dispatch_plan.build_role_plan(
-            "  撰写公告文案 ", ["禁止发布"], {"copywriter": {}, "reviewer": {}},
-            selected_role="copywriter", max_roles=2)
-        self.assertEqual(plan["positive_text"], "撰写公告文案")
+            "撰写运营公告和活动文案，禁止发布", "copywriter", names)
+        self.assertEqual(plan["positive_text"], "撰写运营公告和活动文案")
         self.assertEqual(plan["constraints"], ["禁止发布"])
         self.assertEqual(plan["selected_role"], "copywriter")
-        self.assertEqual(plan["ordered_roles"], ["copywriter", "reviewer"])
-        plan2 = dispatch_plan.build_role_plan(
-            "x", None, ["a", "b"], selected_role="missing")
-        self.assertIsNone(plan2["selected_role"])
-        self.assertEqual(plan2["constraints"], [])
+        self.assertEqual(plan["roles"][0]["role"], "copywriter")
+        self.assertLessEqual(len(plan["roles"]), 4)
+        self.assertEqual(plan["role_priority"].get("copywriter"), 3)
+        injected = dispatch_plan.build_role_plan(
+            "审查 PR", "copywriter", names)
+        self.assertEqual(injected["selected_role"], "copywriter")
+        self.assertEqual(injected["roles"][0]["role"], "copywriter")
+        self.assertEqual(injected["roles"][0]["matched_by"],
+                         ["explicit_role"])
+        neg = dispatch_plan.build_role_plan("禁止发布，不得上线", None, names)
+        self.assertEqual(neg["positive_text"], "")
+        self.assertEqual(neg["constraints"], ["禁止发布", "不得上线"])
+        self.assertFalse(neg["matched"])
+        self.assertEqual(neg["roles"], [])
+        self.assertIsNone(neg["selected_role"])
+        self.assertIsNone(neg["selected_group"])
+        self.assertEqual(neg["role_priority"], {})
+        missing = dispatch_plan.build_role_plan("审查 PR", "missing", names)
+        self.assertEqual(missing["selected_role"], "reviewer")
 
-    def test_plan_route_categories_and_denials(self):
-        self.assertEqual(
-            dispatch_plan.plan_route({"caller_kind": "trusted_coordinator",
-                                      "target_kind": "trusted_coordinator"}),
-            {"allowed": True, "route_class": "trusted_to_trusted_free",
-             "reason": "ok"})
-        self.assertEqual(
-            dispatch_plan.plan_route({"caller_kind": "trusted_coordinator",
-                                      "target_kind": "untrusted"}),
-            {"allowed": True, "route_class": "trusted_to_untrusted_default",
-             "reason": "ok"})
-        self.assertEqual(
-            dispatch_plan.plan_route({"caller_kind": "untrusted",
-                                      "target_kind": "untrusted"}),
-            {"allowed": True, "route_class": "untrusted_to_untrusted",
-             "reason": "ok"})
-        self.assertEqual(
-            dispatch_plan.plan_route({"caller_kind": "trusted_coordinator",
-                                      "target_kind": "untrusted",
-                                      "card": True}),
-            {"allowed": True, "route_class": "coord_to_untrusted_card",
-             "reason": "ok"})
-        self.assertFalse(dispatch_plan.plan_route(
-            {"caller_kind": "trusted_coordinator",
-             "target_kind": "untrusted", "pull_state": "executor"})["allowed"])
-        self.assertFalse(dispatch_plan.plan_route(
-            {"caller_kind": "untrusted",
-             "target_kind": "trusted_coordinator"})["allowed"])
-        self.assertFalse(dispatch_plan.plan_route(None)["allowed"])
+    def test_old_plan_route_removed_and_boundary_route_matrix(self):
+        self.assertFalse(hasattr(dispatch_plan, "plan_route"))
+        self.assertFalse(hasattr(dispatch_plan, "_TRUSTED_CALLER"))
+        self.assertFalse(hasattr(dispatch_plan, "_ALLOWED_ROUTES"))
+        cases = [
+            ({"kind": "trusted_coordinator"},
+             {"kind": "trusted_coordinator"}, "ask", {},
+             True, "trusted_to_trusted_free"),
+            ({"kind": "trusted_coordinator"},
+             {"kind": "untrusted"}, "ask", {},
+             True, "trusted_to_untrusted_default"),
+            ({"kind": "untrusted"},
+             {"kind": "untrusted"}, "ask", {},
+             True, "untrusted_to_untrusted"),
+            ({"kind": "trusted_coordinator"},
+             {"kind": "untrusted"}, "ask",
+             {"classification": "ordinary", "card": {}, "enhanced": True},
+             True, "coord_to_untrusted_card"),
+            ({"kind": "untrusted"},
+             {"kind": "trusted_coordinator"}, "ask", {},
+             False, "denied"),
+            ({}, {}, "ask", {}, False, "denied"),
+        ]
+        for caller, target, cmd, kw, allowed, route in cases:
+            with self.subTest(caller=caller, target=target, kw=kw):
+                got = boundary.decide_route(caller, target, cmd, **kw)
+                self.assertIs(got["allowed"], allowed)
+                self.assertEqual(got["route_class"], route)
 
 
 class TestRoleRecommendationPlanning(unittest.TestCase):
-    def test_plan_role_ordering_and_constraints(self):
-        plan = dispatch_plan.build_role_plan(
-            "撰写运营公告和活动文案", ["禁止发布"], ["copywriter", "reviewer"],
-            selected_role="copywriter")
-        self.assertEqual(plan["positive_text"], "撰写运营公告和活动文案")
-        self.assertEqual(plan["constraints"], ["禁止发布"])
-        self.assertEqual(plan["ordered_roles"][0], "copywriter")
-        self.assertEqual(plan["selected_role"], "copywriter")
+    def test_cmd_suggest_calls_build_role_plan_once_and_uses_result(self):
+        calls = []
+        real = dispatch_plan.build_role_plan
+
+        def wrapped(*a, **k):
+            calls.append((a, k))
+            return real(*a, **k)
+        with mock.patch.object(dispatch_plan, "build_role_plan",
+                               side_effect=wrapped):
+            out = hao.cmd_suggest("审查 PR", True, live_names=[],
+                                  label_roles=[])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(out["group"], "Verification & Review")
+        self.assertEqual([r["role"] for r in out["roles"]], ["reviewer"])
+        stub_plan = {
+            "positive_text": "stub task",
+            "constraints": ["stub-constraint"],
+            "ordered": [("Verification & Review", 7, ["stub"]),
+                        ("Planning & Orchestration", 1, [])],
+            "matched": True,
+            "roles": [{"role": "copywriter", "tier": "low",
+                       "group": "Support", "duty": "d", "forbid": "f",
+                       "deliverable": "Injected Deliverable",
+                       "matched_by": ["stub"]}],
+            "selected_role": "copywriter",
+            "role_priority": {"copywriter": 3},
+            "selected_group": "Support",
+        }
+        with mock.patch.object(dispatch_plan, "build_role_plan",
+                               return_value=stub_plan) as patched:
+            out2 = hao.cmd_suggest("审查 PR", True, live_names=["hawk"],
+                                   label_roles=[], role="developer",
+                                   task_card=True)
+        patched.assert_called_once()
+        self.assertEqual(out2["group"], "Verification & Review")
+        self.assertEqual(out2["reason"], "keywords matched 7")
+        self.assertEqual(out2["matched_keywords"], ["stub"])
+        self.assertEqual([r["role"] for r in out2["roles"]], ["copywriter"])
+        self.assertEqual(out2["roles"][0]["deliverable"],
+                         "Injected Deliverable")
+        self.assertEqual(out2["task_card"]["objective"], "stub task")
+        self.assertEqual(out2["task_card"]["deliverables"],
+                         ["Injected Deliverable"])
+        self.assertEqual(out2["task_card"]["constraints"], ["stub-constraint"])
 
 
 class TestDecideRework(unittest.TestCase):
