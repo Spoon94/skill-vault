@@ -5,6 +5,7 @@ import re
 import stat
 import sys
 import hmac
+from types import MappingProxyType
 _PREFIX_CHARS = '⏺●✻│⎿`>*+\\-•·#┃┆┇┊┄┈─━└┘✓✔'
 _TAIL_CHARS = '\\s.。!！│`*|┃┆┇┊┄┈─━└┘✓✔'
 SENTINEL_RE = re.compile(f'^\\s*(?:[{_PREFIX_CHARS}]|\\d+\\.|\\|)*\\s*HAO_DONE:?\\s+((?:hao-)?[0-9a-f]{{12,32}})[{_TAIL_CHARS}]*$')
@@ -81,6 +82,20 @@ class CommandOutcome:
 class WaitConfig:
     __slots__ = ("_values", "_locked")
 
+    @staticmethod
+    def _freeze(value):
+        if isinstance(value, MappingProxyType):
+            return value
+        if isinstance(value, dict):
+            return MappingProxyType({
+                key: WaitConfig._freeze(item)
+                for key, item in value.items()})
+        if isinstance(value, (list, tuple)):
+            return tuple(WaitConfig._freeze(item) for item in value)
+        if isinstance(value, (set, frozenset)):
+            return frozenset(WaitConfig._freeze(item) for item in value)
+        return value
+
     def __init__(self, **overrides):
         defaults = {
             "FAST_PATH_SECONDS": FAST_PATH_SECONDS,
@@ -94,7 +109,9 @@ class WaitConfig:
             "_TRUST_BINDING_MESSAGES": {},
         }
         defaults.update(overrides)
-        object.__setattr__(self, "_values", defaults)
+        frozen = {key: self._freeze(value)
+                  for key, value in defaults.items()}
+        object.__setattr__(self, "_values", MappingProxyType(frozen))
         object.__setattr__(self, "_locked", True)
 
     def __getattr__(self, name):
@@ -290,6 +307,36 @@ class WaitContext:
     def __setitem__(self, name, value):
         raise TypeError("context is read-only")
 
+    def _ledger(self):
+        store = self.deps.store
+        method = getattr(store, "ledger", None)
+        if callable(method):
+            return method()
+        loader = getattr(store, "load_module", None)
+        if callable(loader):
+            return loader("hao_ledger", "ledger.py")
+        return self._load_module("hao_ledger", "ledger.py")
+
+    def _receipt(self):
+        store = self.deps.store
+        method = getattr(store, "receipt", None)
+        if callable(method):
+            return method()
+        loader = getattr(store, "load_module", None)
+        if callable(loader):
+            return loader("hao_receipt", "receipt.py")
+        return self._load_module("hao_receipt", "receipt.py")
+
+    def _pull(self):
+        store = self.deps.store
+        method = getattr(store, "pull", None)
+        if callable(method):
+            return method()
+        method = getattr(store, "pull_module", None)
+        if callable(method):
+            return method()
+        return self._pull_module()
+
     def set_global(self, name, value):
         if not isinstance(name, str) or name not in _CTX_WRITABLE_KEYS:
             raise AttributeError(f"disallowed global write: {name!r}")
@@ -405,7 +452,7 @@ def _ledger_healthy_and_missing(ctx, l, sid):
     if ctx._LEDGER_WARNED:
         return False
     try:
-        base = ctx._load_module('hao_ledger', 'ledger.py').state_dir()
+        base = ctx._ledger().state_dir()
     except Exception:
         return False
     probe = base
@@ -916,7 +963,7 @@ def _wait_unified(ctx, pane, sid, token, timeout, machine, no_agent, accept_unkn
     mode="lifecycle": submit_seq activity gate with sentinel evidence.
     Completion always needs task-level evidence (sentinel or ledger done).
     """
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     ctx.set_global('_LAST_PANE_TEXT', None)
     ctx.set_global('_LAST_PANE_VISIBLE', False)
     ctx.set_global('_WAIT_PANE', pane)
@@ -1192,7 +1239,7 @@ def _wait_file(ctx, pane, sid, token, timeout, machine, machine_match=None):
     """File mode: completion = stable non-empty regular result file, or
     ledger done. Re-reads the ledger every round (result_path may arrive
     late). Tolerates panes without an agent."""
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     l = _led.Ledger()
     read_gate = _ReadGate(ctx, pane)
     deadline = None if timeout == 0 else ctx.time.time() + (timeout or 1800)
@@ -1309,7 +1356,7 @@ def _reply_payload(ctx, result, sid):
     if result.get('summary') and (not (rp and os.path.isfile(rp))):
         return True
     if not rp:
-        led = ctx._load_module('hao_ledger', 'ledger.py')
+        led = ctx._ledger()
         rp = os.path.join(led.state_dir(), sid, 'result.md')
     if rp and os.path.isfile(rp):
         content = ctx.safe_read(sid, rp)
@@ -1504,7 +1551,7 @@ def _protected_delivery_recheck(ctx, l, sid, pane, machine, as_human_direct, mac
 
 def _wait_consume_cancelled(ctx, sid):
     try:
-        _led = ctx._load_module('hao_ledger', 'ledger.py')
+        _led = ctx._ledger()
         _l10 = _led.Ledger()
         rec10 = ctx._safe_get(_l10, sid) or {}
         if rec10:
@@ -1518,7 +1565,7 @@ def _wait_protected(ctx, pane, sid, token, timeout, machine, caller=None, rec=No
     """Protected wait/read path: plain recent-unwrapped 200->400 expansion on
     a recoverable truncated frame, integrity frame extraction, no raw stdout
     fallback, no re-dispatch."""
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     l = _led.Ledger()
     if rec is None:
         rec = ctx._safe_get(l, sid) or {}
@@ -1631,7 +1678,7 @@ def _read_controlled_rec_strict(ctx, sid):
     """
     fd = None
     try:
-        _led = ctx._load_module('hao_ledger', 'ledger.py')
+        _led = ctx._ledger()
         try:
             p = _led._path(sid)
         except AttributeError:
@@ -1742,7 +1789,7 @@ def _safe_review_token(ctx, value):
     return isinstance(value, str) and re.fullmatch('[A-Za-z0-9_.:-]{1,80}', value) is not None
 
 def _build_claim_review_record(ctx, rec, now, t_dir, parent_review=None):
-    led = ctx._load_module('hao_ledger', 'ledger.py')
+    led = ctx._ledger()
     sid = rec.get('shortid')
     root_sid = rec.get('root_sid') or sid
     card_id = rec.get('card_id')
@@ -1779,7 +1826,7 @@ def _prepare_claim_review(ctx, rec, deadline_mono=None):
         return (None, None)
     led = None
     try:
-        led = ctx._load_module('hao_ledger', 'ledger.py')
+        led = ctx._ledger()
         t_dir = led.state_dir()
         sid = rec.get('shortid')
         root_sid = rec.get('root_sid') or sid
@@ -1877,7 +1924,7 @@ def _promote_claim_review(ctx, rec):
     if not ctx._is_assignment_record(rec):
         return None
     try:
-        led = ctx._load_module('hao_ledger', 'ledger.py')
+        led = ctx._ledger()
         t_dir = led.state_dir()
         sid = rec.get('shortid')
         root_sid = rec.get('root_sid') or sid
@@ -1939,7 +1986,7 @@ def _controlled_domain_ok(ctx, rec):
     if domain is None:
         return True
     try:
-        led = ctx._load_module('hao_ledger', 'ledger.py')
+        led = ctx._ledger()
         current = led.trust_domain_id()
     except Exception:
         return False
@@ -1947,8 +1994,8 @@ def _controlled_domain_ok(ctx, rec):
 
 def _maybe_done_remote_receipt(ctx, sid, raw_token, summary, final):
     """Handle an R-side local done for a paired remote receipt registry."""
-    rcpt = ctx._load_module('hao_receipt', 'receipt.py')
-    led = ctx._load_module('hao_ledger', 'ledger.py')
+    rcpt = ctx._receipt()
+    led = ctx._ledger()
     trust_fn = getattr(led, 'trust_dir', None)
     if not callable(trust_fn):
         return None
@@ -2141,7 +2188,7 @@ def _done_controlled(ctx, rec, sid, raw_token, summary, final, summary_stdin=Fal
         st = ctx.current_state(target, rec.get('target_machine'))
         if st not in ('idle', 'done'):
             return ctx.fail(5, f'agent {target} is {st}; --final requires idle or done')
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     l = _led.Ledger()
     try:
         with ctx._trust_mutation_lock():
@@ -2189,7 +2236,7 @@ def _locate_receipt_ledger_dir(ctx, sid, token):
     controlled wait stays scoped to the current task directory.
     """
     try:
-        _led = ctx._load_module('hao_ledger', 'ledger.py')
+        _led = ctx._ledger()
     except Exception:
         return None
     dirs = []
@@ -2285,7 +2332,7 @@ def _wait_controlled_task(ctx, pane_arg, sid, token_arg, timeout, machine):
         loc = ctx._locate_receipt_ledger_dir(sid, tok_hint)
         if loc is not None:
             try:
-                _led0 = ctx._load_module('hao_ledger', 'ledger.py')
+                _led0 = ctx._ledger()
                 cur_real = os.path.realpath(_led0.state_dir())
             except Exception:
                 cur_real = None
@@ -2329,7 +2376,7 @@ def _wait_controlled_task(ctx, pane_arg, sid, token_arg, timeout, machine):
         return resolve_rc
     if pane != rec0.get('target_pane'):
         return ctx._policy_fail('E_ROUTE_DENIED')
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     l = _led.Ledger()
     deadline = None
     if timeout:
@@ -2422,7 +2469,7 @@ def _wait_controlled_task(ctx, pane_arg, sid, token_arg, timeout, machine):
     return result_payload
 
 def _wait_remote_receipt_task(ctx, pane_arg, sid, token_arg, timeout, machine):
-    led = ctx._load_module('hao_ledger', 'ledger.py')
+    led = ctx._ledger()
     loc = ctx._find_controlled_ledger_dir(sid, None)
     if loc is None:
         loc = led.state_dir()
@@ -2599,7 +2646,7 @@ def _pull_remote_verify_done(ctx, rec, deadline=None, state=None):
     if not isinstance(state, dict):
         state = {}
     first_round = not state.get('verify_probed')
-    pull = ctx._pull_module()
+    pull = ctx._pull()
     machine = rec['machine']
     ctx = ctx
     try:
@@ -2637,8 +2684,8 @@ def _pull_remote_verify_done(ctx, rec, deadline=None, state=None):
 
 def _pull_import_probe(ctx, rec, deadline=None, state=None):
     """Probe once and import a ready v2 result as done without ACK/claim."""
-    pull = ctx._pull_module()
-    led = ctx._load_module('hao_ledger', 'ledger.py')
+    pull = ctx._pull()
+    led = ctx._ledger()
     machine = rec['machine']
     if rec.get('delivery') != 'sent':
         return ('error', ctx.fail(8, 'registration unverified; no task prompt was confirmed'), None)
@@ -2719,13 +2766,13 @@ def _pull_import(ctx, rec, deadline, state=None):
 
 def _pull_ack(ctx, rec):
     """An ACK failure leaves the original bodyless marker available for retry."""
-    led = ctx._load_module('hao_ledger', 'ledger.py')
+    led = ctx._ledger()
     try:
         if not _wait_budget_available(ctx, None):
             return
         if not ctx._pull_authorized(rec):
             return
-        ctx._pull_module().exchange(ctx, rec['machine'], 'ack', rec, require_anchor=True)
+        ctx._pull().exchange(ctx, rec['machine'], 'ack', rec, require_anchor=True)
 
         def clear(current, now):
             marker = current.get('pull_ack')
@@ -2785,7 +2832,7 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
             return rrc
         if not isinstance(pane_res, str) or pane_res != target_pane:
             return ctx._policy_fail('E_ROUTE_DENIED')
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     l = _led.Ledger()
     deadline = None
     if timeout:
@@ -2856,7 +2903,7 @@ def _wait_remote_receipt_task_pinned(ctx, pane_arg, sid, token_arg, timeout, mac
         except Exception:
             pass
     if not pull:
-        rcpt = ctx._load_module('hao_receipt', 'receipt.py')
+        rcpt = ctx._receipt()
         try:
             cfg = rcpt.load_pairings(_led.trust_dir())
         except Exception:
@@ -3042,7 +3089,7 @@ def cmd_wait(ctx, target, token, timeout, mode=None, machine=None, no_agent=Fals
         return 2
     ctx.set_global('_WAIT_DIAG', None)
     ctx.set_global('_WAIT_MISSING_DONE', False)
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     l = _led.Ledger()
     try:
         rec0 = ctx._safe_get(l, sid)
@@ -3134,7 +3181,7 @@ def cmd_wait(ctx, target, token, timeout, mode=None, machine=None, no_agent=Fals
         if guard is not None:
             return guard
         try:
-            _led = ctx._load_module('hao_ledger', 'ledger.py')
+            _led = ctx._ledger()
             l = _led.Ledger()
         except Exception as e:
             l = None
@@ -3187,7 +3234,7 @@ def cmd_wait(ctx, target, token, timeout, mode=None, machine=None, no_agent=Fals
                         exact = ctx._boundary().is_public_guide_reply(reply_text, token=token)
                         l.egress_note_reply(sid, exact)
                     except Exception as exc:
-                        _led_mod = ctx._load_module('hao_ledger', 'ledger.py')
+                        _led_mod = ctx._ledger()
                         if isinstance(exc, getattr(_led_mod, 'EgressStateError', ())):
                             return ctx.fail(8, 'egress state persistence failed')
             if isinstance(result, dict):
@@ -3310,7 +3357,7 @@ def _protected_done_generation_error(ctx, rec, caller):
 
 def _find_controlled_ledger_dir(ctx, sid, token):
     """Locate the ledger directory holding this controlled task (local only)."""
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     cands = []
     seen = set()
     try:
@@ -3382,9 +3429,9 @@ def cmd_done(ctx, token, summary, final=False, _ledger_pinned=False, summary_std
         if not summary_stdin or not share_result or final or (not isinstance(token, str)) or (not re.fullmatch('[0-9a-f]{12}', token)):
             return ctx._policy_fail('E_ROUTE_DENIED')
         try:
-            result = ctx._pull_module().stage(ctx, token, sys.stdin, share=True)
+            result = ctx._pull().stage(ctx, token, sys.stdin, share=True)
         except Exception as exc:
-            pull_mod = ctx._pull_module()
+            pull_mod = ctx._pull()
             if isinstance(exc, pull_mod.PullError):
                 code = getattr(exc, 'code', None)
                 staged = getattr(pull_mod, '_STAGE_CODES', ())
@@ -3404,7 +3451,7 @@ def cmd_done(ctx, token, summary, final=False, _ledger_pinned=False, summary_std
         return 0
     if share_result:
         return ctx._policy_fail('E_ROUTE_DENIED')
-    _led = ctx._load_module('hao_ledger', 'ledger.py')
+    _led = ctx._ledger()
     if summary_stdin and token is None:
         return ctx._policy_fail('E_ROUTE_DENIED')
     if token is None:
@@ -3600,7 +3647,7 @@ def cmd_done(ctx, token, summary, final=False, _ledger_pinned=False, summary_std
             exact = ctx._boundary().is_public_guide_reply(summary, token=rec.get('token') or token)
             l.egress_note_reply(sid, exact)
         except Exception as exc:
-            _led_mod = ctx._load_module('hao_ledger', 'ledger.py')
+            _led_mod = ctx._ledger()
             if isinstance(exc, getattr(_led_mod, 'EgressStateError', ())):
                 return ctx.fail(8, 'egress state persistence failed')
     wake = rec.get('wake') if rec else None

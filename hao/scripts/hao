@@ -18290,7 +18290,6 @@ def _run_scoped_wait_call(name, args, kwargs):
 
 def _install_waiting_bindings():
     mod = _waiting_mod()
-    _waiting_ctx()
     for value_name in _WAITING_VALUE_NAMES:
         if value_name not in _MODULE_NS:
             _MODULE_NS[value_name] = getattr(mod, value_name)
