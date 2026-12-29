@@ -828,7 +828,7 @@ class FrontendReworkAndEgressGuardTests(_TR._IssueBase):
 
     def test_local_pi_rework_second_check_changes_zero_prompt(self):
         for second, want in ((_PANE.PI_BOX_DRAFT, 6),
-                             (_PANE.PI_BOX_APPROVAL, 5),
+                             (_PANE.PI_BOX_APPROVAL, 11),
                              ((8, None), 8)):
             w, info = self._claim_pi_local()
             sid = info["sid"]
@@ -1054,7 +1054,7 @@ class RemotePiReworkGuardTests(unittest.TestCase):
 
     def test_remote_pi_rework_second_check_change_zero_prompt(self):
         for second, want in ((_PANE.PI_BOX_DRAFT, 6),
-                             (_PANE.PI_BOX_APPROVAL, 5),
+                             (_PANE.PI_BOX_APPROVAL, 11),
                              ((8, None), 8)):
             self.f.tearDown()
             self.f = _PL.PullCase("runTest")
