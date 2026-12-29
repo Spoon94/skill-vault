@@ -20,10 +20,6 @@ _APPROVAL_PATTERNS = (
     re.compile(r"❯\s*1[.)]\s*(yes|allow)\b", re.I | re.S),
     re.compile(r"\b1\.\s*yes\b.*\b2\.\s*no\b", re.I | re.S),
 )
-_PI_STATUS_RE = re.compile(
-    r"^(?:…[^\s|]*\s*\|\s*(?:[A-Za-z0-9_.:-]+\s*\|\s*)?pi"
-    r"|\d+(?:\.\d+)?[KM]?/\d+(?:\.\d+)?[KM]?\s*\|\s*"
-    r"[▁▂▃▄▅▆▇█]\d+%(?:(?:\s+⏱\d+(?:\.\d+)?)|(?:\|\.\.\.))?)$")
 _CSI_SGR_RE = re.compile(r"^\x1b\[[0-9;]*m$")
 _BORDER_CHARS = "│─┌┐└┘╭╮╰╯ "
 _BOX_EDGE_CHARS = "│┃║"
@@ -366,8 +362,105 @@ def _pi_border_width(plain):
     return len(stripped)
 
 
-def _is_pi_status_line(plain):
-    return bool(_PI_STATUS_RE.match(plain.strip(" \xa0│┃║")))
+_PI_SLOT_STRIP = " \xa0"
+_PI_QUANTITY = r"[0-9]+(?:\.[0-9]+)?[KM]?"
+_PI_F_RE = re.compile(
+    r"^↑" + _PI_QUANTITY + r"[ \xa0]+↓" + _PI_QUANTITY + r"$")
+_PI_U_RE = re.compile(
+    r"^" + _PI_QUANTITY + r"/" + _PI_QUANTITY + r"$")
+_PI_P_RE = re.compile(r"^[▁▂▃▄▅▆▇█](?:100|[0-9]|[1-9][0-9])%$")
+_PI_P_CLOCK_RE = re.compile(
+    r"^[▁▂▃▄▅▆▇█](?:100|[0-9]|[1-9][0-9])%[ \xa0]+⏱"
+    r"[0-9]+(?:\.[0-9]+)?$")
+_PI_E_PIPE_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?s|\.\.\.)$")
+_PI_IDENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$")
+
+
+def _pi_c_ok(slot):
+    if not isinstance(slot, str) or not slot.startswith("…"):
+        return False
+    rest = slot[1:]
+    if not rest:
+        return False
+    return all(ch.isprintable() and not ch.isspace() and ch != "|"
+               for ch in rest)
+
+
+def _valid_pi_header(slots):
+    if len(slots) not in (2, 3, 4):
+        return False
+    if slots[-1] != "pi":
+        return False
+    if not _pi_c_ok(slots[0]):
+        return False
+    return all(_PI_IDENT_RE.fullmatch(slot) is not None
+               for slot in slots[1:-1])
+
+
+def _valid_pi_metrics(slots):
+    def u(slot):
+        return _PI_U_RE.fullmatch(slot) is not None
+
+    def p(slot):
+        return _PI_P_RE.fullmatch(slot) is not None
+
+    def p_clock(slot):
+        return _PI_P_CLOCK_RE.fullmatch(slot) is not None
+
+    def f(slot):
+        return _PI_F_RE.fullmatch(slot) is not None
+
+    def e(slot):
+        return _PI_E_PIPE_RE.fullmatch(slot) is not None
+
+    n = len(slots)
+    if n == 2:
+        return u(slots[0]) and (p(slots[1]) or p_clock(slots[1]))
+    if n == 3:
+        if f(slots[0]) and u(slots[1]) and (p(slots[2])
+                                             or p_clock(slots[2])):
+            return True
+        if u(slots[0]) and p(slots[1]) and e(slots[2]):
+            return True
+        return False
+    if n == 4:
+        return (f(slots[0]) and u(slots[1]) and p(slots[2])
+                and e(slots[3]))
+    return False
+
+
+def _parse_pi_status_line(plain):
+    if not isinstance(plain, str):
+        return "invalid"
+    line = plain.strip(_PI_SLOT_STRIP)
+    if not line:
+        return "invalid"
+    slots = [slot.strip(_PI_SLOT_STRIP) for slot in line.split("|")]
+    if not slots or any(not slot for slot in slots):
+        return "invalid"
+    if slots[-1] == "pi":
+        return "header" if _valid_pi_header(slots) else "invalid"
+    return "metrics" if _valid_pi_metrics(slots) else "invalid"
+
+
+def _valid_pi_footer(plain_lines):
+    kinds = []
+    for plain in plain_lines:
+        if not isinstance(plain, str):
+            return False
+        if not plain.strip(_PI_SLOT_STRIP):
+            continue
+        kind = _parse_pi_status_line(plain)
+        if kind == "invalid":
+            return False
+        kinds.append(kind)
+    if len(kinds) == 0:
+        return True
+    if len(kinds) == 1:
+        return kinds[0] in ("header", "metrics")
+    if len(kinds) == 2:
+        return kinds == ["header", "metrics"]
+    return False
 
 
 def _classify_pi_box(lines, start):
@@ -391,18 +484,18 @@ def _classify_pi_box(lines, start):
     if widths[top_idx] != widths[bottom_idx]:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
-    for idx in range(bottom_idx + 1, len(lines)):
-        plain = _line_text(lines[idx]).strip(" \xa0")
-        if not plain:
-            continue
-        if not _is_pi_status_line(plain):
-            return {"kind": "unknown", "safe_to_send": False,
-                    "reason": "unverified_screen"}
+    footer_plain = [_line_text(lines[idx])
+                    for idx in range(bottom_idx + 1, len(lines))]
+    if not _valid_pi_footer(footer_plain):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
     interior = lines[top_idx + 1]
-    non_ws = [item for item in interior if not item[0].isspace()]
-    if not non_ws:
+    interior_plain = _line_text(interior)
+    if all(ch in _PI_SLOT_STRIP for ch in interior_plain):
         return {"kind": "empty", "safe_to_send": True,
                 "reason": "prompt_empty"}
+    non_ws = [item for item in interior
+              if item[0] not in _PI_SLOT_STRIP]
     if all(dim or grey for _ch, dim, grey in non_ws):
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
@@ -430,6 +523,8 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
         pi_state = _classify_pi_box(lines, start)
         if pi_state is not None:
             return pi_state
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
     if not candidates or len(candidates) > 1:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
