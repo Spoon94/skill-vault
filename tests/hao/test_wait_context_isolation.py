@@ -15,6 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WAIT_PATH = os.path.join(HERE, "..", "..", "hao", "scripts", "waiting.py")
 HAO_PATH = os.path.join(HERE, "..", "..", "hao", "scripts", "hao")
 
+from hao_test_guard import install_offline_guard, restore_real_herdr  # noqa: E402
+
 
 def _load_waiting():
     loader = SourceFileLoader("waiting_isolation_under_test", WAIT_PATH)
@@ -25,9 +27,10 @@ def _load_waiting():
 
 def _load_hao():
     loader = SourceFileLoader("hao", HAO_PATH)
-    mod = types.ModuleType(loader.name)
-    loader.exec_module(mod)
-    return mod
+    hao = types.ModuleType(loader.name)
+    loader.exec_module(hao)
+    install_offline_guard(hao)
+    return hao
 
 
 class TestWaitCoreContexts(unittest.TestCase):
@@ -355,10 +358,11 @@ class TestHaoContextWiring(unittest.TestCase):
 
 def _load_fresh_hao():
     loader = SourceFileLoader("hao_wait_guards_fresh", HAO_PATH)
-    mod = types.ModuleType(loader.name)
-    mod.__file__ = HAO_PATH
-    loader.exec_module(mod)
-    return mod
+    hao = types.ModuleType(loader.name)
+    hao.__file__ = HAO_PATH
+    loader.exec_module(hao)
+    install_offline_guard(hao)
+    return hao
 
 
 def _wait_json(hao, pane="w2:p9", timeout=10):
@@ -426,6 +430,7 @@ class TestWaitOutcomeGuards(unittest.TestCase):
     def test_pull_send_receives_single_call_herdr_deadline(self):
         hao = self._prepare_hao()
         waiting = hao._waiting_mod()
+        restore_real_herdr(hao)
         pull = hao._pull_module()
         time_patch = mock.patch.object(pull, "time", hao.time)
         time_patch.start()
