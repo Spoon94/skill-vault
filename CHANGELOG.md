@@ -2,6 +2,13 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-29 · #53 external review fixes and pure refactors (pending merge)
+
+- Accept verified idle `pi` empty input boxes and the exact `agy` grey `Auto mode: edits...` placeholder (palette grey `38;5;8` and basic `90`), while rejecting drafts, prompt-like interior text, malformed/multiple boxes, unrecognized trailing lines and mis-colored or suffixed placeholders; agent kind/status metadata is reused through initial and pre-send checks without extra `say`/`release` queries.
+- Resolve one approved adapter launcher path for `probe`, no-lease `start`, lease recovery, post-lock rechecks and `release` from applicable plans and instance leases; custom launcher paths now work end to end, conflicting/broken evidence refuses with exit 11 `identity_changed`, release plans preserve the approved path, and confirmed release permits a clean restart on the same slot. Cross-machine adapter paths remain `stub-verified only`.
+- Split conjunction negations such as `也不要做故障处置` into preserved `constraints` while keeping positive `也需要做...` in the objective, preserving deduplication, order and task-card constraints.
+- Pin suggest, waiting-context and adapter CLI behavior, narrow `_NamespaceCtx` writes to a 13-key allowlist, make `build_role_plan` the single suggest planning entry point, split `cmd_adapter` into probe/start/release helpers, and add an empty-command control to the cold doctor zero-write test.
+
 ## 2026-12-27 · #51 unified task cards and review lifecycle (pending merge)
 
 - Add a read-only `status --tasks` view (five states, 15-key whitelist, JSON/text rendering, active-coordinator filtering and fail-closed revoked-trust exit 11), remove `waiting.py` exec loading in favor of an explicit context namespace with standalone loading and unchanged patch seams, and unify wait budgets across status/fetch/verify probes with `ContextVar` budget propagation into bounded Herdr calls (no signature change, monotonic deadlines, process-group reclamation, preserved exit classification).

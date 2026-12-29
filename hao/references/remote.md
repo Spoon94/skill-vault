@@ -440,14 +440,22 @@ existing pull operations.
   `hao adapter probe --machine M --target PANE --json`.
   `hao adapter start --machine M --target PANE [--lease ID] --json` reuses an
   already-active approved adapter as `ownership="borrowed"` (`reason="reused"`,
-  no `lease` key and no lease marker file, no configuration write). If a
-  human-confirmed plan covers start and specifies the fixed administrator
-  launcher path, it may create a `0600` lease under
-  `D/.managed-adapters/<machine>-<pane>.json` (`resource_type="loop_only"`),
-  launch the restricted loop once, confirm `ping` plus foreground process
-  generation, and return the optional 16-hex `lease` for created ownership.
-  Retrying with the original `--lease` reconciles that lease and never
-  launches a second loop.
+  no `lease` key and no lease marker file, no configuration write). `probe`,
+  no-lease `start`, lease recovery, release and post-lock rechecks resolve one
+  approved launcher path from applicable plans and instance leases (by original
+  `run_id`, grant, caller pane, machine and target); conflicting paths or broken
+  plan/lease attribution refuse with exit 11 `identity_changed` before any
+  frame, launch or stop key. If a human-confirmed plan covers start and
+  specifies the fixed administrator launcher path (default
+  `/opt/hao-admin/restricted_pull_loop.py` or an approved custom path), it may
+  create a `0600` lease under `D/.managed-adapters/<machine>-<pane>.json`
+  (`resource_type="loop_only"`), launch the restricted loop once, confirm `ping`
+  plus foreground process generation, and return the optional 16-hex `lease`
+  for created ownership. Retrying with the original `--lease` reconciles that
+  lease and never launches a second loop; a confirmed release clears the old
+  lease so a new valid plan can start the same slot with a fresh PID/PGID.
+  Cross-machine adapter verification remains `stub-verified only` pending
+  physical two-machine acceptance.
 - **JSON and exit codes**: success and failure results carry the eight keys
   `ok, action, state, ownership, probe, end_to_end, reason, next` (optional
   `lease` only for created start). `state` is one of
