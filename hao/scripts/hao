@@ -9153,7 +9153,7 @@ def _task_incompat_ctx_from_args(args):
     }
 
 
-def _task_incompat_check(ctx):
+def _task_incompat_option(ctx):
     ctx = ctx if isinstance(ctx, dict) else {}
     checks = (
         ("--feedback", ctx.get("feedback") is not None),
@@ -9172,8 +9172,99 @@ def _task_incompat_check(ctx):
     )
     for option, bad in checks:
         if bad:
-            return _emit_invalid_task(option, _TASK_INCOMPAT_EXPECTED)
+            return option
     return None
+
+
+def _task_incompat_check(ctx):
+    option = _task_incompat_option(ctx)
+    if option is not None:
+        return _emit_invalid_task(option, _TASK_INCOMPAT_EXPECTED)
+    return None
+
+
+def _validate_ask_request_flags(req, card_ctx, protect_result, task,
+                                machine, rework_meta):
+    """Pure ask prelude validation; returns (structured error, rework_meta)."""
+    if protect_result:
+        if not task:
+            return ({"kind": "invalid_task", "field": "--protect-result",
+                     "expected": "--task"}, rework_meta)
+        if machine is not None:
+            return {"kind": "policy", "code": "E_CHANNEL_DENIED"}, rework_meta
+        if rework_meta is not None:
+            return {"kind": "policy", "code": "E_ROUTE_DENIED"}, rework_meta
+        rework_meta = {"result_policy": "private"}
+    if task:
+        incompat = {
+            "feedback": card_ctx.feedback,
+            "card": card_ctx.card,
+            "card_fields": card_ctx.card_fields,
+            "card_stdin": card_ctx.card_stdin,
+            "thread": card_ctx.thread,
+            "intent": card_ctx.intent,
+            "ref": card_ctx.ref,
+            "as_human": req.as_human,
+            "wake": req.wake,
+            "text_only": req.text_only,
+            "classification": card_ctx.classification,
+            "mode": req.mode,
+        }
+        option = _task_incompat_option(incompat)
+        if option is not None:
+            return ({"kind": "invalid_task", "field": option,
+                     "expected": _TASK_INCOMPAT_EXPECTED}, rework_meta)
+    return None, rework_meta
+
+
+def _validate_ask_card_options(req, card_ctx, task_spec):
+    """Pure field/mutex validation after task parsing (structured error)."""
+    if req.max_lines is not None and req.max_lines < 0:
+        return {"kind": "fail", "rc": 2,
+                "detail": "--max-lines must be 0 or a positive number"}
+    card_mode = card_ctx.card is not None
+    if card_ctx.feedback is not None and (
+            card_mode or card_ctx.classification == "sensitive"):
+        return {"kind": "policy", "code": "E_ROUTE_DENIED"}
+    if not card_mode and (card_ctx.card_fields is not None
+                          or card_ctx.card_stdin
+                          or card_ctx.thread is not None):
+        return {"kind": "usage"}
+    if card_mode and (card_ctx.intent is not None
+                      or card_ctx.ref is not None):
+        return {"kind": "usage"}
+    if req.text is not None and (
+            card_mode or card_ctx.classification == "sensitive"
+            or card_ctx.intent is not None or card_ctx.ref is not None):
+        return {"kind": "usage"}
+    if (req.text is None and card_ctx.classification is None
+            and card_ctx.intent is None and card_ctx.ref is None
+            and not card_mode and task_spec is None):
+        return {"kind": "usage"}
+    return None
+
+
+def _render_ask_validation_error(error):
+    if error is None:
+        return None
+    kind = error.get("kind")
+    if kind == "invalid_task":
+        return _emit_invalid_task(error["field"], error["expected"])
+    if kind == "policy":
+        return _policy_fail(error["code"])
+    if kind == "usage":
+        return _ask_usage_error()
+    if kind == "fail":
+        return fail(error["rc"], error["detail"])
+    return int(error.get("rc", 2))
+
+
+def _decide_ask_route(b, caller, target_actor, classification, card,
+                      as_human, wait, wake, enhanced):
+    return b.decide_route(
+        caller, target_actor, "ask", classification=classification,
+        card=card, release=False, as_human=as_human, wait=wait,
+        is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=enhanced)
 
 
 def _prepare_task_input(text, use_task_flag, incompat_ctx=None):
@@ -9424,32 +9515,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         return _policy_fail("E_TRUST_BINDING")
     if pull_state == "invalid":
         return fail(8, "ledger write failed: task policy unavailable")
-    if protect_result:
-        if not task:
-            return _emit_invalid_task("--protect-result", "--task")
-        if machine is not None:
-            return _policy_fail("E_CHANNEL_DENIED")
-        if rework_meta is not None:
-            return _policy_fail("E_ROUTE_DENIED")
-        rework_meta = {"result_policy": "private"}
-    if task:
-        incompat = {
-            "feedback": feedback,
-            "card": card,
-            "card_fields": card_fields,
-            "card_stdin": card_stdin,
-            "thread": thread,
-            "intent": intent,
-            "ref": ref,
-            "as_human": as_human,
-            "wake": wake,
-            "text_only": text_only,
-            "classification": classification,
-            "mode": mode,
-        }
-        rc_inc = _task_incompat_check(incompat)
-        if rc_inc is not None:
-            return rc_inc
+    _val_err, rework_meta = _validate_ask_request_flags(
+        _req, _card_ctx, protect_result, task, machine, rework_meta)
+    if _val_err is not None:
+        return _render_ask_validation_error(_val_err)
     if task or task_spec is not None or task_explicit:
         if task_spec is None:
             try:
@@ -9476,27 +9545,10 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         if prep_spec is not None:
             task_spec = prep_spec
             task_explicit = False
-    if _req.max_lines is not None and _req.max_lines < 0:
-        return fail(2, "--max-lines must be 0 or a positive number")
+    _val_err = _validate_ask_card_options(_req, _card_ctx, task_spec)
+    if _val_err is not None:
+        return _render_ask_validation_error(_val_err)
     card_mode = _card_ctx.card is not None
-    if _card_ctx.feedback is not None and (
-            card_mode or _card_ctx.classification == "sensitive"):
-        return _policy_fail("E_ROUTE_DENIED")
-    if not card_mode and (_card_ctx.card_fields is not None
-                          or _card_ctx.card_stdin
-                          or _card_ctx.thread is not None):
-        return _ask_usage_error()
-    if card_mode and (_card_ctx.intent is not None
-                      or _card_ctx.ref is not None):
-        return _ask_usage_error()
-    if _req.text is not None and (
-            card_mode or _card_ctx.classification == "sensitive"
-            or _card_ctx.intent is not None or _card_ctx.ref is not None):
-        return _ask_usage_error()
-    if (_req.text is None and _card_ctx.classification is None
-            and _card_ctx.intent is None and _card_ctx.ref is None
-            and not card_mode and task_spec is None):
-        return _ask_usage_error()
     _latch_legacy_freeze_if_present()
     _led = _load_module("hao_ledger", "ledger.py")
     hexpart = os.urandom(8).hex()          # exactly 16 hex
@@ -9627,10 +9679,9 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                     return _policy_fail(wake_code)
                 if _wake_rc:
                     return _wake_rc
-            route = b.decide_route(
-                caller, target_actor, "ask", classification=classification,
-                card=card, release=False, as_human=as_human, wait=wait,
-                is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=enhanced)
+            route = _decide_ask_route(
+                b, caller, target_actor, classification, card,
+                as_human, wait, wake, enhanced)
             if not route.get("allowed"):
                 if caller.get("binding") not in (None, "active"):
                     caller = _caller_actor(strict=boundary_session)
@@ -9674,10 +9725,9 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                               else None))
             if herr:
                 return _policy_fail(herr)
-        route = b.decide_route(
-            caller, target_actor, "ask", classification=classification,
-            card=None, release=False, as_human=as_human, wait=wait,
-            is_tty=_is_tty_stdin(), wake=bool(wake), enhanced=enhanced)
+        route = _decide_ask_route(
+            b, caller, target_actor, classification, None,
+            as_human, wait, wake, enhanced)
         if not route.get("allowed"):
             if caller.get("binding") not in (None, "active"):
                 caller = _caller_actor(strict=boundary_session)
