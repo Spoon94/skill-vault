@@ -15825,6 +15825,40 @@ def _adapter_plans(led):
     return plans
 
 
+def _adapter_plans_checked(led):
+    try:
+        directory = os.path.join(led.trust_dir(), ".adapter-plans")
+        if not os.path.lexists(directory):
+            return ([], False)
+        if not os.path.isdir(directory) or os.path.islink(directory):
+            return ([], True)
+        names = sorted(os.listdir(directory))
+    except Exception:
+        return ([], True)
+    plans = []
+    bad = False
+    for fn in names:
+        if fn.startswith(".") or not fn.endswith(".json"):
+            continue
+        path = os.path.join(directory, fn)
+        obj = _adapter_read_json_600(path)
+        if (not isinstance(obj, dict)
+                or set(obj) != _ADAPTER_PLAN_KEYS
+                or type(obj.get("version")) is not int
+                or obj["version"] != 1
+                or not all(adapter_is_str(obj.get(k)) for k in (
+                    "run_id", "grant_id", "caller_pane", "machine",
+                    "target_pane", "launcher"))
+                or type(obj.get("allow_start")) is not bool
+                or type(obj.get("allow_close")) is not bool
+                or not isinstance(obj.get("expires_at"), (int, float))
+                or isinstance(obj.get("expires_at"), bool)):
+            bad = True
+            continue
+        plans.append((obj, path))
+    return (plans, bad)
+
+
 def adapter_is_str(value):
     return isinstance(value, str) and bool(value.strip())
 
@@ -15923,12 +15957,9 @@ def _adapter_write_plan(led, action, caller, machine, target, lease=None):
             "grant_id": lease.get("created_by_grant_id"),
             "pane": lease.get("caller_pane")}, lease.get("machine"),
             lease.get("target_pane")) if False else (None, None)
-        launcher = _ADAPTER_DEFAULT_LAUNCHER
-        for old, _path in _adapter_plans(led):
-            if (old.get("run_id") == lease.get("run_id")
-                    and _adapter_launcher_ok(old.get("launcher"))):
-                launcher = old["launcher"]
-                break
+        launcher = _adapter_lease_launcher(led, lease)
+        if launcher is None:
+            raise ValueError("adapter launcher unresolved")
         plan = {
             "version": 1, "run_id": lease.get("run_id"),
             "grant_id": lease.get("created_by_grant_id"),
@@ -16405,36 +16436,149 @@ def _adapter_target_binding_error(machine, target_pane):
     return terr
 
 
-def _adapter_lease_launcher(led, lease_obj):
-    run_id = lease_obj.get("run_id")
+def _adapter_lease_plan_launchers(led, lease_obj):
+    if not isinstance(lease_obj, dict):
+        return None
     try:
-        for old, _path in _adapter_plans(led):
-            if (old.get("run_id") == run_id
-                    and _adapter_launcher_ok(old.get("launcher"))):
-                return old["launcher"]
+        plans, bad = _adapter_plans_checked(led)
     except Exception:
-        pass
-    return _ADAPTER_DEFAULT_LAUNCHER
+        return None
+    if bad:
+        return None
+    paths = set()
+    for plan, _path in plans:
+        if not _adapter_launcher_ok(plan.get("launcher")):
+            continue
+        if not (plan.get("run_id") == lease_obj.get("run_id")
+                and plan.get("grant_id")
+                == lease_obj.get("created_by_grant_id")
+                and plan.get("caller_pane")
+                == lease_obj.get("caller_pane")
+                and plan.get("machine") == lease_obj.get("machine")
+                and plan.get("target_pane")
+                == lease_obj.get("target_pane")):
+            continue
+        if plan.get("allow_start") is not True \
+                and plan.get("allow_close") is not True:
+            continue
+        paths.add(plan["launcher"])
+    return paths
+
+
+def _adapter_lease_launcher(led, lease_obj):
+    paths = _adapter_lease_plan_launchers(led, lease_obj)
+    if paths is None or len(paths) != 1:
+        return None
+    return next(iter(paths))
 
 
 def _adapter_plan_for_lease(led, lease_obj):
     if not isinstance(lease_obj, dict):
         return None
     try:
-        for plan, _path in _adapter_plans(led):
-            if (plan.get("run_id") == lease_obj.get("run_id")
-                    and plan.get("machine") == lease_obj.get("machine")
-                    and plan.get("target_pane") == lease_obj.get("target_pane")
-                    and plan.get("grant_id")
-                    == lease_obj.get("created_by_grant_id")
-                    and plan.get("caller_pane")
-                    == lease_obj.get("caller_pane")
-                    and plan.get("allow_start") is True
-                    and _adapter_launcher_ok(plan.get("launcher"))):
-                return plan
+        plans, bad = _adapter_plans_checked(led)
     except Exception:
         return None
-    return None
+    if bad:
+        return None
+    caller = {"grant_id": lease_obj.get("created_by_grant_id"),
+              "pane": lease_obj.get("caller_pane")}
+    matches = []
+    for plan, _path in plans:
+        if not _adapter_launcher_ok(plan.get("launcher")):
+            continue
+        if not (plan.get("run_id") == lease_obj.get("run_id")
+                and plan.get("grant_id")
+                == lease_obj.get("created_by_grant_id")
+                and plan.get("caller_pane")
+                == lease_obj.get("caller_pane")
+                and plan.get("machine") == lease_obj.get("machine")
+                and plan.get("target_pane")
+                == lease_obj.get("target_pane")):
+            continue
+        if not _adapter_plan_valid(
+                plan, "start", caller, lease_obj.get("machine"),
+                lease_obj.get("target_pane")):
+            continue
+        matches.append(plan)
+    paths = {plan["launcher"] for plan in matches}
+    if len(paths) != 1:
+        return None
+    return matches[0]
+
+
+def _resolve_adapter_launcher(led, caller, machine, target, entry,
+                              lease=None):
+    if not (isinstance(caller, dict)
+            and caller.get("kind") == "trusted_coordinator"
+            and caller.get("binding") == "active"
+            and adapter_is_str(caller.get("grant_id"))
+            and adapter_is_str(caller.get("pane"))):
+        return None, ("authorization_required", "ask_admin")
+    try:
+        plans, bad = _adapter_plans_checked(led)
+    except Exception:
+        plans, bad = ([], True)
+    if bad:
+        return None, ("identity_changed", "revalidate_route")
+    paths = set()
+    if lease is not None:
+        if not isinstance(lease, dict):
+            return None, ("identity_changed", "revalidate_route")
+        found = False
+        for plan, _path in plans:
+            if not _adapter_launcher_ok(plan.get("launcher")):
+                continue
+            if not (plan.get("run_id") == lease.get("run_id")
+                    and plan.get("grant_id")
+                    == lease.get("created_by_grant_id")
+                    and plan.get("caller_pane")
+                    == lease.get("caller_pane")
+                    and plan.get("machine") == lease.get("machine")
+                    and plan.get("target_pane")
+                    == lease.get("target_pane")):
+                continue
+            if plan.get("allow_start") is not True \
+                    and plan.get("allow_close") is not True:
+                continue
+            found = True
+            paths.add(plan["launcher"])
+        if not found:
+            return None, ("identity_changed", "revalidate_route")
+    else:
+        for plan, _path in plans:
+            if _adapter_plan_valid(plan, "start", caller, machine, target):
+                paths.add(plan["launcher"])
+        try:
+            _m, _bad, inst_leases = _adapter_instance_leases(
+                led, machine, entry)
+        except Exception:
+            return None, ("identity_changed", "revalidate_route")
+        for lease_obj in inst_leases:
+            matched = [plan for plan, _path in plans
+                       if _adapter_launcher_ok(plan.get("launcher"))
+                       and plan.get("run_id") == lease_obj.get("run_id")
+                       and plan.get("grant_id")
+                       == lease_obj.get("created_by_grant_id")
+                       and plan.get("caller_pane")
+                       == lease_obj.get("caller_pane")
+                       and plan.get("machine") == lease_obj.get("machine")
+                       and plan.get("target_pane")
+                       == lease_obj.get("target_pane")
+                       and (plan.get("allow_start") is True
+                            or plan.get("allow_close") is True)]
+            if not matched:
+                return None, ("identity_changed", "revalidate_route")
+            for plan in matched:
+                paths.add(plan["launcher"])
+    if not paths:
+        return _ADAPTER_DEFAULT_LAUNCHER, None
+    if len(paths) != 1:
+        return None, ("identity_changed", "revalidate_route")
+    path = next(iter(paths))
+    if not _adapter_launcher_ok(path):
+        return None, ("identity_changed", "revalidate_route")
+    return path, None
 
 
 def _adapter_closing_lease(led, machine, entry=None, target_pane=None):
@@ -16646,6 +16790,8 @@ def _adapter_live_loop_verified(led, machine, entry, target_pane,
     launcher = None
     if isinstance(lease_hint, dict):
         launcher = _adapter_lease_launcher(led, lease_hint)
+        if launcher is None:
+            return False
     return _adapter_loop_command_ok(
         proc, fg, launcher, adapter_pane=adapter_pane,
         script=entry.get("script"))
@@ -16890,7 +17036,16 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
 
 
 def _adapter_probe(machine, target, led, entry):
-    obs = _adapter_observe(machine, entry, target)
+    try:
+        caller = _caller_actor(strict=True, read_only=True)
+    except Exception:
+        caller = None
+    launcher, lerr = _resolve_adapter_launcher(
+        led, caller, machine, target, entry, lease=None)
+    if lerr is not None:
+        return _adapter_fail("probe", 11, lerr[0], lerr[1],
+                             state="blocked")
+    obs = _adapter_observe(machine, entry, target, launcher=launcher)
     return _adapter_emit("probe", obs["rc"], obs["state"], "none",
                          obs["probe"], obs["end_to_end"],
                          obs["reason"], obs["next"])
@@ -17002,11 +17157,8 @@ def _adapter_start_recovery(machine, target, lease, mod, led, entry,
         "ready", "none", lease=existing_lease["lease"])
 
 
-def _adapter_start_create(machine, target, mod, led, entry, obs):
-    try:
-        caller = _caller_actor(strict=True, read_only=True)
-    except Exception:
-        caller = None
+def _adapter_start_create(machine, target, mod, led, entry, obs,
+                          caller, launcher):
     if not (isinstance(caller, dict)
             and caller.get("kind") == "trusted_coordinator"
             and caller.get("binding") == "active"
@@ -17027,7 +17179,7 @@ def _adapter_start_create(machine, target, mod, led, entry, obs):
         except Exception:
             return _adapter_fail("start", 8, "unknown", "recheck_lease",
                                  state="unknown")
-    if not _adapter_launcher_ok(plan.get("launcher")):
+    if not _adapter_launcher_ok(launcher):
         return _adapter_fail("start", 11, "authorization_required",
                              "ask_admin", state="blocked")
     proc = obs.get("proc_post") or obs.get("proc_pre") or {
@@ -17089,10 +17241,14 @@ def _adapter_start_create(machine, target, mod, led, entry, obs):
                 if (len(_inst_leases) == 1
                         and _inst_leases[0].get("state") == "active"):
                     active_lease = _inst_leases[0]
+                    borrow_launcher = _adapter_lease_launcher(
+                        led, active_lease)
+                    if borrow_launcher is None:
+                        return _adapter_fail(
+                            "start", 11, "identity_changed",
+                            "revalidate_route", state="blocked")
                     obs2 = _adapter_observe(
-                        machine, entry, target,
-                        launcher=_adapter_lease_launcher(
-                            led, active_lease))
+                        machine, entry, target, launcher=borrow_launcher)
                     ping2 = obs2.get("ping")
                     if (obs2.get("state") == "active"
                             and isinstance(ping2, dict)
@@ -17116,7 +17272,7 @@ def _adapter_start_create(machine, target, mod, led, entry, obs):
     except Exception:
         return _adapter_fail("start", 8, "unknown", "recheck_lease",
                              state="unknown")
-    launch = ("python3 " + plan["launcher"] + " " + entry["script"]
+    launch = ("python3 " + launcher + " " + entry["script"]
               + " " + entry["adapter_pane"])
     try:
         lrc, _, _ = run_herdr(
@@ -17157,7 +17313,7 @@ def _adapter_start_create(machine, target, mod, led, entry, obs):
             or _adapter_only_shell(proc_post, ping.get("loop_pid"))
             or _adapter_foreground_shell_only(proc_post)
             or not _adapter_loop_command_ok(
-                proc_post, ping.get("loop_pid"), plan.get("launcher"),
+                proc_post, ping.get("loop_pid"), launcher,
                 adapter_pane=entry["adapter_pane"],
                 script=entry.get("script"))
             or not isinstance(ping.get("domain_id"), str)):
@@ -17244,15 +17400,22 @@ def _adapter_start(machine, target, lease, mod, led, entry):
             "start", 6, "busy", "reconcile_original",
             state="unknown", ownership="created",
             lease=existing_lease.get("lease"))
+    try:
+        caller = _caller_actor(strict=True, read_only=True)
+    except Exception:
+        caller = None
+    launcher, lerr = _resolve_adapter_launcher(
+        led, caller, machine, target, entry, lease=existing_lease)
+    if lerr is not None:
+        return _adapter_fail("start", 11, lerr[0], lerr[1],
+                             state="blocked")
     pinned_domain = None
     if existing_lease is not None:
         pinned_domain = existing_lease.get("remote_domain_id")
         if pinned_domain in (None, "", "0" * 32):
             pinned_domain = None
     obs = _adapter_observe(
-        machine, entry, target,
-        launcher=(_adapter_lease_launcher(led, existing_lease)
-                  if existing_lease is not None else None),
+        machine, entry, target, launcher=launcher,
         pinned_domain=pinned_domain)
     if obs["state"] == "active":
         if existing_lease is not None:
@@ -17269,7 +17432,7 @@ def _adapter_start(machine, target, lease, mod, led, entry):
             state="unknown", ownership="created",
             lease=existing_lease.get("lease"))
     prepared = _adapter_start_create(
-        machine, target, mod, led, entry, obs)
+        machine, target, mod, led, entry, obs, caller, launcher)
     if isinstance(prepared, int):
         return prepared
     return _adapter_start_activate(
@@ -17298,6 +17461,12 @@ def _adapter_release_prepare(machine, target, lease, mod, led, entry):
         actor_pane = None
         actor_grant = None
     target_pane = lease_obj["target_pane"]
+    launcher, lerr = _resolve_adapter_launcher(
+        led, caller, machine, target_pane, entry, lease=lease_obj)
+    if lerr is not None and lerr[0] == "identity_changed":
+        return _adapter_fail(
+            "release", 11, lerr[0], lerr[1], state="blocked",
+            ownership="created")
     plan, _pp = _adapter_find_plan(
         led, "release", caller, machine, target_pane, lease=lease_obj)
     close_permitted = plan is not None
@@ -17323,6 +17492,7 @@ def _adapter_release_prepare(machine, target, lease, mod, led, entry):
         "lease_obj": lease_obj, "lease_path": lease_path,
         "actor_pane": actor_pane, "actor_grant": actor_grant,
         "target_pane": target_pane, "close_permitted": close_permitted,
+        "launcher": launcher,
     }
 
 
@@ -17387,6 +17557,7 @@ def _adapter_release_closing(machine, target, lease, mod, led, entry, state):
         "actor_grant": state["actor_grant"],
         "target_pane": state["target_pane"],
         "close_permitted": state["close_permitted"],
+        "launcher": state.get("launcher"),
         "orig_state": orig_state, "close_token": close_token,
     }
 
@@ -17400,6 +17571,7 @@ def _adapter_release_stop(machine, target, lease, mod, led, entry, state):
     close_permitted = state["close_permitted"]
     orig_state = state["orig_state"]
     close_token = state["close_token"]
+    launcher = state.get("launcher")
     def _restore_lease():
         try:
             lease_obj["state"] = orig_state
@@ -17423,7 +17595,9 @@ def _adapter_release_stop(machine, target, lease, mod, led, entry, state):
     pane_meta, perr = _adapter_get_pane(machine, entry["adapter_pane"])
     if perr == "unreachable":
         return _release_fail(7, "unreachable", "check_profile")
-    launcher = _adapter_lease_launcher(led, lease_obj)
+    if not _adapter_launcher_ok(launcher):
+        return _release_fail(11, "identity_changed", "revalidate_route",
+                             state="blocked")
     proc_info = _adapter_process_info(machine, entry["adapter_pane"])
     if not _adapter_loop_command_ok(
             proc_info, lease_obj.get("loop_pid"), launcher,
