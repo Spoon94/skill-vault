@@ -16172,6 +16172,48 @@ def _adapter_instance_leases(led, machine, entry=None, target_pane=None):
     return (managed, bad, leases)
 
 
+def _adapter_same_lease(obj, lease_obj):
+    return (isinstance(obj, dict) and isinstance(lease_obj, dict)
+            and obj.get("lease") == lease_obj.get("lease")
+            and obj.get("run_id") == lease_obj.get("run_id")
+            and obj.get("target_pane") == lease_obj.get("target_pane")
+            and obj.get("pane_id") == lease_obj.get("pane_id")
+            and obj.get("terminal_id") == lease_obj.get("terminal_id"))
+
+
+def _adapter_other_lease_conflict(led, machine, entry, lease_obj,
+                                  loop_pid=None):
+    trust_fn = getattr(led, "trust_dir", None)
+    if not callable(trust_fn) or not isinstance(lease_obj, dict):
+        return True
+    try:
+        directory = os.path.join(trust_fn(), ".managed-adapters")
+        if not os.path.isdir(directory) or os.path.islink(directory):
+            return True
+        names = sorted(os.listdir(directory))
+    except Exception:
+        return True
+    mod = _load_module("adapter", "adapter.py")
+    for fn in names:
+        if not fn.endswith(".json") or fn.startswith("."):
+            continue
+        obj = _adapter_read_json_600(os.path.join(directory, fn))
+        if not isinstance(obj, dict) or not mod.validate_lease(obj):
+            return True
+        if obj.get("machine") != machine:
+            continue
+        if _adapter_same_lease(obj, lease_obj):
+            continue
+        if isinstance(entry, dict) and entry:
+            if (obj.get("pane_id") == entry.get("adapter_pane")
+                    and obj.get("terminal_id")
+                    == entry.get("adapter_terminal_id")):
+                return True
+        if loop_pid is not None and obj.get("loop_pid") == loop_pid:
+            return True
+    return False
+
+
 def _adapter_lease_generation(led, machine, entry=None, target_pane=None):
     managed, bad, leases = _adapter_instance_leases(
         led, machine, entry, target_pane)
@@ -16854,6 +16896,14 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
                                 "start", 6, "busy", "reconcile_original",
                                 state="unknown", ownership="created",
                                 lease=cur.get("lease"))
+                        ping_loop_pid = ping.get("loop_pid")
+                        if _adapter_other_lease_conflict(
+                                led, machine, entry, cur,
+                                loop_pid=ping_loop_pid):
+                            return _adapter_fail(
+                                "start", 8, "unknown", "recheck_lease",
+                                state="unknown", ownership="none",
+                                lease=cur.get("lease"))
                         if (cur.get("state") != "active"
                                 or cur.get("loop_pid") is None):
                             proof_ok, loop_pid = _adapter_recovery_proof(
@@ -17005,6 +17055,36 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
                     return _adapter_fail("start", 6, "busy",
                                          "reconcile_original",
                                          state="unknown", ownership="none")
+                _inst_bad = False
+                _inst_leases = []
+                try:
+                    _m, _inst_bad, _inst_leases = _adapter_instance_leases(
+                        led, machine, entry)
+                except Exception:
+                    _inst_bad = True
+                if _inst_bad:
+                    return _adapter_fail(
+                        "start", 8, "unknown", "recheck_lease",
+                        state="unknown", ownership="none")
+                if _inst_leases:
+                    if (len(_inst_leases) == 1
+                            and _inst_leases[0].get("state") == "active"):
+                        active_lease = _inst_leases[0]
+                        obs2 = _adapter_observe(
+                            machine, entry, target,
+                            launcher=_adapter_lease_launcher(
+                                led, active_lease))
+                        ping2 = obs2.get("ping")
+                        if (obs2.get("state") == "active"
+                                and isinstance(ping2, dict)
+                                and ping2.get("loop_pid")
+                                == active_lease.get("loop_pid")):
+                            return _adapter_emit(
+                                "start", 0, "active", "borrowed",
+                                "passed", "observed", "reused", "none")
+                    return _adapter_fail(
+                        "start", 6, "busy", "reconcile_original",
+                        state="unknown", ownership="none")
                 lease_dir = _adapter_private_dir(led, ".managed-adapters")
                 lease_name = _adapter_lease_path(led, machine, target)
                 if lease_name is None:
@@ -17081,6 +17161,23 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
                     return _adapter_fail(
                         "start", 6, "busy", "reconcile_original",
                         state="unknown", ownership="none")
+                _inst_bad = False
+                _inst_leases = []
+                try:
+                    _m, _inst_bad, _inst_leases = _adapter_instance_leases(
+                        led, machine, entry)
+                except Exception:
+                    _inst_bad = True
+                others = [obj for obj in _inst_leases
+                          if not _adapter_same_lease(obj, lease_obj)]
+                if (_inst_bad or others
+                        or _adapter_other_lease_conflict(
+                            led, machine, entry, lease_obj,
+                            loop_pid=lease_obj.get("loop_pid"))):
+                    return _adapter_fail(
+                        "start", 8, "unknown", "recheck_lease",
+                        state="unknown", ownership="none", probe="failed",
+                        lease=lease_id)
                 try:
                     _adapter_write_json(lease_dir, lease_name, lease_obj)
                 except Exception:
@@ -17156,6 +17253,14 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
                 return _adapter_fail("release", 8, "unknown",
                                      "recheck_lease", state="unknown",
                                      ownership="created")
+            if _adapter_other_lease_conflict(
+                    led, machine, entry, lease_obj,
+                    loop_pid=lease_obj.get("loop_pid")):
+                return _adapter_fail(
+                    "release", 6, "busy", "reconcile_original",
+                    state=("active" if lease_obj.get("state") == "active"
+                           else "unknown"),
+                    ownership="none")
             orig_state = lease_obj.get("state")
             try:
                 lease_obj["state"] = "closing"
@@ -17251,6 +17356,11 @@ def cmd_adapter(action, machine=None, target=None, lease=None):
                     != close_token):
                 return _release_fail(8, "unknown", "recheck_lease")
             lease_obj, lease_path = cur, cur_path
+            if _adapter_other_lease_conflict(
+                    led, machine, entry, lease_obj,
+                    loop_pid=lease_obj.get("loop_pid")):
+                return _release_fail(6, "busy", "reconcile_original",
+                                     state="active")
             if _adapter_local_pending(
                     led, lease_obj["machine"], target_pane):
                 return _release_fail(6, "busy", "reconcile_original",
