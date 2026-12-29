@@ -373,7 +373,21 @@ _PI_P_CLOCK_RE = re.compile(
     r"^[▁▂▃▄▅▆▇█](?:100|[0-9]|[1-9][0-9])%[ \xa0]+⏱"
     r"[0-9]+(?:\.[0-9]+)?$")
 _PI_E_PIPE_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?s|\.\.\.)$")
-_PI_IDENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$")
+_PI_IDENT_BASE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,63}$")
+_PI_I_COUNT_RE = re.compile(
+    r"^([A-Za-z0-9_][A-Za-z0-9_.:/-]{0,63})"
+    r"(?:[ \xa0]\+([1-9][0-9]{0,5}))?$")
+_PI_T_RE = re.compile(
+    r"^pi(?:[ \xa0]·[ \xa0][A-Za-z][A-Za-z0-9]{0,23})?$")
+_PI_Q = r"[0-9]{1,6}(?:\.[0-9]{1,2})?[KM]"
+_PI_NEW_U_RE = re.compile(r"^[A-Z]" + _PI_Q + r"$")
+_PI_NEW_P_RE = re.compile(
+    r"^(?:(?:[0-9]|[1-9][0-9])(?:\.[0-9])?|100(?:\.0)?)%/"
+    + _PI_Q + r"$")
+_PI_NEW_E_RE = re.compile(
+    r"^[A-Za-z][A-Za-z0-9]{0,15}[ \xa0][0-9]{1,3}\.[0-9]{1,3}"
+    r"[ \xa0][A-Za-z][A-Za-z0-9]{0,15}[ \xa0]·[ \xa0]"
+    r"[A-Za-z][A-Za-z0-9]{0,15}(?:\.\.\.)?$")
 
 
 def _pi_c_ok(slot):
@@ -386,46 +400,71 @@ def _pi_c_ok(slot):
                for ch in rest)
 
 
+def _pi_i_ok(slot):
+    if len(slot) > 72:
+        return False
+    match = _PI_I_COUNT_RE.fullmatch(slot)
+    if match is None:
+        return False
+    return len(match.group(1)) <= 64
+
+
+def _pi_j_ok(slot):
+    return (_PI_IDENT_BASE_RE.fullmatch(slot) is not None
+            and len(slot) <= 64)
+
+
+def _pi_t_ok(slot):
+    return len(slot) <= 29 and _PI_T_RE.fullmatch(slot) is not None
+
+
+def _pi_u_ok(slot):
+    return ((_PI_U_RE.fullmatch(slot) is not None)
+            or (len(slot) <= 11
+                and _PI_NEW_U_RE.fullmatch(slot) is not None))
+
+
+def _pi_p_ok(slot):
+    return ((_PI_P_RE.fullmatch(slot) is not None)
+            or (len(slot) <= 17
+                and _PI_NEW_P_RE.fullmatch(slot) is not None))
+
+
+def _pi_p_clock_ok(slot):
+    return _PI_P_CLOCK_RE.fullmatch(slot) is not None
+
+
+def _pi_e_ok(slot):
+    return ((_PI_E_PIPE_RE.fullmatch(slot) is not None)
+            or (len(slot) <= 63
+                and _PI_NEW_E_RE.fullmatch(slot) is not None))
+
+
 def _valid_pi_header(slots):
     if len(slots) not in (2, 3, 4):
         return False
-    if slots[-1] != "pi":
+    if not _pi_c_ok(slots[0]) or not _pi_t_ok(slots[-1]):
         return False
-    if not _pi_c_ok(slots[0]):
+    if len(slots) == 2:
+        return True
+    if not _pi_i_ok(slots[1]):
         return False
-    return all(_PI_IDENT_RE.fullmatch(slot) is not None
-               for slot in slots[1:-1])
+    if len(slots) == 3:
+        return True
+    return _pi_j_ok(slots[2])
 
 
 def _valid_pi_metrics(slots):
-    def u(slot):
-        return _PI_U_RE.fullmatch(slot) is not None
-
-    def p(slot):
-        return _PI_P_RE.fullmatch(slot) is not None
-
-    def p_clock(slot):
-        return _PI_P_CLOCK_RE.fullmatch(slot) is not None
-
-    def f(slot):
-        return _PI_F_RE.fullmatch(slot) is not None
-
-    def e(slot):
-        return _PI_E_PIPE_RE.fullmatch(slot) is not None
-
-    n = len(slots)
-    if n == 2:
-        return u(slots[0]) and (p(slots[1]) or p_clock(slots[1]))
-    if n == 3:
-        if f(slots[0]) and u(slots[1]) and (p(slots[2])
-                                             or p_clock(slots[2])):
-            return True
-        if u(slots[0]) and p(slots[1]) and e(slots[2]):
-            return True
+    if len(slots) < 2 or len(slots) > 4:
         return False
-    if n == 4:
-        return (f(slots[0]) and u(slots[1]) and p(slots[2])
-                and e(slots[3]))
+    start = 1 if _PI_F_RE.fullmatch(slots[0]) is not None else 0
+    rest = slots[start:]
+    if len(rest) == 2:
+        return _pi_u_ok(rest[0]) and (_pi_p_ok(rest[1])
+                                      or _pi_p_clock_ok(rest[1]))
+    if len(rest) == 3:
+        return (_pi_u_ok(rest[0]) and _pi_p_ok(rest[1])
+                and _pi_e_ok(rest[2]))
     return False
 
 
@@ -438,7 +477,7 @@ def _parse_pi_status_line(plain):
     slots = [slot.strip(_PI_SLOT_STRIP) for slot in line.split("|")]
     if not slots or any(not slot for slot in slots):
         return "invalid"
-    if slots[-1] == "pi":
+    if slots[0].startswith("…"):
         return "header" if _valid_pi_header(slots) else "invalid"
     return "metrics" if _valid_pi_metrics(slots) else "invalid"
 
