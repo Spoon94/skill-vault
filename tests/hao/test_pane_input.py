@@ -785,6 +785,301 @@ class TestPiExtendedFooter(unittest.TestCase):
 
 
 
+class TestPiRefinedFooter(unittest.TestCase):
+    EMPTY = {"kind": "empty", "safe_to_send": True,
+             "reason": "prompt_empty"}
+    DRAFT = {"kind": "draft", "safe_to_send": False,
+             "reason": "unsent_text"}
+    UNKNOWN = {"kind": "unknown", "safe_to_send": False,
+               "reason": "unverified_screen"}
+    APPROVAL = {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
+    H0 = "…demo | main +2 | section | pi · demo"
+    M0 = ("↑1.2M ↓30K | R12.3M | 12.3%/100K | "
+          "Demo 1.0 test · X...")
+    H1 = "…demo | main +2 | section | pi · 12h34m"
+    M1 = ("↑1.2M ↓30K | R12.3M | 12.34%/100K | "
+          "Examples V1.2 Alpha 1234 · Abc...")
+    M2 = ("↑1.2M ↓30K | R12.3M | 12.34%/1.2M | "
+          "Demo V1.2 Alpha · beta · abc")
+    MW = (24, 69, 80, 112)
+
+    def _check(self, lines, want, width=69, status="idle", interior=None,
+               sgr=False):
+        got = pane_input.classify_visible_ansi(
+            pi_box_text(lines, width=width, interior=interior, sgr=sgr),
+            agent_kind="pi", agent_status=status)
+        self.assertEqual(got, want, (lines, width, status))
+
+    def _replace(self, line, idx, value):
+        slots = line.split(" | ")
+        slots[idx] = value
+        return " | ".join(slots)
+
+    def _metric_with(self, metric, e=None, p=None, u=None):
+        out = metric
+        if u is not None:
+            out = self._replace(out, 1, u)
+        if p is not None:
+            out = self._replace(out, 2, p)
+        if e is not None:
+            out = self._replace(out, 3, e)
+        return out
+
+    def test_fixed_screens_and_old_samples(self):
+        for lines, width, status in (
+                ([self.H0, self.M0], 69, "idle"),
+                ([self.H1, self.M1], 69, "idle"),
+                ([self.H1, self.M2], 69, "done"),
+                ([self.H1], 69, "idle"),
+                ([self.M1], 69, "done"),
+                ([self.M2], 69, "idle"),
+                (["…it | pi"], 23, "idle"),
+                (["…demo | main | section | pi",
+                  "↑1K ↓2K | 3K/1M | ▄4% | 10s"], 69, "done"),
+                (["…demo | main +2 | section | pi · demo",
+                  "↑1K ↓2K | R3.2M | 4.5%/100K | Demo 1.0 test · X..."],
+                 69, "idle"),
+        ):
+            with self.subTest(lines=lines, width=width, status=status):
+                self._check(lines, self.EMPTY, width=width, status=status)
+
+    def test_masks_for_both_refined_metrics(self):
+        for metric in (self.M1, self.M2):
+            for mask in range(8):
+                h = self._replace(self.H1, 3, "pi") if not mask & 4 else self.H1
+                p = "12.34%" if mask & 2 else "12.3%"
+                m = self._replace(metric, 2,
+                                  metric.split(" | ")[2].replace("12.34%", p))
+                if not mask & 1:
+                    m = self._replace(m, 3, "10s")
+                for width in self.MW:
+                    for status in ("idle", "done"):
+                        with self.subTest(metric=metric[:20], mask=mask,
+                                          width=width, status=status):
+                            self._check([h, m], self.EMPTY, width=width,
+                                        status=status)
+
+    def test_T_field_variants_and_duration_layers(self):
+        for label in ("demo12", "a1b2", "v2", "12h34m", "1h2m", "34m",
+                      "12h", "5m30s", "2d3h", "12h34m56s", "123h0m",
+                      "00h00m", "7s", "90m", "999d23h59m59s"):
+            t = "pi · " + label
+            if label in ("7s", "90m", "999d23h59m59s"):
+                t = "pi\xa0·\xa0" + label
+            with self.subTest(label=label):
+                self._check([self._replace(self.H1, 3, t), self.M1],
+                            self.EMPTY)
+        for label in ("1h 2m", "12", "12h34m extra", "000h", "1000h",
+                      "1d24h", "1h60m", "1m60s", "1h2s", "2m1h",
+                      "1h1h", "2w", "1H", "+1h", "1.5h"):
+            with self.subTest(label=label):
+                self._check([self._replace(self.H1, 3, "pi · " + label),
+                             self.M1], self.UNKNOWN)
+        units = "dhms"
+        seqs = [units[i:j] for i in range(4) for j in range(i + 1, 5)]
+        self.assertEqual(len(seqs), 10)
+        for seq in seqs:
+            def build(values):
+                return "".join(str(v) + u for v, u in zip(values, seq))
+            min_vals = ["0"] + ["00"] * (len(seq) - 1)
+            max_vals = ["999"] + [("23" if u == "h" else "59")
+                                  for u in seq[1:]]
+            for label, want in (
+                    (build(min_vals), self.EMPTY),
+                    (build(max_vals), self.EMPTY),
+                    ("1000" + seq[0] + build(max_vals[1:]),
+                     self.UNKNOWN),
+                    (build(["1"] + ["2"] * (len(seq) - 1)), self.EMPTY),
+            ):
+                if seq != "d" and label == build(
+                        ["1"] + ["2"] * (len(seq) - 1)):
+                    # overflow subsequent segment instead of valid layer
+                    continue
+                with self.subTest(seq=seq, label=label):
+                    self._check([self._replace(self.H1, 3,
+                                               "pi · " + label), self.M1],
+                                want)
+            if len(seq) > 1:
+                overflow = "0" + seq[0] + ("24" if seq[1] == "h"
+                                           else "60") + seq[1]
+                self._check([self._replace(self.H1, 3, "pi · " + overflow),
+                             self.M1], self.UNKNOWN)
+                rev = "2" + seq[1] + "1" + seq[0]
+                self._check([self._replace(self.H1, 3, "pi · " + rev),
+                             self.M1], self.UNKNOWN)
+
+    def test_P_field_variants_and_precision_layers(self):
+        for p in ("12.34%/100K", "0.05%/1K", "100.00%/1M",
+                  "99.99%/999.99K", "12.34%/1M", "12.3%/100K",
+                  "12%/100K", "3.5%/2.5M", "0.00%/1M", "100.0%/2K",
+                  "100.00%/999999.99M"):
+            with self.subTest(p=p):
+                self._check([self.H1, self._metric_with(self.M1, p=p)],
+                            self.EMPTY)
+        self._check([self.H1, self._metric_with(self.M1, u="W1K",
+                                                p="4.55%/1M")], self.EMPTY)
+        for p in ("1.234%/1K", "12.34%/100", "01.23%/1K",
+                  "100.01%/1M", "101%/1M", ".34%/1M", "1.%/1K",
+                  "12.34%/1G", "▄12.34%/1M", "12.34% /1M",
+                  "12.34%/1M/2K"):
+            with self.subTest(p=p):
+                self._check([self.H1, self._metric_with(self.M1, p=p)],
+                            self.UNKNOWN)
+        self._check([self.H1, self._metric_with(self.M1, u="3K/1M",
+                                                p="4.55%/1M")], self.UNKNOWN)
+        for uname, u, prefixed in (("old", "3K/1M", False),
+                                   ("prefixed", "R12.3M", True)):
+            for dec in range(4):
+                for intval in (0, 99, 100, 101):
+                    for unit in ("K", "M", None):
+                        frac = ("0" if intval == 100 else "5") * dec
+                        pct = str(intval) + (("." + frac) if dec else "")
+                        q = ("1" + unit) if unit else "1"
+                        p = pct + "%/" + q
+                        ok = (intval in (0, 99, 100)
+                              and (dec <= 1 or (dec == 2 and prefixed))
+                              and unit is not None)
+                        with self.subTest(u=uname, dec=dec, intval=intval,
+                                          unit=unit):
+                            self._check(
+                                [self.H1, self._metric_with(self.M1, u=u, p=p)],
+                                self.EMPTY if ok else self.UNKNOWN)
+
+    def test_E_field_variants_and_versioned_layers(self):
+        positives = [
+            "Examples V1.2 Alpha 1234 · Abc...",
+            "Demo V1.2 Alpha · beta · abc",
+            "Demo V1.2 Alpha 1234 · beta",
+            "Demo V1.2 · abc",
+            "Demo V1.2 Alpha 1234 Beta · abc",
+            "Examples V1.2 Alpha 1234 · Abc",
+            "Demo V1.2.3 Alpha · beta · abc",
+            "Demo V10.20.30 Alpha · beta · abc",
+            "Demo v1.2 Alpha · beta · abc",
+            "Demo V1.2 Alpha · beta · abc...",
+            "Demo V1.2 Alpha · abc...",
+            "Demo V1.2 Alpha · a",
+            "A1 v2.0 42 · B2",
+            "App V3.12.1 007 Fast RC2 · foo · bar...",
+            "A V0.1 · X",
+        ]
+        for e in positives:
+            with self.subTest(e=e):
+                self._check([self.H1, self._metric_with(self.M1, e=e)],
+                            self.EMPTY)
+        for e in ("Demo V1 Alpha · beta · abc",
+                  "Demo V1.2 Alpha 1234 · beta · gamma · abc",
+                  "Demo V1.2 Alpha 1234 · a b c · abc",
+                  "a" * 17 + " V1.2 Alpha · abc",
+                  "Demo V1.2 Alpha · " + "b" * 17,
+                  "this is a plain sentence", "Demo · X",
+                  "Demo 1.0 test · X · Y",
+                  "Demo V1.2.3.4 · a", "Demo V1234.2 · a",
+                  "A V1.2 1 2 · b", "A V1.2 1234567 · b",
+                  "A V1.2 B C D · e", "A V1.2 · beta... · abc",
+                  "A V1.2 · b…", "A V1.2 · b....", "A V1.2 · b... draft",
+                  "A V1.2 · 123", "A V1.2·b", "A V1.2 · b c",
+                  "A V1.2 ·", "A V1.2 · b extra"):
+            with self.subTest(e=e):
+                self._check([self.H1, self._metric_with(self.M1, e=e)],
+                            self.UNKNOWN)
+        e63 = "a" * 16 + " V123.456.789 " + "b" * 16 + " · " + "c" * 11 + "..."
+        self.assertEqual(len(e63), 63)
+        self._check([self.H1, self._metric_with(self.M1, e=e63)],
+                    self.EMPTY)
+        e64 = "a" * 16 + " V123.456.789 " + "b" * 16 + " · " + "c" * 12 + "..."
+        self.assertEqual(len(e64), 64)
+        self._check([self.H1, self._metric_with(self.M1, e=e64)],
+                    self.UNKNOWN)
+        W = ("Alpha", "Beta")
+        for prefix in ("V", "v"):
+            for segs in (2, 3):
+                version = prefix + ".".join(str(i + 1) for i in range(segs))
+                for wc in range(3):
+                    for has_num in (False, True):
+                        positions = range(wc + 1) if has_num else [None]
+                        for pos in positions:
+                            extras = list(W[:wc])
+                            if has_num:
+                                extras.insert(pos, "123")
+                            left = " ".join(["Demo", version] + extras)
+                            for rcount in (1, 2):
+                                rights = ["x", "y"][:rcount]
+                                for suffix in ("", "..."):
+                                    e = (left + " · " + " · ".join(rights)
+                                         + suffix)
+                                    with self.subTest(e=e):
+                                        self._check(
+                                            [self.H1, self._metric_with(
+                                                self.M1, e=e)], self.EMPTY)
+
+    def test_spacing_sgr_negative_rows_and_states(self):
+        h1_slots = self.H1.split(" | ")
+        m1_slots = self.M1.split(" | ")
+        h1_nbsp = h1_slots[:3] + ["pi\xa0·\xa012h34m"]
+        m1_nbsp = ["↑1.2M\xa0↓30K", "R12.3M", "12.34%/100K",
+                   "Examples\xa0V1.2\xa0Alpha\xa01234\xa0·\xa0Abc..."]
+        for h, m in ((self.H1, self.M1), (pi_join(h1_slots, "none"),
+                                         pi_join(m1_slots, "none")),
+                     (pi_join(h1_nbsp, "nbsp"), pi_join(m1_nbsp, "nbsp"))):
+            self._check([h, m], self.EMPTY)
+        sgr = "\x1b[0m"
+        sh = " | ".join(sgr + x + sgr for x in h1_slots)
+        sm = " | ".join(sgr + x + sgr for x in m1_slots)
+        self._check([sh, sm], self.EMPTY)
+        bad_lines = [
+            [self.H1, self._replace(self.M1, 1, "12.34%/100K")],
+            [self.H1, self._replace(self.M1, 2, "Examples V1.2 Alpha · Abc...")],
+            [self.H1, self.M1 + " |"],
+            [self.H1, self._replace(self.M1, 2, "▄4% ⏱1.5"),
+             "Examples V1.2 Alpha · Abc..."],
+            [self.H1, "↑1.2M ↓30K | R12.3M", "12.34%/100K | Examples V1.2 Alpha · Abc..."],
+            [self.M1, self.H1], [self.H1, self.H1],
+            [self.H1, self.M1, "extra"],
+            [self.H1, self.M1, "esc to cancel"],
+            [self.H1, self.M1, "DRAFT | esc to cancel"],
+        ]
+        for lines in bad_lines:
+            with self.subTest(lines=lines):
+                self.assertEqual(
+                    pane_input.classify_visible_ansi(
+                        pi_box_text(lines), agent_kind="pi",
+                        agent_status="idle"),
+                    self.UNKNOWN, lines)
+        for interior in (">", "❯", "draft", "…demo | pi",
+                         "\x1b[38;5;8mgray\x1b[0m \x1b[38;2;248;248;242mtext\x1b[0m"):
+            self.assertEqual(
+                pane_input.classify_visible_ansi(
+                    pi_raw_box(interior, [self.H1, self.M1]),
+                    agent_kind="pi", agent_status="idle"),
+                self.DRAFT)
+        for status in ("working", "unknown", None):
+            self.assertEqual(
+                pane_input.classify_visible_ansi(
+                    pi_box_text([self.H1, self.M1]),
+                    agent_kind="pi", agent_status=status),
+                self.UNKNOWN)
+        for kind in (None, "claude"):
+            self.assertEqual(
+                pane_input.classify_visible_ansi(
+                    pi_box_text([self.H1, self.M1]),
+                    agent_kind=kind, agent_status="idle"),
+                self.UNKNOWN)
+        self.assertEqual(
+            pane_input.classify_visible_ansi(
+                pi_box_text([self.H1, self.M1]),
+                agent_kind="pi", agent_status="blocked"),
+            self.APPROVAL)
+        for extra in ("Do you want to proceed?", "[Y/n]"):
+            self.assertEqual(
+                pane_input.classify_visible_ansi(
+                    pi_box_text([self.H1, self.M1, extra]),
+                    agent_kind="pi", agent_status="idle"),
+                self.APPROVAL)
+
+
+
 if __name__ == "__main__":
     unittest.main()
 

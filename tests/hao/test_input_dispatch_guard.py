@@ -1244,6 +1244,11 @@ class TestPiExtendedDispatch(unittest.TestCase):
         "↑1K ↓2K | R3.2M | 4.5%/100K | Demo 1.0 test · X...",
     ]
     NEW_HEADER = "…demo | main +2 | section | pi · demo"
+    R4_H1 = "…demo | main +2 | section | pi · 12h34m"
+    R4_M1 = ("↑1.2M ↓30K | R12.3M | 12.34%/100K | "
+             "Examples V1.2 Alpha 1234 · Abc...")
+    R4_M2 = ("↑1.2M ↓30K | R12.3M | 12.34%/1.2M | "
+             "Demo V1.2 Alpha · beta · abc")
 
     def _new_box(self):
         return _PANE.pi_box_text(self.NEW_FOOTER)
@@ -1275,13 +1280,18 @@ class TestPiExtendedDispatch(unittest.TestCase):
         return case
 
     def _run_send_variant(self, hao_mod, initial, run_fn, variant):
-        state = {"at_send": False, "final_reads": 0}
+        state = {"at_send": False, "initial_reads": 0,
+                 "final_reads": 0, "guard_code": None}
         orig_send = hao_mod._send_agent_prompt
 
         def wrapped_send(*a, _orig=orig_send, **k):
             state["at_send"] = True
             try:
-                return _orig(*a, **k)
+                result = _orig(*a, **k)
+                state["guard_code"] = (result[0]
+                                       if isinstance(result, tuple)
+                                       else None)
+                return result
             finally:
                 state["at_send"] = False
 
@@ -1289,6 +1299,7 @@ class TestPiExtendedDispatch(unittest.TestCase):
             if state["at_send"]:
                 state["final_reads"] += 1
                 return variant if isinstance(variant, tuple) else (0, variant)
+            state["initial_reads"] += 1
             return 0, initial
 
         with mock.patch.object(hao_mod, "_send_agent_prompt",
@@ -1336,3 +1347,72 @@ class TestPiExtendedDispatch(unittest.TestCase):
                     self.assertEqual(rc, 0, (out, err))
                 else:
                     self.assertNotEqual(rc, 0, (out, err))
+    def _r4_variants(self):
+        box = self._new_box()
+        footer = list(self.NEW_FOOTER)
+        draft = _PANE.pi_raw_box("draft text", footer)
+        approval = (box + "Do you want to proceed?\n"
+                    "❯ 1. Yes\n  2. No\n")
+        slots = footer[1].split(" | ")
+        slots[3] = "A V1.2 · b... draft"
+        bad_footer = _PANE.pi_box_text(
+            [self.NEW_HEADER, " | ".join(slots)])
+        return [
+            ("valid", box, 0, 1),
+            ("draft", draft, 6, 0),
+            ("approval", approval, 5, 0),
+            ("bad_footer", bad_footer, 8, 0),
+            ("read_fail", (8, None), 8, 0),
+        ]
+
+    def test_r4_refined_screens_ordinary_matrix(self):
+        for metric in (self.R4_M1, self.R4_M2):
+            with mock.patch.object(self, "NEW_HEADER", self.R4_H1), \
+                    mock.patch.object(self, "NEW_FOOTER",
+                                      [self.R4_H1, metric]):
+                initial = self._new_box()
+                for name, variant, want_rc, want_prompts in self._r4_variants():
+                    with self.subTest(metric=metric[:28], name=name):
+                        case = self._input_case()
+                        (rc, out, err), state = self._run_send_variant(
+                            hao, initial,
+                            lambda c=case: c._run_cli(
+                                ["ask", "w2:p9", "ordinary task text",
+                                 "--json"]), variant)
+                        self.assertEqual(rc, want_rc, (out, err))
+                        self.assertGreaterEqual(state["initial_reads"], 1)
+                        self.assertEqual(state["final_reads"], 1)
+                        self.assertEqual(state["guard_code"], want_rc)
+                        self.assertEqual(len(case.prompts), want_prompts)
+
+    def test_r4_refined_screens_controlled_matrix(self):
+        for metric in (self.R4_M1, self.R4_M2):
+            with mock.patch.object(self, "NEW_HEADER", self.R4_H1), \
+                    mock.patch.object(self, "NEW_FOOTER",
+                                      [self.R4_H1, metric]):
+                initial = self._new_box()
+                for name, variant, want_rc, want_delta in self._r4_variants():
+                    with self.subTest(metric=metric[:28], name=name):
+                        case = FrontendReworkAndEgressGuardTests("runTest")
+                        case.setUp()
+                        self.addCleanup(case.doCleanups)
+                        self.addCleanup(case.tearDown)
+                        w, info = case._claim_pi_local(sample=initial)
+                        sid = info["sid"]
+                        before = case._prompt_count(w)
+                        (rc, out, err), state = self._run_send_variant(
+                            _TR.hao, initial,
+                            lambda c=case, ww=w, ssid=sid: c._review(
+                                ww, ssid, "rework", "w1:p1",
+                                stdin_text=c._rework_json()),
+                            variant)
+                        self.assertGreaterEqual(state["initial_reads"], 1)
+                        self.assertEqual(state["final_reads"], 1)
+                        self.assertEqual(state["guard_code"], want_rc)
+                        self.assertEqual(case._prompt_count(w) - before,
+                                         want_delta, (name, rc, out, err))
+                        if want_delta:
+                            self.assertEqual(rc, 0, (out, err))
+                        else:
+                            self.assertNotEqual(rc, 0, (out, err))
+
