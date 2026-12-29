@@ -515,7 +515,16 @@ def _split_positive_inline(text):
         prefix = text[start:pos]
         if not prefix.strip() or prefix.endswith(("但", "同时")):
             continue
-        out.append(prefix)
+        cut = -1
+        for stem in _ZH_NEG_STEMS:
+            idx = prefix.rfind(stem)
+            if idx > cut:
+                cut = idx
+        if cut > 0 and prefix[:cut].strip():
+            out.append(prefix[:cut])
+            out.append(prefix[cut:])
+        else:
+            out.append(prefix)
         start = pos
     out.append(text[start:])
     return out
