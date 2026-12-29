@@ -35,6 +35,17 @@ class CardContext:
     rework_meta: Any = None
 
 
+@dataclass(frozen=True)
+class ResolvedDispatch:
+    pane: str
+    label: str
+    workspace: Optional[str]
+    role: Optional[str]
+    tier: Optional[str]
+    caller: dict
+    route_class: str
+
+
 _DISPATCH_FIELDS = frozenset(DispatchRequest.__dataclass_fields__)
 _CARD_FIELDS = frozenset(CardContext.__dataclass_fields__)
 _ALL_FIELDS = _DISPATCH_FIELDS | _CARD_FIELDS

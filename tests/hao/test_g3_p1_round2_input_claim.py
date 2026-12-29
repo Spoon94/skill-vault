@@ -103,12 +103,19 @@ class BindingGateFailClosedTests(unittest.TestCase):
                 mock.patch.object(hao, "_read_input_snapshot",
                                   side_effect=lambda *a, **k: calls.append(1) or (
                                       0, IG.DRAFT)):
-            rc = hao._dispatch_remote_trusted_peer(
-                "w1:p2", "hao-raven-analyst-#trusted", "lab", "analyst",
-                "mid", "task", {"kind": "trusted_coordinator",
-                                "binding": "active", "pane": "w1:p1",
-                                "grant_id": "a" * 32}, False, 5, 40,
+            plan = hao._load_module("dispatch_plan", "dispatch_plan.py")
+            req, card = plan.bundle_ask_params(
+                target="w1:p2", text="task", machine="lab",
+                wait=False, timeout=5, max_lines=40,
                 task_spec={"objective": "x"})
+            resolved = plan.ResolvedDispatch(
+                pane="w1:p2", label="hao-raven-analyst-#trusted",
+                workspace=None, role="analyst", tier="mid",
+                caller={"kind": "trusted_coordinator",
+                        "binding": "active", "pane": "w1:p1",
+                        "grant_id": "a" * 32},
+                route_class="trusted_to_trusted_free")
+            rc = hao._dispatch_remote_trusted_peer(req, card, resolved)
         self.assertEqual(rc, 11)
         self.assertEqual(calls, [])
         self.assertEqual(hao._POLICY_ERROR.get("error_code"),

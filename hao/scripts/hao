@@ -2,6 +2,8 @@
 
 import json
 
+import dataclasses
+
 import math
 
 import os
@@ -6820,13 +6822,32 @@ def _dispatch_pull(rec, prompt, rework, wait, timeout,
                                         + " --machine " + shlex.quote(machine) + " --json")}
 
 
-def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
-                                  caller, wait, timeout, max_lines, mode=None,
-                                  wake=None, as_human=False,
-                                  classification=None, intent=None, ref=None,
-                                  card=None, text_only=False, workspace=None,
-                                  feedback=None, task_spec=None,
-                                  task_explicit=False, rework_meta=None):
+def _dispatch_remote_trusted_peer(req, card, resolved):
+    ask_req = req
+    ask_card = card
+    pane = resolved.pane
+    label = resolved.label
+    machine = ask_req.machine
+    role = resolved.role
+    tier = resolved.tier
+    text = ask_req.text
+    caller = resolved.caller
+    wait = ask_req.wait
+    timeout = ask_req.timeout
+    max_lines = ask_req.max_lines
+    mode = ask_req.mode
+    wake = ask_req.wake
+    as_human = ask_req.as_human
+    classification = ask_card.classification
+    intent = ask_card.intent
+    ref = ask_card.ref
+    text_only = ask_req.text_only
+    workspace = resolved.workspace
+    feedback = ask_card.feedback
+    task_spec = ask_card.task_spec
+    task_explicit = ask_card.task_explicit
+    rework_meta = ask_card.rework_meta
+    card = ask_card.card
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only
             or wake is not None or feedback is not None):
@@ -7370,13 +7391,39 @@ def _dispatch_remote_trusted_peer(pane, label, machine, role, tier, text,
     return cmd_wait(pane, ctoken, timeout, None, M)
 
 
-def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
-                              tier, text, caller, wait, timeout, max_lines,
-                              mode=None, wake=None, as_human=False,
-                              classification=None, intent=None, ref=None,
-                              card=None, text_only=False, workspace=None,
-                              feedback=None, task_spec=None,
-                              task_explicit=False, rework_meta=None):
+def _dispatch_controlled_task(req, card, resolved):
+    if resolved.route_class == "trusted_to_trusted_free":
+        kind = "trusted_peer"
+    elif resolved.route_class == "trusted_to_untrusted_default":
+        kind = "cross_tier_downlink"
+    else:
+        return _policy_fail("E_ROUTE_DENIED")
+    route_class = resolved.route_class
+    ask_req = req
+    ask_card = card
+    pane = resolved.pane
+    label = resolved.label
+    machine = ask_req.machine
+    role = resolved.role
+    tier = resolved.tier
+    text = ask_req.text
+    caller = resolved.caller
+    wait = ask_req.wait
+    timeout = ask_req.timeout
+    max_lines = ask_req.max_lines
+    mode = ask_req.mode
+    wake = ask_req.wake
+    as_human = ask_req.as_human
+    classification = ask_card.classification
+    intent = ask_card.intent
+    ref = ask_card.ref
+    text_only = ask_req.text_only
+    workspace = resolved.workspace
+    feedback = ask_card.feedback
+    task_spec = ask_card.task_spec
+    task_explicit = ask_card.task_explicit
+    rework_meta = ask_card.rework_meta
+    card = ask_card.card
     private = isinstance(rework_meta, dict) and rework_meta.get("result_policy") == "private"
     if private and (machine is not None or kind != "trusted_peer"
                     or caller.get("kind") != "trusted_coordinator" or not task_explicit):
@@ -7393,13 +7440,7 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
         return _policy_fail("E_ROUTE_DENIED")
     if (machine is not None and kind == "trusted_peer"
             and route_class == "trusted_to_trusted_free"):
-        return _dispatch_remote_trusted_peer(
-            pane, label, machine, role, tier, text, caller, wait, timeout,
-            max_lines, mode=mode, wake=wake, as_human=as_human,
-            classification=classification, intent=intent, ref=ref,
-            card=card, text_only=text_only, workspace=workspace,
-            feedback=feedback, task_spec=task_spec,
-            task_explicit=task_explicit, rework_meta=rework_meta)
+        return _dispatch_remote_trusted_peer(req, ask_card, resolved)
     if (intent is not None or ref is not None or as_human or card is not None
             or classification not in (None, "ordinary") or text_only):
         return _policy_fail("E_ROUTE_DENIED")
@@ -7939,43 +7980,6 @@ def _dispatch_controlled_task(kind, route_class, pane, label, machine, role,
     return _wait_controlled_task(pane_arg=pane, sid=ask_res["shortid"],
                                  token_arg=ask_res["token"],
                                  timeout=timeout, machine=machine)
-
-
-def _dispatch_trusted_peer_controlled(pane, label, machine, role, tier,
-                                      token, shortid, text, caller, wait,
-                                      timeout, max_lines, mode=None,
-                                      wake=None, as_human=False,
-                                      classification=None, intent=None,
-                                      ref=None, card=None, text_only=False,
-                                      workspace=None, feedback=None,
-                                      task_spec=None, task_explicit=False,
-                                      rework_meta=None):
-    return _dispatch_controlled_task(
-        "trusted_peer", "trusted_to_trusted_free", pane, label, machine,
-        role, tier, text, caller, wait, timeout, max_lines, mode=mode,
-        wake=wake, as_human=as_human, classification=classification,
-        intent=intent, ref=ref, card=card, text_only=text_only,
-        workspace=workspace, feedback=feedback, task_spec=task_spec,
-        task_explicit=task_explicit, rework_meta=rework_meta)
-
-
-def _dispatch_cross_tier_controlled(pane, label, machine, role, tier,
-                                    token, shortid, text, caller, wait,
-                                    timeout, max_lines, mode=None,
-                                    wake=None, as_human=False,
-                                    classification=None, intent=None,
-                                    ref=None, card=None, text_only=False,
-                                    workspace=None, feedback=None,
-                                    task_spec=None, task_explicit=False,
-                                    rework_meta=None):
-    return _dispatch_controlled_task(
-        "cross_tier_downlink", "trusted_to_untrusted_default", pane, label,
-        machine, role, tier, text, caller, wait, timeout, max_lines,
-        mode=mode, wake=wake, as_human=as_human,
-        classification=classification, intent=intent, ref=ref, card=card,
-        text_only=text_only, workspace=workspace, feedback=feedback,
-        task_spec=task_spec, task_explicit=task_explicit,
-        rework_meta=rework_meta)
 
 
 def _egress_audit_precheck(b, state_dir):
@@ -9696,26 +9700,24 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             if isinstance(task_spec, dict)
             and isinstance(task_spec.get("objective"), str)
             else text)
-        if route_class == "trusted_to_trusted_free":
-            return _dispatch_trusted_peer_controlled(
-                pane, label, machine, role, tier, token, shortid,
-                dispatch_text, caller, wait, timeout, max_lines, mode=mode,
-                wake=wake, as_human=as_human,
-                classification=classification, intent=intent, ref=ref,
-                card=None, text_only=text_only,
-                workspace=pane_workspace, feedback=feedback,
-                task_spec=task_spec, task_explicit=task_explicit,
-                rework_meta=rework_meta)
-        if route_class == "trusted_to_untrusted_default":
-            return _dispatch_cross_tier_controlled(
-                pane, label, machine, role, tier, token, shortid,
-                dispatch_text, caller, wait, timeout, max_lines, mode=mode,
-                wake=wake, as_human=as_human,
-                classification=classification, intent=intent, ref=ref,
-                card=None, text_only=text_only,
-                workspace=pane_workspace, feedback=feedback,
-                task_spec=task_spec, task_explicit=task_explicit,
-                rework_meta=rework_meta)
+        if route_class in ("trusted_to_trusted_free",
+                           "trusted_to_untrusted_default"):
+            effective_req = dataclasses.replace(
+                _req, target=target, machine=machine, text=dispatch_text)
+            effective_card = dataclasses.replace(
+                _card_ctx, classification=classification, intent=intent,
+                ref=ref, card=card, card_fields=card_fields,
+                card_stdin=card_stdin, thread=thread, feedback=feedback,
+                task=task, task_spec=task_spec,
+                task_explicit=task_explicit, rework_meta=rework_meta)
+            resolved = _dp.ResolvedDispatch(
+                pane=pane, label=label, workspace=pane_workspace,
+                role=role, tier=tier,
+                caller=(dict(caller) if isinstance(caller, dict)
+                        else caller),
+                route_class=route_class)
+            return _dispatch_controlled_task(
+                effective_req, effective_card, resolved)
         if feedback is not None:
             return _policy_fail("E_ROUTE_DENIED")
         if wake:
