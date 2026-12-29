@@ -18248,7 +18248,9 @@ def _run_scoped_wait_call(name, args, kwargs):
         try:
             result = getattr(mod, name)(ctx, *args, **kwargs)
         except _WaitBudgetExpired:
-            committed = ctx.state._WAIT_COMMITTED_RESULT
+            committed = getattr(outcome, "_WAIT_COMMITTED_RESULT", None)
+            if not isinstance(committed, dict):
+                committed = ctx.state._WAIT_COMMITTED_RESULT
             if isinstance(committed, dict):
                 result = committed
             else:
@@ -18883,6 +18885,9 @@ def _main_impl(argv, _main_t0=None):
                 result = _machine_preflight(args.machine)
         if result is None:
             result = args.func(args)
+        if isinstance(getattr(outcome, "_WAIT_COMMITTED_RESULT", None), dict):
+            _disarm_wait_alarm(_wait_alarm_old)
+            _wait_alarm_old = None
         _skip_post_tidy = bool(outcome._DONE_RELOCATED_SKIP_TIDY)
         outcome._DONE_RELOCATED_SKIP_TIDY = False
         if isinstance(result, dict):
@@ -18940,7 +18945,7 @@ def _main_impl(argv, _main_t0=None):
         outcome._JSON_HANDLED = False
         return 0
     except _WaitBudgetExpired:
-        committed = _MODULE_NS.get("_WAIT_COMMITTED_RESULT")
+        committed = getattr(outcome, "_WAIT_COMMITTED_RESULT", None)
         if isinstance(committed, dict):
             try:
                 _post_state_change(cmd, args, skip_tidy=False)
@@ -18974,6 +18979,7 @@ def _main_impl(argv, _main_t0=None):
         if _wait_ctx_token is not None:
             _WAIT_BUDGET_END.reset(_wait_ctx_token)
         outcome._PULL_ERROR_META = None
+        outcome._WAIT_COMMITTED_RESULT = None
         if entry_token is not None:
             _TRUST_CALLER_ENTRY.reset(entry_token)
         _COMMAND_SCOPE_ACTIVE.reset(command_tok)
