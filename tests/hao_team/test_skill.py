@@ -16,28 +16,9 @@ LAYOUTS = TEAM / "references" / "layouts.md"
 TEARDOWN = TEAM / "references" / "teardown.md"
 BOUNDARY = TEAM / "references" / "boundary-gate.md"
 HAO = ROOT / "hao" / "scripts" / "hao"
-# Exact hao/ paths allowed in this issue-52 PR while it touches hao-team/.
-# Guard still rejects unrelated hao/ changes; restored to set() after merge.
-ALLOWED_HAO = {
-    'hao/CHANGELOG.md',
-    'hao/README.md',
-    'hao/SKILL.md',
-    'hao/references/protocol.md',
-    'hao/references/remote.md',
-    'hao/references/workflow.md',
-    'hao/scripts/adapter.py',
-    'hao/scripts/clock_compat.py',
-    'hao/scripts/diagnostics.py',
-    'hao/scripts/dispatch_plan.py',
-    'hao/scripts/hao',
-    'hao/scripts/ledger.py',
-    'hao/scripts/names.py',
-    'hao/scripts/pane_input.py',
-    'hao/scripts/pull.py',
-    'hao/scripts/review.py',
-    'hao/scripts/task_view.py',
-    'hao/scripts/waiting.py',
-}
+# hao/ paths explicitly permitted when a branch also modifies hao-team/.
+# Kept empty on main so hao-team/ changes cannot silently alter hao/.
+ALLOWED_HAO = set()
 
 sys.path.insert(0, str(HAO.parent))
 _loader = SourceFileLoader("hao", str(HAO))
