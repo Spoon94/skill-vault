@@ -384,10 +384,18 @@ _PI_NEW_U_RE = re.compile(r"^[A-Z]" + _PI_Q + r"$")
 _PI_NEW_P_RE = re.compile(
     r"^(?:(?:[0-9]|[1-9][0-9])(?:\.[0-9])?|100(?:\.0)?)%/"
     + _PI_Q + r"$")
+_PI_NEW_P_2DEC_RE = re.compile(
+    r"^(?:(?:0|[1-9][0-9]?)\.[0-9]{2}|100\.00)%/"
+    + _PI_Q + r"$")
 _PI_NEW_E_RE = re.compile(
     r"^[A-Za-z][A-Za-z0-9]{0,15}[ \xa0][0-9]{1,3}\.[0-9]{1,3}"
     r"[ \xa0][A-Za-z][A-Za-z0-9]{0,15}[ \xa0]·[ \xa0]"
     r"[A-Za-z][A-Za-z0-9]{0,15}(?:\.\.\.)?$")
+_PI_E_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,15}$")
+_PI_VERSION_TOKEN_RE = re.compile(
+    r"^[Vv][0-9]{1,3}(?:\.[0-9]{1,3}){1,2}$")
+_PI_DIGIT_WORD_RE = re.compile(r"^[0-9]{1,6}$")
+_PI_T_H = " \xa0"
 
 
 def _pi_c_ok(slot):
@@ -414,30 +422,180 @@ def _pi_j_ok(slot):
             and len(slot) <= 64)
 
 
+def _pi_duration_ok(text):
+    units = "dhms"
+    pos = 0
+    seg = 0
+    prev = None
+    while pos < len(text):
+        start = pos
+        while pos < len(text) and "0" <= text[pos] <= "9":
+            pos += 1
+        digits = text[start:pos]
+        if not digits:
+            return False
+        if seg == 0:
+            if len(digits) > 3:
+                return False
+            if len(digits) == 3 and digits[0] == "0":
+                return False
+        elif len(digits) > 2:
+            return False
+        if pos >= len(text):
+            return False
+        unit = text[pos]
+        pos += 1
+        if unit not in units:
+            return False
+        idx = units.index(unit)
+        if prev is not None and idx != prev + 1:
+            return False
+        prev = idx
+        if seg > 0:
+            value = int(digits)
+            if unit == "h" and value > 23:
+                return False
+            if unit in ("m", "s") and value > 59:
+                return False
+        seg += 1
+        if seg > 4:
+            return False
+    return 1 <= seg <= 4
+
+
 def _pi_t_ok(slot):
-    return len(slot) <= 29 and _PI_T_RE.fullmatch(slot) is not None
+    if not isinstance(slot, str) or len(slot) > 29:
+        return False
+    if slot == "pi":
+        return True
+    if (len(slot) < 6 or slot[2] not in _PI_T_H or slot[3] != "·"
+            or slot[4] not in _PI_T_H):
+        return False
+    rest = slot[5:]
+    if not rest:
+        return False
+    if "A" <= rest[0] <= "Z" or "a" <= rest[0] <= "z":
+        return _PI_T_RE.fullmatch(slot) is not None
+    if "0" <= rest[0] <= "9":
+        return _pi_duration_ok(rest)
+    return False
+
+
+def _pi_new_u_ok(slot):
+    return (len(slot) <= 11
+            and _PI_NEW_U_RE.fullmatch(slot) is not None)
 
 
 def _pi_u_ok(slot):
     return ((_PI_U_RE.fullmatch(slot) is not None)
-            or (len(slot) <= 11
-                and _PI_NEW_U_RE.fullmatch(slot) is not None))
+            or _pi_new_u_ok(slot))
 
 
-def _pi_p_ok(slot):
-    return ((_PI_P_RE.fullmatch(slot) is not None)
-            or (len(slot) <= 17
-                and _PI_NEW_P_RE.fullmatch(slot) is not None))
+def _pi_p_ok(slot, prefixed_u=False):
+    if _PI_P_RE.fullmatch(slot) is not None:
+        return True
+    if len(slot) > 18:
+        return False
+    if _PI_NEW_P_RE.fullmatch(slot) is not None:
+        return True
+    return (prefixed_u and len(slot) <= 18
+            and _PI_NEW_P_2DEC_RE.fullmatch(slot) is not None)
 
 
 def _pi_p_clock_ok(slot):
     return _PI_P_CLOCK_RE.fullmatch(slot) is not None
 
 
+def _pi_e_words(text):
+    if not text:
+        return None
+    tokens = []
+    cur = []
+    for ch in text:
+        if ch in _PI_T_H:
+            if not cur:
+                return None
+            tokens.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if not cur:
+        return None
+    tokens.append("".join(cur))
+    return tokens
+
+
+def _pi_versioned_e_ok(slot):
+    if not isinstance(slot, str) or len(slot) > 63:
+        return False
+    text = slot
+    if text.endswith("..."):
+        text = text[:-3]
+    if not text:
+        return False
+    parts = text.split("·")
+    if len(parts) not in (2, 3):
+        return False
+    left = parts[0]
+    if not left or left[-1] not in _PI_T_H:
+        return False
+    left_words = _pi_e_words(left[:-1])
+    if left_words is None or not (2 <= len(left_words) <= 5):
+        return False
+    if _PI_E_WORD_RE.fullmatch(left_words[0]) is None:
+        return False
+    if _PI_VERSION_TOKEN_RE.fullmatch(left_words[1]) is None:
+        return False
+    extras = left_words[2:]
+    if len(extras) > 3:
+        return False
+    w_count = 0
+    num_count = 0
+    for token in extras:
+        if _PI_E_WORD_RE.fullmatch(token) is not None:
+            w_count += 1
+        elif _PI_DIGIT_WORD_RE.fullmatch(token) is not None:
+            num_count += 1
+        else:
+            return False
+    if w_count > 2 or num_count > 1:
+        return False
+    rights = []
+    if len(parts) == 2:
+        right = parts[1]
+        if not right or right[0] not in _PI_T_H:
+            return False
+        right = right[1:]
+        if _PI_E_WORD_RE.fullmatch(right) is None:
+            return False
+        rights.append(right)
+    else:
+        mid = parts[1]
+        right = parts[2]
+        if (len(mid) < 2 or mid[0] not in _PI_T_H
+                or mid[-1] not in _PI_T_H):
+            return False
+        mid = mid[1:-1]
+        if _PI_E_WORD_RE.fullmatch(mid) is None:
+            return False
+        if not right or right[0] not in _PI_T_H:
+            return False
+        right = right[1:]
+        if _PI_E_WORD_RE.fullmatch(right) is None:
+            return False
+        rights.extend([mid, right])
+    if len(left_words) + len(rights) > 7:
+        return False
+    return True
+
+
 def _pi_e_ok(slot):
-    return ((_PI_E_PIPE_RE.fullmatch(slot) is not None)
-            or (len(slot) <= 63
-                and _PI_NEW_E_RE.fullmatch(slot) is not None))
+    if _PI_E_PIPE_RE.fullmatch(slot) is not None:
+        return True
+    if len(slot) > 63:
+        return False
+    return (_PI_NEW_E_RE.fullmatch(slot) is not None
+            or _pi_versioned_e_ok(slot))
 
 
 def _valid_pi_header(slots):
@@ -459,11 +617,14 @@ def _valid_pi_metrics(slots):
         return False
     start = 1 if _PI_F_RE.fullmatch(slots[0]) is not None else 0
     rest = slots[start:]
+    if not _pi_u_ok(rest[0]):
+        return False
+    prefixed_u = _pi_new_u_ok(rest[0])
     if len(rest) == 2:
-        return _pi_u_ok(rest[0]) and (_pi_p_ok(rest[1])
-                                      or _pi_p_clock_ok(rest[1]))
+        return (_pi_p_ok(rest[1], prefixed_u)
+                or _pi_p_clock_ok(rest[1]))
     if len(rest) == 3:
-        return (_pi_u_ok(rest[0]) and _pi_p_ok(rest[1])
+        return (_pi_p_ok(rest[1], prefixed_u)
                 and _pi_e_ok(rest[2]))
     return False
 
