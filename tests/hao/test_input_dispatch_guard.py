@@ -1236,3 +1236,103 @@ class RemotePiReworkGuardTests(unittest.TestCase):
             self.assertEqual(rc, want, (out, err))
             self.assertEqual(self._prompt_count(), before_prompts)
             self.assertEqual(len(reads), 2, reads)
+
+
+class TestPiExtendedDispatch(unittest.TestCase):
+    NEW_FOOTER = [
+        "…demo | main +2 | section | pi · demo",
+        "↑1K ↓2K | R3.2M | 4.5%/100K | Demo 1.0 test · X...",
+    ]
+    NEW_HEADER = "…demo | main +2 | section | pi · demo"
+
+    def _new_box(self):
+        return _PANE.pi_box_text(self.NEW_FOOTER)
+
+    def _variants(self):
+        box = self._new_box()
+        draft = _PANE.pi_raw_box("draft text", self.NEW_FOOTER)
+        approval = (box + "Do you want to proceed?\\n"
+                    "❯ 1. Yes\\n  2. No\\n")
+        bad_footer = _PANE.pi_box_text([
+            self.NEW_HEADER,
+            "↑1K ↓2K | R3.2M | 4.5%/100K | ordinary sentence",
+        ])
+        return [
+            ("valid", box, 0, 1),
+            ("draft", draft, 6, 0),
+            ("approval", approval, 5, 0),
+            ("bad_footer", bad_footer, 8, 0),
+            ("read_fail", (8, None), 8, 0),
+        ]
+
+    def _input_case(self):
+        case = FrontendInputGuardTests("runTest")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.addCleanup(case.tearDown)
+        case.agent_kind = "pi"
+        case.agent_status = "idle"
+        return case
+
+    def _run_send_variant(self, hao_mod, initial, run_fn, variant):
+        state = {"at_send": False, "final_reads": 0}
+        orig_send = hao_mod._send_agent_prompt
+
+        def wrapped_send(*a, _orig=orig_send, **k):
+            state["at_send"] = True
+            try:
+                return _orig(*a, **k)
+            finally:
+                state["at_send"] = False
+
+        def snap(pane, machine=None):
+            if state["at_send"]:
+                state["final_reads"] += 1
+                return variant if isinstance(variant, tuple) else (0, variant)
+            return 0, initial
+
+        with mock.patch.object(hao_mod, "_send_agent_prompt",
+                               side_effect=wrapped_send), \
+                mock.patch.object(hao_mod, "_read_input_snapshot",
+                                  side_effect=snap):
+            result = run_fn()
+        return result, state
+
+    def test_extended_footer_ordinary_dispatch_matrix(self):
+        new_box = self._new_box()
+        for name, variant, want_rc, want_prompts in self._variants():
+            with self.subTest(name=name):
+                case = self._input_case()
+                (rc, out, err), state = self._run_send_variant(
+                    hao, new_box,
+                    lambda c=case: c._run_cli(
+                        ["ask", "w2:p9", "ordinary task text", "--json"]),
+                    variant)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(len(case.prompts), want_prompts)
+
+    def test_extended_footer_same_machine_controlled_dispatch_matrix(self):
+        new_box = self._new_box()
+        for name, variant, _want_rc, want_delta in self._variants():
+            with self.subTest(name=name):
+                case = FrontendReworkAndEgressGuardTests("runTest")
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                self.addCleanup(case.tearDown)
+                w, info = case._claim_pi_local(sample=new_box)
+                sid = info["sid"]
+                before = case._prompt_count(w)
+                (rc, out, err), state = self._run_send_variant(
+                    _TR.hao, new_box,
+                    lambda c=case, ww=w, ssid=sid: c._review(
+                        ww, ssid, "rework", "w1:p1",
+                        stdin_text=c._rework_json()),
+                    variant)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(case._prompt_count(w) - before,
+                                 want_delta, (name, rc, out, err))
+                if want_delta:
+                    self.assertEqual(rc, 0, (out, err))
+                else:
+                    self.assertNotEqual(rc, 0, (out, err))

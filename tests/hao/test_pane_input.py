@@ -573,6 +573,217 @@ class TestPiStatusBarMatrix(unittest.TestCase):
                     self._unknown(pi_box_text([" | ".join(bad)]))
 
 
+class TestPiExtendedFooter(unittest.TestCase):
+    EMPTY = {"kind": "empty", "safe_to_send": True,
+             "reason": "prompt_empty"}
+    DRAFT = {"kind": "draft", "safe_to_send": False,
+             "reason": "unsent_text"}
+    UNKNOWN = {"kind": "unknown", "safe_to_send": False,
+               "reason": "unverified_screen"}
+    APPROVAL = {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
+    H0 = ["…demo", "main", "section", "pi"]
+    M0 = ["↑1K ↓2K", "3K/1M", "▄4%", "10s"]
+    H1 = ["…demo", "main +2", "section", "pi · demo"]
+    M1 = ["↑1K ↓2K", "R3.2M", "4.5%/100K", "Demo 1.0 test · X..."]
+
+    def _box(self, footer, width=69, interior=None, sgr=False):
+        return pi_box_text([" | ".join(f) for f in footer],
+                           width=width, interior=interior, sgr=sgr)
+
+    def _check(self, footer, want, width=69, status="idle",
+               interior=None, sgr=False):
+        got = pane_input.classify_visible_ansi(
+            self._box(footer, width=width, interior=interior, sgr=sgr),
+            agent_kind="pi", agent_status=status)
+        self.assertEqual(got, want, (footer, width, status))
+
+    def _with(self, base, row, idx, value):
+        out = [list(x) for x in base]
+        out[row][idx] = value
+        return out
+
+    def test_positive_five_fields_subsets_and_widths(self):
+        changes = [(0, 1, "main +2"), (0, 3, "pi · demo"),
+                   (1, 1, "R3.2M"), (1, 2, "4.5%/100K"),
+                   (1, 3, "Demo 1.0 test · X...")]
+        for idx, (r, c, value) in enumerate(changes):
+            self._check(self._with([self.H0, self.M0], r, c, value),
+                        self.EMPTY)
+        for mask in range(32):
+            rows = [list(self.H0), list(self.M0)]
+            for i, (r, c, value) in enumerate(changes):
+                if mask & (1 << i):
+                    rows[r][c] = value
+            for width in PI_BOX_WIDTHS:
+                for status in ("idle", "done"):
+                    with self.subTest(mask=mask, width=width, status=status):
+                        self._check(rows, self.EMPTY, width=width,
+                                    status=status)
+
+    def test_positive_field_variants_and_combinations(self):
+        positives = [
+            self._with([self.H0], 0, 1, "feat/x +12"),
+            self._with([self.H0], 0, 1, "main +999999"),
+            self._with([self.H0], 0, 1, "a" * 64 + " +1"),
+            self._with([self.H0], 0, 3, "pi · a"),
+            self._with([self.H0], 0, 3, "pi · Demo2"),
+            self._with([self.H0], 0, 3, "pi · " + "a" * 24),
+            self._with([self.H0, self.M0], 1, 1, "W1K"),
+            self._with([self.H0, self.M0], 1, 1, "A0.25M"),
+            self._with([self.H0, self.M0], 1, 1, "Z999999.99K"),
+            self._with([self.H0, self.M0], 1, 2, "0%/1K"),
+            self._with([self.H0, self.M0], 1, 2, "100%/1M"),
+            self._with([self.H0, self.M0], 1, 2, "99.9%/2.5M"),
+            self._with([self.H0, self.M0], 1, 3, "Demo 1.0 test · Xy"),
+            self._with([self.H0, self.M0], 1, 3, "Demo2 12.3 beta · A7..."),
+            self._with([self.H0, self.M0], 1, 3,
+                       "a" * 16 + " 123.456 " + "b" * 16
+                       + " · " + "c" * 16 + "..."),
+            [self.H1],
+            [self.M1],
+            [self.H1, self.M0],
+            [self.H0, self.M1],
+            [["…it", "pi · demo"], ["R3.2M", "4.5%/100K"]],
+            [["…demo", "pi · demo"], ["↑1K ↓2K", "3K/1M", "▄4%"]],
+            [["…demo", "main +2", "pi · demo"], ["3K/1M", "▄4%"]],
+            [self.H0, ["↑1.2K", "R3.2M", "4.5%/100K",
+                       "Demo 1.0 test · X..."]],
+            [self.H0, ["↑0 ↓0", "3K/1M", "▄4%", "10s"]],
+        ]
+        for idx, footer in enumerate(positives):
+            with self.subTest(idx=idx, footer=footer):
+                for width in (24, 69):
+                    self._check(footer, self.EMPTY, width=width)
+        self.assertEqual(
+            pane_input.classify_visible_ansi(
+                PI_BOX_P3, agent_kind="pi", agent_status="idle"),
+            self.EMPTY)
+        old24 = (["─" * 24, " " * 24, "─" * 24,
+                  "…it | wG:t1:p1 | pi", "49.9M/1.3M|▄44%|..."])
+        self.assertEqual(
+            pane_input.classify_visible_ansi(
+                "\n".join(old24) + "\n",
+                agent_kind="pi", agent_status="idle"),
+            self.EMPTY)
+        for footer in (
+                [["…demo", "section", "pi · demo"]],
+                [["…demo", "main +2", "pi · demo"]],
+                [self.M1[:3]],
+                [self.M1[1:]],
+        ):
+            self._check(footer, self.EMPTY)
+
+    def test_positive_separator_sgr_and_f_nbsp_variants(self):
+        for style in ("none", "nbsp"):
+            h = pi_join(self.H1, style)
+            m = pi_join(self.M1, style)
+            self.assertEqual(
+                pane_input.classify_visible_ansi(
+                    pi_box_text([h, m]), agent_kind="pi",
+                    agent_status="idle"), self.EMPTY)
+        nbsp_h = [self.H1[0], "main\xa0+2", self.H1[2],
+                  "pi\xa0·\xa0demo"]
+        nbsp_m = ["↑1K\xa0↓2K", self.M1[1], self.M1[2],
+                  "Demo\xa01.0\xa0test\xa0·\xa0X..."]
+        self._check([nbsp_h, nbsp_m], self.EMPTY)
+        sgr_h = " | ".join("\x1b[0m" + x + "\x1b[0m" for x in self.H1)
+        sgr_m = " | ".join("\x1b[0m" + x + "\x1b[0m" for x in self.M1)
+        self.assertEqual(
+            pane_input.classify_visible_ansi(
+                pi_box_text([sgr_h, sgr_m]), agent_kind="pi",
+                agent_status="idle"), self.EMPTY)
+
+    def test_negative_header_metrics_and_e_rows(self):
+        bad = []
+        for value in ("main+2", "main + 2", "main +0", "main +02",
+                      "feat/x +12 -3", "main  +2  -1", "main *",
+                      "main! +2", "main +1234567", "a" * 65 + " +1"):
+            bad.append(self._with([self.H0], 0, 1, value))
+        bad.append(self._with([self.H0, self.M0], 0, 2, "section +2"))
+        for value in ("PI · a", "pi ·demo", "pi· demo", "pi ·",
+                      "pi · my_label", "pi · v1.2", "pi · a b",
+                      "pi · demo · more", "pi · " + "a" * 25):
+            bad.append(self._with([self.H0], 0, 3, value))
+        for value in ("12K", "1.5G", "900", "3.2M", "r3K", "RR1K",
+                      "R3", "R3.K", "R1K/2M", "R1.234K", "R1234567K"):
+            bad.append(self._with([self.H0, self.M0], 1, 1, value))
+        for value in ("4.5% / 100K", "4.5%/100K/200K", "▄4.5%",
+                      "▄4%/1K", "4%", "4.5%/", "100.1%/1M", "-1%/1K",
+                      "4.55%/1M"):
+            bad.append(self._with([self.H0, self.M0], 1, 2, value))
+        for value in ("Demo · X", "X...", "1m 20s", "⏱ 12s",
+                      "Demo 1.0 test · ...", "Demo 1.0 test · X…",
+                      "Demo 1.0 test · X... more", "a" * 17 + " 1.0 b · C",
+                      "Demo 1 test · X", "Demo 1..0 test · X",
+                      "Demo 1.0 test · X · Y", "Demo 1.0 test ·"):
+            bad.append(self._with([self.H0, self.M0], 1, 3, value))
+        for footer in bad:
+            with self.subTest(footer=footer):
+                self._check(footer, self.UNKNOWN)
+
+    def test_negative_rows_tail_geometry_and_content(self):
+        h0 = " | ".join(self.H0)
+        h1 = " | ".join(self.H1)
+        m0 = " | ".join(self.M0)
+        m1 = " | ".join(self.M1)
+        malformed = [
+            ["..."], ["…"], ["… | pi"],
+            [h0, "↑1K ↓2K | ▄4% | 10s"],
+            [h0, "↑1K ↓2K | 3K/1M | 10s"],
+            ["…demo |  | section | pi"],
+            [h0 + " |"],
+            [m1 + " |"],
+            [h1, "↑1K ↓2K | R3.2M", "4.5%/100K | Demo"],
+            [m1, h1], [h0, h1], [h1, h1], [m1, m1],
+            [h1, m1, "extra"],
+            [h1, "esc to cancel"],
+            [h1, "DRAFT | esc to cancel"],
+            [h1, "Update available for the draft"],
+            [h1, "\x1b[38;5;8mfree gray\x1b[0m"],
+            [h1, "↑1K ↓2K | R3.2M | 4.5%/100K | ordinary sentence"],
+        ]
+        for footer in malformed:
+            with self.subTest(footer=footer):
+                self.assertEqual(
+                    pane_input.classify_visible_ansi(
+                        pi_box_text(footer), agent_kind="pi",
+                        agent_status="idle"),
+                    self.UNKNOWN, footer)
+        for interior in (">", "❯", "draft", "…demo | pi",
+                         "\x1b[38;5;8mgray\x1b[0m \x1b[38;2;248;248;242mtext\x1b[0m"):
+            self._check([self.H1, self.M1], self.DRAFT, interior=interior)
+        self._check([self.H1, self.M1], self.UNKNOWN,
+                    interior="\x1b[38;5;8mplain gray\x1b[0m")
+        self._check([self.H1, self.M1], self.UNKNOWN,
+                    interior="\x1b[31;1Hbroken")
+        self._check([self.H1, self.M1], self.APPROVAL, status="blocked")
+        for extra in ("Do you want to proceed?", "[Y/n]", "Enter to confirm"):
+            self._check([self.H1, self.M1, extra], self.APPROVAL)
+        h1 = " | ".join(self.H1)
+        for text in (
+                "\n".join(["─" * 24, " " * 24, "─" * 23, h1]) + "\n",
+                "\n".join(["─" * 69, " " * 69, "second line", "─" * 69,
+                            h1]) + "\n"):
+            self.assertEqual(
+                pane_input.classify_visible_ansi(
+                    text, agent_kind="pi", agent_status="idle"),
+                self.UNKNOWN)
+
+    def test_positive_slot_breakage_and_trailing_pipe(self):
+        lines = [self.H1, self.M1]
+        base = [list(x) for x in lines]
+        for row, slots in enumerate(base):
+            for idx in range(len(slots)):
+                bad = [list(x) for x in base]
+                bad[row].insert(idx, "")
+                self._check(bad, self.UNKNOWN)
+            bad = [list(x) for x in base]
+            bad[row].append("")
+            self._check(bad, self.UNKNOWN)
+
+
+
 if __name__ == "__main__":
     unittest.main()
 
