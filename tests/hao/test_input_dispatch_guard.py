@@ -694,6 +694,62 @@ class FrontendInputGuardTests(InputGuardK1Case):
         self.assertEqual(case2.prompts, [])
         self.assertEqual(len(reads2), 2, reads2)
 
+    def _run_ask_final_variant(self, initial, final):
+        case = self._fresh()
+        case.agent_kind = "pi"
+        case.agent_status = "idle"
+        state = {"at_send": False, "final_reads": 0}
+        orig_send = hao._send_agent_prompt
+
+        def wrapped_send(*a, _orig=orig_send, **k):
+            state["at_send"] = True
+            try:
+                return _orig(*a, **k)
+            finally:
+                state["at_send"] = False
+
+        def snap(pane, machine=None):
+            if state["at_send"]:
+                state["final_reads"] += 1
+                return final if isinstance(final, tuple) else (0, final)
+            return 0, initial
+
+        with mock.patch.object(hao, "_send_agent_prompt",
+                               side_effect=wrapped_send), \
+                mock.patch.object(hao, "_read_input_snapshot",
+                                  side_effect=snap):
+            rc, out, err = case._run_cli(
+                ["ask", "w2:p9", "ordinary task text", "--json"])
+        return case, rc, out, err, state
+
+    def test_pi_full_status_two_line_and_single_lines_ordinary(self):
+        for footer in [
+                _PANE.PI_FULL_FOOTER,
+                [_PANE.PI_FULL_R4],
+                [_PANE.PI_FULL_M4],
+        ]:
+            case = self._fresh()
+            full = _PANE.pi_box_text(footer)
+            rc, payload, out, err, reads = case._ask_meta(
+                [full], "pi", "idle")
+            self.assertEqual(rc, 0, (out, err))
+            self.assertGreaterEqual(len(reads), 2, reads)
+            self.assertEqual(len(case.prompts), 1)
+
+    def test_pi_full_box_final_send_variation_ordinary(self):
+        full = _PANE.pi_box_text(_PANE.PI_FULL_FOOTER)
+        for variant, want_rc, want_prompts in (
+                (full, 0, 1),
+                (_PANE.PI_BOX_DRAFT, 6, 0),
+                (_PANE.PI_BOX_APPROVAL, 5, 0),
+                ((8, None), 8, 0)):
+            with self.subTest(want=want_rc):
+                case, rc, out, err, state = self._run_ask_final_variant(
+                    full, variant)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(len(case.prompts), want_prompts)
+
     def test_pi_box_rejected_without_pi_kind(self):
         rc, payload, out, err, reads = self._ask_meta(
             [_PANE.PI_BOX_P1], "claude", "idle")
@@ -777,11 +833,11 @@ class FrontendReworkAndEgressGuardTests(_TR._IssueBase):
         w.seed_fixture = False
         return w
 
-    def _claim_pi_local(self):
+    def _claim_pi_local(self, sample=_PANE.PI_BOX_P1):
         w = self._seed_pi_local()
 
         def snap(pane, machine=None):
-            return 0, _PANE.PI_BOX_P1
+            return 0, sample
         with mock.patch.object(_TR.hao, "_read_input_snapshot",
                                side_effect=snap):
             info = self._claim_payment(w)
@@ -850,6 +906,46 @@ class FrontendReworkAndEgressGuardTests(_TR._IssueBase):
             self.assertEqual(len(reads), 2, reads)
 
 
+    def test_full_pi_box_controlled_rework_and_final_send_variants(self):
+        full = _PANE.pi_box_text(_PANE.PI_FULL_FOOTER)
+        for variant, want_delta in (
+                (full, 1), (_PANE.PI_BOX_DRAFT, 0),
+                (_PANE.PI_BOX_APPROVAL, 0), ((8, None), 0)):
+            w, info = self._claim_pi_local(sample=full)
+            sid = info["sid"]
+            before_prompts = self._prompt_count(w)
+            state = {"at_send": False, "final_reads": 0}
+            orig_send = _TR.hao._send_agent_prompt
+
+            def wrapped_send(*a, _orig=orig_send, **k):
+                state["at_send"] = True
+                try:
+                    return _orig(*a, **k)
+                finally:
+                    state["at_send"] = False
+
+            def snap(pane, machine=None):
+                if state["at_send"]:
+                    state["final_reads"] += 1
+                    return (variant if isinstance(variant, tuple)
+                            else (0, variant))
+                return 0, full
+            with mock.patch.object(_TR.hao, "_send_agent_prompt",
+                                   side_effect=wrapped_send), \
+                    mock.patch.object(_TR.hao, "_read_input_snapshot",
+                                      side_effect=snap):
+                rc, out, err = self._review(
+                    w, sid, "rework", "w1:p1",
+                    stdin_text=self._rework_json())
+            self.assertEqual(state["final_reads"], 1)
+            self.assertEqual(self._prompt_count(w) - before_prompts,
+                             want_delta)
+            if want_delta:
+                self.assertEqual(rc, 0, (out, err))
+            else:
+                self.assertNotEqual(rc, 0, (out, err))
+
+
 class FrontendReleaseGuardTests(_EGRESS.EgressCase):
     def _world(self, kind, status="idle"):
         panes = [
@@ -874,6 +970,26 @@ class FrontendReleaseGuardTests(_EGRESS.EgressCase):
         ]
         return _EGRESS.World(seed_fixture=True, local_panes=panes,
                              local_agents=agents)
+
+    def test_release_and_card_full_pi_status_box(self):
+        full = _PANE.pi_box_text(_PANE.PI_FULL_FOOTER, sgr=True)
+        for mode in ("release", "card"):
+            self.reset_state()
+            world = self._world("pi")
+            reads = []
+
+            def snap(pane, machine=None):
+                reads.append((pane, machine))
+                return 0, full
+            argv = (["release", "formatcheck", "ready"]
+                    if mode == "release" else self.card_argv())
+            with mock.patch.object(_EGRESS.hao, "_read_input_snapshot",
+                                   side_effect=snap):
+                rc, out, err = self.run_world(
+                    world, argv, env=self.coord_env())
+            self.assertEqual(rc, 0, (mode, out, err))
+            self.assertEqual(len(world.prompt_calls()), 1)
+            self.assertGreaterEqual(len(reads), 2)
 
     def test_release_pi_and_agy_placeholder_pass_final_check(self):
         for kind, sample in (("pi", _PANE.PI_BOX_P1),

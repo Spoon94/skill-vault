@@ -1,4 +1,5 @@
 """Pure parser and classifier tests for pane input state."""
+import itertools
 import os
 import sys
 import unittest
@@ -31,6 +32,51 @@ AGY_PLACEHOLDER = '\x1b[0m\x1b[38;5;8m──────────────
 AGY_WHITE = '\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;15mAuto mode: edits...\x1b[0m\n\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164magy\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m3.1M/355K\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▂17%\x1b[0m \x1b[0m\x1b[38;2;80;250;123m⏱0\x1b[0m\n'
 AGY_SUFFIX = '\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;8mAuto mode: edits... my draft\x1b[0m\n\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164magy\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m3.1M/355K\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▂17%\x1b[0m \x1b[0m\x1b[38;2;80;250;123m⏱0\x1b[0m\n'
 AGY_OTHER = '\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;8msome other gray text\x1b[0m\n\x1b[0m\x1b[38;5;8m──────────────────────\x1b[0m\n\x1b[0m\x1b[38;2;98;114;164m…it\x1b[0m \x1b[0m\x1b[38;2;98;114;164m|\x1b[0m \x1b[0m\x1b[38;2;98;114;164magy\x1b[0m\n\x1b[0m\x1b[38;2;248;248;242m3.1M/355K\x1b[0m|\x1b[0m\x1b[38;2;80;250;123m▂17%\x1b[0m \x1b[0m\x1b[38;2;80;250;123m⏱0\x1b[0m\n'
+
+
+PI_FULL_R4 = "…demo | main | section | pi"
+PI_FULL_M4 = "↑1K ↓2K | 3K/1M | ▄4% | 10s"
+PI_FULL_FOOTER = [PI_FULL_R4, PI_FULL_M4]
+PI_BOX_WIDTHS = (24, 69, 80, 112)
+PI_HEADER_SLOTS = {
+    "R2": ["…demo", "pi"],
+    "R3": ["…it", "wG:t1:p1", "pi"],
+    "R4": ["…demo", "main", "section", "pi"],
+}
+
+
+def pi_join(slots, style):
+    if style == "none":
+        return "|".join(slots)
+    if style == "space":
+        return " | ".join(slots)
+    if style == "nbsp":
+        return "\xa0|\xa0".join(slots)
+    raise AssertionError(style)
+
+
+def pi_box_text(footer_lines, width=69, interior=None, sgr=False):
+    if interior is None:
+        interior = " " * width
+    if sgr:
+        border = "\x1b[0m\x1b[38;2;255;85;85m" + "─" * width + "\x1b[0m"
+        if interior == " " * width:
+            mid = "\x1b[0m\x1b[7m \x1b[0m" + " " * (width - 1)
+        else:
+            mid = interior
+        footer = [
+            ("\x1b[0m\x1b[38;2;98;114;164m" + line + "\x1b[0m")
+            if line else line for line in footer_lines]
+    else:
+        border = "─" * width
+        mid = interior
+        footer = list(footer_lines)
+    return "\n".join([border, mid, border] + footer) + "\n"
+
+
+def pi_raw_box(interior, footer_lines, width=69):
+    return "\n".join(["─" * width, interior, "─" * width]
+                      + list(footer_lines)) + "\n"
 
 
 class TestPaneInputParser(unittest.TestCase):
@@ -232,6 +278,250 @@ class TestRealFrontendSamples(unittest.TestCase):
                             agent_kind="agy")
         self.assertIs(other["safe_to_send"], False, other)
         self.assertIn(other["kind"], ("unknown", "draft"))
+
+
+class TestPiStatusBarMatrix(unittest.TestCase):
+    def _check(self, text, **kw):
+        return pane_input.classify_visible_ansi(text, **kw)
+
+    def _empty(self, text, status="idle"):
+        got = self._check(text, agent_kind="pi", agent_status=status)
+        self.assertEqual(got, {"kind": "empty", "safe_to_send": True,
+                               "reason": "prompt_empty"}, text[:120])
+
+    def _unknown(self, text, **kw):
+        kw.setdefault("agent_kind", "pi")
+        kw.setdefault("agent_status", "idle")
+        got = self._check(text, **kw)
+        self.assertEqual(got, {"kind": "unknown", "safe_to_send": False,
+                               "reason": "unverified_screen"}, text[:120])
+
+    def test_positive_cartesian_1728(self):
+        count = 0
+        for style in ("none", "space", "nbsp"):
+            headers = [("none", [])]
+            for name, slots in PI_HEADER_SLOTS.items():
+                headers.append((name, pi_join(slots, style)))
+            metrics = [("none", "")]
+            for has_f in (False, True):
+                f_slots = ["↑1K ↓2K"] if has_f else []
+                metrics.append((f"F{int(has_f)}-none",
+                                pi_join(f_slots + ["3K/1M", "▄4%"],
+                                        style)))
+                metrics.append((f"F{int(has_f)}-clock",
+                                pi_join(f_slots + ["3K/1M",
+                                                   "▄4% ⏱1.5"],
+                                        style)))
+                metrics.append((f"F{int(has_f)}-sec",
+                                pi_join(f_slots + ["3K/1M", "▄4%", "10s"],
+                                        style)))
+                metrics.append((f"F{int(has_f)}-dots",
+                                pi_join(f_slots + ["3K/1M", "▄4%", "..."],
+                                        style)))
+            for width in PI_BOX_WIDTHS:
+                for hname, hline in headers:
+                    for mname, mline in metrics:
+                        footer = ([hline] if hline else []) + (
+                            [mline] if mline else [])
+                        for sgr in (False, True):
+                            text = pi_box_text(footer, width=width, sgr=sgr)
+                            for status in ("idle", "done"):
+                                count += 1
+                                got = self._check(
+                                    text, agent_kind="pi",
+                                    agent_status=status)
+                                self.assertEqual(
+                                    got, {"kind": "empty",
+                                          "safe_to_send": True,
+                                          "reason": "prompt_empty"},
+                                    (style, width, hname, mname, sgr,
+                                     status))
+        self.assertEqual(count, 1728)
+
+    def test_positive_omissions_metrics_variants_and_padding(self):
+        variants = [
+            ["…demo | section | pi"],
+            ["…demo | main | pi"],
+            ["…it | pi"],
+            ["3K/1M | ▄4% | 10s"],
+            ["↑1K ↓2K | 3K/1M | ▄4%"],
+            ["↑1K ↓2K | 3K/1M | ▄4% | ..."],
+            ["…demo | pi", "3K/1M|▄4%|..."],
+            ["…demo | pi", "49.9M/1.3M | ▄44% | ..."],
+            ["…demo | pi", "3.1M/355K | ▂17% ⏱0"],
+            ["  …demo  |  main  |  section  |  pi  ",
+             "\xa0↑1K\xa0↓2K\xa0|\xa03K/1M\xa0|\xa0▄4%\xa0|\xa010s\xa0"],
+        ]
+        for line in "▁▂▃▄▅▆▇█":
+            for pct in (0, 50, 100):
+                variants.append(["…demo | pi", f"3K/1M | 7.5M/1.5K | {line}{pct}%"])
+        for footer in variants:
+            for width in PI_BOX_WIDTHS:
+                with self.subTest(footer=footer, width=width):
+                    self._empty(pi_box_text(footer, width=width), "idle")
+        for interior in ("", " " * 69, "\xa0" * 69):
+            with self.subTest(interior=repr(interior[:8])):
+                self._empty(pi_raw_box(interior, PI_FULL_FOOTER))
+
+    def test_negative_footer_fields_geometry_and_metadata(self):
+        bad_headers = [
+            ["…demo | main | section | p"],
+            ["…demo | main | section | pi..."],
+            ["…demo | main | section | PI"],
+            ["…demo | main | section | pi extra"],
+            ["…demo | main | section |"],
+            ["…demo | main | || pi"],
+            ["…demo | main |  | pi"],
+            ["…demo | main section | pi"],
+            ["…demo | 名字 | pi"],
+            ["… | pi"],
+            ["...demo | pi"],
+            ["demo | pi"],
+            ["/abs/path/pull.py | pi"],
+            ["… demo | pi"],
+            ["…demo | main | section | pi | extra"],
+            ["| …demo | pi"],
+            ["…demo | main | section", "pi"],
+        ]
+        bad_metrics = [
+            "↑2K ↓1K | 3K/1M | ▄4% | 10s",
+            "↑1K | 3K/1M | ▄4% | 10s",
+            "↓2K ↑1K | 3K/1M | ▄4%",
+            "↑ 1K ↓2K | 3K/1M | ▄4%",
+            "↑1K↓2K | 3K/1M | ▄4%",
+            "↑1K ↓ 2K | 3K/1M | ▄4%",
+            "↑1K ↓2K | 3K/ | ▄4%",
+            "↑1K ↓2K | /1M | ▄4%",
+            "↑1K ↓2K | 3K/1M/2 | ▄4%",
+            "↑1K ↓2K | 3K /1M | ▄4%",
+            "↑1K ↓2K | 3.K/1M | ▄4%",
+            "↑1K ↓2K | .5K/1M | ▄4%",
+            "↑1K ↓2K | 3K/1.M | ▄4%",
+            "↑1K ↓2K | 3k/1m | ▄4%",
+            "↑1K ↓2K | +3K/1M | ▄4%",
+            "↑1K ↓2K | 3K/1M | ▄4",
+            "↑1K ↓2K | 3K/1M | ▄101%",
+            "↑1K ↓2K | 3K/1M | ▄-1%",
+            "↑1K ↓2K | 3K/1M | ▄4.5%",
+            "↑1K ↓2K | 3K/1M | ▄ 4%",
+            "↑1K ↓2K | 3K/1M | 4%",
+            "↑1K ↓2K | 3K/1M | ▄█4%",
+            "↑1K ↓2K | 3K/1M | ▄4%x",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10ms",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10 s",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10.s",
+            "↑1K ↓2K | 3K/1M | ▄4% | .5s",
+            "↑1K ↓2K | 3K/1M | ▄4% | ⏱1.5",
+            "↑1K ↓2K | 3K/1M | ▄4% ⏱",
+            "↑1K ↓2K | 3K/1M | ▄4% ⏱.5",
+            "↑1K ↓2K | 3K/1M | ▄4% | ...x",
+            "↑1K ↓2K | 3K/1M | ... | ▄4%",
+            "↑1K ↓2K | ... | 3K/1M | ▄4%",
+            "3K/1M | ↑1K ↓2K | ▄4%",
+            "↑1K ↓2K 3K/1M | ▄4%",
+            "3K/1M ▄4%",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10s |",
+            "| ↑1K ↓2K | 3K/1M | ▄4%",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10s extra",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10s | extra",
+        ]
+        for line in bad_headers:
+            self._unknown(pi_box_text(line))
+        for line in bad_metrics:
+            self._unknown(pi_box_text([PI_FULL_R4, line]))
+        bad_sequences = [
+            [PI_FULL_R4, "esc to cancel"],
+            [PI_FULL_R4, "DRAFT | esc to cancel"],
+            [PI_FULL_R4, "Update available for the draft"],
+            [PI_FULL_M4, PI_FULL_R4],
+            ["…demo | pi", "…it | wG:t1:p1 | pi"],
+            [PI_FULL_R4, PI_FULL_R4],
+            [PI_FULL_M4, PI_FULL_M4],
+            [PI_FULL_R4, PI_FULL_M4, "extra"],
+            [PI_FULL_R4, "WARNING: unknown overlay text"],
+            ["esc to cancel"],
+            ["Update available for the draft"],
+            [PI_FULL_R4, "|"],
+            ["|"],
+            ["↑1K ↓2K | 3K/1M", "| ▄4% | 10s"],
+            [PI_FULL_R4, "\x1b[38;5;8mfree gray text\x1b[0m"],
+        ]
+        for footer in bad_sequences:
+            self._unknown(pi_box_text(footer))
+        self._unknown(pi_raw_box("\x1b[31;1Hbroken", PI_FULL_FOOTER))
+        self._unknown(pi_box_text(PI_FULL_FOOTER, width=24, interior=" " * 23))
+        self._unknown("\n".join(["─" * 69, " " * 69, "second line",
+                                  "─" * 69] + PI_FULL_FOOTER) + "\n")
+        self._unknown("\n".join(PI_FULL_FOOTER) + "\n")
+        top_missing = "\n".join([" " * 69, "─" * 69] + PI_FULL_FOOTER)
+        self._unknown(top_missing + "\n")
+        bottom_missing = "\n".join(["─" * 69, " " * 69] + PI_FULL_FOOTER)
+        self._unknown(bottom_missing + "\n")
+        self._unknown(pi_box_text(PI_FULL_FOOTER) + pi_box_text(PI_FULL_FOOTER))
+        full = pi_box_text(PI_FULL_FOOTER)
+        for kind, status in ((None, "idle"), ("claude", "idle"),
+                             ("codex", "idle"), ("agy", "idle"),
+                             ("pi", None), ("pi", "unknown"),
+                             ("pi", "working")):
+            self._unknown(full, agent_kind=kind, agent_status=status)
+        blocked = self._check(full, agent_kind="pi", agent_status="blocked")
+        self.assertEqual(blocked["kind"], "approval")
+        for extra in ("Do you want to proceed?", "[Y/n]", "Enter to confirm"):
+            got = self._check(pi_box_text(PI_FULL_FOOTER + [extra]),
+                              agent_kind="pi", agent_status="idle")
+            self.assertEqual(got["kind"], "approval", (extra, got))
+
+    def test_interior_content_states(self):
+        base = PI_FULL_FOOTER
+        for interior, want in (
+                ("DRAFT", "draft"), (">", "draft"),
+                ("…demo | pi", "draft"),
+                ("\x1b[38;5;8mgray\x1b[0m \x1b[38;2;248;248;242mtext\x1b[0m",
+                 "draft"),
+                ("\x1b[38;5;8mplain gray\x1b[0m", "unknown")):
+            got = self._check(pi_raw_box(interior, base),
+                              agent_kind="pi", agent_status="idle")
+            self.assertEqual(got["kind"], want, (interior, got))
+
+    def test_single_point_mutations_rejected(self):
+        def line_join(slots, style):
+            return pi_join(slots, style)
+        base_headers = [line_join(v, "space")
+                        for v in PI_HEADER_SLOTS.values()]
+        base_metrics = [
+            "3K/1M | ▄4%",
+            "↑1K ↓2K | 3K/1M | ▄4%",
+            "3K/1M | ▄4% | 10s",
+            "3K/1M | ▄4% ⏱1.5",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10s",
+            "↑1K ↓2K | 3K/1M | ▄4% | ...",
+        ]
+        for line in base_headers + base_metrics:
+            with self.subTest(line=line, mutation="truncate"):
+                self._unknown(pi_box_text([line[:-1]]))
+            with self.subTest(line=line, mutation="suffix"):
+                self._unknown(pi_box_text([line + " x"]))
+            with self.subTest(line=line, mutation="empty-insert"):
+                slots = line.split("|")
+                self._unknown(pi_box_text([" | ".join(slots[:1] + [""]
+                                                      + slots[1:])]))
+            with self.subTest(line=line, mutation="trailing-pipe"):
+                self._unknown(pi_box_text([line + " |"]))
+        for slots in list(PI_HEADER_SLOTS.values()):
+            line = " | ".join(slots)
+            with self.subTest(line=line, mutation="bad-field"):
+                bad = list(slots)
+                bad[-1] = "p"
+                self._unknown(pi_box_text([" | ".join(bad)]))
+            with self.subTest(line=line, mutation="reverse"):
+                self._unknown(pi_box_text([" | ".join(reversed(slots))]))
+        for line in base_metrics:
+            slots = [s.strip() for s in line.split("|")]
+            for idx in range(len(slots)):
+                with self.subTest(line=line, idx=idx, mutation="empty-field"):
+                    bad = list(slots)
+                    bad[idx] = ""
+                    self._unknown(pi_box_text([" | ".join(bad)]))
 
 
 if __name__ == "__main__":
