@@ -1585,3 +1585,90 @@ class TestClaudeGhostAndCodexBox(unittest.TestCase):
                                 history=()), self.UNKNOWN, "codex")
         self._check("❯ \x1b[2mAsk anything\x1b[0m\n",
                     self.PLACEHOLDER, None)
+
+    def _extended_codex_box(self):
+        bg, reset = "\x1b[48;5;239m", "\x1b[0m"
+        pad = bg + " " * 69 + reset + "\n"
+        mid = (bg + "› \x1b[2mAsk Codex to do anything\x1b[22m"
+               + " " * 43 + reset + "\n")
+        return pad + mid + pad
+
+    def test_codex_extended_path_footer(self):
+        box = self._extended_codex_box()
+        path = ("~/workspace/" + "x" * 24
+                + " | sample +2 | x1A | codex ·…")
+        usage = ("↑123K ↓45K | AB12.34% | 1.23%/100K | TIME 1.2s"
+                 " | ABC-1.2 Alpha ·…")
+        keys = "← for agents · ? for shortcuts"
+        for footer in ([], [path], [usage], [path, usage, keys]):
+            with self.subTest(footer=len(footer)):
+                self._check(box + "\n".join(footer) + "\n",
+                            self.PLACEHOLDER, "codex")
+        positives = (
+            "~/workspace/a | sample | codex",
+            "~/workspace/a | feat/a-b_1 | ab12 | codex…",
+            "~/workspace/a | sample +0 | w2:p9 | codex",
+            "~/workspace/a | main +12 | ab12 | codex …",
+        )
+        for line in positives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n",
+                            self.PLACEHOLDER, "codex")
+        negatives = (
+            "~/workspace/a | sample -1 | x1A | codex",
+            "~/workspace/a | sample +2 | draft | codex",
+            "~/workspace/a | sample | x1A | codex extra",
+            "~/workspace/a | sample | x1A",
+            "~/workspace/a | sample | x1A | codex | extra",
+        )
+        for line in negatives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n", self.DRAFT, "codex")
+        bg, reset = "\x1b[48;5;239m", "\x1b[0m"
+        self._check(box + "\n" + bg + path + reset + "\n",
+                    self.UNKNOWN, "codex")
+        self._check(box + path + "\nfree text draft\n",
+                    self.DRAFT, "codex")
+        self._check(box + path + "\nDo you want to proceed? [y/N]\n",
+                    self.UNKNOWN, "codex")
+
+    def test_codex_extended_usage_footer(self):
+        box = self._extended_codex_box()
+        positives = (
+            "↑123K ↓45K | AB12.34% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45.67K | AB12.34% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑1.2K ↓300 | A1.2% | 5.5%/1.5M | T 0.5s | A1.2 B",
+            "↑123.45M ↓45.67K | ABC99.99% | 12.5%/999K | TIME 12.34s"
+            " | XYZ-12.34 Beta Q2 ·…",
+            "↑500 ↓1200 | ABCD100% | 100%/100K | T 0s | ABC-1.2.3",
+        )
+        for line in positives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n",
+                            self.PLACEHOLDER, "codex")
+        negatives = (
+            "↑123K ↓45K | AB101% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB100.01% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 100.01%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12.345% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 1.234%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 1.2%/0K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s"
+            " | plain free words",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s"
+            " | A1.2 B C D E",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s | A1.2 B | extra",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 90000s | ABC-1.2",
+        )
+        for line in negatives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n", self.DRAFT, "codex")

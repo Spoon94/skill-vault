@@ -1743,3 +1743,78 @@ class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
                 old_path = os.path.join(case.state, "abcd12345678.json")
                 with open(old_path, encoding="utf-8") as fh:
                     self.assertEqual(fh.read(), old_body)
+
+    def test_pr55_round3_extended_footer_dispatch(self):
+        old_body = ('{"shortid":"abcd12345678",'
+                    '"status":"done","target":"w2:p9"}')
+        bg, reset = "\x1b[48;5;239m", "\x1b[0m"
+        pad = bg + " " * 69 + reset + "\n"
+        mid = (bg + "› \x1b[2mAsk Codex to do anything\x1b[22m"
+               + " " * 43 + reset + "\n")
+        path = ("~/workspace/" + "x" * 24
+                + " | sample +2 | x1A | codex ·…")
+        usage = ("↑123K ↓45K | AB12.34% | 1.23%/100K | TIME 1.2s"
+                 " | ABC-1.2 Alpha ·…")
+        usage2 = ("↑123K ↓45.67K | AB12.34% | 1.23%/100K | TIME 1.2s"
+                  " | ABC-1.2 Alpha ·…")
+        keys = "← for agents · ? for shortcuts"
+        initial_cx = self._codex("› ")
+
+        def box_with(footer):
+            return pad + mid + pad + "".join(
+                line + "\n" for line in footer)
+
+        valid = (
+            ("path_only", initial_cx, box_with([path]), 0, 1),
+            ("usage_only", initial_cx, box_with([usage]), 0, 1),
+            ("full_three_rows", initial_cx,
+             box_with([path, usage, keys]), 0, 1),
+            ("down_decimal_change",
+             box_with([path, usage, keys]),
+             box_with([path, usage2, keys]), 0, 1),
+        )
+        invalid = (
+            ("input_draft", initial_cx,
+             self._codex("› hello draft"), 6),
+            ("approval", initial_cx, APPROVAL, 5),
+            ("incomplete_bg", initial_cx, pad + "› \n" + pad, 8),
+            ("pct_overflow", initial_cx,
+             box_with(["↑123K ↓45K | AB101% | 1.23%/100K | TIME 1.2s"
+                       " | ABC-1.2 Alpha ·…"]), 6),
+            ("extra_free_text", initial_cx,
+             box_with([path, "free text draft"]), 6),
+        )
+        for name, initial, final, want_rc, want_prompts in valid:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, "codex", old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(len(case.prompts), want_prompts)
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)
+        for name, initial, final, want_rc in invalid:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, "codex", old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                self.assertEqual(
+                    sorted(n for n in os.listdir(case.state)
+                           if n.endswith(".json")),
+                    ["abcd12345678.json"])
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)
