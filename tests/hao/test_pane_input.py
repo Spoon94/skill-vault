@@ -1434,3 +1434,86 @@ class TestClaudeGhostAndCodexBox(unittest.TestCase):
         self._check(bubble + wrapped, self.DRAFT, "codex")
         narrow = pad + bg + "› \x1b[2mAsk Codex to do anyt\x1b[0m\n" + pad
         self._check(narrow, self.UNKNOWN, "codex")
+
+    def test_claude_below_box_approval_and_top_border_history(self):
+        top = self._cc_top("agent", 49)
+        bot = "─" * 49
+        ghost = self._dim("运行测试确认结果…")
+        base = top + "\n❯\xa0" + ghost + "\n" + bot + "\n"
+        cases = (
+            ("direct", base + "Do you want to proceed? [y/N]\n",
+             self.APPROVAL, "idle"),
+            ("two_line",
+             base + "Do you want to proceed?\n1. Yes  2. No\n",
+             self.APPROVAL, "idle"),
+            ("blank_then_confirm", base + "\nEnter to confirm\n",
+             self.APPROVAL, "idle"),
+            ("status_and_yn",
+             base + "  ~/repo | main | cc\n  [y/N]\n",
+             self.APPROVAL, "idle"),
+            ("status_only", base + "  ~/repo | main | cc\n",
+             self.PLACEHOLDER, "idle"),
+            ("two_blank_isolation",
+             base + "\n\nDo you want to proceed? [y/N]\n",
+             self.PLACEHOLDER, "idle"),
+            ("done", base + "Do you want to proceed? [y/N]\n",
+             self.APPROVAL, "done"),
+            ("blocked", base, self.APPROVAL, "blocked"),
+        )
+        for name, text, want, status in cases:
+            with self.subTest(name=name):
+                self._check(text, want, "claude", status)
+        self._check(base, self.PLACEHOLDER, "claude")
+        history = "Do you want to proceed? [y/N]\n✓ 1. Yes\n"
+        self._check(history + base, self.PLACEHOLDER, "claude")
+        pure = "─" * 49 + "\n❯\xa0" + ghost + "\n" + bot + "\n"
+        self._check(history + pure, self.PLACEHOLDER, "claude")
+
+    def test_codex_incomplete_shaded_box_rejected(self):
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        empty_mid = pad + "› \n" + pad
+        placeholder_mid = (pad + "› \x1b[2mAsk Codex to do anything"
+                           "\x1b[0m\n" + pad)
+        self._check(empty_mid, self.UNKNOWN, "codex")
+        self._check(placeholder_mid, self.UNKNOWN, "codex")
+        self._check(pad + "› \n", self.UNKNOWN, "codex")
+        self._check("› \n" + pad, self.UNKNOWN, "codex")
+        for sgr in ("48;2;30;40;50", "48;5;236", "47"):
+            colored = ("\x1b[0m\x1b[38;2;248;248;242m\x1b[" + sgr
+                       + "m" + " " * 40 + "\x1b[0m\n")
+            self._check(colored + "› \n" + colored,
+                        self.UNKNOWN, "codex")
+        full = self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m", history=())
+        self._check(full, self.PLACEHOLDER, "codex")
+        self._check(self._codex("› ", history=()), self.EMPTY, "codex")
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        self._check(
+            bubble + self._codex(
+                "› \x1b[2mAsk Codex to do anything\x1b[0m", history=()),
+            self.PLACEHOLDER, "codex")
+        self._check("› \x1b[2mAsk Codex to do anything\x1b[0m...\n",
+                    self.PLACEHOLDER, "codex")
+        self._check("› \n", self.EMPTY, "codex")
+        self._check(empty_mid, self.UNKNOWN, "codex", "working")
+        self._check(empty_mid, self.UNKNOWN, "claude")
+
+    def test_claude_box_finality_states(self):
+        self._check(self._cc(self._dim("Ask") + " " + self._dim("anything")),
+                    self.UNKNOWN, "claude")
+        self._check(self._cc(self._dim("Ask anything…")),
+                    self.PLACEHOLDER, "claude")
+        self._check(self._cc(""), self.EMPTY, "claude")
+        self._check(self._cc("\x1b[0mhello\x1b[0m"),
+                    self.DRAFT, "claude")
+        self._check(self._cc("\x1b[0mhi\x1b[2m ghost\x1b[0m"),
+                    self.DRAFT, "claude")
+        self._check(
+            self._cc("\x1b[38;2;140;140;140mAsk anything\x1b[0m"),
+            self.UNKNOWN, "claude")
+        self._check(self._cc(self._dim("Ask anything extra")),
+                    self.UNKNOWN, "claude")
+        self._check("❯\n", self.EMPTY, "claude")
+        self._check("❯ \x1b[2mAsk anything\x1b[0m\n",
+                    self.PLACEHOLDER, None)

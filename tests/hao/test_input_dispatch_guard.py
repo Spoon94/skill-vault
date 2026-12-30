@@ -1543,8 +1543,13 @@ class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
         case.agent_status = "idle"
         return case
 
-    def _run(self, initial, final, kind):
+    def _run(self, initial, final, kind, old_record_body=None):
         case = self._input_case(kind)
+        if old_record_body is not None:
+            os.makedirs(case.state, mode=0o700, exist_ok=True)
+            old_path = os.path.join(case.state, "abcd12345678.json")
+            with open(old_path, "w", encoding="utf-8") as fh:
+                fh.write(old_record_body)
         state = {"at_send": False, "initial_reads": 0,
                  "final_reads": 0, "guard_code": None}
         orig_send = hao._send_agent_prompt
@@ -1640,3 +1645,43 @@ class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
             with self.subTest(name=name):
                 self._assert_variant(initial, final, "codex", want_rc,
                                      want_prompts)
+
+    def test_pr55_review_final_check_regressions(self):
+        old_body = ('{"shortid":"abcd12345678",'
+                    '"status":"done","target":"w2:p9"}')
+        initial_cc = self._cc(self._dim("运行测试确认结果…"))
+        initial_cx = self._codex("› ")
+        top = "─" * 41 + " agent ─"
+        bot = "─" * 49
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        variants = (
+            ("cc_below_approval", "claude", initial_cc,
+             initial_cc + "Do you want to proceed? [y/N]\n", 5),
+            ("codex_mid_no_bg", "codex", initial_cx,
+             pad + "› \n" + pad, 8),
+            ("cc_bright_space", "claude", initial_cc,
+             top + "\n❯\xa0" + self._dim("Ask") + " "
+             + self._dim("anything") + "\n" + bot + "\n", 8),
+            ("cc_bright_draft", "claude", initial_cc,
+             self._cc("\x1b[0mhello draft\x1b[0m"), 6),
+        )
+        for name, kind, initial, final, want_rc in variants:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, kind, old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                self.assertEqual(
+                    sorted(n for n in os.listdir(case.state)
+                           if n.endswith(".json")),
+                    ["abcd12345678.json"])
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)
