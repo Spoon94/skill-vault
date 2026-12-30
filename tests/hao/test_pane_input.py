@@ -1393,3 +1393,44 @@ class TestClaudeGhostAndCodexBox(unittest.TestCase):
             self._check(
                 self._codex("› \x1b[2mAsk Codex to do anything\x1b[0m"),
                 self.UNKNOWN, kind)
+
+    def _bubble(self, text, bg_sgr="48;2;74;76;86", width=49):
+        sgr = (self.RESET + "\x1b[1m\x1b[2m\x1b[38;2;248;248;242m"
+               + "\x1b[" + bg_sgr + "m")
+        return sgr + text.ljust(width)[:width] + self.RESET + "\n"
+
+    def test_codex_shaded_history_bubble_positive(self):
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        inner = "› \x1b[2mAsk Codex to do anything\x1b[0m"
+        for status in ("idle", "done"):
+            self._check(
+                bubble + "\n" + self._codex(inner, history=()),
+                self.PLACEHOLDER, "codex", status)
+            self._check(
+                bubble + self._codex(inner, history=()),
+                self.PLACEHOLDER, "codex", status)
+        self._check(bubble + "\n" + self._codex("› ", history=()),
+                    self.EMPTY, "codex")
+        self._check(bubble + self._codex("› ", history=()),
+                    self.EMPTY, "codex")
+        truncated = self._bubble(
+            "› [TASK 223344556677] [ROLE agent | duty: work item 12")
+        self._check(truncated + self._codex(inner, history=()),
+                    self.PLACEHOLDER, "codex")
+
+    def test_codex_shaded_history_bubble_rejections(self):
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        two = (self._codex("› ", history=())
+               + self._codex("› ", history=()))
+        self._check(two, self.UNKNOWN, "codex")
+        footer_bubble = self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m",
+            history=()) + bubble
+        self._check(footer_bubble, self.UNKNOWN, "codex")
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 23 + "\x1b[0m\n"
+        wrapped = (pad + bg + "› first line of long draft\x1b[0m\n"
+                   + bg + "  wrapped second line\x1b[0m\n" + pad)
+        self._check(bubble + wrapped, self.DRAFT, "codex")
+        narrow = pad + bg + "› \x1b[2mAsk Codex to do anyt\x1b[0m\n" + pad
+        self._check(narrow, self.UNKNOWN, "codex")
