@@ -1528,3 +1528,115 @@ class TestPiExtendedDispatch(unittest.TestCase):
                         self.assertEqual(rc, 0, (out, err))
                     else:
                         self.assertNotEqual(rc, 0, (out, err))
+
+
+class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
+    DIM = "\x1b[0m\x1b[2m"
+    RESET = "\x1b[0m"
+
+    def _input_case(self, kind):
+        case = FrontendInputGuardTests("runTest")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.addCleanup(case.tearDown)
+        case.agent_kind = kind
+        case.agent_status = "idle"
+        return case
+
+    def _run(self, initial, final, kind):
+        case = self._input_case(kind)
+        state = {"at_send": False, "initial_reads": 0,
+                 "final_reads": 0, "guard_code": None}
+        orig_send = hao._send_agent_prompt
+
+        def wrapped_send(*a, _orig=orig_send, **k):
+            state["at_send"] = True
+            try:
+                result = _orig(*a, **k)
+                state["guard_code"] = (result[0]
+                                       if isinstance(result, tuple)
+                                       else None)
+                return result
+            finally:
+                state["at_send"] = False
+
+        def snap(pane, machine=None):
+            if state["at_send"]:
+                state["final_reads"] += 1
+                return final if isinstance(final, tuple) else (0, final)
+            state["initial_reads"] += 1
+            return 0, initial
+
+        with mock.patch.object(hao, "_send_agent_prompt",
+                               side_effect=wrapped_send), \
+                mock.patch.object(hao, "_read_input_snapshot",
+                                  side_effect=snap):
+            rc, out, err = case._run_cli(
+                ["ask", "w2:p9", "ordinary task text", "--json"])
+        return case, rc, out, err, state
+
+    def _dim(self, text):
+        return self.DIM + text + self.RESET
+
+    def _cc(self, ghost, label="agent", width=49, space="\xa0"):
+        top = ("─" * width if label is None else
+               "─" * (width - len(label) - 3) + " " + label + " ─")
+        return (top + "\n❯" + space + ghost + "\n" + "─" * width + "\n")
+
+    def _codex(self, inner, footer=None, history=None, width=49):
+        if footer is None:
+            footer = ("  ~repo | codex…",
+                      "  ← for agents          ⚠ 1 warning · f2 to view")
+        if history is None:
+            history = ("› [TASK 112233445566] [ROLE worker]",)
+        sgr = (self.RESET + "\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m")
+        pad = sgr + " " * width + self.RESET + "\n"
+        return "".join(
+            list(history) + [pad, sgr + inner + self.RESET + "\n", pad]
+            + [line + "\n" for line in footer])
+
+    def _assert_variant(self, initial, final, kind, want_rc,
+                        want_prompts):
+        case, rc, out, err, state = self._run(initial, final, kind)
+        self.assertEqual(rc, want_rc, (out, err))
+        self.assertGreaterEqual(state["initial_reads"], 1)
+        self.assertEqual(state["final_reads"], 1)
+        self.assertEqual(state["guard_code"], want_rc)
+        self.assertEqual(len(case.prompts), want_prompts)
+
+    def test_claude_ghost_send_seam_matrix(self):
+        initial = self._cc(self._dim("运行测试确认结果…"))
+        wrapped = ("─" * 49 + "\n❯\xa0" + self._dim("第一行")
+                   + "\n" + self._dim("stale\n") + "─" * 49 + "\n")
+        variants = (
+            ("valid", initial, 0, 1),
+            ("draft", self._cc("写一段草稿"), 6, 0),
+            ("approval", self._cc(self._dim("Do you want to proceed?")),
+             5, 0),
+            ("unknown", self._cc(self._dim("some ghost…"), space=" "),
+             8, 0),
+            ("read_fail", (8, None), 8, 0),
+        )
+        for name, final, want_rc, want_prompts in variants:
+            with self.subTest(name=name):
+                self._assert_variant(initial, final, "claude", want_rc,
+                                     want_prompts)
+
+    def test_codex_bg_send_seam_matrix(self):
+        initial = self._codex("› ")
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 23 + "\x1b[0m\n"
+        wrapped = (pad + bg + "› first line of long draft\x1b[0m\n"
+                   + bg + "  wrapped second line\x1b[0m\n" + pad)
+        missing = (bg + "› \x1b[2mAsk Codex to do anything\x1b[0m\n" + pad)
+        variants = (
+            ("valid", initial, 0, 1),
+            ("draft_wrap", wrapped, 6, 0),
+            ("approval", APPROVAL, 5, 0),
+            ("unknown", missing, 8, 0),
+            ("read_fail", (8, None), 8, 0),
+        )
+        for name, final, want_rc, want_prompts in variants:
+            with self.subTest(name=name):
+                self._assert_variant(initial, final, "codex", want_rc,
+                                     want_prompts)
