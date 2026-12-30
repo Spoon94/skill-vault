@@ -1203,3 +1203,472 @@ class TestPaneInputClassifier(unittest.TestCase):
     def test_prompt_line_must_be_in_bottom_16_lines(self):
         text = "❯\n" + "\n".join(f"log line {i}" for i in range(17))
         self._check(text, "unknown", False, "unverified_screen")
+
+
+class TestClaudeGhostAndCodexBox(unittest.TestCase):
+    EMPTY = {"kind": "empty", "safe_to_send": True,
+             "reason": "prompt_empty"}
+    DRAFT = {"kind": "draft", "safe_to_send": False,
+             "reason": "unsent_text"}
+    UNKNOWN = {"kind": "unknown", "safe_to_send": False,
+               "reason": "unverified_screen"}
+    PLACEHOLDER = {"kind": "placeholder", "safe_to_send": True,
+                   "reason": "prompt_placeholder"}
+    APPROVAL = {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
+    DIM = "\x1b[0m\x1b[2m"
+    RESET = "\x1b[0m"
+
+    def _dim(self, text):
+        return self.DIM + text + self.RESET
+
+    def _cc_top(self, label, width=49):
+        if label is None:
+            return "─" * width
+        return "─" * (width - len(label) - 3) + " " + label + " ─"
+
+    def _cc(self, ghost, label="agent", width=49, space="\xa0"):
+        return (self._cc_top(label, width) + "\n❯" + space + ghost + "\n"
+                + "─" * width + "\n")
+
+    def _codex(self, inner, bg_sgr="48;2;65;67;78", footer=None,
+               history=None, width=49):
+        if footer is None:
+            footer = ("  ~/repo | codex…",
+                      "  ← for agents          ⚠ 1 warning · f2 to view")
+        if history is None:
+            history = ("› [TASK 112233445566] [ROLE worker]",)
+        sgr = (self.RESET + "\x1b[38;2;248;248;242m\x1b[" + bg_sgr + "m")
+        pad = sgr + " " * width + self.RESET + "\n"
+        return "".join(
+            list(history) + [pad, sgr + inner + self.RESET + "\n", pad]
+            + [line + "\n" for line in footer])
+
+    def _check(self, text, want, agent_kind, status="idle"):
+        got = pane_input.classify_visible_ansi(
+            text, agent_kind=agent_kind, agent_status=status)
+        self.assertEqual(got, want, (agent_kind, status, text[:80]))
+
+    def test_claude_ghost_positive_matrix(self):
+        zh = self._cc(self._dim("运行 test_pane_input 确认结果…"),
+                      label="agent")
+        for status in ("idle", "done"):
+            self._check(zh, self.PLACEHOLDER, "claude", status)
+        en = self._cc(self._dim("Run the input tests and report back…"),
+                      label=None)
+        for status in ("idle", "done"):
+            self._check(en, self.PLACEHOLDER, "claude", status)
+        for length in (1, 20, 80, 160):
+            self._check(self._cc(self._dim("x" * length)),
+                        self.PLACEHOLDER, "claude")
+        for label in ("agent", "work-1", "a_b.c:1/2#3", "W" * 32):
+            self._check(self._cc(self._dim("继续修复并提交…"), label=label),
+                        self.PLACEHOLDER, "claude")
+        for width in (40, 60, 80):
+            self._check(self._cc(self._dim("检查代码…"), width=width),
+                        self.PLACEHOLDER, "claude")
+        self._check(self._cc(self._dim("Ask anything…")),
+                    self.PLACEHOLDER, "claude")
+        empty = ("─" * 49 + "\n❯\xa0\n" + "─" * 49 + "\n")
+        self._check(empty, self.EMPTY, "claude")
+
+    def test_claude_ghost_rejections(self):
+        good = self._cc(self._dim("hello…"))
+        self._check(good, self.UNKNOWN, None)
+        for kind in ("agy", "codex", "pi"):
+            self._check(good, self.UNKNOWN, kind)
+        self._check(good, self.UNKNOWN, "claude", "working")
+        self._check(good, self.UNKNOWN, "claude", None)
+        self._check(good, self.APPROVAL, "claude", "blocked")
+        self._check(self._cc(self._dim("some ghost…"), space=" "),
+                    self.UNKNOWN, "claude")
+        self._check(self._cc("\x1b[0mhi\x1b[2m ghost\x1b[0m"),
+                    self.DRAFT, "claude")
+        self._check(self._cc("\x1b[38;2;120;120;120mhello\x1b[0m"),
+                    self.UNKNOWN, "claude")
+        self._check(self._cc("\x1b[2mfoo\x1b[0m \x1b[2mbar\x1b[0m"),
+                    self.UNKNOWN, "claude")
+        self._check(self._cc(self._dim("x" * 161)), self.UNKNOWN, "claude")
+        ghost = self._dim("hello…")
+        self._check("❯\xa0" + ghost + "\n" + "─" * 49 + "\n",
+                    self.UNKNOWN, "claude")
+        self._check("─" * 49 + "\n❯\xa0" + ghost + "\n",
+                    self.UNKNOWN, "claude")
+        self._check("─" * 30 + " agent ─\n❯\xa0" + ghost + "\n"
+                    + "─" * 49 + "\n", self.UNKNOWN, "claude")
+        self._check("─" * 38 + " my agent ─\n❯\xa0" + ghost + "\n"
+                    + "─" * 49 + "\n", self.UNKNOWN, "claude")
+        self._check("─" * 14 + " " + "a" * 33 + " ─\n❯\xa0" + ghost
+                    + "\n" + "─" * 49 + "\n", self.UNKNOWN, "claude")
+        approve_top = self._cc_top("approve", 49)
+        self._check(approve_top + "\n❯\xa0" + ghost + "\n"
+                    + "─" * 49 + "\n", self.APPROVAL, "claude")
+        multiline = ("─" * 49 + "\n❯\xa0" + ghost + "\n"
+                     + self._dim("more dim") + "\n" + "─" * 49 + "\n")
+        self._check(multiline, self.UNKNOWN, "claude")
+        multiline_draft = ("─" * 49 + "\n❯\xa0" + ghost + "\n"
+                           + "more draft\n" + "─" * 49 + "\n")
+        self._check(multiline_draft, self.DRAFT, "claude")
+        self._check(self._cc(self._dim("Do you want to proceed? [y/N]")),
+                    self.APPROVAL, "claude")
+        self._check("❯\xa0history\n" + good, self.UNKNOWN, "claude")
+        self._check(self._cc(self._dim("Ask anything extra")),
+                    self.UNKNOWN, "claude")
+        self._check(self._cc("写一段草稿"), self.DRAFT, "claude")
+
+    def test_codex_box_positive_matrix(self):
+        for status in ("idle", "done"):
+            self._check(
+                self._codex("› \x1b[2mAsk Codex to do anything\x1b[0m"),
+                self.PLACEHOLDER, "codex", status)
+        for inner in ("› ", "›   ", "› " + " " * 5):
+            self._check(self._codex(inner), self.EMPTY, "codex")
+        for suffix in ("…", "..."):
+            self._check(
+                self._codex("› \x1b[2mAsk Codex to do anything" + suffix
+                            + "\x1b[0m"), self.PLACEHOLDER, "codex")
+        self._check(self._codex("› \x1b[2mAsk Codex to do anything\x1b[0m",
+                                footer=()), self.PLACEHOLDER, "codex")
+        four = ("  ~repo | main", "  ? for shortcuts",
+                "  ▆58% ⏱1.2s|model", "  Update available")
+        self._check(self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m", footer=four),
+            self.PLACEHOLDER, "codex")
+        history = ("› [TASK 111111] a", "plain history text",
+                   "› second history row")
+        self._check(self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m", history=history),
+            self.PLACEHOLDER, "codex")
+        for sgr in ("48;2;30;40;50", "48;5;236", "47"):
+            self._check(self._codex(
+                "› \x1b[2mAsk Codex to do anything\x1b[0m", bg_sgr=sgr),
+                self.PLACEHOLDER, "codex")
+        tilde = ("  ~repo | codex…", "  ← for agents          ⚠ 1 warning · f2 to view")
+        self._check(self._codex("› ", footer=tilde), self.EMPTY, "codex")
+        ell = ("  ~repo | main…", "  ? for shortcuts…",
+               "  ▆58% ⏱1.2s|model…")
+        self._check(self._codex("› ", footer=ell), self.EMPTY, "codex")
+
+    def test_codex_box_rejections(self):
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 23 + "\x1b[0m\n"
+        wrapped = (pad + bg + "› first line of long draft\x1b[0m\n"
+                   + bg + "  wrapped second line\x1b[0m\n" + pad)
+        self._check(wrapped, self.DRAFT, "codex")
+        indented = (pad + bg + "› first line\x1b[0m\n"
+                    + bg + "    second line\x1b[0m\n" + pad)
+        self._check(indented, self.DRAFT, "codex")
+        self._check("› \n~repo | codex\n", self.DRAFT, "codex")
+        self._check(self._codex("› hello draft"), self.DRAFT, "codex")
+        self._check(self._codex("› Ask Codex to do anything"),
+                    self.DRAFT, "codex")
+        self._check(
+            self._codex("› \x1b[2mAsk Codex to do anything extra\x1b[0m"),
+            self.DRAFT, "codex")
+        self._check(self._codex("› \x1b[2msome ghost\x1b[0m"),
+                    self.UNKNOWN, "codex")
+        missing_top = (bg + "› \x1b[2mAsk Codex to do anything\x1b[0m"
+                       + "\x1b[0m\n" + pad)
+        self._check(missing_top, self.UNKNOWN, "codex")
+        missing_bottom = (pad + bg + "› \x1b[2mAsk Codex to do anything"
+                          + "\x1b[0m\x1b[0m\n")
+        self._check(missing_bottom, self.UNKNOWN, "codex")
+        two = self._codex("› ") + "\n" + self._codex("› ")
+        self._check(two, self.UNKNOWN, "codex")
+        for bad in ("  DRAFT", "  hello draft…", "  中文草稿",
+                    "  some user typed text"):
+            self._check(self._codex("› ", footer=(bad,)),
+                        self.DRAFT, "codex")
+        for bad in ("  · esc to cancel", "  [y/N]",
+                    "  Do you want to proceed?", "  approve this"):
+            self._check(self._codex("› ", footer=(bad,)),
+                        self.UNKNOWN, "codex")
+        five = tuple("  ~repo | codex" for _ in range(5))
+        self._check(self._codex("› ", footer=five), self.UNKNOWN, "codex")
+        self._check(self._codex("› ", footer=("  ~/repo | codex……",)),
+                    self.UNKNOWN, "codex")
+        self._check(self._codex("› "), self.UNKNOWN, "codex", "working")
+        self._check(self._codex("› "), self.APPROVAL, "codex", "blocked")
+        for kind in (None, "claude"):
+            self._check(
+                self._codex("› \x1b[2mAsk Codex to do anything\x1b[0m"),
+                self.UNKNOWN, kind)
+
+    def _bubble(self, text, bg_sgr="48;2;74;76;86", width=49):
+        sgr = (self.RESET + "\x1b[1m\x1b[2m\x1b[38;2;248;248;242m"
+               + "\x1b[" + bg_sgr + "m")
+        return sgr + text.ljust(width)[:width] + self.RESET + "\n"
+
+    def test_codex_shaded_history_bubble_positive(self):
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        inner = "› \x1b[2mAsk Codex to do anything\x1b[0m"
+        for status in ("idle", "done"):
+            self._check(
+                bubble + "\n" + self._codex(inner, history=()),
+                self.PLACEHOLDER, "codex", status)
+            self._check(
+                bubble + self._codex(inner, history=()),
+                self.PLACEHOLDER, "codex", status)
+        self._check(bubble + "\n" + self._codex("› ", history=()),
+                    self.EMPTY, "codex")
+        self._check(bubble + self._codex("› ", history=()),
+                    self.EMPTY, "codex")
+        truncated = self._bubble(
+            "› [TASK 223344556677] [ROLE agent | duty: work item 12")
+        self._check(truncated + self._codex(inner, history=()),
+                    self.PLACEHOLDER, "codex")
+
+    def test_codex_shaded_history_bubble_rejections(self):
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        two = (self._codex("› ", history=())
+               + self._codex("› ", history=()))
+        self._check(two, self.UNKNOWN, "codex")
+        footer_bubble = self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m",
+            history=()) + bubble
+        self._check(footer_bubble, self.UNKNOWN, "codex")
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 23 + "\x1b[0m\n"
+        wrapped = (pad + bg + "› first line of long draft\x1b[0m\n"
+                   + bg + "  wrapped second line\x1b[0m\n" + pad)
+        self._check(bubble + wrapped, self.DRAFT, "codex")
+        narrow = pad + bg + "› \x1b[2mAsk Codex to do anyt\x1b[0m\n" + pad
+        self._check(narrow, self.UNKNOWN, "codex")
+
+    def test_claude_below_box_approval_and_top_border_history(self):
+        top = self._cc_top("agent", 49)
+        bot = "─" * 49
+        ghost = self._dim("运行测试确认结果…")
+        base = top + "\n❯\xa0" + ghost + "\n" + bot + "\n"
+        cases = (
+            ("direct", base + "Do you want to proceed? [y/N]\n",
+             self.APPROVAL, "idle"),
+            ("two_line",
+             base + "Do you want to proceed?\n1. Yes  2. No\n",
+             self.APPROVAL, "idle"),
+            ("blank_then_confirm", base + "\nEnter to confirm\n",
+             self.APPROVAL, "idle"),
+            ("status_and_yn",
+             base + "  ~/repo | main | cc\n  [y/N]\n",
+             self.APPROVAL, "idle"),
+            ("status_only", base + "  ~/repo | main | cc\n",
+             self.PLACEHOLDER, "idle"),
+            ("two_blank_isolation",
+             base + "\n\nDo you want to proceed? [y/N]\n",
+             self.PLACEHOLDER, "idle"),
+            ("done", base + "Do you want to proceed? [y/N]\n",
+             self.APPROVAL, "done"),
+            ("blocked", base, self.APPROVAL, "blocked"),
+        )
+        for name, text, want, status in cases:
+            with self.subTest(name=name):
+                self._check(text, want, "claude", status)
+        self._check(base, self.PLACEHOLDER, "claude")
+        history = "Do you want to proceed? [y/N]\n✓ 1. Yes\n"
+        self._check(history + base, self.PLACEHOLDER, "claude")
+        pure = "─" * 49 + "\n❯\xa0" + ghost + "\n" + bot + "\n"
+        self._check(history + pure, self.PLACEHOLDER, "claude")
+
+    def test_codex_incomplete_shaded_box_rejected(self):
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        empty_mid = pad + "› \n" + pad
+        placeholder_mid = (pad + "› \x1b[2mAsk Codex to do anything"
+                           "\x1b[0m\n" + pad)
+        self._check(empty_mid, self.UNKNOWN, "codex")
+        self._check(placeholder_mid, self.UNKNOWN, "codex")
+        self._check(pad + "› \n", self.UNKNOWN, "codex")
+        self._check("› \n" + pad, self.UNKNOWN, "codex")
+        for sgr in ("48;2;30;40;50", "48;5;236", "47"):
+            colored = ("\x1b[0m\x1b[38;2;248;248;242m\x1b[" + sgr
+                       + "m" + " " * 40 + "\x1b[0m\n")
+            self._check(colored + "› \n" + colored,
+                        self.UNKNOWN, "codex")
+        full = self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m", history=())
+        self._check(full, self.PLACEHOLDER, "codex")
+        self._check(self._codex("› ", history=()), self.EMPTY, "codex")
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        self._check(
+            bubble + self._codex(
+                "› \x1b[2mAsk Codex to do anything\x1b[0m", history=()),
+            self.PLACEHOLDER, "codex")
+        self._check("› \x1b[2mAsk Codex to do anything\x1b[0m...\n",
+                    self.PLACEHOLDER, "codex")
+        self._check("› \n", self.EMPTY, "codex")
+        self._check(empty_mid, self.UNKNOWN, "codex", "working")
+        self._check(empty_mid, self.UNKNOWN, "claude")
+
+    def test_claude_box_finality_states(self):
+        self._check(self._cc(self._dim("Ask") + " " + self._dim("anything")),
+                    self.UNKNOWN, "claude")
+        self._check(self._cc(self._dim("Ask anything…")),
+                    self.PLACEHOLDER, "claude")
+        self._check(self._cc(""), self.EMPTY, "claude")
+        self._check(self._cc("\x1b[0mhello\x1b[0m"),
+                    self.DRAFT, "claude")
+        self._check(self._cc("\x1b[0mhi\x1b[2m ghost\x1b[0m"),
+                    self.DRAFT, "claude")
+        self._check(
+            self._cc("\x1b[38;2;140;140;140mAsk anything\x1b[0m"),
+            self.UNKNOWN, "claude")
+        self._check(self._cc(self._dim("Ask anything extra")),
+                    self.UNKNOWN, "claude")
+        self._check("❯\n", self.EMPTY, "claude")
+        self._check("❯ \x1b[2mAsk anything\x1b[0m\n",
+                    self.PLACEHOLDER, None)
+
+    def test_claude_paired_side_border_rest(self):
+        top = self._cc_top("agent", 49)
+        bot = "─" * 49
+
+        def box(line):
+            return top + "\n" + line + "\n" + bot + "\n"
+
+        for bar in ("│", "┃", "║"):
+            with self.subTest(bar=bar):
+                self._check(box("❯\xa0" + bar), self.DRAFT, "claude")
+        self._check(box("❯\xa0" + self._dim("运行测试…") + "│"),
+                    self.DRAFT, "claude")
+        self._check(box("│ ❯\xa0║"), self.DRAFT, "claude")
+        self._check(box("│ ❯\xa0│ │"), self.DRAFT, "claude")
+        self._check(box("│ ❯\xa0 │"), self.EMPTY, "claude")
+        self._check(box("│ ❯\xa0" + self._dim("继续修复…") + " │"),
+                    self.PLACEHOLDER, "claude")
+        self._check(box("❯\xa0"), self.EMPTY, "claude")
+        self._check("╭──────────╮\n│ ❯ \x1b[2mAsk anything\x1b[0m │\n"
+                    "╰──────────╯\n", self.PLACEHOLDER, None)
+
+    def test_codex_partial_middle_background_rejected(self):
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        partial = (
+            bg + "›\x1b[0m ",
+            bg + "›\x1b[0m " + self._dim("Ask Codex to do anything"),
+            bg + "› \x1b[0m" + self._dim("Ask Codex to do anything"),
+            bg + "› \x1b[2mAsk\x1b[0m \x1b[2mCodex to do anything\x1b[0m",
+            bg + "› \x1b[0m   ",
+        )
+        for mid in partial:
+            with self.subTest(mid=mid[-20:]):
+                self._check(pad + mid + "\n" + pad,
+                            self.UNKNOWN, "codex")
+        self._check(self._codex("› ", history=()), self.EMPTY, "codex")
+        self._check(self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m", history=()),
+            self.PLACEHOLDER, "codex")
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        self._check(
+            bubble + self._codex(
+                "› \x1b[2mAsk Codex to do anything\x1b[0m", history=()),
+            self.PLACEHOLDER, "codex")
+        self._check("› \n", self.EMPTY, "codex")
+        self._check("› \x1b[2mAsk Codex to do anything\x1b[0m...\n",
+                    self.PLACEHOLDER, "codex")
+        self._check(CODEX_PLACEHOLDER, self.PLACEHOLDER, None)
+
+    def test_codex_shaded_placeholder_scope(self):
+        known = "Ask Codex to do anything"
+        self._check(self._codex("› \x1b[2mAsk anything\x1b[0m",
+                                history=()), self.UNKNOWN, "codex")
+        self._check(self._codex("› \x1b[2mAsk anything…\x1b[0m",
+                                history=()), self.UNKNOWN, "codex")
+        self._check(self._codex("› Ask anything", history=()),
+                    self.DRAFT, "codex")
+        self._check(self._codex("› \x1b[2m" + known + "\x1b[0m",
+                                history=()), self.PLACEHOLDER, "codex")
+        self._check(self._codex("› \x1b[2m" + known + "…\x1b[0m",
+                                history=()), self.PLACEHOLDER, "codex")
+        self._check(self._codex("› \x1b[2m" + known + " extra\x1b[0m",
+                                history=()), self.DRAFT, "codex")
+        self._check(self._codex("› \x1b[2msome ghost\x1b[0m",
+                                history=()), self.UNKNOWN, "codex")
+        self._check("❯ \x1b[2mAsk anything\x1b[0m\n",
+                    self.PLACEHOLDER, None)
+
+    def _extended_codex_box(self):
+        bg, reset = "\x1b[48;5;239m", "\x1b[0m"
+        pad = bg + " " * 69 + reset + "\n"
+        mid = (bg + "› \x1b[2mAsk Codex to do anything\x1b[22m"
+               + " " * 43 + reset + "\n")
+        return pad + mid + pad
+
+    def test_codex_extended_path_footer(self):
+        box = self._extended_codex_box()
+        path = ("~/workspace/" + "x" * 24
+                + " | sample +2 | x1A | codex ·…")
+        usage = ("↑123K ↓45K | AB12.34% | 1.23%/100K | TIME 1.2s"
+                 " | ABC-1.2 Alpha ·…")
+        keys = "← for agents · ? for shortcuts"
+        for footer in ([], [path], [usage], [path, usage, keys]):
+            with self.subTest(footer=len(footer)):
+                self._check(box + "\n".join(footer) + "\n",
+                            self.PLACEHOLDER, "codex")
+        positives = (
+            "~/workspace/a | sample | codex",
+            "~/workspace/a | feat/a-b_1 | ab12 | codex…",
+            "~/workspace/a | sample +0 | w2:p9 | codex",
+            "~/workspace/a | main +12 | ab12 | codex …",
+        )
+        for line in positives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n",
+                            self.PLACEHOLDER, "codex")
+        negatives = (
+            "~/workspace/a | sample -1 | x1A | codex",
+            "~/workspace/a | sample +2 | draft | codex",
+            "~/workspace/a | sample | x1A | codex extra",
+            "~/workspace/a | sample | x1A",
+            "~/workspace/a | sample | x1A | codex | extra",
+        )
+        for line in negatives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n", self.DRAFT, "codex")
+        bg, reset = "\x1b[48;5;239m", "\x1b[0m"
+        self._check(box + "\n" + bg + path + reset + "\n",
+                    self.UNKNOWN, "codex")
+        self._check(box + path + "\nfree text draft\n",
+                    self.DRAFT, "codex")
+        self._check(box + path + "\nDo you want to proceed? [y/N]\n",
+                    self.UNKNOWN, "codex")
+
+    def test_codex_extended_usage_footer(self):
+        box = self._extended_codex_box()
+        positives = (
+            "↑123K ↓45K | AB12.34% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45.67K | AB12.34% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑1.2K ↓300 | A1.2% | 5.5%/1.5M | T 0.5s | A1.2 B",
+            "↑123.45M ↓45.67K | ABC99.99% | 12.5%/999K | TIME 12.34s"
+            " | XYZ-12.34 Beta Q2 ·…",
+            "↑500 ↓1200 | ABCD100% | 100%/100K | T 0s | ABC-1.2.3",
+        )
+        for line in positives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n",
+                            self.PLACEHOLDER, "codex")
+        negatives = (
+            "↑123K ↓45K | AB101% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB100.01% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 100.01%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12.345% | 1.23%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 1.234%/100K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 1.2%/0K | TIME 1.2s"
+            " | ABC-1.2 Alpha ·…",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s"
+            " | plain free words",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s"
+            " | A1.2 B C D E",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 1.2s | A1.2 B | extra",
+            "↑123K ↓45K | AB12% | 1.2%/10K | TIME 90000s | ABC-1.2",
+        )
+        for line in negatives:
+            with self.subTest(line=line):
+                self._check(box + line + "\n", self.DRAFT, "codex")

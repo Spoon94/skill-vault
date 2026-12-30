@@ -1528,3 +1528,293 @@ class TestPiExtendedDispatch(unittest.TestCase):
                         self.assertEqual(rc, 0, (out, err))
                     else:
                         self.assertNotEqual(rc, 0, (out, err))
+
+
+class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
+    DIM = "\x1b[0m\x1b[2m"
+    RESET = "\x1b[0m"
+
+    def _input_case(self, kind):
+        case = FrontendInputGuardTests("runTest")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.addCleanup(case.tearDown)
+        case.agent_kind = kind
+        case.agent_status = "idle"
+        return case
+
+    def _run(self, initial, final, kind, old_record_body=None):
+        case = self._input_case(kind)
+        if old_record_body is not None:
+            os.makedirs(case.state, mode=0o700, exist_ok=True)
+            old_path = os.path.join(case.state, "abcd12345678.json")
+            with open(old_path, "w", encoding="utf-8") as fh:
+                fh.write(old_record_body)
+        state = {"at_send": False, "initial_reads": 0,
+                 "final_reads": 0, "guard_code": None}
+        orig_send = hao._send_agent_prompt
+
+        def wrapped_send(*a, _orig=orig_send, **k):
+            state["at_send"] = True
+            try:
+                result = _orig(*a, **k)
+                state["guard_code"] = (result[0]
+                                       if isinstance(result, tuple)
+                                       else None)
+                return result
+            finally:
+                state["at_send"] = False
+
+        def snap(pane, machine=None):
+            if state["at_send"]:
+                state["final_reads"] += 1
+                return final if isinstance(final, tuple) else (0, final)
+            state["initial_reads"] += 1
+            return 0, initial
+
+        with mock.patch.object(hao, "_send_agent_prompt",
+                               side_effect=wrapped_send), \
+                mock.patch.object(hao, "_read_input_snapshot",
+                                  side_effect=snap):
+            rc, out, err = case._run_cli(
+                ["ask", "w2:p9", "ordinary task text", "--json"])
+        return case, rc, out, err, state
+
+    def _dim(self, text):
+        return self.DIM + text + self.RESET
+
+    def _cc(self, ghost, label="agent", width=49, space="\xa0"):
+        top = ("─" * width if label is None else
+               "─" * (width - len(label) - 3) + " " + label + " ─")
+        return (top + "\n❯" + space + ghost + "\n" + "─" * width + "\n")
+
+    def _codex(self, inner, footer=None, history=None, width=49):
+        if footer is None:
+            footer = ("  ~repo | codex…",
+                      "  ← for agents          ⚠ 1 warning · f2 to view")
+        if history is None:
+            history = ("› [TASK 112233445566] [ROLE worker]",)
+        sgr = (self.RESET + "\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m")
+        pad = sgr + " " * width + self.RESET + "\n"
+        return "".join(
+            list(history) + [pad, sgr + inner + self.RESET + "\n", pad]
+            + [line + "\n" for line in footer])
+
+    def _assert_variant(self, initial, final, kind, want_rc,
+                        want_prompts):
+        case, rc, out, err, state = self._run(initial, final, kind)
+        self.assertEqual(rc, want_rc, (out, err))
+        self.assertGreaterEqual(state["initial_reads"], 1)
+        self.assertEqual(state["final_reads"], 1)
+        self.assertEqual(state["guard_code"], want_rc)
+        self.assertEqual(len(case.prompts), want_prompts)
+
+    def test_claude_ghost_send_seam_matrix(self):
+        initial = self._cc(self._dim("运行测试确认结果…"))
+        wrapped = ("─" * 49 + "\n❯\xa0" + self._dim("第一行")
+                   + "\n" + self._dim("stale\n") + "─" * 49 + "\n")
+        variants = (
+            ("valid", initial, 0, 1),
+            ("draft", self._cc("写一段草稿"), 6, 0),
+            ("approval", self._cc(self._dim("Do you want to proceed?")),
+             5, 0),
+            ("unknown", self._cc(self._dim("some ghost…"), space=" "),
+             8, 0),
+            ("read_fail", (8, None), 8, 0),
+        )
+        for name, final, want_rc, want_prompts in variants:
+            with self.subTest(name=name):
+                self._assert_variant(initial, final, "claude", want_rc,
+                                     want_prompts)
+
+    def test_codex_bg_send_seam_matrix(self):
+        initial = self._codex("› ")
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 23 + "\x1b[0m\n"
+        wrapped = (pad + bg + "› first line of long draft\x1b[0m\n"
+                   + bg + "  wrapped second line\x1b[0m\n" + pad)
+        missing = (bg + "› \x1b[2mAsk Codex to do anything\x1b[0m\n" + pad)
+        variants = (
+            ("valid", initial, 0, 1),
+            ("draft_wrap", wrapped, 6, 0),
+            ("approval", APPROVAL, 5, 0),
+            ("unknown", missing, 8, 0),
+            ("read_fail", (8, None), 8, 0),
+        )
+        for name, final, want_rc, want_prompts in variants:
+            with self.subTest(name=name):
+                self._assert_variant(initial, final, "codex", want_rc,
+                                     want_prompts)
+
+    def test_pr55_review_final_check_regressions(self):
+        old_body = ('{"shortid":"abcd12345678",'
+                    '"status":"done","target":"w2:p9"}')
+        initial_cc = self._cc(self._dim("运行测试确认结果…"))
+        initial_cx = self._codex("› ")
+        top = "─" * 41 + " agent ─"
+        bot = "─" * 49
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        variants = (
+            ("cc_below_approval", "claude", initial_cc,
+             initial_cc + "Do you want to proceed? [y/N]\n", 5),
+            ("codex_mid_no_bg", "codex", initial_cx,
+             pad + "› \n" + pad, 8),
+            ("cc_bright_space", "claude", initial_cc,
+             top + "\n❯\xa0" + self._dim("Ask") + " "
+             + self._dim("anything") + "\n" + bot + "\n", 8),
+            ("cc_bright_draft", "claude", initial_cc,
+             self._cc("\x1b[0mhello draft\x1b[0m"), 6),
+        )
+        for name, kind, initial, final, want_rc in variants:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, kind, old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                self.assertEqual(
+                    sorted(n for n in os.listdir(case.state)
+                           if n.endswith(".json")),
+                    ["abcd12345678.json"])
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)
+
+    def test_pr55_round2_final_check_regressions(self):
+        old_body = ('{"shortid":"abcd12345678",'
+                    '"status":"done","target":"w2:p9"}')
+        initial_cc = self._cc(self._dim("运行测试确认结果…"))
+        initial_cx = self._codex("› ")
+        top = "─" * 41 + " agent ─"
+        bot = "─" * 49
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        variants = (
+            ("cc_bar_pipe", "claude", initial_cc,
+             top + "\n❯\xa0│\n" + bot + "\n", 6),
+            ("cc_bar_heavy", "claude", initial_cc,
+             top + "\n❯\xa0┃\n" + bot + "\n", 6),
+            ("cc_bar_double", "claude", initial_cc,
+             top + "\n❯\xa0║\n" + bot + "\n", 6),
+            ("cc_dim_trailing_pipe", "claude", initial_cc,
+             top + "\n❯\xa0" + self._dim("运行测试…") + "│\n"
+             + bot + "\n", 6),
+            ("cc_mismatched_borders", "claude", initial_cc,
+             top + "\n│ ❯\xa0║\n" + bot + "\n", 6),
+            ("cc_inner_pipe", "claude", initial_cc,
+             top + "\n│ ❯\xa0│ │\n" + bot + "\n", 6),
+            ("codex_only_prompt_bg_empty", "codex", initial_cx,
+             pad + bg + "›\x1b[0m \n" + pad, 8),
+            ("codex_only_prompt_bg_placeholder", "codex", initial_cx,
+             pad + bg + "›\x1b[0m \x1b[2mAsk Codex to do anything"
+             "\x1b[0m\n" + pad, 8),
+            ("codex_placeholder_lost_bg", "codex", initial_cx,
+             pad + bg + "› \x1b[0m\x1b[2mAsk Codex to do anything"
+             "\x1b[0m\n" + pad, 8),
+            ("codex_placeholder_gap_no_bg", "codex", initial_cx,
+             pad + bg + "› \x1b[2mAsk\x1b[0m \x1b[2mCodex to do anything"
+             "\x1b[0m\n" + pad, 8),
+            ("codex_shaded_dim_ask_anything", "codex", initial_cx,
+             self._codex("› \x1b[2mAsk anything\x1b[0m", history=()),
+             8),
+        )
+        for name, kind, initial, final, want_rc in variants:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, kind, old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                self.assertEqual(
+                    sorted(n for n in os.listdir(case.state)
+                           if n.endswith(".json")),
+                    ["abcd12345678.json"])
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)
+
+    def test_pr55_round3_extended_footer_dispatch(self):
+        old_body = ('{"shortid":"abcd12345678",'
+                    '"status":"done","target":"w2:p9"}')
+        bg, reset = "\x1b[48;5;239m", "\x1b[0m"
+        pad = bg + " " * 69 + reset + "\n"
+        mid = (bg + "› \x1b[2mAsk Codex to do anything\x1b[22m"
+               + " " * 43 + reset + "\n")
+        path = ("~/workspace/" + "x" * 24
+                + " | sample +2 | x1A | codex ·…")
+        usage = ("↑123K ↓45K | AB12.34% | 1.23%/100K | TIME 1.2s"
+                 " | ABC-1.2 Alpha ·…")
+        usage2 = ("↑123K ↓45.67K | AB12.34% | 1.23%/100K | TIME 1.2s"
+                  " | ABC-1.2 Alpha ·…")
+        keys = "← for agents · ? for shortcuts"
+        initial_cx = self._codex("› ")
+
+        def box_with(footer):
+            return pad + mid + pad + "".join(
+                line + "\n" for line in footer)
+
+        valid = (
+            ("path_only", initial_cx, box_with([path]), 0, 1),
+            ("usage_only", initial_cx, box_with([usage]), 0, 1),
+            ("full_three_rows", initial_cx,
+             box_with([path, usage, keys]), 0, 1),
+            ("down_decimal_change",
+             box_with([path, usage, keys]),
+             box_with([path, usage2, keys]), 0, 1),
+        )
+        invalid = (
+            ("input_draft", initial_cx,
+             self._codex("› hello draft"), 6),
+            ("approval", initial_cx, APPROVAL, 5),
+            ("incomplete_bg", initial_cx, pad + "› \n" + pad, 8),
+            ("pct_overflow", initial_cx,
+             box_with(["↑123K ↓45K | AB101% | 1.23%/100K | TIME 1.2s"
+                       " | ABC-1.2 Alpha ·…"]), 6),
+            ("extra_free_text", initial_cx,
+             box_with([path, "free text draft"]), 6),
+        )
+        for name, initial, final, want_rc, want_prompts in valid:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, "codex", old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(len(case.prompts), want_prompts)
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)
+        for name, initial, final, want_rc in invalid:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, "codex", old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                self.assertEqual(
+                    sorted(n for n in os.listdir(case.state)
+                           if n.endswith(".json")),
+                    ["abcd12345678.json"])
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)

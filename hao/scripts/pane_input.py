@@ -1,6 +1,7 @@
 """Pure ANSI SGR/text span parsing and visible input state classification."""
 import re
 import unicodedata
+from decimal import Decimal
 
 MAX_SNAPSHOT_CHARS = 131072
 _PROMPTS = ("❯", "›", ">")
@@ -9,6 +10,7 @@ _PLACEHOLDER_TEXTS_BY_KIND = {
     "agy": frozenset({"auto mode: edits"}),
 }
 _PLACEHOLDER_SUFFIXES = ("...", "…")
+_CODEX_SHADED_PLACEHOLDERS = frozenset({"ask codex to do anything"})
 _APPROVAL_PATTERNS = (
     re.compile(r"\bdo you want to\b", re.I | re.S),
     re.compile(r"\bapproval\b", re.I | re.S),
@@ -69,12 +71,12 @@ def _parse_sgr(params):
     return values
 
 
-def _apply_sgr(values, dim, fg):
+def _apply_sgr_state(values, dim, fg, bg):
     i = 0
     while i < len(values):
         v = values[i]
         if v == 0:
-            dim, fg = False, None
+            dim, fg, bg = False, None, None
             i += 1
         elif v == 1:
             i += 1
@@ -87,38 +89,51 @@ def _apply_sgr(values, dim, fg):
         elif v == 39:
             fg = None
             i += 1
+        elif v == 49:
+            bg = None
+            i += 1
         elif (30 <= v <= 37) or (90 <= v <= 97):
             fg = ("basic", v)
             i += 1
-        elif v == 49 or (40 <= v <= 47) or (100 <= v <= 107):
+        elif (40 <= v <= 47) or (100 <= v <= 107):
+            bg = ("basic", v)
             i += 1
         elif v in (38, 48):
             if i + 1 >= len(values):
-                return dim, fg, False
+                return dim, fg, bg, False
             mode = values[i + 1]
             if mode == 5:
                 if i + 2 >= len(values):
-                    return dim, fg, False
+                    return dim, fg, bg, False
                 n = values[i + 2]
                 if not 0 <= n <= 255:
-                    return dim, fg, False
+                    return dim, fg, bg, False
                 if v == 38:
                     fg = ("256", n)
+                else:
+                    bg = ("256", n)
                 i += 3
             elif mode == 2:
                 if i + 4 >= len(values):
-                    return dim, fg, False
+                    return dim, fg, bg, False
                 r, g, b = values[i + 2], values[i + 3], values[i + 4]
                 if any(not 0 <= x <= 255 for x in (r, g, b)):
-                    return dim, fg, False
+                    return dim, fg, bg, False
                 if v == 38:
                     fg = ("rgb", r, g, b)
+                else:
+                    bg = ("rgb", r, g, b)
                 i += 5
             else:
-                return dim, fg, False
+                return dim, fg, bg, False
         else:
             i += 1
-    return dim, fg, True
+    return dim, fg, bg, True
+
+
+def _apply_sgr(values, dim, fg):
+    ndim, nfg, _bg, ok = _apply_sgr_state(values, dim, fg, None)
+    return ndim, nfg, ok
 
 
 def _is_grey_style(dim, fg):
@@ -137,18 +152,15 @@ def _is_grey_style(dim, fg):
     return False
 
 
-def parse_ansi_lines(text):
-    """Parse visible ANSI text into lines of (char, dim, is_grey) tuples.
-
-    Returns ``(ok, lines)``; invalid control sequences or text shapes yield
-    ``(False, None)``.  No raw content is returned beyond the internal chars.
-    """
+def _parse_ansi_with_bg(text):
     if not _valid_text(text):
-        return False, None
+        return False, None, None
     text = text.replace("\r\n", "\n")
     lines = [[]]
+    bg_lines = [[]]
     dim = False
     fg = None
+    bg = None
     i = 0
     n = len(text)
     while i < n:
@@ -156,30 +168,42 @@ def parse_ansi_lines(text):
         if ch == "\x1b":
             j = i + 1
             if j >= n or text[j] != "[":
-                return False, None
+                return False, None, None
             j += 1
             while j < n and ("0" <= text[j] <= "9" or text[j] in ";?"):
                 j += 1
             if j >= n:
-                return False, None
+                return False, None, None
             seq = text[i:j + 1]
             if not _CSI_SGR_RE.match(seq):
-                return False, None
+                return False, None, None
             values = _parse_sgr(seq[2:-1])
             if values is None:
-                return False, None
-            dim, fg, ok = _apply_sgr(values, dim, fg)
+                return False, None, None
+            dim, fg, bg, ok = _apply_sgr_state(values, dim, fg, bg)
             if not ok:
-                return False, None
+                return False, None, None
             i = j + 1
             continue
         if ch == "\n":
             lines.append([])
+            bg_lines.append([])
             i += 1
             continue
         lines[-1].append((ch, dim, _is_grey_style(dim, fg)))
+        bg_lines[-1].append(bg)
         i += 1
-    return True, lines
+    return True, lines, bg_lines
+
+
+def parse_ansi_lines(text):
+    """Parse visible ANSI text into lines of (char, dim, is_grey) tuples.
+
+    Returns ``(ok, lines)``; invalid control sequences or text shapes yield
+    ``(False, None)``. Public character triples stay unchanged.
+    """
+    ok, lines, _bg_lines = _parse_ansi_with_bg(text)
+    return ok, lines
 
 
 def _line_text(chars):
@@ -216,7 +240,7 @@ def _prompt_column(chars):
     return None
 
 
-def _approval_active_text(lines, prompt_idx):
+def _approval_active_text(lines, prompt_idx, agent_kind=None):
     start = max(0, len(lines) - 16)
     if prompt_idx is None:
         return "\n".join(_line_text(line).strip()
@@ -225,7 +249,9 @@ def _approval_active_text(lines, prompt_idx):
     while begin > start:
         prev_plain = _line_text(lines[begin - 1])
         if (not prev_plain.strip(" \xa0")
-                or _is_horizontal_border(prev_plain)):
+                or _is_horizontal_border(prev_plain)
+                or (agent_kind == "claude"
+                    and _claude_top_border_width(prev_plain) is not None)):
             break
         begin -= 1
     end = prompt_idx + 1
@@ -240,11 +266,35 @@ def _approval_active_text(lines, prompt_idx):
                      for line in lines[begin:end])
 
 
-def _is_approval(lines, agent_status, prompt_idx):
+def _is_approval(lines, agent_status, prompt_idx, agent_kind=None):
     if agent_status == "blocked":
         return True
-    tail = _approval_active_text(lines, prompt_idx)
+    tail = _approval_active_text(lines, prompt_idx, agent_kind)
     return any(pattern.search(tail) for pattern in _APPROVAL_PATTERNS)
+
+
+def _below_box_approval(lines, bottom_idx):
+    texts = []
+    skipped_blank = False
+    nonempty = 0
+    limit = min(len(lines), bottom_idx + 9)
+    for idx in range(bottom_idx + 1, limit):
+        plain = _line_text(lines[idx])
+        stripped = plain.strip()
+        if not stripped:
+            if skipped_blank or idx != bottom_idx + 1:
+                break
+            skipped_blank = True
+            continue
+        if _is_horizontal_border(plain):
+            break
+        nonempty += 1
+        if nonempty > 6:
+            break
+        if not _is_known_status_line(plain):
+            texts.append(stripped)
+    blob = "\n".join(texts)
+    return any(pattern.search(blob) for pattern in _APPROVAL_PATTERNS)
 
 
 def _rest_after_prompt(chars, column, boxed):
@@ -294,10 +344,412 @@ def _placeholder_prefix(raw, agent_kind=None):
     return False
 
 
-def _classify_rest(rest, agent_kind=None):
+_CLAUDE_TOP_LABEL_RE = re.compile(
+    r"^─{4,} ([A-Za-z0-9_.:/#-]{1,32}) ─+$")
+_CODEX_FOOTER_PATH_RE = re.compile(
+    r"^(?:~?/|~|…/)[^|\s][^|]{0,79}\s*\|\s*"
+    r"(?:codex|main|master|develop|dev)"
+    r"(?:\s*\|\s*[A-Za-z0-9_.↑↓+-]{1,32}){0,3}…?$")
+_CODEX_FOOTER_SHORTCUT_RE = re.compile(
+    r"^(?:←\s+for\s+agents|\?\s+for\s+shortcuts)"
+    r"(?:\s*[·•|]?\s*(?:\?\s+for\s+shortcuts|⚠\s*\d+\s+warnings?"
+    r"|f2\s+to\s+view|shift\+tab\s+to\s+cycle|ctrl\+[a-z]|tab)){0,5}…?$")
+_CODEX_FOOTER_METER_RE = re.compile(
+    r"^[▁▂▃▄▅▆▇█](?:100|[0-9]{1,2})%\s+⏱[^\n]{1,80}…?$")
+_CODEX_EXT_PATH_RE = re.compile(
+    r"^(?:~/|/|…/)[A-Za-z0-9_.:/@+-]{1,94}$")
+_CODEX_EXT_BRANCH_RE = re.compile(
+    r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,47}(?: \+[0-9]{1,6})?$")
+_CODEX_EXT_POS_RE = re.compile(
+    r"^(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9:_-]{0,15}$")
+_CODEX_EXT_CLIENT_RE = re.compile(
+    r"^codex(?:(?: ·| )?…)?$")
+_CODEX_EXT_USAGE_UP_RE = re.compile(
+    r"^↑(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?[KM]? "
+    r"↓(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?[KM]?$")
+_CODEX_EXT_USAGE_PCT_RE = re.compile(
+    r"^[A-Z]{1,4}((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,2})?)%$")
+_CODEX_EXT_USAGE_CAP_RE = re.compile(
+    r"^((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,2})?)%/"
+    r"((?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?[KM])$")
+_CODEX_EXT_USAGE_TIME_RE = re.compile(
+    r"^[A-Z]{1,6} ((?:0|[1-9][0-9]{0,4})(?:\.[0-9]{1,2})?)s$")
+_CODEX_EXT_USAGE_TAIL_RE = re.compile(
+    r"^[A-Za-z][A-Za-z0-9_-]{0,23}(?:-[0-9]{1,3}|[0-9]{1,3})"
+    r"\.[0-9]{1,3}(?:\.[0-9]{1,3})?"
+    r"(?: [A-Za-z][A-Za-z0-9_.-]{0,23}){0,3}"
+    r"(?:(?: ·| )?…)?$")
+_MIXED_BG = object()
+
+
+def _codex_ext_path_ok(plain):
+    if len(plain) > 160:
+        return False
+    parts = [part.strip() for part in plain.split("|")]
+    if len(parts) == 3:
+        path, branch, client = parts
+    elif len(parts) == 4:
+        path, branch, pos, client = parts
+        if _CODEX_EXT_POS_RE.fullmatch(pos) is None:
+            return False
+    else:
+        return False
+    return (_CODEX_EXT_PATH_RE.fullmatch(path) is not None
+            and _CODEX_EXT_BRANCH_RE.fullmatch(branch) is not None
+            and _CODEX_EXT_CLIENT_RE.fullmatch(client) is not None)
+
+
+def _codex_ext_usage_ok(plain):
+    if len(plain) > 160:
+        return False
+    parts = [part.strip() for part in plain.split("|")]
+    if len(parts) != 5:
+        return False
+    if _CODEX_EXT_USAGE_UP_RE.fullmatch(parts[0]) is None:
+        return False
+    match = _CODEX_EXT_USAGE_PCT_RE.fullmatch(parts[1])
+    if match is None:
+        return False
+    pct = Decimal(match.group(1))
+    if pct < 0 or pct > 100:
+        return False
+    match = _CODEX_EXT_USAGE_CAP_RE.fullmatch(parts[2])
+    if match is None:
+        return False
+    pct = Decimal(match.group(1))
+    if pct < 0 or pct > 100:
+        return False
+    if Decimal(match.group(2)[:-1]) <= 0:
+        return False
+    if _CODEX_EXT_USAGE_TIME_RE.fullmatch(parts[3]) is None:
+        return False
+    seconds = Decimal(parts[3].split(" ")[1][:-1])
+    if seconds > Decimal("86400"):
+        return False
+    tail = parts[4]
+    if len(tail) > 64:
+        return False
+    return _CODEX_EXT_USAGE_TAIL_RE.fullmatch(tail) is not None
+
+
+def _claude_label_ok(label):
+    if (re.search(r"approval|approve|permission|confirm|do.?you.?want"
+                  r"|\[y/n\]", label, re.I)):
+        return False
+    return not any(pattern.search(label) for pattern in _APPROVAL_PATTERNS)
+
+
+def _claude_top_border_width(plain):
+    if len(plain) >= 4 and all(ch == "─" for ch in plain):
+        return len(plain)
+    match = _CLAUDE_TOP_LABEL_RE.fullmatch(plain)
+    if match is None:
+        return None
+    if not _claude_label_ok(match.group(1)):
+        return None
+    return len(plain)
+
+
+def _claude_pure_border_width(plain):
+    if len(plain) >= 4 and all(ch == "─" for ch in plain):
+        return len(plain)
+    return None
+
+
+def _claude_ghost_ok(rest):
+    if not rest:
+        return False
+    trimmed = list(rest)
+    while trimmed and trimmed[-1][0].isspace():
+        trimmed.pop()
+    if not 1 <= len(trimmed) <= 160:
+        return False
+    if not any(not item[0].isspace() for item in trimmed):
+        return False
+    if not all(item[1] is True for item in trimmed):
+        return False
+    raw = "".join(item[0] for item in trimmed)
+    base, _ = _placeholder_text(raw, "claude")
+    if base is None:
+        lower = raw.lower()
+        for phrase in _placeholder_texts("claude"):
+            if lower.startswith(phrase):
+                return False
+    return True
+
+
+def _claude_box_rest(chars, prompt_col):
+    left = 0
+    right = len(chars) - 1
+    while left <= right and chars[left][0] in (" ", "\xa0"):
+        left += 1
+    while right >= left and chars[right][0] in (" ", "\xa0"):
+        right -= 1
+    paired = (
+        left < prompt_col
+        and right > prompt_col + 1
+        and chars[left][0] in _BOX_EDGE_CHARS
+        and chars[right][0] == chars[left][0]
+        and all(chars[idx][0] in (" ", "\xa0")
+                for idx in range(left + 1, prompt_col)))
+    if paired:
+        rest = list(chars[prompt_col + 2:right])
+    else:
+        rest = list(chars[prompt_col + 2:])
+    while rest and rest[-1][0] in (" ", "\xa0"):
+        rest.pop()
+    return rest
+
+
+def _classify_claude_box_rest(rest):
     if not rest:
         return {"kind": "empty", "safe_to_send": True,
                 "reason": "prompt_empty"}
+    if any((not dim) and (not grey)
+           for ch, dim, grey in rest if not ch.isspace()):
+        return {"kind": "draft", "safe_to_send": False,
+                "reason": "unsent_text"}
+    if _claude_ghost_ok(rest):
+        return {"kind": "placeholder", "safe_to_send": True,
+                "reason": "prompt_placeholder"}
+    return {"kind": "unknown", "safe_to_send": False,
+            "reason": "unverified_screen"}
+
+
+def _codex_line_bg(bgs):
+    colors = [b for b in bgs if b is not None]
+    if not colors:
+        return None
+    first = colors[0]
+    if all(b == first for b in colors):
+        return first
+    return _MIXED_BG
+
+
+def _codex_bg_prompts(lines, bg_lines, start):
+    out = []
+    for idx in range(start, len(lines)):
+        col = _prompt_column(lines[idx])
+        if col is None or col >= len(lines[idx]):
+            continue
+        if lines[idx][col][0] != "›":
+            continue
+        bgs = bg_lines[idx] if idx < len(bg_lines) else []
+        if col < len(bgs) and bgs[col] is not None:
+            out.append((idx, col, bgs[col]))
+    return out
+
+
+def _codex_shaded_box_present(lines, bg_lines, start):
+    for p, _col, _color in _codex_bg_prompts(lines, bg_lines, start):
+        for q in (p - 1, p + 1):
+            if start <= q < len(lines) and _codex_line_bg(bg_lines[q]) is not None:
+                return True
+    return False
+
+
+def _codex_adjacent_bg_incomplete(lines, bg_lines, start, candidates):
+    for p, col in candidates:
+        if p >= len(lines) or col >= len(lines[p]):
+            continue
+        if lines[p][col][0] != "›":
+            continue
+        bgs = bg_lines[p] if p < len(bg_lines) else []
+        prompt_bg = bgs[col] if col < len(bgs) else None
+        if prompt_bg is None and any(bg is not None for bg in bgs):
+            return True
+        for q in (p - 1, p + 1):
+            if start <= q < len(lines):
+                qbgs = bg_lines[q] if q < len(bg_lines) else []
+                if _codex_line_bg(qbgs) is not None:
+                    return True
+    return False
+
+
+def _codex_pad_ok(chars, bgs, color, top=False):
+    if len(chars) < 4 or len(bgs) != len(chars):
+        return False
+    if any(bg is not None and bg != color for bg in bgs):
+        return False
+    indices = [idx for idx, bg in enumerate(bgs) if bg == color]
+    if len(indices) < 4:
+        return False
+    start = indices[0]
+    if indices != list(range(start, len(chars))):
+        return False
+    if not top and start != 0:
+        return False
+    if any(bg is not None for bg in bgs[:start]):
+        return False
+    for item in chars[start:]:
+        if item[0] not in " \xa0":
+            return False
+    return True
+
+
+def _codex_block_has_text(lines, p, col, top, bottom):
+    for idx in range(top, bottom + 1):
+        if idx == p:
+            text = _line_text(lines[idx][col + 2:]).strip(" \xa0")
+        else:
+            text = _line_text(lines[idx]).strip(" \xa0")
+        if text:
+            return True
+    return False
+
+
+def _codex_footer_state(lines, bg_lines, box_bottom, box_bg):
+    nonempty = 0
+    for idx in range(box_bottom + 1, len(lines)):
+        if any(bg is not None for bg in bg_lines[idx]):
+            return False, "unknown"
+        plain = _line_text(lines[idx]).strip(" \xa0")
+        if not plain:
+            continue
+        nonempty += 1
+        if nonempty > 4:
+            return False, "unknown"
+        if plain.endswith("……"):
+            return False, "unknown"
+        lower = plain.lower()
+        if ("esc to cancel" in lower
+                or any(pattern.search(plain)
+                       for pattern in _APPROVAL_PATTERNS)):
+            return False, "unknown"
+        ok = (_CODEX_FOOTER_PATH_RE.fullmatch(plain) is not None
+              or _CODEX_FOOTER_SHORTCUT_RE.fullmatch(plain) is not None
+              or _CODEX_FOOTER_METER_RE.fullmatch(plain) is not None
+              or _codex_ext_path_ok(plain)
+              or _codex_ext_usage_ok(plain)
+              or _is_known_status_line(plain))
+        if not ok:
+            cells = [item for item in lines[idx] if not item[0].isspace()]
+            kind = ("draft" if any((not dim) and (not grey)
+                                   for _ch, dim, grey in cells)
+                    else "unknown")
+            return False, kind
+    return True, None
+
+
+def _codex_prompt_state(rest):
+    if not rest:
+        return {"kind": "empty", "safe_to_send": True,
+                "reason": "prompt_empty"}
+    raw = "".join(item[0] for item in rest)
+    lower = raw.lower()
+    phrases = _CODEX_SHADED_PLACEHOLDERS
+    base_text = None
+    if lower in phrases:
+        base_text = raw
+    else:
+        for suffix in _PLACEHOLDER_SUFFIXES:
+            if lower.endswith(suffix):
+                candidate = raw[:-len(suffix)]
+                if candidate.lower() in phrases:
+                    base_text = candidate
+                    break
+    if base_text is not None:
+        span = rest[:len(base_text)]
+        span_non_ws = [item for item in span if not item[0].isspace()]
+        if (span_non_ws
+                and all(dim or grey
+                        for _ch, dim, grey in span_non_ws)):
+            return {"kind": "placeholder", "safe_to_send": True,
+                    "reason": "prompt_placeholder"}
+    for phrase in phrases:
+        if lower.startswith(phrase) and lower not in phrases:
+            return {"kind": "draft", "safe_to_send": False,
+                    "reason": "unsent_text"}
+    non_ws = [item for item in rest if not item[0].isspace()]
+    if non_ws and any((not dim) and (not grey)
+                      for _ch, dim, grey in non_ws):
+        return {"kind": "draft", "safe_to_send": False,
+                "reason": "unsent_text"}
+    return {"kind": "unknown", "safe_to_send": False,
+            "reason": "unverified_screen"}
+
+
+def _codex_bg_block(lines, bg_lines, start, p, color):
+    top = p
+    while top - 1 >= start and _codex_line_bg(bg_lines[top - 1]) == color:
+        top -= 1
+    bottom = p
+    while (bottom + 1 < len(lines)
+           and _codex_line_bg(bg_lines[bottom + 1]) == color):
+        bottom += 1
+    return top, bottom
+
+
+def _codex_block_rejection(lines, p, col, top, bottom):
+    if (bottom - top + 1 >= 4
+            and _codex_block_has_text(lines, p, col, top, bottom)):
+        return {"kind": "draft", "safe_to_send": False,
+                "reason": "unsent_text"}
+    return {"kind": "unknown", "safe_to_send": False,
+            "reason": "unverified_screen"}
+
+
+def _classify_codex_bg_box(lines, bg_lines, start):
+    prompts = _codex_bg_prompts(lines, bg_lines, start)
+    if not prompts:
+        return None
+    blocks = []
+    boxes = []
+    for p, col, color in prompts:
+        top, bottom = _codex_bg_block(lines, bg_lines, start, p, color)
+        blocks.append((p, col, color, top, bottom))
+        if (bottom - top + 1 == 3 and top == p - 1 and bottom == p + 1
+                and col == 0
+                and _codex_pad_ok(lines[top], bg_lines[top], color,
+                                  top=True)
+                and _codex_pad_ok(lines[bottom], bg_lines[bottom],
+                                  color)):
+            boxes.append((p, col, color, top, bottom))
+    if len(boxes) > 1:
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    if not boxes:
+        p, col, _color, top, bottom = blocks[-1]
+        return _codex_block_rejection(lines, p, col, top, bottom)
+    p, col, color, top, bottom = boxes[0]
+    for op, ocol, _ocolor, otop, obottom in blocks:
+        if op == p or obottom < top:
+            continue
+        return _codex_block_rejection(lines, op, ocol, otop, obottom)
+    pchars = lines[p]
+    pbgs = bg_lines[p]
+    if (len(pchars) < 2 or len(pbgs) != len(pchars)
+            or pchars[0][0] != "›" or pchars[1][0] != " "):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    if pbgs[0] != color or pbgs[1] != color:
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    end = len(pchars)
+    while (end > 2 and pchars[end - 1][0] == " "
+           and pbgs[end - 1] == color):
+        end -= 1
+    if any(bg != color for bg in pbgs[:end]):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    rest = pchars[2:end]
+    ok, footer_kind = _codex_footer_state(lines, bg_lines, bottom, color)
+    if not ok:
+        if footer_kind == "draft":
+            return {"kind": "draft", "safe_to_send": False,
+                    "reason": "unsent_text"}
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    return _codex_prompt_state(rest)
+
+
+def _classify_rest(rest, agent_kind=None, claude_ghost=False):
+    if not rest:
+        return {"kind": "empty", "safe_to_send": True,
+                "reason": "prompt_empty"}
+    if claude_ghost and _claude_ghost_ok(rest):
+        return {"kind": "placeholder", "safe_to_send": True,
+                "reason": "prompt_placeholder"}
     raw = "".join(item[0] for item in rest)
     non_ws = [item for item in rest if not item[0].isspace()]
     if not non_ws:
@@ -706,7 +1158,7 @@ def _classify_pi_box(lines, start):
 
 def classify_visible_ansi(text, agent_status=None, agent_kind=None):
     """Classify a visible ANSI snapshot into one of five safe input states."""
-    ok, lines = parse_ansi_lines(text)
+    ok, lines, bg_lines = _parse_ansi_with_bg(text)
     if not ok:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
@@ -717,13 +1169,26 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
         if col is not None:
             candidates.append((idx, col))
     prompt_idx = candidates[-1][0] if candidates else None
-    if _is_approval(lines, agent_status, prompt_idx):
+    if _is_approval(lines, agent_status, prompt_idx, agent_kind):
         return {"kind": "approval", "safe_to_send": False,
                 "reason": "approval_modal"}
     if agent_kind == "pi" and agent_status in ("idle", "done"):
         pi_state = _classify_pi_box(lines, start)
         if pi_state is not None:
             return pi_state
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    if agent_kind == "codex" and agent_status in ("idle", "done"):
+        codex_state = _classify_codex_bg_box(lines, bg_lines, start)
+        if codex_state is not None:
+            return codex_state
+        if _codex_adjacent_bg_incomplete(lines, bg_lines, start,
+                                         candidates):
+            return {"kind": "unknown", "safe_to_send": False,
+                    "reason": "unverified_screen"}
+    elif (_codex_shaded_box_present(lines, bg_lines, start)
+          or _codex_adjacent_bg_incomplete(lines, bg_lines, start,
+                                           candidates)):
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
     if not candidates or len(candidates) > 1:
@@ -754,6 +1219,26 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
         if _is_known_status_line(plain):
             continue
         below_lines.append((idx, plain))
+    if bottom_idx is not None and _below_box_approval(lines, bottom_idx):
+        return {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
+    claude_box = False
+    if (agent_kind == "claude" and agent_status in ("idle", "done")
+            and len(candidates) == 1 and bottom_idx == prompt_idx + 1
+            and prompt_idx > 0):
+        bottom_w = _claude_pure_border_width(
+            _line_text(lines[bottom_idx]))
+        if bottom_w is not None:
+            if top_idx is None:
+                top_w = _claude_top_border_width(
+                    _line_text(lines[prompt_idx - 1]))
+                if top_w == bottom_w:
+                    top_idx = prompt_idx - 1
+            if top_idx == prompt_idx - 1:
+                top_w = _claude_top_border_width(
+                    _line_text(lines[top_idx]))
+                if top_w == bottom_w:
+                    claude_box = True
     boxed = bool(top_idx is not None or bottom_idx is not None
                  or _has_box_edge(prompt_plain) or below_lines
                  and any(_has_box_edge(p) for _idx, p in below_lines))
@@ -773,8 +1258,18 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
                 state = _classify_inside_line(lines[idx], agent_kind)
                 if state is not None:
                     return state
+    claude_ghost = False
+    if claude_box:
+        pchars = lines[prompt_idx]
+        if (prompt_col + 2 <= len(pchars)
+                and pchars[prompt_col][0] == "❯"
+                and pchars[prompt_col + 1][0] == "\xa0"):
+            claude_ghost = True
+    if claude_ghost:
+        rest = _claude_box_rest(pchars, prompt_col)
+        return _classify_claude_box_rest(rest)
     rest = _rest_after_prompt(lines[prompt_idx], prompt_col, boxed)
-    state = _classify_rest(rest, agent_kind)
+    state = _classify_rest(rest, agent_kind, claude_ghost=claude_ghost)
     if agent_kind == "pi" and state.get("safe_to_send"):
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
