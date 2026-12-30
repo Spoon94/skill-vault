@@ -1685,3 +1685,61 @@ class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
                 old_path = os.path.join(case.state, "abcd12345678.json")
                 with open(old_path, encoding="utf-8") as fh:
                     self.assertEqual(fh.read(), old_body)
+
+    def test_pr55_round2_final_check_regressions(self):
+        old_body = ('{"shortid":"abcd12345678",'
+                    '"status":"done","target":"w2:p9"}')
+        initial_cc = self._cc(self._dim("运行测试确认结果…"))
+        initial_cx = self._codex("› ")
+        top = "─" * 41 + " agent ─"
+        bot = "─" * 49
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        variants = (
+            ("cc_bar_pipe", "claude", initial_cc,
+             top + "\n❯\xa0│\n" + bot + "\n", 6),
+            ("cc_bar_heavy", "claude", initial_cc,
+             top + "\n❯\xa0┃\n" + bot + "\n", 6),
+            ("cc_bar_double", "claude", initial_cc,
+             top + "\n❯\xa0║\n" + bot + "\n", 6),
+            ("cc_dim_trailing_pipe", "claude", initial_cc,
+             top + "\n❯\xa0" + self._dim("运行测试…") + "│\n"
+             + bot + "\n", 6),
+            ("cc_mismatched_borders", "claude", initial_cc,
+             top + "\n│ ❯\xa0║\n" + bot + "\n", 6),
+            ("cc_inner_pipe", "claude", initial_cc,
+             top + "\n│ ❯\xa0│ │\n" + bot + "\n", 6),
+            ("codex_only_prompt_bg_empty", "codex", initial_cx,
+             pad + bg + "›\x1b[0m \n" + pad, 8),
+            ("codex_only_prompt_bg_placeholder", "codex", initial_cx,
+             pad + bg + "›\x1b[0m \x1b[2mAsk Codex to do anything"
+             "\x1b[0m\n" + pad, 8),
+            ("codex_placeholder_lost_bg", "codex", initial_cx,
+             pad + bg + "› \x1b[0m\x1b[2mAsk Codex to do anything"
+             "\x1b[0m\n" + pad, 8),
+            ("codex_placeholder_gap_no_bg", "codex", initial_cx,
+             pad + bg + "› \x1b[2mAsk\x1b[0m \x1b[2mCodex to do anything"
+             "\x1b[0m\n" + pad, 8),
+            ("codex_shaded_dim_ask_anything", "codex", initial_cx,
+             self._codex("› \x1b[2mAsk anything\x1b[0m", history=()),
+             8),
+        )
+        for name, kind, initial, final, want_rc in variants:
+            with self.subTest(name=name):
+                case, rc, out, err, state = self._run(
+                    initial, final, kind, old_record_body=old_body)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self.assertFalse(any(
+                    "send-keys" in c[0] or "send-text" in c[0]
+                    for c in case.calls))
+                self.assertEqual(
+                    sorted(n for n in os.listdir(case.state)
+                           if n.endswith(".json")),
+                    ["abcd12345678.json"])
+                old_path = os.path.join(case.state, "abcd12345678.json")
+                with open(old_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), old_body)

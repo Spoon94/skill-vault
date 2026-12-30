@@ -1517,3 +1517,71 @@ class TestClaudeGhostAndCodexBox(unittest.TestCase):
         self._check("❯\n", self.EMPTY, "claude")
         self._check("❯ \x1b[2mAsk anything\x1b[0m\n",
                     self.PLACEHOLDER, None)
+
+    def test_claude_paired_side_border_rest(self):
+        top = self._cc_top("agent", 49)
+        bot = "─" * 49
+
+        def box(line):
+            return top + "\n" + line + "\n" + bot + "\n"
+
+        for bar in ("│", "┃", "║"):
+            with self.subTest(bar=bar):
+                self._check(box("❯\xa0" + bar), self.DRAFT, "claude")
+        self._check(box("❯\xa0" + self._dim("运行测试…") + "│"),
+                    self.DRAFT, "claude")
+        self._check(box("│ ❯\xa0║"), self.DRAFT, "claude")
+        self._check(box("│ ❯\xa0│ │"), self.DRAFT, "claude")
+        self._check(box("│ ❯\xa0 │"), self.EMPTY, "claude")
+        self._check(box("│ ❯\xa0" + self._dim("继续修复…") + " │"),
+                    self.PLACEHOLDER, "claude")
+        self._check(box("❯\xa0"), self.EMPTY, "claude")
+        self._check("╭──────────╮\n│ ❯ \x1b[2mAsk anything\x1b[0m │\n"
+                    "╰──────────╯\n", self.PLACEHOLDER, None)
+
+    def test_codex_partial_middle_background_rejected(self):
+        bg = "\x1b[0m\x1b[38;2;248;248;242m\x1b[48;2;65;67;78m"
+        pad = bg + " " * 40 + "\x1b[0m\n"
+        partial = (
+            bg + "›\x1b[0m ",
+            bg + "›\x1b[0m " + self._dim("Ask Codex to do anything"),
+            bg + "› \x1b[0m" + self._dim("Ask Codex to do anything"),
+            bg + "› \x1b[2mAsk\x1b[0m \x1b[2mCodex to do anything\x1b[0m",
+            bg + "› \x1b[0m   ",
+        )
+        for mid in partial:
+            with self.subTest(mid=mid[-20:]):
+                self._check(pad + mid + "\n" + pad,
+                            self.UNKNOWN, "codex")
+        self._check(self._codex("› ", history=()), self.EMPTY, "codex")
+        self._check(self._codex(
+            "› \x1b[2mAsk Codex to do anything\x1b[0m", history=()),
+            self.PLACEHOLDER, "codex")
+        bubble = self._bubble("› [TASK 223344556677] [ROLE agent]")
+        self._check(
+            bubble + self._codex(
+                "› \x1b[2mAsk Codex to do anything\x1b[0m", history=()),
+            self.PLACEHOLDER, "codex")
+        self._check("› \n", self.EMPTY, "codex")
+        self._check("› \x1b[2mAsk Codex to do anything\x1b[0m...\n",
+                    self.PLACEHOLDER, "codex")
+        self._check(CODEX_PLACEHOLDER, self.PLACEHOLDER, None)
+
+    def test_codex_shaded_placeholder_scope(self):
+        known = "Ask Codex to do anything"
+        self._check(self._codex("› \x1b[2mAsk anything\x1b[0m",
+                                history=()), self.UNKNOWN, "codex")
+        self._check(self._codex("› \x1b[2mAsk anything…\x1b[0m",
+                                history=()), self.UNKNOWN, "codex")
+        self._check(self._codex("› Ask anything", history=()),
+                    self.DRAFT, "codex")
+        self._check(self._codex("› \x1b[2m" + known + "\x1b[0m",
+                                history=()), self.PLACEHOLDER, "codex")
+        self._check(self._codex("› \x1b[2m" + known + "…\x1b[0m",
+                                history=()), self.PLACEHOLDER, "codex")
+        self._check(self._codex("› \x1b[2m" + known + " extra\x1b[0m",
+                                history=()), self.DRAFT, "codex")
+        self._check(self._codex("› \x1b[2msome ghost\x1b[0m",
+                                history=()), self.UNKNOWN, "codex")
+        self._check("❯ \x1b[2mAsk anything\x1b[0m\n",
+                    self.PLACEHOLDER, None)
