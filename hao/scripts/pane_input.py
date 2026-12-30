@@ -238,7 +238,7 @@ def _prompt_column(chars):
     return None
 
 
-def _approval_active_text(lines, prompt_idx):
+def _approval_active_text(lines, prompt_idx, agent_kind=None):
     start = max(0, len(lines) - 16)
     if prompt_idx is None:
         return "\n".join(_line_text(line).strip()
@@ -247,7 +247,9 @@ def _approval_active_text(lines, prompt_idx):
     while begin > start:
         prev_plain = _line_text(lines[begin - 1])
         if (not prev_plain.strip(" \xa0")
-                or _is_horizontal_border(prev_plain)):
+                or _is_horizontal_border(prev_plain)
+                or (agent_kind == "claude"
+                    and _claude_top_border_width(prev_plain) is not None)):
             break
         begin -= 1
     end = prompt_idx + 1
@@ -262,11 +264,35 @@ def _approval_active_text(lines, prompt_idx):
                      for line in lines[begin:end])
 
 
-def _is_approval(lines, agent_status, prompt_idx):
+def _is_approval(lines, agent_status, prompt_idx, agent_kind=None):
     if agent_status == "blocked":
         return True
-    tail = _approval_active_text(lines, prompt_idx)
+    tail = _approval_active_text(lines, prompt_idx, agent_kind)
     return any(pattern.search(tail) for pattern in _APPROVAL_PATTERNS)
+
+
+def _below_box_approval(lines, bottom_idx):
+    texts = []
+    skipped_blank = False
+    nonempty = 0
+    limit = min(len(lines), bottom_idx + 9)
+    for idx in range(bottom_idx + 1, limit):
+        plain = _line_text(lines[idx])
+        stripped = plain.strip()
+        if not stripped:
+            if skipped_blank or idx != bottom_idx + 1:
+                break
+            skipped_blank = True
+            continue
+        if _is_horizontal_border(plain):
+            break
+        nonempty += 1
+        if nonempty > 6:
+            break
+        if not _is_known_status_line(plain):
+            texts.append(stripped)
+    blob = "\n".join(texts)
+    return any(pattern.search(blob) for pattern in _APPROVAL_PATTERNS)
 
 
 def _rest_after_prompt(chars, column, boxed):
@@ -377,6 +403,21 @@ def _claude_ghost_ok(rest):
     return True
 
 
+def _classify_claude_box_rest(rest):
+    if not rest:
+        return {"kind": "empty", "safe_to_send": True,
+                "reason": "prompt_empty"}
+    if any((not dim) and (not grey)
+           for ch, dim, grey in rest if not ch.isspace()):
+        return {"kind": "draft", "safe_to_send": False,
+                "reason": "unsent_text"}
+    if _claude_ghost_ok(rest):
+        return {"kind": "placeholder", "safe_to_send": True,
+                "reason": "prompt_placeholder"}
+    return {"kind": "unknown", "safe_to_send": False,
+            "reason": "unverified_screen"}
+
+
 def _codex_line_bg(bgs):
     colors = [b for b in bgs if b is not None]
     if not colors:
@@ -406,6 +447,24 @@ def _codex_shaded_box_present(lines, bg_lines, start):
         for q in (p - 1, p + 1):
             if start <= q < len(lines) and _codex_line_bg(bg_lines[q]) is not None:
                 return True
+    return False
+
+
+def _codex_adjacent_bg_incomplete(lines, bg_lines, start, candidates):
+    for p, col in candidates:
+        if p >= len(lines) or col >= len(lines[p]):
+            continue
+        if lines[p][col][0] != "›":
+            continue
+        bgs = bg_lines[p] if p < len(bg_lines) else []
+        prompt_bg = bgs[col] if col < len(bgs) else None
+        if prompt_bg is None and any(bg is not None for bg in bgs):
+            return True
+        for q in (p - 1, p + 1):
+            if start <= q < len(lines):
+                qbgs = bg_lines[q] if q < len(bg_lines) else []
+                if _codex_line_bg(qbgs) is not None:
+                    return True
     return False
 
 
@@ -1003,7 +1062,7 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
         if col is not None:
             candidates.append((idx, col))
     prompt_idx = candidates[-1][0] if candidates else None
-    if _is_approval(lines, agent_status, prompt_idx):
+    if _is_approval(lines, agent_status, prompt_idx, agent_kind):
         return {"kind": "approval", "safe_to_send": False,
                 "reason": "approval_modal"}
     if agent_kind == "pi" and agent_status in ("idle", "done"):
@@ -1016,7 +1075,13 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
         codex_state = _classify_codex_bg_box(lines, bg_lines, start)
         if codex_state is not None:
             return codex_state
-    elif _codex_shaded_box_present(lines, bg_lines, start):
+        if _codex_adjacent_bg_incomplete(lines, bg_lines, start,
+                                         candidates):
+            return {"kind": "unknown", "safe_to_send": False,
+                    "reason": "unverified_screen"}
+    elif (_codex_shaded_box_present(lines, bg_lines, start)
+          or _codex_adjacent_bg_incomplete(lines, bg_lines, start,
+                                           candidates)):
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
     if not candidates or len(candidates) > 1:
@@ -1047,6 +1112,9 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
         if _is_known_status_line(plain):
             continue
         below_lines.append((idx, plain))
+    if bottom_idx is not None and _below_box_approval(lines, bottom_idx):
+        return {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
     claude_box = False
     if (agent_kind == "claude" and agent_status in ("idle", "done")
             and len(candidates) == 1 and bottom_idx == prompt_idx + 1
@@ -1091,6 +1159,8 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
                 and pchars[prompt_col][0] == "❯"
                 and pchars[prompt_col + 1][0] == "\xa0"):
             claude_ghost = True
+    if claude_ghost:
+        return _classify_claude_box_rest(rest)
     state = _classify_rest(rest, agent_kind, claude_ghost=claude_ghost)
     if agent_kind == "pi" and state.get("safe_to_send"):
         return {"kind": "unknown", "safe_to_send": False,
