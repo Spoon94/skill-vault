@@ -510,14 +510,7 @@ def _codex_prompt_state(rest):
             "reason": "unverified_screen"}
 
 
-def _classify_codex_bg_box(lines, bg_lines, start):
-    prompts = _codex_bg_prompts(lines, bg_lines, start)
-    if not prompts:
-        return None
-    if len(prompts) != 1:
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    p, col, color = prompts[0]
+def _codex_bg_block(lines, bg_lines, start, p, color):
     top = p
     while top - 1 >= start and _codex_line_bg(bg_lines[top - 1]) == color:
         top -= 1
@@ -525,26 +518,45 @@ def _classify_codex_bg_box(lines, bg_lines, start):
     while (bottom + 1 < len(lines)
            and _codex_line_bg(bg_lines[bottom + 1]) == color):
         bottom += 1
-    height = bottom - top + 1
-    if height < 3:
+    return top, bottom
+
+
+def _codex_block_rejection(lines, p, col, top, bottom):
+    if (bottom - top + 1 >= 4
+            and _codex_block_has_text(lines, p, col, top, bottom)):
+        return {"kind": "draft", "safe_to_send": False,
+                "reason": "unsent_text"}
+    return {"kind": "unknown", "safe_to_send": False,
+            "reason": "unverified_screen"}
+
+
+def _classify_codex_bg_box(lines, bg_lines, start):
+    prompts = _codex_bg_prompts(lines, bg_lines, start)
+    if not prompts:
+        return None
+    blocks = []
+    boxes = []
+    for p, col, color in prompts:
+        top, bottom = _codex_bg_block(lines, bg_lines, start, p, color)
+        blocks.append((p, col, color, top, bottom))
+        if (bottom - top + 1 == 3 and top == p - 1 and bottom == p + 1
+                and col == 0
+                and _codex_pad_ok(lines[top], bg_lines[top], color,
+                                  top=True)
+                and _codex_pad_ok(lines[bottom], bg_lines[bottom],
+                                  color)):
+            boxes.append((p, col, color, top, bottom))
+    if len(boxes) > 1:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
-    if height >= 4:
-        kind = ("draft" if _codex_block_has_text(lines, p, col, top, bottom)
-                else "unknown")
-        return {"kind": kind, "safe_to_send": False,
-                "reason": ("unsent_text" if kind == "draft"
-                           else "unverified_screen")}
-    if top != p - 1 or bottom != p + 1:
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    if (not _codex_pad_ok(lines[top], bg_lines[top], color, top=True)
-            or not _codex_pad_ok(lines[bottom], bg_lines[bottom], color)):
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    if col != 0:
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
+    if not boxes:
+        p, col, _color, top, bottom = blocks[-1]
+        return _codex_block_rejection(lines, p, col, top, bottom)
+    p, col, color, top, bottom = boxes[0]
+    for op, ocol, _ocolor, otop, obottom in blocks:
+        if op == p or obottom < top:
+            continue
+        return _codex_block_rejection(lines, op, ocol, otop, obottom)
     pchars = lines[p]
     pbgs = bg_lines[p]
     if len(pchars) < 2 or pchars[0][0] != "›" or pchars[1][0] != " ":
