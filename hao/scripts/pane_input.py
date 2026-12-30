@@ -1,6 +1,7 @@
 """Pure ANSI SGR/text span parsing and visible input state classification."""
 import re
 import unicodedata
+from decimal import Decimal
 
 MAX_SNAPSHOT_CHARS = 131072
 _PROMPTS = ("❯", "›", ">")
@@ -355,7 +356,80 @@ _CODEX_FOOTER_SHORTCUT_RE = re.compile(
     r"|f2\s+to\s+view|shift\+tab\s+to\s+cycle|ctrl\+[a-z]|tab)){0,5}…?$")
 _CODEX_FOOTER_METER_RE = re.compile(
     r"^[▁▂▃▄▅▆▇█](?:100|[0-9]{1,2})%\s+⏱[^\n]{1,80}…?$")
+_CODEX_EXT_PATH_RE = re.compile(
+    r"^(?:~/|/|…/)[A-Za-z0-9_.:/@+-]{1,94}$")
+_CODEX_EXT_BRANCH_RE = re.compile(
+    r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,47}(?: \+[0-9]{1,6})?$")
+_CODEX_EXT_POS_RE = re.compile(
+    r"^(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9:_-]{0,15}$")
+_CODEX_EXT_CLIENT_RE = re.compile(
+    r"^codex(?:(?: ·| )?…)?$")
+_CODEX_EXT_USAGE_UP_RE = re.compile(
+    r"^↑(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?[KM]? "
+    r"↓(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?[KM]?$")
+_CODEX_EXT_USAGE_PCT_RE = re.compile(
+    r"^[A-Z]{1,4}((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,2})?)%$")
+_CODEX_EXT_USAGE_CAP_RE = re.compile(
+    r"^((?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,2})?)%/"
+    r"((?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?[KM])$")
+_CODEX_EXT_USAGE_TIME_RE = re.compile(
+    r"^[A-Z]{1,6} ((?:0|[1-9][0-9]{0,4})(?:\.[0-9]{1,2})?)s$")
+_CODEX_EXT_USAGE_TAIL_RE = re.compile(
+    r"^[A-Za-z][A-Za-z0-9_-]{0,23}(?:-[0-9]{1,3}|[0-9]{1,3})"
+    r"\.[0-9]{1,3}(?:\.[0-9]{1,3})?"
+    r"(?: [A-Za-z][A-Za-z0-9_.-]{0,23}){0,3}"
+    r"(?:(?: ·| )?…)?$")
 _MIXED_BG = object()
+
+
+def _codex_ext_path_ok(plain):
+    if len(plain) > 160:
+        return False
+    parts = [part.strip() for part in plain.split("|")]
+    if len(parts) == 3:
+        path, branch, client = parts
+    elif len(parts) == 4:
+        path, branch, pos, client = parts
+        if _CODEX_EXT_POS_RE.fullmatch(pos) is None:
+            return False
+    else:
+        return False
+    return (_CODEX_EXT_PATH_RE.fullmatch(path) is not None
+            and _CODEX_EXT_BRANCH_RE.fullmatch(branch) is not None
+            and _CODEX_EXT_CLIENT_RE.fullmatch(client) is not None)
+
+
+def _codex_ext_usage_ok(plain):
+    if len(plain) > 160:
+        return False
+    parts = [part.strip() for part in plain.split("|")]
+    if len(parts) != 5:
+        return False
+    if _CODEX_EXT_USAGE_UP_RE.fullmatch(parts[0]) is None:
+        return False
+    match = _CODEX_EXT_USAGE_PCT_RE.fullmatch(parts[1])
+    if match is None:
+        return False
+    pct = Decimal(match.group(1))
+    if pct < 0 or pct > 100:
+        return False
+    match = _CODEX_EXT_USAGE_CAP_RE.fullmatch(parts[2])
+    if match is None:
+        return False
+    pct = Decimal(match.group(1))
+    if pct < 0 or pct > 100:
+        return False
+    if Decimal(match.group(2)[:-1]) <= 0:
+        return False
+    if _CODEX_EXT_USAGE_TIME_RE.fullmatch(parts[3]) is None:
+        return False
+    seconds = Decimal(parts[3].split(" ")[1][:-1])
+    if seconds > Decimal("86400"):
+        return False
+    tail = parts[4]
+    if len(tail) > 64:
+        return False
+    return _CODEX_EXT_USAGE_TAIL_RE.fullmatch(tail) is not None
 
 
 def _claude_label_ok(label):
@@ -545,6 +619,8 @@ def _codex_footer_state(lines, bg_lines, box_bottom, box_bg):
         ok = (_CODEX_FOOTER_PATH_RE.fullmatch(plain) is not None
               or _CODEX_FOOTER_SHORTCUT_RE.fullmatch(plain) is not None
               or _CODEX_FOOTER_METER_RE.fullmatch(plain) is not None
+              or _codex_ext_path_ok(plain)
+              or _codex_ext_usage_ok(plain)
               or _is_known_status_line(plain))
         if not ok:
             cells = [item for item in lines[idx] if not item[0].isspace()]
