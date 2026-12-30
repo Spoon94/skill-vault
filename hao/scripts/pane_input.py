@@ -9,6 +9,7 @@ _PLACEHOLDER_TEXTS_BY_KIND = {
     "agy": frozenset({"auto mode: edits"}),
 }
 _PLACEHOLDER_SUFFIXES = ("...", "…")
+_CODEX_SHADED_PLACEHOLDERS = frozenset({"ask codex to do anything"})
 _APPROVAL_PATTERNS = (
     re.compile(r"\bdo you want to\b", re.I | re.S),
     re.compile(r"\bapproval\b", re.I | re.S),
@@ -403,6 +404,29 @@ def _claude_ghost_ok(rest):
     return True
 
 
+def _claude_box_rest(chars, prompt_col):
+    left = 0
+    right = len(chars) - 1
+    while left <= right and chars[left][0] in (" ", "\xa0"):
+        left += 1
+    while right >= left and chars[right][0] in (" ", "\xa0"):
+        right -= 1
+    paired = (
+        left < prompt_col
+        and right > prompt_col + 1
+        and chars[left][0] in _BOX_EDGE_CHARS
+        and chars[right][0] == chars[left][0]
+        and all(chars[idx][0] in (" ", "\xa0")
+                for idx in range(left + 1, prompt_col)))
+    if paired:
+        rest = list(chars[prompt_col + 2:right])
+    else:
+        rest = list(chars[prompt_col + 2:])
+    while rest and rest[-1][0] in (" ", "\xa0"):
+        rest.pop()
+    return rest
+
+
 def _classify_claude_box_rest(rest):
     if not rest:
         return {"kind": "empty", "safe_to_send": True,
@@ -537,7 +561,7 @@ def _codex_prompt_state(rest):
                 "reason": "prompt_empty"}
     raw = "".join(item[0] for item in rest)
     lower = raw.lower()
-    phrases = _placeholder_texts("codex")
+    phrases = _CODEX_SHADED_PLACEHOLDERS
     base_text = None
     if lower in phrases:
         base_text = raw
@@ -618,13 +642,20 @@ def _classify_codex_bg_box(lines, bg_lines, start):
         return _codex_block_rejection(lines, op, ocol, otop, obottom)
     pchars = lines[p]
     pbgs = bg_lines[p]
-    if len(pchars) < 2 or pchars[0][0] != "›" or pchars[1][0] != " ":
+    if (len(pchars) < 2 or len(pbgs) != len(pchars)
+            or pchars[0][0] != "›" or pchars[1][0] != " "):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
+    if pbgs[0] != color or pbgs[1] != color:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
     end = len(pchars)
     while (end > 2 and pchars[end - 1][0] == " "
            and pbgs[end - 1] == color):
         end -= 1
+    if any(bg != color for bg in pbgs[:end]):
+        return {"kind": "unknown", "safe_to_send": False,
+                "reason": "unverified_screen"}
     rest = pchars[2:end]
     ok, footer_kind = _codex_footer_state(lines, bg_lines, bottom, color)
     if not ok:
@@ -1151,7 +1182,6 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
                 state = _classify_inside_line(lines[idx], agent_kind)
                 if state is not None:
                     return state
-    rest = _rest_after_prompt(lines[prompt_idx], prompt_col, boxed)
     claude_ghost = False
     if claude_box:
         pchars = lines[prompt_idx]
@@ -1160,7 +1190,9 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
                 and pchars[prompt_col + 1][0] == "\xa0"):
             claude_ghost = True
     if claude_ghost:
+        rest = _claude_box_rest(pchars, prompt_col)
         return _classify_claude_box_rest(rest)
+    rest = _rest_after_prompt(lines[prompt_idx], prompt_col, boxed)
     state = _classify_rest(rest, agent_kind, claude_ghost=claude_ghost)
     if agent_kind == "pi" and state.get("safe_to_send"):
         return {"kind": "unknown", "safe_to_send": False,
