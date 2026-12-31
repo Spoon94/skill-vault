@@ -2040,6 +2040,92 @@ class TestPiEditorFooterDispatch(unittest.TestCase):
                     self.assertEqual(case._running_records(), [])
 
 
+    def test_g3_approval_overlay_and_softwrap_at_send(self):
+        def box(pre=(), tail=(), width=64):
+            return "\n".join([*pre, "─" * width, " ", "─" * width,
+                              *tail]) + "\n"
+
+        menu = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"]
+        cases = []
+        for marker in ("Last output", "✓ Done"):
+            for gap in ([], [" "]):
+                cases.append((box(pre=[marker] + menu + gap), 5))
+                cases.append((box(pre=menu + [marker] + gap), 0))
+        cases.extend([
+            (box(pre=menu + [" ", " "]), 0),
+            (box(pre=["  1. Yes", "❯ 2. No"]), 5),
+            (box(tail=["q=1 | state=idle | appro", "val | y=2"], width=24),
+             5),
+            (box(tail=["Do you wa", "nt to proceed?"]), 5),
+            (box(tail=["ap", "pro", "val"]), 5),
+            (box(tail=["q=1 | user", "input | y=2"]), 0),
+            (box(tail=["q=1 | state=idle | appro ", "val | y=2"]), 0),
+            (box(tail=["Do you wa ", "nt to proceed?"]), 8),
+            (box(tail=["appro", "valx"]), 8),
+            (box(tail=["Build 2"]), 8),
+            (box(tail=["Step 1"]), 8),
+            (box(tail=["v2"]), 8),
+            (box(tail=["/quit"]), 8),
+            (box(tail=["mode=on · 1. Start"]), 8),
+            (box(tail=["mode=on · $ 3"]), 8),
+            (box(tail=["mode=on · # 3"]), 8),
+            (box(tail=["device=4 | user input 2x · other"]), 8),
+            (box(tail=["…demo | main | section | pi", "3K/1M ▄4%"]), 8),
+            (box(tail=["⏣ custom-widget v2 ▪ 73"]), 8),
+            (box(tail=["main ↑1↓2 +3 ~1 ✱2"]), 8),
+            (box(tail=["R3K CH75.00% CP1"]), 8),
+            (box(tail=["~/demo"]), 0),
+            (box(tail=["feat/…demo"]), 0),
+            (box(tail=["~/demo (dev)"]), 0),
+            (box(tail=["phase=calm"]), 0),
+            (box(tail=["q:7 unit=秒"]), 0),
+            (box(tail=["⏣ custom-widget v2 | ▪ 73"]), 0),
+            (box(tail=["main | ↑1↓2 +3 ~1 ✱2"]), 0),
+            (box(tail=["R3K | CH75.00% | CP1"]), 0),
+        ])
+        good = box(tail=["…demo | main | demo | pi", "20K/10K | ▄30%"])
+        for idx, (bad, want_rc) in enumerate(cases):
+            for position in ("initial", "final"):
+                with self.subTest(idx=idx, position=position):
+                    if position == "initial":
+                        initial, final = bad, good
+                    else:
+                        initial, final = good, bad
+                    case, rc, out, err, state = self._run_ask(
+                        initial, final)
+                    self.assertEqual(rc, want_rc, (out, err))
+                    self.assertGreaterEqual(state["initial_reads"], 1)
+                    self.assertEqual(
+                        state["final_reads"],
+                        0 if position == "initial" and want_rc else 1)
+                    self.assertEqual(len(case.prompts),
+                                     1 if want_rc == 0 else 0)
+                    self._assert_no_keys(case)
+                    if want_rc:
+                        self.assertEqual(case._running_records(), [])
+
+    def test_blocked_pi_invalid_ansi_at_send(self):
+        bad = "\x1b[1;1H"
+        host = FrontendInputGuardTests("runTest")
+        host.setUp()
+        self.addCleanup(host.doCleanups)
+        self.addCleanup(host.tearDown)
+        rc, payload, out, err, reads = host._ask_meta(
+            [bad], "pi", "blocked")
+        self.assertEqual(rc, 5, (out, err))
+        self.assertEqual(payload.get("error"), "approval_pending")
+        self.assertEqual(host.prompts, [])
+        host2 = FrontendInputGuardTests("runTest")
+        host2.setUp()
+        self.addCleanup(host2.doCleanups)
+        self.addCleanup(host2.tearDown)
+        rc2, payload2, out2, err2, reads2 = host2._ask_meta(
+            [bad], "claude", "blocked")
+        self.assertEqual(rc2, 8, (out2, err2))
+        self.assertEqual(payload2.get("error"), "input_unverified")
+        self.assertEqual(host2.prompts, [])
+
+
 class TestIssue56BPriorPiWork(unittest.TestCase):
     OLD_SID = "a1b2c3d4e5f6"
     OTHER_SID = "b2c3d4e5f6a1"
