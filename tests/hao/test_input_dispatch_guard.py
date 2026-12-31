@@ -3541,3 +3541,1327 @@ class TestIssue56BPriorPiWork(unittest.TestCase):
             self._g3_file_argv(["--strict-ledger"]))
         self.assertEqual(rc_retry, 0, (out_retry, err_retry))
         self.assertEqual(len(case.prompts), 1)
+
+    def test_pi_remote_refusal_preserves_prior(self):
+        profiles = [
+            {"id": "lab-alpha", "label": "Lab-Display-Alpha",
+             "enabled": True},
+            {"id": "lab-beta", "label": "Lab-Display-Beta",
+             "enabled": True},
+        ]
+        initial = self._standard_pi(width=64)
+        bad_finals = (
+            ("draft", 6,
+             self._standard_pi(width=64, interior="draft refusal")),
+            ("approval", 5,
+             initial + "Do you want to proceed? [y/N]\n"),
+            ("geometry", 8,
+             "─" * 63 + "\n \n" + "─" * 64
+             + "\n…demo | main | demo | pi\n"),
+        )
+
+        def make_case(selector, old_machine, mode, width=None):
+            case = self._make_case("pi", width=width)
+            seeded = self._seed_old(case, mode=mode)
+            with self._ledger_env(case):
+                self._g3_ledger().Ledger().write_running(
+                    seeded["sid"], machine=old_machine)
+            orig = case._fake_herdr
+            width_val = width or 100
+
+            def fake(args, machine=None, _orig=orig, _w=width_val,
+                     _case=case):
+                a = list(args)
+                if a[:3] == ["machine", "list", "--json"]:
+                    _case.calls.append((a, machine))
+                    return 0, json.dumps({"result": {
+                        "machines": profiles}}), ""
+                if a[:2] == ["pane", "layout"]:
+                    _case.calls.append((a, machine))
+                    pane = (a[a.index("--pane") + 1]
+                            if "--pane" in a else a[-1])
+                    return 0, json.dumps({"result": {"layout": {
+                        "panes": [{"pane_id": pane,
+                                   "rect": {"width": _w}}]}}}), ""
+                return _orig(a, machine)
+
+            case._fake_herdr = fake
+            return case, seeded
+
+        def assert_remote_untouched(case, seeded, state_files0,
+                                    result_files0, rec_fp0, res_fp0):
+            self.assertEqual(sorted(os.listdir(case.state)),
+                             state_files0)
+            self.assertEqual(self._fingerprint(seeded["record_path"]),
+                             rec_fp0)
+            rec = json.loads(
+                open(seeded["record_path"], encoding="utf-8").read())
+            self.assertEqual(rec.get("status"), "running")
+            self.assertEqual(rec.get("machine"), seeded["machine"])
+            if seeded["result_path"] is not None:
+                self.assertEqual(
+                    self._fingerprint(seeded["result_path"]), res_fp0)
+                results_dir = os.path.dirname(seeded["result_path"])
+                self.assertEqual(sorted(os.listdir(results_dir)),
+                                 result_files0)
+            with self._ledger_env(case):
+                lg = self._g3_ledger().Ledger()
+                hits = [r.get("shortid") for r in lg.running_for(
+                    "w2:p9", "lab-alpha",
+                    machine_match=lambda s: s in (
+                        "lab-alpha", "Lab-Display-Alpha"))]
+                self.assertEqual(hits, [seeded["sid"]])
+
+        selector_old = (
+            ("Lab-Display-Alpha", "lab-alpha"),
+            ("lab-alpha", "lab-alpha"),
+            ("Lab-Display-Alpha", "Lab-Display-Alpha"),
+            ("lab-alpha", "Lab-Display-Alpha"),
+        )
+        for selector, old_machine in selector_old:
+            for mode in ("sentinel", "file"):
+                for name, want_rc, bad_final in bad_finals:
+                    with self.subTest(selector=selector,
+                                      old_machine=old_machine,
+                                      mode=mode, final=name):
+                        case, seeded = make_case(selector, old_machine,
+                                                 mode)
+                        stored = json.loads(open(
+                            seeded["record_path"],
+                            encoding="utf-8").read())
+                        state_files0 = sorted(os.listdir(case.state))
+                        results_dir = (
+                            os.path.dirname(seeded["result_path"])
+                            if seeded["result_path"] else None)
+                        result_files0 = (
+                            sorted(os.listdir(results_dir))
+                            if results_dir else [])
+                        rec_fp0 = self._fingerprint(seeded["record_path"])
+                        res_fp0 = (self._fingerprint(seeded["result_path"])
+                                   if seeded["result_path"] else None)
+                        seeded = dict(seeded, machine=stored.get("machine"))
+                        argv = ["ask", "w2:p9", "ordinary task text",
+                                "--machine", selector, "--mode", mode,
+                                "--json"]
+                        rc, out, err, st = self._run_ask(
+                            case, initial, bad_final, argv)
+                        self.assertEqual(rc, want_rc, (out, err))
+                        self.assertEqual(case.prompts, [])
+                        self.assertEqual(st["final_reads"], 1)
+                        self.assertEqual(st["guard_code"], want_rc)
+                        self._assert_no_keys(case)
+                        assert_remote_untouched(
+                            case, seeded, state_files0, result_files0,
+                            rec_fp0, res_fp0)
+                        self._g3_assert_no_temp(
+                            case, [results_dir] if results_dir else [])
+                        self._g3_assert_locks_free(case)
+        # Initial refusal keeps prior work unchanged with zero final reads.
+        with self.subTest(phase="initial_refusal"):
+            case, seeded = make_case("Lab-Display-Alpha", "lab-alpha",
+                                     "file")
+            stored = json.loads(open(seeded["record_path"],
+                                     encoding="utf-8").read())
+            seeded = dict(seeded, machine=stored.get("machine"))
+            state_files0 = sorted(os.listdir(case.state))
+            results_dir = os.path.dirname(seeded["result_path"])
+            result_files0 = sorted(os.listdir(results_dir))
+            rec_fp0 = self._fingerprint(seeded["record_path"])
+            res_fp0 = self._fingerprint(seeded["result_path"])
+            bad_draft = bad_finals[0][2]
+            rc, out, err, st = self._run_ask(
+                case, bad_draft, initial,
+                ["ask", "w2:p9", "ordinary task text", "--machine",
+                 "Lab-Display-Alpha", "--mode", "file", "--json"])
+            self.assertEqual(rc, 6, (out, err))
+            self.assertEqual(case.prompts, [])
+            self.assertEqual(st["final_reads"], 0)
+            self._assert_no_keys(case)
+            assert_remote_untouched(
+                case, seeded, state_files0, result_files0, rec_fp0,
+                res_fp0)
+            self._g3_assert_no_temp(case, [results_dir])
+            self._g3_assert_locks_free(case)
+        # Final read failure (8, None) keeps prior work unchanged.
+        with self.subTest(phase="read_failure"):
+            case, seeded = make_case("lab-alpha", "Lab-Display-Alpha",
+                                     "file")
+            stored = json.loads(open(seeded["record_path"],
+                                     encoding="utf-8").read())
+            seeded = dict(seeded, machine=stored.get("machine"))
+            state_files0 = sorted(os.listdir(case.state))
+            results_dir = os.path.dirname(seeded["result_path"])
+            result_files0 = sorted(os.listdir(results_dir))
+            rec_fp0 = self._fingerprint(seeded["record_path"])
+            res_fp0 = self._fingerprint(seeded["result_path"])
+            rc, out, err, st = self._run_ask(
+                case, initial, (8, None),
+                ["ask", "w2:p9", "ordinary task text", "--machine",
+                 "lab-alpha", "--mode", "file", "--json"])
+            self.assertEqual(rc, 8, (out, err))
+            self.assertEqual(case.prompts, [])
+            self.assertEqual(st["final_reads"], 1)
+            self._assert_no_keys(case)
+            assert_remote_untouched(
+                case, seeded, state_files0, result_files0, rec_fp0,
+                res_fp0)
+            self._g3_assert_no_temp(case, [results_dir])
+            self._g3_assert_locks_free(case)
+        # Narrow pane auto-selects file mode and still preserves prior work.
+        with self.subTest(phase="narrow_auto_file"):
+            case, seeded = make_case("Lab-Display-Alpha", "lab-alpha",
+                                     "file", width=26)
+            stored = json.loads(open(seeded["record_path"],
+                                     encoding="utf-8").read())
+            seeded = dict(seeded, machine=stored.get("machine"))
+            state_files0 = sorted(os.listdir(case.state))
+            results_dir = os.path.dirname(seeded["result_path"])
+            result_files0 = sorted(os.listdir(results_dir))
+            rec_fp0 = self._fingerprint(seeded["record_path"])
+            res_fp0 = self._fingerprint(seeded["result_path"])
+            rc, out, err, st = self._run_ask(
+                case, initial, bad_finals[0][2],
+                ["ask", "w2:p9", "ordinary task text", "--machine",
+                 "Lab-Display-Alpha", "--json"])
+            self.assertEqual(rc, 6, (out, err))
+            self.assertEqual(case.prompts, [])
+            self.assertEqual(st["final_reads"], 1)
+            self._assert_no_keys(case)
+            assert_remote_untouched(
+                case, seeded, state_files0, result_files0, rec_fp0,
+                res_fp0)
+            self._g3_assert_no_temp(case, [results_dir])
+            self._g3_assert_locks_free(case)
+
+    def test_pi_remote_replace_and_result_isolation(self):
+        import hashlib
+        profiles = [
+            {"id": "lab-alpha", "label": "Lab-Display-Alpha",
+             "enabled": True},
+            {"id": "lab-beta", "label": "Lab-Display-Beta",
+             "enabled": True},
+        ]
+        initial = self._standard_pi(width=64)
+
+        def k_for(machine, pane="w2:p9"):
+            raw = json.dumps([machine, pane], ensure_ascii=True,
+                             separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(raw).hexdigest()
+
+        def read_json(path):
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+
+        def attach_fake(case, prompt_hook=None, profs=None,
+                        list_reply=None):
+            orig = case._fake_herdr
+            chosen = profiles if profs is None else profs
+
+            def fake(args, machine=None):
+                a = list(args)
+                if a[:3] == ["machine", "list", "--json"]:
+                    case.calls.append((a, machine))
+                    if list_reply is not None:
+                        return list_reply
+                    return 0, json.dumps({"result": {
+                        "machines": chosen}}), ""
+                if a[:2] == ["agent", "prompt"] and prompt_hook:
+                    prompt_hook(case, a, machine)
+                return orig(a, machine)
+
+            case._fake_herdr = fake
+
+        def seed_record(case, sid, machine, mode, result_path=None,
+                        body="OLD-RESULT-CANARY"):
+            if mode == "file" and result_path is None:
+                seeded = self._seed_old(case, sid=sid, mode="file",
+                                        body=body)
+            else:
+                seeded = self._seed_old(case, sid=sid, mode="sentinel")
+                if mode == "file":
+                    os.makedirs(os.path.dirname(result_path),
+                                exist_ok=True)
+                    with open(result_path, "w", encoding="utf-8") as fh:
+                        fh.write(body)
+                fields = {"mode": mode}
+                if result_path is not None:
+                    fields["result_path"] = result_path
+                if machine is not None:
+                    fields["machine"] = machine
+                with self._ledger_env(case):
+                    self._g3_ledger().Ledger().write_running(
+                        sid, **fields)
+                seeded["result_path"] = result_path
+            if machine is not None and (mode == "file"
+                                        and result_path is None):
+                with self._ledger_env(case):
+                    self._g3_ledger().Ledger().write_running(
+                        sid, machine=machine)
+            return seeded
+
+        def capture(case, paths):
+            state_files = sorted(os.listdir(case.state))
+            fps = {}
+            for path in paths:
+                if path and os.path.exists(path):
+                    fps[path] = self._fingerprint(path)
+            return state_files, fps
+
+        def assert_capture(case, cap, seeded_list, result_dir=None,
+                           result_files=None):
+            state_files, fps = cap
+            for path, fp in fps.items():
+                self.assertTrue(os.path.exists(path), path)
+                self.assertEqual(self._fingerprint(path), fp, path)
+            for seeded in seeded_list:
+                rec = read_json(seeded["record_path"])
+                self.assertEqual(rec.get("status"), "running",
+                                 seeded["sid"])
+            self.assertEqual(sorted(os.listdir(case.state)), state_files)
+            if result_dir is not None:
+                self.assertEqual(sorted(os.listdir(result_dir)),
+                                 result_files)
+
+        # (a) same pane: local + two remote machines; A legacy path upgraded.
+        case = self._make_case("pi")
+        seeded_local = self._seed_old(case, sid="111111111111",
+                                      target="w2:p9", mode="sentinel")
+        seeded_a = seed_record(case, self.OLD_SID,
+                               "Lab-Display-Alpha", "file",
+                               body="OLD-A-RESULT")
+        results_dir = os.path.dirname(seeded_a["result_path"])
+        iso_b = os.path.join(
+            results_dir, "remote@%s@%s.md" % (k_for("lab-beta"),
+                                              self.OTHER_SID))
+        seeded_b = seed_record(case, self.OTHER_SID,
+                               "Lab-Display-Beta", "file",
+                               result_path=iso_b, body="OLD-B-RESULT")
+        snap = capture(case, [
+            seeded_local["record_path"],
+            seeded_local["record_path"] + ".lock",
+            seeded_a["record_path"], seeded_a["record_path"] + ".lock",
+            seeded_a["result_path"], iso_b,
+            seeded_b["record_path"], seeded_b["record_path"] + ".lock"])
+        b_rec_fp = self._fingerprint(seeded_b["record_path"])
+        b_lock_fp = self._fingerprint(seeded_b["record_path"] + ".lock")
+        b_res_fp = self._fingerprint(iso_b)
+        local_fp = self._fingerprint(seeded_local["record_path"])
+        prompt_seen = {}
+
+        def prompt_hook(case_obj, a, machine):
+            recs = {}
+            for fn in os.listdir(case_obj.state):
+                if fn.endswith(".json"):
+                    recs[fn[:-5]] = read_json(
+                        os.path.join(case_obj.state, fn))
+            prompt_seen["recs"] = recs
+            prompt_seen["listing"] = sorted(os.listdir(case_obj.state))
+            prompt_seen["legacy_exists"] = os.path.exists(
+                seeded_a["result_path"])
+            prompt_seen["b_exists"] = os.path.exists(iso_b)
+            prompt_seen["prompt_machine"] = machine
+            case_obj.agent_status = "working"
+
+        attach_fake(case, prompt_hook=prompt_hook)
+        rc, out, err, st = self._run_ask(
+            case, initial, initial,
+            ["ask", "w2:p9", "ordinary task text", "--machine",
+             "Lab-Display-Alpha", "--mode", "file", "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(len(case.prompts), 1)
+        self.assertEqual(st["final_reads"], 1)
+        data = json.loads(out)
+        new_sid = data["shortid"]
+        new_path = data.get("result_path")
+        expected_new = os.path.join(
+            results_dir, "remote@%s@%s.md" % (k_for("lab-alpha"),
+                                              new_sid))
+        self.assertEqual(new_path, expected_new)
+        self.assertTrue(prompt_seen["prompt_machine"] == "lab-alpha")
+        self.assertIs(prompt_seen["legacy_exists"], False)
+        self.assertIs(prompt_seen["b_exists"], True)
+        seen_recs = prompt_seen["recs"]
+        self.assertEqual(seen_recs[seeded_a["sid"]].get("status"),
+                         "cancelled")
+        self.assertEqual(seen_recs[seeded_a["sid"]].get("superseded_by"),
+                         new_sid)
+        self.assertEqual(seen_recs[seeded_a["sid"]].get("machine"),
+                         "Lab-Display-Alpha")
+        self.assertNotIn("result_path", seen_recs[seeded_a["sid"]])
+        self.assertEqual(seen_recs[new_sid].get("status"), "running")
+        self.assertEqual(seen_recs[new_sid].get("machine"), "lab-alpha")
+        self.assertEqual(seen_recs[new_sid].get("result_path"),
+                         expected_new)
+        self.assertEqual(seen_recs[seeded_b["sid"]].get("status"),
+                         "running")
+        self.assertEqual(seen_recs[seeded_local["sid"]].get("status"),
+                         "running")
+        self.assertFalse(any("Lab-Display" in name
+                             for name in prompt_seen["listing"]))
+        self.assertEqual(self._fingerprint(seeded_b["record_path"]),
+                         b_rec_fp)
+        self.assertEqual(self._fingerprint(seeded_b["record_path"]
+                                           + ".lock"), b_lock_fp)
+        self.assertEqual(self._fingerprint(iso_b), b_res_fp)
+        self.assertEqual(self._fingerprint(seeded_local["record_path"]),
+                         local_fp)
+        old_a_rec = read_json(seeded_a["record_path"])
+        self.assertNotIn("result_path", old_a_rec)
+        self.assertEqual(old_a_rec.get("status"), "cancelled")
+        self.assertEqual(sorted(os.listdir(results_dir)),
+                         [os.path.basename(iso_b)])
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        # Late old consume and new consume do not delete the other result.
+        with open(expected_new, "w", encoding="utf-8") as fh:
+            fh.write("NEW-A-RESULT")
+        new_res_fp = self._fingerprint(expected_new)
+        with self._ledger_env(case):
+            lg = self._g3_ledger().Ledger()
+            lg.consume(seeded_a["sid"])
+            self.assertTrue(os.path.exists(expected_new))
+            self.assertEqual(self._fingerprint(expected_new),
+                             new_res_fp)
+            self.assertTrue(os.path.exists(iso_b))
+            lg.consume(new_sid)
+            self.assertFalse(os.path.exists(expected_new))
+            self.assertTrue(os.path.exists(iso_b))
+            self.assertEqual(self._fingerprint(iso_b), b_res_fp)
+            self.assertIsNotNone(lg.get(seeded_b["sid"]))
+            self.assertIsNotNone(lg.get(seeded_local["sid"]))
+
+        # (b) isolated old path is also withdrawn on remote replacement.
+        case_iso = self._make_case("pi")
+        results_dir_iso = os.path.join(os.path.dirname(case_iso.state),
+                                       "results")
+        old_iso_a = os.path.join(
+            results_dir_iso,
+            "remote@%s@%s.md" % (k_for("lab-alpha"), self.OLD_SID))
+        seeded_iso = seed_record(case_iso, self.OLD_SID, "lab-alpha",
+                                 "file", result_path=old_iso_a,
+                                 body="OLD-ISO-A")
+
+        def working_hook(case_obj, a, machine):
+            case_obj.agent_status = "working"
+
+        attach_fake(case_iso, prompt_hook=working_hook)
+        rc_iso, out_iso, err_iso, _st_iso = self._run_ask(
+            case_iso, initial, initial,
+            ["ask", "w2:p9", "ordinary task text", "--machine",
+             "lab-alpha", "--mode", "file", "--json"])
+        self.assertEqual(rc_iso, 0, (out_iso, err_iso))
+        data_iso = json.loads(out_iso)
+        self.assertFalse(os.path.exists(old_iso_a))
+        self.assertEqual(
+            data_iso["result_path"],
+            os.path.join(os.path.dirname(old_iso_a),
+                         "remote@%s@%s.md" % (k_for("lab-alpha"),
+                                              data_iso["shortid"])))
+        self.assertNotIn("result_path",
+                         read_json(seeded_iso["record_path"]))
+
+        # (c) shared legacy old path conflicts defer until commit.
+        case_sh = self._make_case("pi")
+        s1 = seed_record(case_sh, self.OLD_SID, "Lab-Display-Alpha",
+                         "file", body="SHARED-OLD")
+        s2 = seed_record(case_sh, self.OTHER_SID, "lab-alpha", "file",
+                         body="SHARED-OLD")
+        res_dir_sh = os.path.dirname(s1["result_path"])
+        snap_sh = capture(case_sh, [
+            s1["record_path"], s1["record_path"] + ".lock",
+            s2["record_path"], s2["record_path"] + ".lock",
+            s1["result_path"]])
+        result_files_sh = sorted(os.listdir(res_dir_sh))
+        attach_fake(case_sh)
+        for name, final, want_rc, marker in (
+                ("draft", self._standard_pi(width=64,
+                                           interior="draft conflict"), 6,
+                 "input_not_empty"),
+                ("approval", initial
+                 + "Do you want to proceed? [y/N]\n", 5,
+                 "approval_pending"),
+                ("geometry", "─" * 63 + "\n \n" + "─" * 64
+                 + "\n…demo | main | demo | pi\n", 8,
+                 "input_unverified"),
+                ("legal", initial, 6, "target busy")):
+            with self.subTest(conflict=name):
+                rc_sh, out_sh, err_sh, st_sh = self._run_ask(
+                    case_sh, initial, final,
+                    ["ask", "w2:p9", "ordinary task text", "--machine",
+                     "lab-alpha", "--mode", "file", "--json"])
+                self.assertEqual(rc_sh, want_rc, (out_sh, err_sh))
+                self.assertEqual(len(case_sh.prompts), 0)
+                self.assertEqual(st_sh["final_reads"], 1)
+                self.assertIn(marker, out_sh + err_sh)
+                self._assert_no_keys(case_sh)
+                assert_capture(case_sh, snap_sh, [s1, s2], res_dir_sh,
+                               result_files_sh)
+                self._g3_assert_no_temp(case_sh, [res_dir_sh])
+                self._g3_assert_locks_free(case_sh)
+
+        # (d) unclaimed done reference to the old result path conflicts.
+        case_done = self._make_case("pi")
+        s_old = seed_record(case_done, self.OLD_SID, "lab-alpha",
+                            "file", body="DONE-REF-OLD")
+        res_dir_done = os.path.dirname(s_old["result_path"])
+        with self._ledger_env(case_done):
+            self._g3_ledger().Ledger().write_done(
+                self.OTHER_SID, target="w2:p9", machine="lab-beta",
+                result_path=s_old["result_path"])
+        snap_done = capture(case_done, [
+            s_old["record_path"], s_old["record_path"] + ".lock",
+            s_old["result_path"],
+            os.path.join(case_done.state, self.OTHER_SID + ".json"),
+            os.path.join(case_done.state, self.OTHER_SID + ".json.lock")])
+        result_files_done = sorted(os.listdir(res_dir_done))
+        attach_fake(case_done)
+        rc_d, out_d, err_d, st_d = self._run_ask(
+            case_done, initial, initial,
+            ["ask", "w2:p9", "ordinary task text", "--machine",
+             "lab-alpha", "--mode", "file", "--json"])
+        self.assertEqual(rc_d, 6, (out_d, err_d))
+        self.assertEqual(len(case_done.prompts), 0)
+        self.assertEqual(st_d["final_reads"], 1)
+        assert_capture(case_done, snap_done, [s_old], res_dir_done,
+                       result_files_done)
+        done_rec = read_json(os.path.join(case_done.state,
+                                          self.OTHER_SID + ".json"))
+        self.assertEqual(done_rec.get("status"), "done")
+        self._g3_assert_no_temp(case_done, [res_dir_done])
+        self._g3_assert_locks_free(case_done)
+
+        # (e) ambiguous alias, missing/malformed list, unknown selector: 8/0.
+        def invalid_selector_case(profs, list_reply, selector):
+            case_x = self._make_case("pi")
+            seeded_x = seed_record(case_x, self.OLD_SID, "lab-alpha",
+                                   "file", body="KEEP-X")
+            res_dir_x = os.path.dirname(seeded_x["result_path"])
+            snap_x = capture(case_x, [
+                seeded_x["record_path"],
+                seeded_x["record_path"] + ".lock",
+                seeded_x["result_path"]])
+            result_files_x = sorted(os.listdir(res_dir_x))
+            attach_fake(case_x, profs=profs, list_reply=list_reply)
+            rc_x, out_x, err_x, st_x = self._run_ask(
+                case_x, initial, initial,
+                ["ask", "w2:p9", "ordinary task text", "--machine",
+                 selector, "--mode", "file", "--json"])
+            self.assertEqual(rc_x, 8, (out_x, err_x))
+            self.assertEqual(len(case_x.prompts), 0)
+            self._assert_no_keys(case_x)
+            assert_capture(case_x, snap_x, [seeded_x], res_dir_x,
+                           result_files_x)
+            self._g3_assert_no_temp(case_x, [res_dir_x])
+            self._g3_assert_locks_free(case_x)
+
+        dupe_profiles = [
+            {"id": "lab-alpha", "label": "Lab-Dupe", "enabled": True},
+            {"id": "lab-gamma", "label": "Lab-Dupe", "enabled": True},
+        ]
+        with self.subTest(selector_case="ambiguous"):
+            invalid_selector_case(dupe_profiles, None, "Lab-Dupe")
+        with self.subTest(selector_case="missing_list"):
+            invalid_selector_case(
+                profiles, (8, "", "herdr unavailable"), "lab-alpha")
+        with self.subTest(selector_case="malformed_list"):
+            invalid_selector_case(
+                profiles, (0, '{"result":{"machines":"bad"}}', ""),
+                "lab-alpha")
+        with self.subTest(selector_case="unknown_selector"):
+            invalid_selector_case(profiles, None, "lab-unknown")
+
+        # (f) old completion before lock and result fingerprint change.
+        case_fin = self._make_case("pi")
+        s_fin = seed_record(case_fin, self.OLD_SID, "lab-alpha", "file",
+                            body="FINISHED-OLD")
+        res_dir_fin = os.path.dirname(s_fin["result_path"])
+        ledger_mod = self._g3_ledger()
+        orig_rf = ledger_mod.Ledger.running_for
+        fired = {"done": False}
+
+        def done_hook(self_led, *a, **k):
+            res = orig_rf(self_led, *a, **k)
+            if not fired["done"] and a and a[0] == "w2:p9":
+                fired["done"] = True
+                ledger_mod.Ledger().write_done(
+                    self.OLD_SID, result_path=s_fin["result_path"])
+            return res
+
+        attach_fake(case_fin)
+        with mock.patch.object(ledger_mod.Ledger, "running_for",
+                               done_hook):
+            rc_f, out_f, err_f, st_f = self._run_ask(
+                case_fin, initial, initial,
+                ["ask", "w2:p9", "ordinary task text", "--machine",
+                 "lab-alpha", "--mode", "file", "--json"])
+        self.assertTrue(fired["done"])
+        self.assertEqual(rc_f, 6, (out_f, err_f))
+        self.assertEqual(len(case_fin.prompts), 0)
+        self.assertEqual(st_f["final_reads"], 0)
+        self.assertEqual(read_json(s_fin["record_path"]).get("status"),
+                         "done")
+        self.assertTrue(os.path.exists(s_fin["result_path"]))
+        self.assertEqual(sorted(os.listdir(res_dir_fin)),
+                         [os.path.basename(s_fin["result_path"])])
+        self._g3_assert_no_temp(case_fin, [res_dir_fin])
+        self._g3_assert_locks_free(case_fin)
+
+        case_fp = self._make_case("pi")
+        s_fp = seed_record(case_fp, self.OLD_SID, "lab-alpha", "file",
+                           body="ORIGINAL-FP")
+        res_dir_fp = os.path.dirname(s_fp["result_path"])
+        rec_fp_before = self._fingerprint(s_fp["record_path"])
+
+        def replace_during_final():
+            with open(s_fp["result_path"], "w", encoding="utf-8") as fh:
+                fh.write("REPLACED-IN-FINAL-READ")
+
+        attach_fake(case_fp)
+        rc_p, out_p, err_p, st_p = self._g3_run_with(
+            case_fp, initial, initial,
+            argv=["ask", "w2:p9", "ordinary task text", "--machine",
+                  "lab-alpha", "--mode", "file", "--json"],
+            on_final=replace_during_final)
+        self.assertEqual(rc_p, 6, (out_p, err_p))
+        self.assertEqual(len(case_fp.prompts), 0)
+        self.assertEqual(st_p["final_reads"], 1)
+        self.assertEqual(self._fingerprint(s_fp["record_path"]),
+                         rec_fp_before)
+        with open(s_fp["result_path"], encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "REPLACED-IN-FINAL-READ")
+        self.assertEqual(sorted(os.listdir(res_dir_fp)),
+                         [os.path.basename(s_fp["result_path"])])
+        self._g3_assert_no_temp(case_fp, [res_dir_fp])
+        self._g3_assert_locks_free(case_fp)
+
+        # (g) clean protects new-namespace running/done, removes orphans.
+        case_cl = self._make_case("pi")
+        res_dir_cl = os.path.join(os.path.dirname(case_cl.state),
+                                  "results")
+        os.makedirs(res_dir_cl, mode=0o700, exist_ok=True)
+        key_cl = k_for("lab-alpha")
+        done_sid = "abcdef123456"
+        run_sid = "bcdef123456a"
+        orphan_sid = "cdef123456ab"
+        rp_done = os.path.join(
+            res_dir_cl, "remote@%s@%s.md" % (key_cl, done_sid))
+        rp_run = os.path.join(
+            res_dir_cl, "remote@%s@%s.md" % (key_cl, run_sid))
+        rp_orphan = os.path.join(
+            res_dir_cl, "remote@%s@%s.md" % (key_cl, orphan_sid))
+        rp_old_orphan = os.path.join(res_dir_cl, "w2_p1.md")
+        for path, text in ((rp_done, "KEEP-DONE"),
+                           (rp_run, "KEEP-RUN"),
+                           (rp_orphan, "ORPHAN-NEW"),
+                           (rp_old_orphan, "ORPHAN-OLD")):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        with self._ledger_env(case_cl):
+            lg = self._g3_ledger().Ledger()
+            lg.write_done(done_sid, target="w2:p9",
+                          result_path=rp_done)
+            lg.write_running(run_sid, target="w2:p9",
+                             machine="lab-alpha", mode="file",
+                             result_path=rp_run)
+            dry = hao._clean_results(dry_run=True)
+            self.assertGreaterEqual(dry, 2)
+            self.assertTrue(os.path.exists(rp_done))
+            self.assertTrue(os.path.exists(rp_run))
+            self.assertTrue(os.path.exists(rp_orphan))
+            removed = hao._clean_results()
+            self.assertGreaterEqual(removed, 2)
+        for path, text in ((rp_done, "KEEP-DONE"),
+                           (rp_run, "KEEP-RUN")):
+            self.assertTrue(os.path.exists(path))
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), text)
+        self.assertFalse(os.path.exists(rp_orphan))
+        self.assertFalse(os.path.exists(rp_old_orphan))
+
+    def test_pi_remote_lock_identity(self):
+        import hashlib
+        profiles = [
+            {"id": "lab-alpha", "label": "Lab-Display-Alpha",
+             "enabled": True},
+            {"id": "lab-beta", "label": "Lab-Display-Beta",
+             "enabled": True},
+        ]
+        initial = self._standard_pi(width=64)
+
+        def k_for(machine, pane="w2:p9"):
+            raw = json.dumps([machine, pane], ensure_ascii=True,
+                             separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(raw).hexdigest()
+
+        case = self._make_case("pi")
+        seeded = self._seed_old(case)
+        with self._ledger_env(case):
+            self._g3_ledger().Ledger().write_running(
+                seeded["sid"], machine="Lab-Display-Alpha")
+        state_files0 = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files0 = sorted(os.listdir(results_dir))
+        rec_fp0 = self._fingerprint(seeded["record_path"])
+        res_fp0 = self._fingerprint(seeded["result_path"])
+        k_a = k_for("lab-alpha")
+        k_b = k_for("lab-beta")
+        ph_a = os.path.join(case.state, ".pi-remote-%s.lock" % k_a)
+        ph_b = os.path.join(case.state, ".pi-remote-%s.lock" % k_b)
+        self.assertNotIn("Lab-Display", ph_a)
+        self.assertNotIn("lab-alpha", ph_a)
+        ph_fd = os.open(ph_a, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                        | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.fchmod(ph_fd, 0o600)
+        fcntl.flock(ph_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        prompt_seen = {}
+        orig = case._fake_herdr
+
+        def fake(args, machine=None):
+            a = list(args)
+            if a[:3] == ["machine", "list", "--json"]:
+                case.calls.append((a, machine))
+                return 0, json.dumps({"result": {
+                    "machines": profiles}}), ""
+            if a[:2] == ["agent", "prompt"]:
+                prompt_seen["listing"] = sorted(os.listdir(case.state))
+                prompt_seen["machine"] = machine
+                case.agent_status = "working"
+            return orig(a, machine)
+
+        case._fake_herdr = fake
+        try:
+            for selector in ("Lab-Display-Alpha", "lab-alpha"):
+                with self.subTest(held_busy=selector):
+                    rc, out, err, st = self._run_ask(
+                        case, initial, initial,
+                        ["ask", "w2:p9", "ordinary task text",
+                         "--machine", selector, "--mode", "file",
+                         "--json"])
+                    self.assertEqual(rc, 6, (out, err))
+                    self.assertEqual(len(case.prompts), 0)
+                    self.assertEqual(st["initial_reads"], 1)
+                    self.assertEqual(st["final_reads"], 0)
+                    self._assert_no_keys(case)
+                    self.assertEqual(sorted(os.listdir(case.state)),
+                                     sorted(state_files0
+                                            + [os.path.basename(ph_a)]))
+                    self.assertEqual(self._fingerprint(seeded["record_path"]),
+                                     rec_fp0)
+                    self.assertEqual(self._fingerprint(seeded["result_path"]),
+                                     res_fp0)
+                    self.assertEqual(sorted(os.listdir(results_dir)),
+                                     result_files0)
+                    hidden = [n for n in os.listdir(case.state)
+                              if n.startswith(".pi-")]
+                    self.assertEqual(hidden, [os.path.basename(ph_a)])
+            case.agent_status = "idle"
+            with self.subTest(machine_b_independent=True):
+                rc_b, out_b, err_b, st_b = self._run_ask(
+                    case, initial, initial,
+                    ["ask", "w2:p9", "ordinary task text", "--machine",
+                     "Lab-Display-Beta", "--mode", "file", "--json"])
+                self.assertEqual(rc_b, 0, (out_b, err_b))
+                self.assertEqual(len(case.prompts), 1)
+                self.assertEqual(st_b["final_reads"], 1)
+                self.assertEqual(prompt_seen.get("machine"), "lab-beta")
+                data_b = json.loads(out_b)
+                new_b = data_b["shortid"]
+                self.assertEqual(
+                    data_b["result_path"],
+                    os.path.join(results_dir,
+                                 "remote@%s@%s.md" % (k_b, new_b)))
+                self.assertEqual(self._fingerprint(seeded["record_path"]),
+                                 rec_fp0)
+                self.assertEqual(self._fingerprint(seeded["result_path"]),
+                                 res_fp0)
+                self.assertEqual(sorted(os.listdir(results_dir)),
+                                 result_files0)
+                self.assertIn(os.path.basename(ph_a),
+                              prompt_seen["listing"])
+                self.assertIn(".pi-remote-%s.lock" % k_b,
+                              prompt_seen["listing"])
+                self.assertTrue(all("Lab-Display" not in n
+                                    for n in prompt_seen["listing"]))
+                self.assertTrue(os.path.exists(ph_a))
+                self.assertFalse(os.path.exists(ph_b))
+                rc_b2 = json.loads(
+                    open(os.path.join(case.state, new_b + ".json"),
+                         encoding="utf-8").read())
+                self.assertEqual(rc_b2.get("machine"), "lab-beta")
+                self.assertEqual(rc_b2.get("result_path"),
+                                 data_b["result_path"])
+            case.agent_status = "idle"
+            with self.subTest(local_other_pane=True):
+                rc_l, out_l, err_l, st_l = self._run_ask(
+                    case, initial, initial,
+                    ["ask", "w2:p1", "ordinary task text", "--mode",
+                     "file", "--json"])
+                self.assertEqual(rc_l, 0, (out_l, err_l))
+                self.assertEqual(len(case.prompts), 2)
+                self.assertEqual(st_l["final_reads"], 1)
+                self.assertEqual(prompt_seen.get("machine"), None)
+                self.assertTrue(os.path.exists(ph_a))
+            case.agent_status = "idle"
+            with self.subTest(remote_other_pane=True):
+                rc_o, out_o, err_o, st_o = self._run_ask(
+                    case, initial, initial,
+                    ["ask", "w2:p1", "ordinary task text", "--machine",
+                     "lab-alpha", "--mode", "sentinel", "--json"])
+                self.assertEqual(rc_o, 0, (out_o, err_o))
+                self.assertEqual(len(case.prompts), 3)
+                self.assertEqual(st_o["final_reads"], 1)
+                self.assertEqual(prompt_seen.get("machine"), "lab-alpha")
+                self.assertTrue(os.path.exists(ph_a))
+                self.assertEqual(os.stat(ph_a).st_size, 0)
+        finally:
+            fcntl.flock(ph_fd, fcntl.LOCK_UN)
+            os.close(ph_fd)
+            try:
+                os.unlink(ph_a)
+            except OSError:
+                pass
+
+    def test_pi_prepare_interrupt_and_retry(self):
+        import subprocess
+        child_src = r'''
+import json, os, signal, sys
+import test_input_dispatch_guard as M
+hao = M.hao
+ledger_mod = hao._load_module("hao_ledger", "ledger.py")
+mode = sys.argv[1]
+log_path = sys.argv[2]
+empty = M._PANE.pi_box_text([], width=64)
+counts = {"reads": 0, "prompts": 0}
+def log(line):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+def fake_herdr(args, machine=None):
+    a = list(args)
+    if a[:2] == ["pane", "get"]:
+        return 0, json.dumps({"result": {"pane": {
+            "pane_id": a[2], "label": "", "workspace_id": "w2"}}}), ""
+    if a[:2] == ["agent", "get"]:
+        return 0, json.dumps({"result": {"agent": {
+            "agent": "pi", "agent_status": "idle",
+            "state_change_seq": 1}}}), ""
+    if a[:2] == ["agent", "prompt"]:
+        counts["prompts"] += 1
+        log("prompt")
+        return 0, "{}", ""
+    return 0, "{}", ""
+hao.run_herdr = fake_herdr
+def read_snapshot(pane, machine=None):
+    counts["reads"] += 1
+    log("read %d" % counts["reads"])
+    if mode == "sigint_final" and counts["reads"] == 2:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        os.kill(os.getpid(), signal.SIGINT)
+    return 0, empty
+hao._read_input_snapshot = read_snapshot
+stage_modes = ("sigint_stage", "keyboard_stage", "systemexit_stage",
+               "sigint_stage_secondary", "systemexit_stage_secondary")
+if mode in stage_modes:
+    real_stage = ledger_mod._stage_pi_json
+    state = {"n": 0}
+    if mode.endswith("_secondary"):
+        orig_release = ledger_mod._PiDispatchTransaction._release_record_locks
+        def release_wrap(self_tx, keep_created):
+            orig_release(self_tx, keep_created)
+            raise RuntimeError("secondary cleanup failure")
+        ledger_mod._PiDispatchTransaction._release_record_locks = release_wrap
+    def stage_wrap(*a, **k):
+        state["n"] += 1
+        if state["n"] == 1:
+            if mode in ("sigint_stage", "sigint_stage_secondary"):
+                signal.signal(signal.SIGINT, signal.default_int_handler)
+                os.kill(os.getpid(), signal.SIGINT)
+            elif mode == "keyboard_stage":
+                raise KeyboardInterrupt()
+            elif mode in ("systemexit_stage",
+                          "systemexit_stage_secondary"):
+                raise SystemExit(23)
+        return real_stage(*a, **k)
+    ledger_mod._stage_pi_json = stage_wrap
+rc = hao.main(["ask", "w2:p9", "ordinary task text", "--mode", "file",
+               "--strict-ledger", "--json"])
+sys.exit(rc)
+'''
+        base_case = self._make_case("pi")
+        env = {k: v for k, v in base_case.env.items() if v is not None}
+        env["PATH"] = "/usr/bin:/bin"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["XDG_STATE_HOME"] = os.path.join(base_case.tmp.name, "xdg")
+        self.addCleanup(base_case.doCleanups)
+        self.addCleanup(base_case.tearDown)
+
+        def run_child(mode, log_path):
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-c", child_src, mode, log_path],
+                cwd=HERE, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True)
+            try:
+                out, err = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                self.fail("child timeout: " + mode)
+            return proc.returncode, out, err
+
+        def log_lines(path):
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as fh:
+                return [ln.strip() for ln in fh if ln.strip()]
+
+        def make_state_case():
+            case = FrontendInputGuardTests("runTest")
+            case.setUp()
+            self.addCleanup(case.doCleanups)
+            self.addCleanup(case.tearDown)
+            case.agent_kind = "pi"
+            case.agent_status = "idle"
+            saved = {k: os.environ.get(k) for k in env}
+            for k, v in env.items():
+                os.environ[k] = v
+            try:
+                seeded = self._seed_old(case)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            return case, seeded
+
+        def prepare_retry_env(case):
+            env["HAO_STATE_DIR"] = case.state
+            env["HAO_TRUST_DIR"] = case.trust
+            env["HOME"] = case.tmp.name
+            env["TMPDIR"] = case.tmp.name
+
+        cases = (
+            ("sigint_stage", -2),
+            ("keyboard_stage", -2),
+            ("systemexit_stage", 23),
+            ("sigint_stage_secondary", -2),
+            ("systemexit_stage_secondary", 23),
+            ("sigint_final", -2),
+        )
+        for mode, want_exit in cases:
+            with self.subTest(mode=mode):
+                case, seeded = make_state_case()
+                prepare_retry_env(case)
+                state_files0 = sorted(os.listdir(case.state))
+                results_dir = os.path.dirname(seeded["result_path"])
+                result_files0 = sorted(os.listdir(results_dir))
+                rec_fp0 = self._fingerprint(seeded["record_path"])
+                res_fp0 = self._fingerprint(seeded["result_path"])
+                log_path = os.path.join(case.tmp.name, "child.log")
+                rc, out, err = run_child(mode, log_path)
+                lines = log_lines(log_path)
+                self.assertEqual(rc, want_exit, (out, err))
+                self.assertFalse([ln for ln in lines
+                                  if ln.startswith("prompt")])
+                if mode == "sigint_final":
+                    self.assertGreaterEqual(len(lines), 2)
+                if mode.endswith("_secondary"):
+                    self.assertNotIn("secondary cleanup failure", err)
+                self._assert_untouched(
+                    case, seeded, state_files0, result_files0,
+                    rec_fp0, res_fp0)
+                self._g3_assert_no_temp(case, [results_dir])
+                self._g3_assert_locks_free(case)
+                retry_log = os.path.join(case.tmp.name, "retry.log")
+                rc2, out2, err2 = run_child("normal", retry_log)
+                lines2 = log_lines(retry_log)
+                self.assertEqual(rc2, 0, (out2, err2))
+                self.assertEqual(
+                    len([ln for ln in lines2 if ln.startswith("prompt")]),
+                    1)
+                self.assertEqual(len(case._running_records()), 1)
+                self.assertFalse(os.path.exists(seeded["result_path"]))
+                self._g3_assert_no_temp(case, [results_dir])
+                self._g3_assert_locks_free(case)
+
+    def test_pi_live_holder_and_exit_recovery(self):
+        import hashlib
+        import select
+        import signal
+        import subprocess
+        child_src = r'''
+import json, os, sys
+import test_input_dispatch_guard as M
+hao = M.hao
+ledger_mod = hao._load_module("hao_ledger", "ledger.py")
+mode = sys.argv[1]
+log_path = sys.argv[2]
+ready_w = int(sys.argv[3])
+release_r = int(sys.argv[4])
+selector = sys.argv[5]
+mode_arg = sys.argv[6]
+empty = M._PANE.pi_box_text([], width=64)
+draft = M._PANE.pi_box_text([], width=64, interior="draft")
+profiles = [
+    {"id": "lab-alpha", "label": "Lab-Display-Alpha", "enabled": True},
+    {"id": "lab-beta", "label": "Lab-Display-Beta", "enabled": True},
+]
+counts = {"reads": 0}
+def log(line):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+def fake_herdr(args, machine=None):
+    a = list(args)
+    if a[:3] == ["machine", "list", "--json"]:
+        return 0, json.dumps({"result": {"machines": profiles}}), ""
+    if a[:2] == ["pane", "get"]:
+        return 0, json.dumps({"result": {"pane": {
+            "pane_id": a[2], "label": "", "workspace_id": "w2"}}}), ""
+    if a[:2] == ["agent", "get"]:
+        return 0, json.dumps({"result": {"agent": {
+            "agent": "pi", "agent_status": "idle",
+            "state_change_seq": 1}}}), ""
+    if a[:2] == ["agent", "prompt"]:
+        log("prompt")
+        return 0, "{}", ""
+    return 0, "{}", ""
+hao.run_herdr = fake_herdr
+def read_snapshot(pane, machine=None):
+    counts["reads"] += 1
+    log("read %d" % counts["reads"])
+    if mode == "holder" and counts["reads"] >= 2:
+        return 0, draft
+    return 0, empty
+hao._read_input_snapshot = read_snapshot
+if mode == "holder":
+    real_stage = ledger_mod._stage_pi_json
+    state = {"n": 0}
+    def stage_wrap(*a, **k):
+        state["n"] += 1
+        if state["n"] == 1:
+            os.write(ready_w, b"R")
+            os.read(release_r, 1)
+        return real_stage(*a, **k)
+    ledger_mod._stage_pi_json = stage_wrap
+rc = hao.main(["ask", "w2:p9", "ordinary task text", "--machine",
+               selector, "--mode", mode_arg, "--strict-ledger",
+               "--json"])
+sys.exit(rc)
+'''
+        profiles = [
+            {"id": "lab-alpha", "label": "Lab-Display-Alpha",
+             "enabled": True},
+            {"id": "lab-beta", "label": "Lab-Display-Beta",
+             "enabled": True},
+        ]
+
+        def k_for(machine, pane="w2:p9"):
+            raw = json.dumps([machine, pane], ensure_ascii=True,
+                             separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(raw).hexdigest()
+
+        def env_for(case):
+            e = {k: v for k, v in case.env.items() if v is not None}
+            e["PATH"] = "/usr/bin:/bin"
+            e["PYTHONDONTWRITEBYTECODE"] = "1"
+            e["XDG_STATE_HOME"] = os.path.join(case.tmp.name, "xdg")
+            return e
+
+        def make_remote_case():
+            case = self._make_case("pi")
+            seeded = self._seed_old(case)
+            with self._ledger_env(case):
+                self._g3_ledger().Ledger().write_running(
+                    seeded["sid"], machine="Lab-Display-Alpha")
+            return case, seeded
+
+        def log_lines(path):
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as fh:
+                return [ln.strip() for ln in fh if ln.strip()]
+
+        def spawn_holder(env, log_path, selector="lab-alpha"):
+            ready_r, ready_w = os.pipe()
+            release_r, release_w = os.pipe()
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-c", child_src, "holder",
+                 log_path, str(ready_w), str(release_r), selector,
+                 "file"],
+                cwd=HERE, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True,
+                pass_fds=(ready_w, release_r))
+            os.close(ready_w)
+            os.close(release_r)
+            return proc, ready_r, release_w
+
+        def spawn_oneshot(env, log_path, selector):
+            return subprocess.Popen(
+                [sys.executable, "-B", "-c", child_src, "oneshot",
+                 log_path, "-1", "-1", selector, "file"],
+                cwd=HERE, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True)
+
+        def finish(proc, timeout=30):
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                self.fail("child timeout")
+            return proc.returncode, out, err
+
+        def wait_ready(fd, timeout=20):
+            if fd is None or fd < 0:
+                return False
+            end = time.monotonic() + timeout
+            data = b""
+            while b"R" not in data:
+                rem = end - time.monotonic()
+                if rem <= 0:
+                    return False
+                ready, _w, _x = select.select([fd], [], [], rem)
+                if not ready:
+                    return False
+                chunk = os.read(fd, 1)
+                if not chunk:
+                    return False
+                data += chunk
+            return True
+
+        def close_fd(fd):
+            if fd is None or fd < 0:
+                return
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+        def baseline(case, seeded):
+            res_dir = os.path.dirname(seeded["result_path"])
+            return {
+                "state_files": sorted(os.listdir(case.state)),
+                "res_dir": res_dir,
+                "result_files": sorted(os.listdir(res_dir)),
+                "rec_fp": self._fingerprint(seeded["record_path"]),
+                "res_fp": self._fingerprint(seeded["result_path"]),
+            }
+
+        def assert_unchanged(case, seeded, snap):
+            self.assertEqual(sorted(os.listdir(case.state)),
+                             snap["state_files"])
+            self.assertEqual(self._fingerprint(seeded["record_path"]),
+                             snap["rec_fp"])
+            self.assertEqual(self._fingerprint(seeded["result_path"]),
+                             snap["res_fp"])
+            with open(seeded["record_path"], encoding="utf-8") as fh:
+                rec = json.load(fh)
+            self.assertEqual(rec.get("status"), "running")
+            self.assertEqual(sorted(os.listdir(snap["res_dir"])),
+                             snap["result_files"])
+
+        def prompt_count(lines):
+            return len([ln for ln in lines if ln.startswith("prompt")])
+
+        # (a) live holder: alias busy, release -> graceful refusal, then retry.
+        case, seeded = make_remote_case()
+        snap = baseline(case, seeded)
+        env = env_for(case)
+        log_a = os.path.join(case.tmp.name, "a.log")
+        proc = None
+        ready_r = release_w = None
+        try:
+            proc, ready_r, release_w = spawn_holder(
+                env, log_a, "lab-alpha")
+            self.assertTrue(wait_ready(ready_r))
+            log_b = os.path.join(case.tmp.name, "b.log")
+            proc_b = spawn_oneshot(env, log_b, "Lab-Display-Alpha")
+            rc_b, out_b, err_b = finish(proc_b)
+            self.assertEqual(rc_b, 6, (out_b, err_b))
+            lines_b = log_lines(log_b)
+            self.assertEqual(prompt_count(lines_b), 0)
+            self.assertEqual(
+                len([ln for ln in lines_b if ln.startswith("read")]), 1)
+            self.assertEqual(self._fingerprint(seeded["record_path"]),
+                             snap["rec_fp"])
+            self.assertEqual(self._fingerprint(seeded["result_path"]),
+                             snap["res_fp"])
+            self.assertEqual(sorted(os.listdir(snap["res_dir"])),
+                             snap["result_files"])
+            os.write(release_w, b"x")
+            close_fd(release_w)
+            release_w = None
+            rc_a, out_a, err_a = finish(proc)
+            self.assertEqual(rc_a, 6, (out_a, err_a))
+            self.assertEqual(prompt_count(log_lines(log_a)), 0)
+            close_fd(ready_r)
+            ready_r = None
+            assert_unchanged(case, seeded, snap)
+            self._g3_assert_no_temp(
+                case, [os.path.dirname(seeded["result_path"])])
+            self._g3_assert_locks_free(case)
+            log_c = os.path.join(case.tmp.name, "c.log")
+            proc_c = spawn_oneshot(env, log_c, "Lab-Display-Alpha")
+            rc_c, out_c, err_c = finish(proc_c)
+            self.assertEqual(rc_c, 0, (out_c, err_c))
+            self.assertEqual(prompt_count(log_lines(log_c)), 1)
+            self.assertFalse(os.path.exists(seeded["result_path"]))
+            self.assertEqual(len(case._running_records()), 1)
+            for name in os.listdir(case.state):
+                self.assertFalse(name.startswith(".pi-"), name)
+            self._g3_assert_locks_free(case)
+        finally:
+            close_fd(ready_r)
+            close_fd(release_w)
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.communicate(timeout=10)
+                except Exception:
+                    pass
+
+        # (b) SIGKILL while holding the placeholder, then new process reuse.
+        case2, seeded2 = make_remote_case()
+        snap2 = baseline(case2, seeded2)
+        env2 = env_for(case2)
+        log_k = os.path.join(case2.tmp.name, "k.log")
+        proc2 = None
+        ready_r2 = release_w2 = None
+        try:
+            proc2, ready_r2, release_w2 = spawn_holder(
+                env2, log_k, "lab-alpha")
+            self.assertTrue(wait_ready(ready_r2))
+            proc2.kill()
+            rc_k, out_k, err_k = finish(proc2)
+            self.assertEqual(rc_k, -signal.SIGKILL, (out_k, err_k))
+            self.assertEqual(self._fingerprint(seeded2["record_path"]),
+                             snap2["rec_fp"])
+            self.assertEqual(self._fingerprint(seeded2["result_path"]),
+                             snap2["res_fp"])
+            ph_a = os.path.join(case2.state,
+                                ".pi-remote-%s.lock" % k_for("lab-alpha"))
+            self.assertTrue(os.path.exists(ph_a))
+            self.assertEqual(os.stat(ph_a).st_size, 0)
+            log_c2 = os.path.join(case2.tmp.name, "c2.log")
+            proc_c2 = spawn_oneshot(env2, log_c2, "Lab-Display-Alpha")
+            rc_c2, out_c2, err_c2 = finish(proc_c2)
+            self.assertEqual(rc_c2, 0, (out_c2, err_c2))
+            self.assertEqual(prompt_count(log_lines(log_c2)), 1)
+            self.assertFalse(os.path.exists(ph_a))
+            self.assertFalse(os.path.exists(seeded2["result_path"]))
+            self.assertEqual(len(case2._running_records()), 1)
+            for name in os.listdir(case2.state):
+                self.assertFalse(name.startswith(".pi-"), name)
+            self._g3_assert_locks_free(case2)
+        finally:
+            close_fd(ready_r2)
+            close_fd(release_w2)
+            if proc2 is not None and proc2.poll() is None:
+                proc2.kill()
+                try:
+                    proc2.communicate(timeout=10)
+                except Exception:
+                    pass
+
+        # (c) nonempty foreign marker and link-count validation controls.
+        case3, seeded3 = make_remote_case()
+        snap3 = baseline(case3, seeded3)
+        env3 = env_for(case3)
+        ph_f = os.path.join(case3.state,
+                            ".pi-remote-%s.lock" % k_for("lab-alpha"))
+        fd_f = os.open(ph_f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.fchmod(fd_f, 0o600)
+        os.write(fd_f, b"foreign-marker")
+        os.close(fd_f)
+        ino_f = os.lstat(ph_f).st_ino
+        log_f = os.path.join(case3.tmp.name, "f.log")
+        proc_f = spawn_oneshot(env3, log_f, "Lab-Display-Alpha")
+        rc_f, out_f, err_f = finish(proc_f)
+        self.assertEqual(rc_f, 6, (out_f, err_f))
+        self.assertEqual(prompt_count(log_lines(log_f)), 0)
+        self.assertEqual(os.lstat(ph_f).st_ino, ino_f)
+        with open(ph_f, "rb") as fh:
+            self.assertEqual(fh.read(), b"foreign-marker")
+        self.assertEqual(sorted(os.listdir(case3.state)),
+                         sorted(snap3["state_files"]
+                                + [os.path.basename(ph_f)]))
+        self.assertEqual(self._fingerprint(seeded3["record_path"]),
+                         snap3["rec_fp"])
+        self.assertEqual(self._fingerprint(seeded3["result_path"]),
+                         snap3["res_fp"])
+        self.assertEqual(sorted(os.listdir(snap3["res_dir"])),
+                         snap3["result_files"])
+        self._g3_assert_locks_free(case3)
+        os.unlink(ph_f)
+        ph_l = os.path.join(case3.state,
+                            ".pi-remote-%s.lock" % k_for("lab-beta"))
+        ph_link = ph_l + ".alias"
+        fd_l = os.open(ph_l, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.fchmod(fd_l, 0o600)
+        os.close(fd_l)
+        os.link(ph_l, ph_link)
+        log_l = os.path.join(case3.tmp.name, "l.log")
+        proc_l = spawn_oneshot(env3, log_l, "Lab-Display-Beta")
+        rc_l, out_l, err_l = finish(proc_l)
+        self.assertEqual(rc_l, 6, (out_l, err_l))
+        self.assertEqual(prompt_count(log_lines(log_l)), 0)
+        self.assertTrue(os.path.exists(ph_l))
+        self.assertTrue(os.path.exists(ph_link))
+        self.assertEqual(os.lstat(ph_l).st_nlink, 2)
+        self.assertEqual(sorted(os.listdir(case3.state)),
+                         sorted(snap3["state_files"]
+                                + [os.path.basename(ph_l),
+                                   os.path.basename(ph_link)]))
+        self.assertEqual(self._fingerprint(seeded3["record_path"]),
+                         snap3["rec_fp"])
+        self.assertEqual(self._fingerprint(seeded3["result_path"]),
+                         snap3["res_fp"])
+        os.unlink(ph_l)
+        os.unlink(ph_link)
+
+        # (d) holder fd detached from replaced path: release must not unlink
+        # the foreign replacement path.
+        case4, seeded4 = make_remote_case()
+        snap4 = baseline(case4, seeded4)
+        env4 = env_for(case4)
+        log_d = os.path.join(case4.tmp.name, "d.log")
+        proc4 = None
+        ready_r4 = release_w4 = None
+        try:
+            proc4, ready_r4, release_w4 = spawn_holder(
+                env4, log_d, "lab-alpha")
+            self.assertTrue(wait_ready(ready_r4))
+            ph_d = os.path.join(case4.state,
+                                ".pi-remote-%s.lock" % k_for("lab-alpha"))
+            os.unlink(ph_d)
+            fd_d = os.open(ph_d, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                           0o600)
+            os.fchmod(fd_d, 0o600)
+            os.close(fd_d)
+            new_ino = os.lstat(ph_d).st_ino
+            os.write(release_w4, b"x")
+            close_fd(release_w4)
+            release_w4 = None
+            rc_d, out_d, err_d = finish(proc4)
+            self.assertEqual(rc_d, 6, (out_d, err_d))
+            self.assertTrue(os.path.exists(ph_d))
+            self.assertEqual(os.lstat(ph_d).st_ino, new_ino)
+            self.assertEqual(os.lstat(ph_d).st_size, 0)
+            self.assertEqual(sorted(os.listdir(case4.state)),
+                             sorted(snap4["state_files"]
+                                    + [os.path.basename(ph_d)]))
+            self.assertEqual(self._fingerprint(seeded4["record_path"]),
+                             snap4["rec_fp"])
+            self.assertEqual(self._fingerprint(seeded4["result_path"]),
+                             snap4["res_fp"])
+            self.assertEqual(sorted(os.listdir(snap4["res_dir"])),
+                             snap4["result_files"])
+            os.unlink(ph_d)
+        finally:
+            close_fd(ready_r4)
+            close_fd(release_w4)
+            if proc4 is not None and proc4.poll() is None:
+                proc4.kill()
+                try:
+                    proc4.communicate(timeout=10)
+                except Exception:
+                    pass
