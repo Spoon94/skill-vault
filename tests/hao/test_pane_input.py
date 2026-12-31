@@ -2263,3 +2263,112 @@ class TestPiG3ApprovalAndPassiveTail(unittest.TestCase):
                 self._assert_kind(
                     pi_box_text(["…demo | main | section | pi", row]),
                     self.UNKNOWN)
+
+    def test_approval_not_truncated_by_checkmark_cells(self):
+        tails = {
+            "a": (["q=1 | state=idle | appro", "val | y=2 | ✓"],
+                  "val | y=2 | ✓"),
+            "b": (["✓ | state=idle22 | appro", "val | y=2"],
+                  "✓ | state=idle22 | appro"),
+        }
+        for name, (tail, marked) in tails.items():
+            with self.subTest(variant=name):
+                self.assertEqual(len(tail[0]), 24)
+                self.assertTrue(tail[0].endswith("appro"))
+                self.assertEqual(tail[1][0], "v")
+                self.assertIn("✓", marked)
+                if name == "b":
+                    cells = [c.strip() for c in tail[0].split("|")]
+                    self.assertEqual(cells[0], "✓")
+                else:
+                    cells = [c.strip() for c in tail[1].split("|")]
+                    self.assertEqual(cells[-1], "✓")
+                self._assert_kind(self._box(tail=tail, width=24),
+                                  self.APPROVAL)
+        self._assert_kind(
+            self._box(tail=["q=1 | state=idle | appro", "val | y=2"],
+                      width=24), self.APPROVAL)
+
+    def test_approval_checkmark_dispatch_refusals(self):
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import test_input_dispatch_guard as _dispatch
+        good = pi_box_text([], width=24)
+        tails = {
+            "a": ["q=1 | state=idle | appro", "val | y=2 | ✓"],
+            "b": ["✓ | state=idle22 | appro", "val | y=2"],
+        }
+        for name, tail in tails.items():
+            bad = pi_box_text(tail, width=24)
+            for phase, initial, final, want_final in (
+                    ("first", bad, good, 0),
+                    ("final", good, bad, 1),
+                    ("both", bad, bad, 0)):
+                with self.subTest(variant=name, phase=phase):
+                    host = _dispatch.FrontendInputGuardTests("runTest")
+                    self.addCleanup(host.doCleanups)
+                    case, rc, out, err, state = \
+                        host._run_ask_final_variant(initial, final)
+                    self.assertEqual(rc, 5, (out, err))
+                    self.assertEqual(len(case.prompts), 0)
+                    self.assertEqual(state["final_reads"], want_final)
+                    for call in case.calls:
+                        self.assertNotIn("send-keys", call[0])
+                        self.assertNotIn("send-text", call[0])
+                    self.assertEqual(case._running_records(), [])
+
+    def test_approval_checkmark_controls_stay_stable(self):
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import test_input_dispatch_guard as _dispatch
+
+        def run(initial, final):
+            host = _dispatch.FrontendInputGuardTests("runTest")
+            self.addCleanup(host.doCleanups)
+            return host._run_ask_final_variant(initial, final)
+
+        footer = ["…/demo | main | demo | pi", "20K/10K | ▄30%"]
+        history_box = "\n".join(
+            ["✓ Done", "─" * 64, " ", "─" * 64, *footer]) + "\n"
+        self._assert_kind(history_box, self.EMPTY)
+        case, rc, out, err, _state = run(history_box, history_box)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(len(case.prompts), 1)
+        menu = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"]
+        for marker in ("Last output", "✓ Done"):
+            for gap in ([], [" "]):
+                with self.subTest(active_marker=marker, gap=len(gap)):
+                    active = "\n".join(
+                        [marker] + menu + gap
+                        + ["─" * 64, " ", "─" * 64]) + "\n"
+                    self._assert_kind(active, self.APPROVAL)
+                    c2, rc2, out2, err2, _st2 = run(active, active)
+                    self.assertEqual(rc2, 5, (out2, err2))
+                    self.assertEqual(len(c2.prompts), 0)
+                with self.subTest(history_marker=marker, gap=len(gap)):
+                    hist = "\n".join(
+                        menu + [marker] + gap
+                        + ["─" * 64, " ", "─" * 64]) + "\n"
+                    self._assert_kind(hist, self.EMPTY)
+        for tail in (
+                ["q=1 | state=idle | appro ", "val | y=2"],
+                ["q=1 | state=idle | appro", " val | y=2"],
+                ["q=1 | state=idle | appro", "", "val | y=2"],
+                ["q=1 | state=idle | appro ", "val | y=2 | ✓"],
+                ["q=1 | state=idle | appro", " val | y=2 | ✓"],
+                ["q=1 | state=idle | appro", "", "val | y=2 | ✓"]):
+            with self.subTest(h_tail=tail):
+                self._assert_kind(self._box(tail=tail, width=24),
+                                  self.EMPTY)
+        h_box = self._box(
+            tail=["q=1 | state=idle | appro ", "val | y=2 | ✓"], width=24)
+        c3, rc3, out3, err3, _st3 = run(h_box, h_box)
+        self.assertEqual(rc3, 0, (out3, err3))
+        self.assertEqual(len(c3.prompts), 1)
+        for row in ("✓ | y=2", "✓ | sync=1 | ok"):
+            with self.subTest(icon_row=row):
+                icon_box = self._box(tail=[row], width=24)
+                self._assert_kind(icon_box, self.EMPTY)
+                c4, rc4, out4, err4, _st4 = run(icon_box, icon_box)
+                self.assertEqual(rc4, 0, (out4, err4))
+                self.assertEqual(len(c4.prompts), 1)
