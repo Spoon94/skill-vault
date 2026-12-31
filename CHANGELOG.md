@@ -2,6 +2,10 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2026-12-31 · #56 Pi editor and status-bar decoupling (pending merge)
+
+- Decouple Pi editor emptiness from status-bar display: verify a bounded single-line box and scan the whole visible screen for approval with a top-border history barrier and tight active-overlay handling, classify bright interior text as draft, accept only a bounded passive status tail with compact structural evidence, and keep conservative `unknown` rejection for malformed frames, conflicts, interaction prompts, and unstructured prose. Ordinary Pi `ask` now defers old-running supersede, old file-result removal, and new-running record commit until the final pre-send guard check passes, leaving prior tasks/results untouched on refusal while preserving `superseded_by` on success; untested real footer/plugin configurations remain `stub-verified only`.
+
 ## 2026-12-29 · #53 external review fixes and pure refactors (pending merge)
 
 - Accept bounded Codex extended footer rows: 3–4 segment path/branch/position/client rows and exactly 5 segment usage rows with Decimal range checks (prefixed and capacity percentages 0–100, positive capacity, duration ≤86400s, version-anchored tail ≤64) plus 160-character line limits; partial, negative, free-text, and overflow rows remain rejected, preserving existing footer whitelist and shape rules.

@@ -2,6 +2,10 @@
 
 The `hao` skill records changes in reverse order by **merge date + PR number**, not semantic version numbers; dates and PRs map directly to `git log` and GitHub PRs for traceability.
 
+## 2026-12-31 · #56 Pi editor and status-bar decoupling (pending merge)
+
+- Decouple Pi editor emptiness from status-bar display: verify a bounded single-line box and scan the whole visible screen for approval with a top-border history barrier and tight active-overlay handling, classify bright interior text as draft, accept only a bounded passive status tail with compact structural evidence, and keep conservative `unknown` rejection for malformed frames, conflicts, interaction prompts, and unstructured prose. Ordinary Pi `ask` now defers old-running supersede, old file-result removal, and new-running record commit until the final pre-send guard check passes, leaving prior tasks/results untouched on refusal while preserving `superseded_by` on success; untested real footer/plugin configurations remain `stub-verified only`.
+
 ## 2026-12-29 · #53 external review fixes and pure refactors (pending merge)
 
 - Accept bounded Codex extended footer rows: 3–4 segment path/branch/position/client rows and exactly 5 segment usage rows with Decimal range checks (prefixed and capacity percentages 0–100, positive capacity, duration ≤86400s, version-anchored tail ≤64) plus 160-character line limits; partial, negative, free-text, and overflow rows remain rejected, preserving existing footer whitelist and shape rules.
