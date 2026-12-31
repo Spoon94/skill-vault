@@ -9937,6 +9937,27 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     _in_status, input_agent_kind = _input_meta_from_objects(
         pane_obj if isinstance(pane_obj, dict) else None,
         snap_box.get("agent"))
+    pi_machine_maybe = None
+    if input_agent_kind == "pi":
+        if machine is not None:
+            entries_snapshot = None
+            if machine_entries is not None:
+                entries_snapshot = tuple(
+                    (pid, label) for pid, label in machine_entries)
+            canonical = None
+            if entries_snapshot is not None:
+                canonical = _canonical_machine_selector(
+                    machine, entries_snapshot)
+            if canonical is None:
+                return fail(8, "herdr machine selector did not match one "
+                               "enabled profile")
+            machine = canonical
+            machine_match = _machine_record_matcher(
+                machine, entries_snapshot)
+            pi_machine_maybe = _machine_record_matcher(
+                machine, entries_snapshot, conservative=True)
+        else:
+            machine_match = _machine_record_matcher(None, ())
     _ok_in, _rc_in, _msg_in = _input_preflight(
         agent_status=st, agent_kind=input_agent_kind)
     if not _ok_in:
@@ -9969,7 +9990,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         for old in old_running:
             if _protected_task_record(old):
                 return _policy_fail("E_ROUTE_DENIED")
-    pi_commit_deferred = (input_agent_kind == "pi" and machine is None)
+    pi_commit_deferred = (input_agent_kind == "pi")
 
     def _cancel_old_running():
         for old in old_running:
@@ -9994,7 +10015,11 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             result_path = _led.pane_result_path(pane)
             _remove_result_file(result_path)
     elif mode == "file":
-        result_path = _led.pane_result_path(pane)
+        if machine is None:
+            result_path = _led.pane_result_path(pane)
+        else:
+            result_path = _led._pi_remote_result_path(
+                pane, machine, shortid)
     prompt = build_prompt(text, token, result_path, text_only=text_only,
                           tier=tier, max_lines=max_lines, role=role)
     assert token not in prompt, "full token must not appear in prompt (echo guard)"
@@ -10035,8 +10060,23 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     else:
         pi_expected_running = _pi_snapshot_running(old_running)
         pi_expected_result = None
-        if mode == "file":
-            pi_expected_result = _pi_snapshot_result(result_path)
+        pi_destination = None
+        if machine is None:
+            if mode == "file":
+                pi_expected_result = _pi_snapshot_result(result_path)
+        else:
+            if mode == "file" and result_path:
+                pi_destination = _pi_snapshot_result(result_path)
+            file_candidates = [
+                old for old in old_running
+                if old.get("mode") == "file"
+                and isinstance(old.get("result_path"), str)
+                and old.get("result_path")]
+            if len(file_candidates) == 1:
+                pi_expected_result = _pi_snapshot_result(
+                    file_candidates[0]["result_path"])
+            elif len(file_candidates) > 1:
+                pi_expected_result = {"conflict": True}
         pi_fields = {
             "token": token, "target": pane, "machine": machine,
             "wake": wake, "mode": mode, "result_path": result_path,
@@ -10057,7 +10097,11 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
                     target=pane, shortid=shortid,
                     expected_running=pi_expected_running,
                     expected_result=pi_expected_result,
-                    fields=pi_fields) as tx:
+                    fields=pi_fields,
+                    machine=machine,
+                    machine_match=machine_match,
+                    machine_maybe=pi_machine_maybe,
+                    destination=pi_destination) as tx:
                 _send_res = _send_agent_prompt(
                     pane, prompt, machine, agent_status=st,
                     agent_kind=input_agent_kind, _commit=tx.commit)
@@ -10067,7 +10111,11 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             if (not strict_ledger and exc.reason == "new_record_stage"
                     and not old_running
                     and not (pi_expected_result
-                             and pi_expected_result.get("exists"))):
+                             and (pi_expected_result.get("exists")
+                                  or pi_expected_result.get("conflict")))
+                    and not (pi_destination
+                             and (pi_destination.get("exists")
+                                  or pi_destination.get("invalid")))):
                 _ledger_warn(RuntimeError("ledger write failed"))
                 try:
                     _send_res = _send_agent_prompt(
@@ -14861,23 +14909,49 @@ def _clean_results(dry_run=False):
     if not os.path.isdir(results):
         return 0
     running = set()
+    new_prefix_re = re.compile(
+        r"^remote@[0-9a-f]{64}@([a-z0-9_-]{1,64})\.md$")
+    protect_new_all = False
+    results_abs = os.path.abspath(results)
     try:
-        for fn in os.listdir(state):
-            if not fn.endswith(".json"):
-                continue
-            try:
-                with open(os.path.join(state, fn)) as f:
-                    rec = json.load(f)
-            except Exception:
-                continue
-            if rec.get("status") == "running" and rec.get("target"):
-                running.add(os.path.basename(
-                    _led.pane_result_path(rec["target"])))
+        state_names = os.listdir(state)
     except OSError:
-        pass
+        state_names = []
+        protect_new_all = True
+    for fn in state_names:
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(state, fn)) as f:
+                rec = json.load(f)
+        except Exception:
+            protect_new_all = True
+            continue
+        if not isinstance(rec, dict):
+            protect_new_all = True
+            continue
+        if rec.get("status") == "running" and rec.get("target"):
+            running.add(os.path.basename(
+                _led.pane_result_path(rec["target"])))
+        if rec.get("status") in ("running", "done"):
+            rp = rec.get("result_path")
+            if isinstance(rp, str) and rp:
+                cand = os.path.abspath(rp)
+                base_fn = os.path.basename(cand)
+                m = new_prefix_re.match(base_fn)
+                if (m is not None
+                        and os.path.dirname(cand) == results_abs
+                        and m.group(1) == fn[:-5]):
+                    running.add(base_fn)
     removed = 0
-    for fn in os.listdir(results):
+    try:
+        result_names = os.listdir(results)
+    except OSError:
+        return 0
+    for fn in result_names:
         if not fn.endswith(".md") or fn in running:
+            continue
+        if protect_new_all and new_prefix_re.match(fn) is not None:
             continue
         if dry_run:
             removed += 1
