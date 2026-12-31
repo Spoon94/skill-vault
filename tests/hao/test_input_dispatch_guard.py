@@ -1,5 +1,6 @@
 """End-to-end input guard tests for ask dispatch and the prompt send seam."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -2469,3 +2470,617 @@ class TestIssue56BPriorPiWork(unittest.TestCase):
             self.assertEqual(old_rec.get("superseded_by"),
                              json.loads(out3)["shortid"])
         self.assertFalse(os.path.exists(seeded_claude2["result_path"]))
+
+    # ---- G3 rework: preflight lock / staging / publish behavior ----
+
+    def _g3_ledger(self):
+        return hao._load_module("hao_ledger", "ledger.py")
+
+    def _g3_read_record(self, case, sid):
+        with self._ledger_env(case):
+            return self._g3_ledger().Ledger().get(sid)
+
+    def _g3_file_argv(self, extra=()):
+        return ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+                *list(extra), "--json"]
+
+    def _g3_run_with(self, case, initial, final, argv=None, on_final=None):
+        state = {"at_send": False, "initial_reads": 0, "final_reads": 0,
+                 "guard_code": None}
+        orig_send = hao._send_agent_prompt
+
+        def wrapped_send(*a, _orig=orig_send, **k):
+            state["at_send"] = True
+            try:
+                res = _orig(*a, **k)
+                if isinstance(res, tuple):
+                    state["guard_code"] = res[0]
+                return res
+            finally:
+                state["at_send"] = False
+
+        def snap(pane, machine=None):
+            if state["at_send"]:
+                state["final_reads"] += 1
+                if on_final is not None and state["final_reads"] == 1:
+                    on_final()
+                return final if isinstance(final, tuple) else (0, final)
+            state["initial_reads"] += 1
+            return 0, initial
+
+        with mock.patch.object(hao, "_send_agent_prompt",
+                               side_effect=wrapped_send), \
+                mock.patch.object(hao, "_read_input_snapshot",
+                                  side_effect=snap):
+            rc, out, err = case._run_cli(
+                argv or ["ask", "w2:p9", "ordinary task text", "--json"])
+        return rc, out, err, state
+
+    def _g3_fake_ledger_time(self):
+        real_time = time
+        clock = {"now": 1000.0, "sleeps": []}
+
+        class FakeTime:
+            def __getattr__(self, name):
+                if name == "time":
+                    return lambda: clock["now"]
+                if name == "monotonic":
+                    return lambda: clock["now"]
+                if name == "sleep":
+                    def sleep(sec):
+                        clock["sleeps"].append(sec)
+                        clock["now"] += float(sec)
+                    return sleep
+                return getattr(real_time, name)
+
+        return FakeTime(), clock
+
+    def _g3_assert_no_temp(self, case, extra_dirs=()):
+        dirs = [case.state, *list(extra_dirs)]
+        for directory in dirs:
+            if not os.path.isdir(directory):
+                continue
+            for name in os.listdir(directory):
+                self.assertFalse(name.startswith(".pi-"),
+                                 (directory, name))
+
+    def _g3_assert_locks_free(self, case):
+        if not os.path.isdir(case.state):
+            return
+        for name in os.listdir(case.state):
+            if not name.endswith(".json.lock"):
+                continue
+            path = os.path.join(case.state, name)
+            fd = os.open(path, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    def _g3_assert_no_marker(self, case, out, err, marker):
+        self.assertNotIn(marker, out + err)
+        for dirpath, _dirs, files in os.walk(case.tmp.name):
+            for name in files:
+                path = os.path.join(dirpath, name)
+                try:
+                    with open(path, "rb") as fh:
+                        data = fh.read()
+                except OSError:
+                    continue
+                self.assertNotIn(marker.encode("utf-8"), data, path)
+
+    def test_lock_busy(self):
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi()
+        case = self._make_case("pi")
+        seeded = self._seed_old(case)
+        state_files = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files = sorted(os.listdir(results_dir))
+        old_state_fp = self._fingerprint(seeded["record_path"])
+        old_result_fp = self._fingerprint(seeded["result_path"])
+        old_lock = seeded["record_path"] + ".lock"
+        fd = os.open(old_lock, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fake_time, clock = self._g3_fake_ledger_time()
+        attempts = []
+        orig_try = getattr(ledger_mod, "_try_pi_record_lock", None)
+        try:
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.object(ledger_mod, "time", fake_time))
+                if orig_try is not None:
+                    def spy(path, _orig=orig_try):
+                        attempts.append(path)
+                        return _orig(path)
+                    stack.enter_context(mock.patch.object(
+                        ledger_mod, "_try_pi_record_lock", side_effect=spy))
+                rc, out, err, state = self._run_ask(
+                    case, initial, initial,
+                    self._g3_file_argv())
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(case.prompts, [])
+        self.assertGreaterEqual(state["initial_reads"], 1)
+        self.assertEqual(state["final_reads"], 0)
+        self.assertEqual(clock["sleeps"], [])
+        self.assertEqual(len(attempts), len(set(attempts)))
+        self._assert_no_keys(case)
+        self._assert_untouched(case, seeded, state_files, result_files,
+                               old_state_fp, old_result_fp)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        # Target placeholder conflict: existing foreign placeholder is busy
+        # and must not be preempted or removed.
+        with self._ledger_env(case):
+            placeholder = ledger_mod._pi_pane_lock_path("w2:p9")
+        ph_fd = os.open(placeholder, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                        | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.write(ph_fd, b"foreign-pane-holder")
+        finally:
+            os.close(ph_fd)
+        ph_st = os.lstat(placeholder)
+        with_state = sorted(os.listdir(case.state))
+        fake2, clock2 = self._g3_fake_ledger_time()
+        with mock.patch.object(ledger_mod, "time", fake2):
+            rc2, out2, err2, state2 = self._run_ask(
+                case, initial, initial, self._g3_file_argv())
+        self.assertEqual(rc2, 6, (out2, err2))
+        self.assertEqual(case.prompts, [])
+        self.assertEqual(state2["final_reads"], 0)
+        self.assertEqual(clock2["sleeps"], [])
+        self.assertEqual(os.lstat(placeholder).st_ino, ph_st.st_ino)
+        with open(placeholder, "rb") as fh:
+            self.assertEqual(fh.read(), b"foreign-pane-holder")
+        self.assertEqual(sorted(os.listdir(case.state)), with_state)
+        self.assertEqual(self._fingerprint(seeded["record_path"]),
+                         old_state_fp)
+        self.assertEqual(self._fingerprint(seeded["result_path"]),
+                         old_result_fp)
+        self.assertEqual(sorted(os.listdir(results_dir)), result_files)
+        with self._ledger_env(case):
+            lg = ledger_mod.Ledger()
+            rec = lg.get(seeded["sid"])
+            self.assertEqual(rec.get("status"), "running")
+            hits = [r.get("shortid") for r in lg.running_for("w2:p9", None)]
+            self.assertEqual(hits, [seeded["sid"]])
+        os.unlink(placeholder)
+        # After releasing both the lock and the placeholder, a fresh
+        # retry reads the screen again and succeeds.
+        fake3, clock3 = self._g3_fake_ledger_time()
+        with mock.patch.object(ledger_mod, "time", fake3):
+            rc3, out3, err3, state3 = self._run_ask(
+                case, initial, initial, self._g3_file_argv())
+        self.assertEqual(rc3, 0, (out3, err3))
+        self.assertGreaterEqual(state3["initial_reads"], 1)
+        self.assertEqual(state3["final_reads"], 1)
+        self.assertEqual(len(case.prompts), 1)
+        self.assertEqual(clock3["sleeps"], [])
+        self.assertEqual(len(case._running_records()), 1)
+        self._assert_no_keys(case)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+
+    def test_stale_generation(self):
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi()
+        # (a) old record completes via write_done before the lock is taken.
+        case = self._make_case("pi")
+        seeded = self._seed_old(case)
+        state_files = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files = sorted(os.listdir(results_dir))
+        orig_rf = ledger_mod.Ledger.running_for
+        fired = {"done": False}
+
+        def done_hook(self_led, *a, **k):
+            res = orig_rf(self_led, *a, **k)
+            if not fired["done"] and a and a[0] == "w2:p9":
+                fired["done"] = True
+                with open(seeded["result_path"], "w",
+                          encoding="utf-8") as fh:
+                    fh.write("FRESH-RESULT-33")
+                ledger_mod.Ledger().write_done(
+                    seeded["sid"], result_path=seeded["result_path"])
+            return res
+
+        with mock.patch.object(ledger_mod.Ledger, "running_for",
+                               done_hook):
+            rc, out, err, state = self._run_ask(
+                case, initial, initial, self._g3_file_argv())
+        self.assertTrue(fired["done"])
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(case.prompts, [])
+        self.assertEqual(state["final_reads"], 0)
+        rec = self._g3_read_record(case, seeded["sid"])
+        self.assertEqual(rec.get("status"), "done")
+        with open(seeded["result_path"], encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "FRESH-RESULT-33")
+        self.assertEqual(sorted(os.listdir(case.state)), state_files)
+        self.assertEqual(sorted(os.listdir(results_dir)), result_files)
+        self._assert_no_keys(case)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        # (b) old record token changes before the lock is taken.
+        case_t = self._make_case("pi")
+        seeded_t = self._seed_old(case_t)
+        state_files_t = sorted(os.listdir(case_t.state))
+        results_dir_t = os.path.dirname(seeded_t["result_path"])
+        result_files_t = sorted(os.listdir(results_dir_t))
+        old_res_fp_t = self._fingerprint(seeded_t["result_path"])
+        fired_t = {"done": False}
+
+        def token_hook(self_led, *a, **k):
+            res = orig_rf(self_led, *a, **k)
+            if not fired_t["done"] and a and a[0] == "w2:p9":
+                fired_t["done"] = True
+                ledger_mod.Ledger().write_running(
+                    seeded_t["sid"], token="fresh-token-77")
+            return res
+
+        with mock.patch.object(ledger_mod.Ledger, "running_for",
+                               token_hook):
+            rc_t, out_t, err_t, state_t = self._run_ask(
+                case_t, initial, initial, self._g3_file_argv())
+        self.assertTrue(fired_t["done"])
+        self.assertEqual(rc_t, 6, (out_t, err_t))
+        self.assertEqual(case_t.prompts, [])
+        self.assertEqual(state_t["final_reads"], 0)
+        rec_t = self._g3_read_record(case_t, seeded_t["sid"])
+        self.assertEqual(rec_t.get("token"), "fresh-token-77")
+        self.assertEqual(rec_t.get("status"), "running")
+        self.assertEqual(self._fingerprint(seeded_t["result_path"]),
+                         old_res_fp_t)
+        self.assertEqual(sorted(os.listdir(case_t.state)),
+                         state_files_t)
+        self.assertEqual(sorted(os.listdir(results_dir_t)),
+                         result_files_t)
+        self._assert_no_keys(case_t)
+        self._g3_assert_no_temp(case_t, [results_dir_t])
+        self._g3_assert_locks_free(case_t)
+        # (c) an unclaimed done record begins pointing at the result file.
+        case_o = self._make_case("pi")
+        seeded_o = self._seed_old(case_o)
+        state_files_o = sorted(os.listdir(case_o.state))
+        results_dir_o = os.path.dirname(seeded_o["result_path"])
+        result_files_o = sorted(os.listdir(results_dir_o))
+        old_rec_fp_o = self._fingerprint(seeded_o["record_path"])
+        old_res_fp_o = self._fingerprint(seeded_o["result_path"])
+        other_sid = "b2c3d4e5f6a1"
+        fired_o = {"done": False}
+
+        def owner_hook(self_led, *a, **k):
+            res = orig_rf(self_led, *a, **k)
+            if not fired_o["done"] and a and a[0] == "w2:p9":
+                fired_o["done"] = True
+                ledger_mod.Ledger().write_done(
+                    other_sid, result_path=seeded_o["result_path"],
+                    target="w2:p1")
+            return res
+
+        with mock.patch.object(ledger_mod.Ledger, "running_for",
+                               owner_hook):
+            rc_o, out_o, err_o, state_o = self._run_ask(
+                case_o, initial, initial, self._g3_file_argv())
+        self.assertTrue(fired_o["done"])
+        self.assertEqual(rc_o, 6, (out_o, err_o))
+        self.assertEqual(case_o.prompts, [])
+        self.assertEqual(state_o["final_reads"], 0)
+        self.assertEqual(self._fingerprint(seeded_o["record_path"]),
+                         old_rec_fp_o)
+        self.assertEqual(self._fingerprint(seeded_o["result_path"]),
+                         old_res_fp_o)
+        other_rec = self._g3_read_record(case_o, other_sid)
+        self.assertEqual(other_rec.get("status"), "done")
+        expected_files = sorted(state_files_o + [
+            other_sid + ".json", other_sid + ".json.lock"])
+        self.assertEqual(sorted(os.listdir(case_o.state)), expected_files)
+        self.assertEqual(sorted(os.listdir(results_dir_o)),
+                         result_files_o)
+        self._assert_no_keys(case_o)
+        self._g3_assert_no_temp(case_o, [results_dir_o])
+        self._g3_assert_locks_free(case_o)
+        # (d) the shared result file is replaced during the final read.
+        case_r = self._make_case("pi")
+        seeded_r = self._seed_old(case_r)
+        state_files_r = sorted(os.listdir(case_r.state))
+        results_dir_r = os.path.dirname(seeded_r["result_path"])
+        result_files_r = sorted(os.listdir(results_dir_r))
+        old_rec_fp_r = self._fingerprint(seeded_r["record_path"])
+
+        def replace_during_final():
+            with open(seeded_r["result_path"], "w",
+                      encoding="utf-8") as fh:
+                fh.write("REPLACED-IN-FINAL-READ")
+
+        rc_r, out_r, err_r, state_r = self._g3_run_with(
+            case_r, initial, initial, argv=self._g3_file_argv(),
+            on_final=replace_during_final)
+        self.assertEqual(rc_r, 6, (out_r, err_r))
+        self.assertEqual(case_r.prompts, [])
+        self.assertEqual(state_r["final_reads"], 1)
+        self.assertEqual(self._fingerprint(seeded_r["record_path"]),
+                         old_rec_fp_r)
+        with open(seeded_r["result_path"], encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "REPLACED-IN-FINAL-READ")
+        self.assertEqual(sorted(os.listdir(case_r.state)), state_files_r)
+        self.assertEqual(sorted(os.listdir(results_dir_r)),
+                         result_files_r)
+        self._assert_no_keys(case_r)
+        self._g3_assert_no_temp(case_r, [results_dir_r])
+        self._g3_assert_locks_free(case_r)
+
+    def test_strict_stage_failure(self):
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi()
+        # (a) strict new-record staging failure: 8, zero send, old untouched.
+        case = self._make_case("pi")
+        seeded = self._seed_old(case)
+        state_files = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files = sorted(os.listdir(results_dir))
+        old_state_fp = self._fingerprint(seeded["record_path"])
+        old_result_fp = self._fingerprint(seeded["result_path"])
+        with mock.patch.object(ledger_mod, "_stage_pi_json",
+                               side_effect=OSError("injected stage"),
+                               create=True), \
+                mock.patch.object(ledger_mod.Ledger, "write_running",
+                                  side_effect=OSError("injected write")):
+            rc, out, err, state = self._run_ask(
+                case, initial, initial,
+                self._g3_file_argv(["--strict-ledger"]))
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self.assertEqual(state["final_reads"], 0)
+        self._assert_no_keys(case)
+        self._assert_untouched(case, seeded, state_files, result_files,
+                               old_state_fp, old_result_fp)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        # (b) non-strict first dispatch may degrade after final read.
+        case_d = self._make_case("pi")
+        with mock.patch.object(ledger_mod, "_stage_pi_json",
+                               side_effect=OSError("injected stage"),
+                               create=True), \
+                mock.patch.object(ledger_mod.Ledger, "write_running",
+                                  side_effect=OSError("injected write")):
+            rc_d, out_d, err_d, state_d = self._run_ask(
+                case_d, initial, initial)
+        self.assertEqual(rc_d, 0, (out_d, err_d))
+        self.assertEqual(len(case_d.prompts), 1)
+        self.assertEqual(state_d["final_reads"], 1)
+        self.assertEqual(case_d._running_records(), [])
+        self._assert_no_keys(case_d)
+        self._g3_assert_no_temp(case_d)
+        # (c) strict publish failure: 8, zero send, old untouched.
+        case_p = self._make_case("pi")
+        seeded_p = self._seed_old(case_p)
+        state_files_p = sorted(os.listdir(case_p.state))
+        results_dir_p = os.path.dirname(seeded_p["result_path"])
+        result_files_p = sorted(os.listdir(results_dir_p))
+        old_state_fp_p = self._fingerprint(seeded_p["record_path"])
+        old_result_fp_p = self._fingerprint(seeded_p["result_path"])
+        real_link = os.link
+        failed_p = {"done": False}
+
+        def link_wrapper(src, dst, *a, **k):
+            if (not failed_p["done"] and isinstance(dst, str)
+                    and dst.endswith(".json")
+                    and os.path.dirname(dst) == case_p.state
+                    and not os.path.basename(dst).startswith(".")):
+                failed_p["done"] = True
+                raise OSError("injected publish link")
+            return real_link(src, dst, *a, **k)
+
+        with mock.patch.object(os, "link", side_effect=link_wrapper):
+            rc_p, out_p, err_p, state_p = self._run_ask(
+                case_p, initial, initial,
+                self._g3_file_argv(["--strict-ledger"]))
+        self.assertTrue(failed_p["done"])
+        self.assertEqual(rc_p, 8, (out_p, err_p))
+        self.assertEqual(case_p.prompts, [])
+        self.assertEqual(state_p["final_reads"], 1)
+        self._assert_no_keys(case_p)
+        self._assert_untouched(case_p, seeded_p, state_files_p,
+                               result_files_p, old_state_fp_p,
+                               old_result_fp_p)
+        self._g3_assert_no_temp(case_p, [results_dir_p])
+        self._g3_assert_locks_free(case_p)
+
+    def test_publish_rollback(self):
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi()
+        # (a) second old-record replace fails mid-publish.
+        case = self._make_case("pi")
+        seeded1 = self._seed_old(case, sid="a1b2c3d4e5f6", target="w2:p9",
+                                 mode="sentinel")
+        seeded2 = self._seed_old(case, sid="b2c3d4e5f6a1", target="w2:p9",
+                                 mode="sentinel")
+        state_files = sorted(os.listdir(case.state))
+        fp1 = self._fingerprint(seeded1["record_path"])
+        fp2 = self._fingerprint(seeded2["record_path"])
+        real_replace = os.replace
+        failed = {"done": False}
+
+        def replace_fail_old(src, dst, *a, **k):
+            if not failed["done"] and dst == seeded2["record_path"]:
+                failed["done"] = True
+                raise OSError("injected second replace")
+            return real_replace(src, dst, *a, **k)
+
+        with mock.patch.object(ledger_mod.os, "replace",
+                               side_effect=replace_fail_old):
+            rc, out, err, state = self._run_ask(
+                case, initial, initial)
+        self.assertTrue(failed["done"])
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self.assertEqual(state["final_reads"], 1)
+        self._assert_no_keys(case)
+        self.assertEqual(self._fingerprint(seeded1["record_path"]), fp1)
+        self.assertEqual(self._fingerprint(seeded2["record_path"]), fp2)
+        self.assertEqual(self._g3_read_record(
+            case, seeded1["sid"]).get("status"), "running")
+        self.assertEqual(self._g3_read_record(
+            case, seeded2["sid"]).get("status"), "running")
+        self.assertEqual(sorted(os.listdir(case.state)), state_files)
+        self._g3_assert_no_temp(case)
+        self._g3_assert_locks_free(case)
+        # (b) moving the old result file fails once mid-publish.
+        case_r = self._make_case("pi")
+        seeded_r = self._seed_old(case_r)
+        state_files_r = sorted(os.listdir(case_r.state))
+        results_dir_r = os.path.dirname(seeded_r["result_path"])
+        result_files_r = sorted(os.listdir(results_dir_r))
+        fp_rec_r = self._fingerprint(seeded_r["record_path"])
+        fp_res_r = self._fingerprint(seeded_r["result_path"])
+        failed_r = {"done": False}
+
+        def replace_fail_result(src, dst, *a, **k):
+            if (not failed_r["done"] and src == seeded_r["result_path"]):
+                failed_r["done"] = True
+                raise OSError("injected result move")
+            return real_replace(src, dst, *a, **k)
+
+        with mock.patch.object(ledger_mod.os, "replace",
+                               side_effect=replace_fail_result):
+            rc_r, out_r, err_r, state_r = self._run_ask(
+                case_r, initial, initial, self._g3_file_argv())
+        self.assertTrue(failed_r["done"])
+        self.assertEqual(rc_r, 8, (out_r, err_r))
+        self.assertEqual(case_r.prompts, [])
+        self.assertEqual(state_r["final_reads"], 1)
+        self._assert_no_keys(case_r)
+        self._assert_untouched(case_r, seeded_r, state_files_r,
+                               result_files_r, fp_rec_r, fp_res_r)
+        self._g3_assert_no_temp(case_r, [results_dir_r])
+        self._g3_assert_locks_free(case_r)
+
+    def test_success(self):
+        ledger_mod = self._g3_ledger()
+        self.assertTrue(hasattr(ledger_mod.Ledger, "prepare_pi_dispatch"))
+        self.assertTrue(hasattr(ledger_mod, "_PiDispatchTransaction"))
+        initial = self._standard_pi()
+        good_final = _PANE.pi_box_text([self.LITERALS[0], self.LITERALS[3]],
+                                       width=64)
+        case = self._make_case("pi")
+        seeded = self._seed_old(case)
+        results_dir = os.path.dirname(seeded["result_path"])
+        at_prompt = {"exists": None}
+        orig = case._fake_herdr
+
+        def watch(args, machine=None, _orig=orig,
+                  _path=seeded["result_path"], _flag=at_prompt,
+                  _case=case):
+            if args[:2] == ["agent", "prompt"]:
+                _flag["exists"] = os.path.exists(_path)
+                _case.agent_status = "working"
+            return _orig(args, machine)
+
+        case._fake_herdr = watch
+        orig_commit = ledger_mod._PiDispatchTransaction.commit
+        commits = []
+
+        def commit_spy(tx_self):
+            commits.append(1)
+            return orig_commit(tx_self)
+
+        with mock.patch.object(ledger_mod._PiDispatchTransaction,
+                               "commit", new=commit_spy):
+            rc, out, err, state = self._run_ask(
+                case, initial, good_final, self._g3_file_argv())
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(commits, [1])
+        self.assertGreaterEqual(state["initial_reads"], 1)
+        self.assertEqual(state["final_reads"], 1)
+        self.assertEqual(state["guard_code"], 0)
+        self.assertEqual(len(case.prompts), 1)
+        self.assertIs(at_prompt["exists"], False)
+        self._assert_no_keys(case)
+        data = json.loads(out)
+        new_sid = data["shortid"]
+        self.assertEqual(data.get("mode"), "file")
+        self.assertEqual(data.get("result_path"), seeded["result_path"])
+        self.assertFalse(os.path.exists(seeded["result_path"]))
+        self.assertEqual(os.listdir(results_dir), [])
+        old_rec = self._g3_read_record(case, seeded["sid"])
+        self.assertEqual(old_rec.get("status"), "cancelled")
+        self.assertEqual(old_rec.get("superseded_by"), new_sid)
+        self.assertIn("cancelled_at", old_rec)
+        self.assertEqual(old_rec.get("token"), seeded["token"])
+        self.assertEqual(old_rec.get("result_path"),
+                         seeded["result_path"])
+        new_rec = self._g3_read_record(case, new_sid)
+        self.assertEqual(new_rec.get("status"), "running")
+        self.assertEqual(new_rec.get("target"), "w2:p9")
+        self.assertIsNone(new_rec.get("machine"))
+        self.assertEqual(new_rec.get("mode"), "file")
+        self.assertEqual(new_rec.get("result_path"),
+                         seeded["result_path"])
+        self.assertEqual(new_rec.get("token"), data.get("token"))
+        self.assertTrue(new_rec.get("prompt"))
+        with self._ledger_env(case):
+            lg = self._g3_ledger().Ledger()
+            hits = [r.get("shortid")
+                    for r in lg.running_for("w2:p9", None)]
+        self.assertEqual(hits, [new_sid])
+        expected_files = sorted([
+            os.path.basename(seeded["record_path"]),
+            os.path.basename(seeded["record_path"]) + ".lock",
+            new_sid + ".json", new_sid + ".json.lock"])
+        self.assertEqual(sorted(os.listdir(case.state)), expected_files)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+
+    def test_final_refusal(self):
+        ledger_mod = self._g3_ledger()
+        self.assertTrue(hasattr(ledger_mod.Ledger, "prepare_pi_dispatch"))
+        initial = self._standard_pi()
+        marker = "G3-FINAL-CANARY-88"
+        variants = (
+            ("draft", self._standard_pi(interior="draft " + marker), 6),
+            ("approval",
+             initial + "Do you want to proceed? [y/N] " + marker + "\n", 5),
+            ("read_failure", (8, None), 8),
+            ("interaction",
+             initial + "Select an option: Press 1 to continue "
+             + marker + "\n", 8),
+        )
+        for name, final, want_rc in variants:
+            with self.subTest(name=name):
+                case = self._make_case("pi")
+                seeded = self._seed_old(case)
+                state_files = sorted(os.listdir(case.state))
+                results_dir = os.path.dirname(seeded["result_path"])
+                result_files = sorted(os.listdir(results_dir))
+                old_state_fp = self._fingerprint(seeded["record_path"])
+                old_result_fp = self._fingerprint(seeded["result_path"])
+                orig_commit = ledger_mod._PiDispatchTransaction.commit
+                commits = []
+
+                def commit_spy(tx_self, _orig=orig_commit):
+                    commits.append(1)
+                    return _orig(tx_self)
+
+                with mock.patch.object(
+                        ledger_mod._PiDispatchTransaction,
+                        "commit", new=commit_spy):
+                    rc, out, err, state = self._run_ask(
+                        case, initial, final, self._g3_file_argv())
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(commits, [])
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self._assert_no_keys(case)
+                self._assert_untouched(
+                    case, seeded, state_files, result_files,
+                    old_state_fp, old_result_fp)
+                self._g3_assert_no_marker(case, out, err, marker)
+                self._g3_assert_no_temp(case, [results_dir])
+                self._g3_assert_locks_free(case)
