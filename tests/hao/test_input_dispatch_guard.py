@@ -4957,3 +4957,447 @@ sys.exit(rc)
                     proc4.communicate(timeout=10)
                 except Exception:
                     pass
+
+    def test_clean_results_remote_post_snapshot_preservation(self):
+        import hashlib
+        profiles = [
+            {"id": "node-a", "label": "Node-A-Display", "enabled": True},
+        ]
+        initial = self._standard_pi(width=64)
+
+        def k_for(machine, pane="w2:p9"):
+            raw = json.dumps([machine, pane], ensure_ascii=True,
+                             separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(raw).hexdigest()
+
+        def read_json(path):
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+
+        def make_case():
+            case = self._make_case("pi")
+            bystander = self._seed_old(
+                case, sid=self.OTHER_SID, target="w2:p1", mode="file",
+                body="BYSTANDER-RESULT")
+            orig = case._fake_herdr
+
+            def fake(args, machine=None, _orig=orig, _case=case):
+                a = list(args)
+                if a[:3] == ["machine", "list", "--json"]:
+                    _case.calls.append((a, machine))
+                    return 0, json.dumps({"result": {
+                        "machines": profiles}}), ""
+                if a[:2] == ["agent", "prompt"]:
+                    _case.agent_status = "working"
+                return _orig(a, machine)
+
+            case._fake_herdr = fake
+            return case, bystander
+
+        def dispatch_remote(case, status):
+            info = {}
+            rc, out, err, st = self._run_ask(
+                case, initial, initial,
+                ["ask", "w2:p9", "ordinary task text", "--machine",
+                 "Node-A-Display", "--mode", "file", "--json"])
+            info["ask_rc"] = rc
+            info["ask_out"] = out
+            info["ask_err"] = err
+            info["ask_state"] = st
+            info["prompts"] = len(case.prompts)
+            if rc != 0:
+                return info
+            sid = json.loads(out).get("shortid")
+            info["sid"] = sid
+            with self._ledger_env(case):
+                rec = self._g3_ledger().Ledger().get(sid)
+            info["record"] = rec
+            rp = rec.get("result_path") if isinstance(rec, dict) else None
+            info["result_path"] = rp
+            info["record_path"] = os.path.join(case.state, sid + ".json")
+            if rp:
+                os.makedirs(os.path.dirname(rp), mode=0o700, exist_ok=True)
+                with open(rp, "w", encoding="utf-8") as fh:
+                    fh.write("FRESH-REMOTE-RESULT-" + status)
+                info["result_fp"] = self._fingerprint(rp)
+            if status == "done":
+                with self._ledger_env(case):
+                    self._g3_ledger().Ledger().write_done(
+                        sid, create=False, result_path=rp)
+            info["record_fp"] = self._fingerprint(info["record_path"])
+            with self._ledger_env(case):
+                info["record_after"] = self._g3_ledger().Ledger().get(sid)
+            return info
+
+        def clean_with_hook(case, argv, hook):
+            results_dir = os.path.abspath(
+                os.path.join(os.path.dirname(case.state), "results"))
+            state_abs = os.path.abspath(case.state)
+            real_listdir = os.listdir
+            flag = {"listed_state": False, "fired": False,
+                    "hook_error": None}
+
+            def list_wrapper(path="."):
+                try:
+                    text = os.fsdecode(path)
+                except Exception:
+                    text = None
+                if text is not None:
+                    ab = os.path.abspath(text)
+                    if ab == state_abs:
+                        flag["listed_state"] = True
+                    elif (ab == results_dir and not flag["fired"]
+                            and flag["listed_state"]):
+                        flag["fired"] = True
+                        saved = {
+                            name: getattr(hao, name) for name in
+                            ("_ERROR_DETAIL", "_POLICY_ERROR",
+                             "_JSON_OUTPUT", "_JSON_HANDLED",
+                             "_LEDGER_WARNED")}
+                        try:
+                            hook()
+                        except BaseException as exc:
+                            flag["hook_error"] = "%s: %s" % (
+                                type(exc).__name__, exc)
+                        finally:
+                            for name, value in saved.items():
+                                setattr(hao, name, value)
+                return real_listdir(path)
+
+            with mock.patch.object(os, "listdir",
+                                   side_effect=list_wrapper):
+                rc, out, err = case._run_cli(argv)
+            return rc, out, err, flag
+
+        def assert_kept(case, bystander, base_rec_fp, base_res_fp, info,
+                        status, payload, expected_removed=0):
+            self.assertEqual(info.get("ask_rc"), 0,
+                             (info.get("ask_out"), info.get("ask_err")))
+            self.assertEqual(info.get("prompts"), 1)
+            st = info.get("ask_state") or {}
+            self.assertEqual(st.get("final_reads"), 1)
+            rec = info.get("record")
+            self.assertIsInstance(rec, dict)
+            self.assertEqual(rec.get("machine"), "node-a")
+            self.assertEqual(rec.get("status"), "running")
+            sid = info.get("sid")
+            rp = info.get("result_path")
+            self.assertTrue(isinstance(rp, str) and rp)
+            self.assertEqual(
+                os.path.basename(rp),
+                "remote@%s@%s.md" % (k_for("node-a"), sid))
+            self.assertEqual(
+                os.path.dirname(os.path.abspath(rp)),
+                os.path.join(os.path.dirname(state_abs_of(case)),
+                             "results"))
+            self.assertTrue(os.path.exists(rp),
+                            "remote result file disappeared")
+            self.assertEqual(self._fingerprint(rp), info.get("result_fp"))
+            self.assertTrue(os.path.exists(info["record_path"]))
+            self.assertEqual(self._fingerprint(info["record_path"]),
+                             info.get("record_fp"))
+            after = read_json(info["record_path"])
+            self.assertEqual(after.get("status"),
+                             "done" if status == "done" else "running")
+            self.assertEqual(payload.get("results_removed"),
+                             expected_removed, payload)
+            self.assertTrue(os.path.exists(bystander["record_path"]))
+            self.assertEqual(self._fingerprint(bystander["record_path"]),
+                             base_rec_fp)
+            self.assertTrue(os.path.exists(bystander["result_path"]))
+            self.assertEqual(self._fingerprint(bystander["result_path"]),
+                             base_res_fp)
+            self.assertEqual(
+                read_json(bystander["record_path"]).get("status"),
+                "running")
+
+        def state_abs_of(case):
+            return os.path.abspath(case.state)
+
+        def run_post(status, dry_run):
+            case, bystander = make_case()
+            base_rec_fp = self._fingerprint(bystander["record_path"])
+            base_res_fp = self._fingerprint(bystander["result_path"])
+            info = {}
+
+            def hook():
+                info.update(dispatch_remote(case, status))
+
+            argv = (["clean", "--dry-run", "--json"] if dry_run
+                    else ["clean", "--json"])
+            rc, out, err, flag = clean_with_hook(case, argv, hook)
+            self.assertIsNone(flag["hook_error"], flag["hook_error"])
+            self.assertTrue(flag["fired"],
+                            "results enumeration hook not reached")
+            self.assertEqual(rc, 0, (out, err))
+            lines = [ln for ln in out.splitlines() if ln.strip()]
+            self.assertTrue(lines, out)
+            payload = json.loads(lines[-1])
+            self.assertIs(payload.get("ok"), True, payload)
+            assert_kept(case, bystander, base_rec_fp, base_res_fp, info,
+                        status, payload)
+
+        def run_pre(status):
+            case, bystander = make_case()
+            base_rec_fp = self._fingerprint(bystander["record_path"])
+            base_res_fp = self._fingerprint(bystander["result_path"])
+            info = dispatch_remote(case, status)
+            rc, out, err = case._run_cli(["clean", "--json"])
+            self.assertEqual(rc, 0, (out, err))
+            lines = [ln for ln in out.splitlines() if ln.strip()]
+            self.assertTrue(lines, out)
+            payload = json.loads(lines[-1])
+            self.assertIs(payload.get("ok"), True, payload)
+            assert_kept(case, bystander, base_rec_fp, base_res_fp, info,
+                        status, payload)
+
+        # Group A (running) and group B (unclaimed done) published only
+        # after the ledger scan and before the results listing.
+        run_post("running", dry_run=False)
+        run_post("done", dry_run=False)
+        # Dry-run must use the same fresh-visibility criteria.
+        run_post("running", dry_run=True)
+        run_post("done", dry_run=True)
+        # Pre-publish controls: publishing before clean keeps the results.
+        run_pre("running")
+        run_pre("done")
+
+        # Explicit orphan (no record) is removable; local legacy behavior
+        # is unchanged: running local result kept, legacy orphan removed.
+        case, bystander = make_case()
+        base_rec_fp = self._fingerprint(bystander["record_path"])
+        base_res_fp = self._fingerprint(bystander["result_path"])
+        info = dispatch_remote(case, "done")
+        results_dir = os.path.dirname(info["result_path"])
+        orphan_new = os.path.join(
+            results_dir,
+            "remote@%s@%s.md" % (k_for("node-a"), "cdef123456ab"))
+        legacy_orphan = os.path.join(results_dir, "w2_p5.md")
+        with open(orphan_new, "w", encoding="utf-8") as fh:
+            fh.write("ORPHAN-NEW-NAMESPACE")
+        with open(legacy_orphan, "w", encoding="utf-8") as fh:
+            fh.write("ORPHAN-LEGACY")
+        dry_rc, dry_out, dry_err = case._run_cli(
+            ["clean", "--dry-run", "--json"])
+        self.assertEqual(dry_rc, 0, (dry_out, dry_err))
+        dry_lines = [ln for ln in dry_out.splitlines() if ln.strip()]
+        self.assertTrue(dry_lines, dry_out)
+        dry_payload = json.loads(dry_lines[-1])
+        self.assertEqual(dry_payload.get("results_removed"), 2,
+                         dry_payload)
+        self.assertTrue(os.path.exists(orphan_new))
+        self.assertTrue(os.path.exists(legacy_orphan))
+        rc, out, err = case._run_cli(["clean", "--json"])
+        self.assertEqual(rc, 0, (out, err))
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        self.assertTrue(lines, out)
+        payload = json.loads(lines[-1])
+        self.assertIs(payload.get("ok"), True, payload)
+        assert_kept(case, bystander, base_rec_fp, base_res_fp, info,
+                    "done", payload, expected_removed=2)
+        self.assertFalse(os.path.exists(orphan_new))
+        self.assertFalse(os.path.exists(legacy_orphan))
+
+    def test_prepare_handoff_sigint_no_residue(self):
+        import signal
+        import subprocess
+        child_src = r'''
+import json, os, signal, sys
+from unittest import mock
+import test_input_dispatch_guard as M
+hao = M.hao
+ledger_mod = hao._load_module("hao_ledger", "ledger.py")
+point = sys.argv[1]
+log_path = sys.argv[2]
+result_path = sys.argv[3] if len(sys.argv) > 3 else ""
+signal.signal(signal.SIGINT, signal.default_int_handler)
+empty = M._PANE.pi_box_text([], width=64)
+counts = {"reads": 0, "prompts": 0, "first_prompts": 0}
+def log(line):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+def fake_herdr(args, machine=None):
+    a = list(args)
+    if a[:2] == ["pane", "get"]:
+        return 0, json.dumps({"result": {"pane": {
+            "pane_id": a[2], "label": "", "workspace_id": "w2"}}}), ""
+    if a[:2] == ["agent", "get"]:
+        return 0, json.dumps({"result": {"agent": {
+            "agent": "pi", "agent_status": "idle",
+            "state_change_seq": 1}}}), ""
+    if a[:2] == ["agent", "prompt"]:
+        counts["prompts"] += 1
+        log("prompt")
+        return 0, "{}", ""
+    return 0, "{}", ""
+def read_snapshot(pane, machine=None):
+    counts["reads"] += 1
+    log("read %d" % counts["reads"])
+    return 0, empty
+stage_code = ledger_mod._stage_pi_json.__code__
+enter_code = ledger_mod._PiDispatchTransaction._enter_locked.__code__
+path_code = ledger_mod._path.__code__
+seen = {"stage_returns": 0, "enter_exc": False, "injected": False}
+def inject():
+    seen["injected"] = True
+    sys.settrace(None)
+    os.kill(os.getpid(), signal.SIGINT)
+def tracer(frame, event, arg):
+    code = frame.f_code
+    if code is stage_code:
+        if event == "return":
+            seen["stage_returns"] += 1
+            if (point == "stage_first" and seen["stage_returns"] == 1
+                    and not seen["injected"]):
+                inject()
+            elif (point == "stage_second" and seen["stage_returns"] == 2
+                    and not seen["injected"]):
+                inject()
+        return tracer
+    if code is enter_code:
+        if event == "exception":
+            seen["enter_exc"] = True
+        elif (event == "return"
+              and (point == "enter_tail" or point == "enter_tail_retry")
+              and not seen["enter_exc"] and not seen["injected"]):
+            inject()
+        return tracer
+    if (code is path_code and event == "call"
+            and point == "after_registered"
+            and seen["stage_returns"] >= 2 and not seen["injected"]):
+        inject()
+    return tracer
+argv = ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+        "--strict-ledger", "--json"]
+with mock.patch.object(hao, "run_herdr", fake_herdr), \
+        mock.patch.object(hao, "_read_input_snapshot", read_snapshot):
+    if point == "enter_tail_retry":
+        sys.settrace(tracer)
+        first = "completed"
+        try:
+            rc1 = hao.main(argv)
+            first = "returned:%d" % rc1
+        except KeyboardInterrupt:
+            first = "interrupted"
+        sys.settrace(None)
+        counts["first_prompts"] = counts["prompts"]
+        hao._ERROR_DETAIL = None
+        hao._POLICY_ERROR = None
+        hao._JSON_OUTPUT = False
+        hao._JSON_HANDLED = False
+        hao._LEDGER_WARNED = False
+        rc2 = hao.main(argv)
+        payload = {"first": first, "retry_rc": rc2,
+                   "first_prompts": counts["first_prompts"],
+                   "retry_prompts": counts["prompts"]
+                   - counts["first_prompts"]}
+        with open(result_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        sys.exit(0)
+    if point != "normal":
+        sys.settrace(tracer)
+    rc = hao.main(argv)
+    sys.exit(rc)
+'''
+        base_case = self._make_case("pi")
+        env = {k: v for k, v in base_case.env.items() if v is not None}
+        env["PATH"] = "/usr/bin:/bin"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["XDG_STATE_HOME"] = os.path.join(base_case.tmp.name, "xdg")
+        self.addCleanup(base_case.doCleanups)
+        self.addCleanup(base_case.tearDown)
+
+        def make_state_case():
+            case = FrontendInputGuardTests("runTest")
+            case.setUp()
+            self.addCleanup(case.doCleanups)
+            self.addCleanup(case.tearDown)
+            case.agent_kind = "pi"
+            case.agent_status = "idle"
+            saved = {k: os.environ.get(k) for k in env}
+            for k, v in env.items():
+                os.environ[k] = v
+            try:
+                seeded = self._seed_old(case)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            return case, seeded
+
+        def prepare_env(case):
+            env["HAO_STATE_DIR"] = case.state
+            env["HAO_TRUST_DIR"] = case.trust
+            env["HOME"] = case.tmp.name
+            env["TMPDIR"] = case.tmp.name
+
+        def run_child(point, log_path, res_arg):
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-c", child_src, point,
+                     log_path, res_arg],
+                    cwd=HERE, env=env, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, timeout=30)
+            except Exception as exc:
+                self.fail("child %s failed: %s" % (point, exc))
+            return proc.returncode, proc.stdout, proc.stderr
+
+        def log_lines(path):
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as fh:
+                return [ln.strip() for ln in fh if ln.strip()]
+
+        def prompt_count(lines):
+            return len([ln for ln in lines if ln.startswith("prompt")])
+
+        for point in ("stage_first", "stage_second", "enter_tail",
+                      "after_registered"):
+            case, seeded = make_state_case()
+            prepare_env(case)
+            state_files0 = sorted(os.listdir(case.state))
+            results_dir = os.path.dirname(seeded["result_path"])
+            result_files0 = sorted(os.listdir(results_dir))
+            rec_fp0 = self._fingerprint(seeded["record_path"])
+            res_fp0 = self._fingerprint(seeded["result_path"])
+            log_path = os.path.join(case.tmp.name, point + ".log")
+            rc, out, err = run_child(point, log_path, "-")
+            lines = log_lines(log_path)
+            self.assertEqual(rc, -signal.SIGINT, (point, out, err))
+            self.assertEqual(prompt_count(lines), 0, (point, lines))
+            self._assert_untouched(
+                case, seeded, state_files0, result_files0, rec_fp0, res_fp0)
+            self._g3_assert_no_temp(case, [results_dir])
+            self._g3_assert_locks_free(case)
+            retry_log = os.path.join(case.tmp.name, point + ".retry.log")
+            rc2, out2, err2 = run_child("normal", retry_log, "-")
+            lines2 = log_lines(retry_log)
+            self.assertEqual(rc2, 0, (point, out2, err2))
+            self.assertEqual(prompt_count(lines2), 1, (point, lines2))
+            self.assertEqual(len(case._running_records()), 1)
+            self.assertFalse(os.path.exists(seeded["result_path"]))
+            self._g3_assert_no_temp(case, [results_dir])
+            self._g3_assert_locks_free(case)
+
+        # Point 3 same-process immediate retry after catching the interrupt.
+        case, seeded = make_state_case()
+        prepare_env(case)
+        results_dir = os.path.dirname(seeded["result_path"])
+        log_path = os.path.join(case.tmp.name, "retry_same.log")
+        res_arg = os.path.join(case.tmp.name, "retry_same.json")
+        rc, out, err = run_child("enter_tail_retry", log_path, res_arg)
+        self.assertEqual(rc, 0, (out, err))
+        self.assertTrue(os.path.exists(res_arg), (out, err))
+        with open(res_arg, encoding="utf-8") as fh:
+            payload = json.load(fh)
+        self.assertEqual(payload.get("first"), "interrupted", payload)
+        self.assertEqual(payload.get("retry_rc"), 0, payload)
+        self.assertEqual(payload.get("first_prompts"), 0, payload)
+        self.assertEqual(payload.get("retry_prompts"), 1, payload)
+        self.assertEqual(prompt_count(log_lines(log_path)), 1)
+        self.assertFalse(os.path.exists(seeded["result_path"]))
+        self.assertEqual(len(case._running_records()), 1)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
