@@ -4691,10 +4691,13 @@ def _pi_pane_lock_path(target, *, machine=None):
     return os.path.join(state_dir(), ".pi-remote-" + key + ".lock")
 
 
-def _stage_pi_json(obj, directory=None):
+def _stage_pi_json(obj, directory=None, register=None):
     """Stage one JSON object under a random hidden O_EXCL 0600 name.
 
-    Returns ``(path, (dev, ino))`` for the created file.
+    Returns ``(path, (dev, ino))`` for the created file.  When ``register``
+    is given, it is called as ``register(path, (dev, ino))`` inside a short
+    SIGINT-blocked handoff before returning; ownership of the staged file
+    passes to that registration.
     """
     if directory is None:
         directory = state_dir()
@@ -4709,6 +4712,7 @@ def _stage_pi_json(obj, directory=None):
         fd = None
         created = False
         ino = None
+        handed_off = False
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -4721,9 +4725,13 @@ def _stage_pi_json(obj, directory=None):
                 fh.write(raw)
                 fh.flush()
                 os.fsync(fh.fileno())
+            if register is not None:
+                with _pi_block_sigint():
+                    register(path, ino)
+                    handed_off = True
             return path, ino
         except FileExistsError:
-            if created and ino is not None:
+            if not handed_off and created and ino is not None:
                 if fd is not None:
                     try:
                         os.close(fd)
@@ -4738,13 +4746,15 @@ def _stage_pi_json(obj, directory=None):
                         os.unlink(path)
                 except OSError:
                     pass
-            elif fd is not None:
+            elif not handed_off and fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
             continue
         except BaseException as exc:
+            if handed_off:
+                raise
             if created and ino is not None:
                 if fd is not None:
                     try:
@@ -5188,21 +5198,18 @@ class _PiDispatchTransaction:
             self._closed = True
             raise
         try:
-            self._enter_locked()
-        except PiDispatchError:
-            self._cleanup_uncommitted(primary=True)
-            self._closed = True
-            raise
-        except Exception:
-            self._cleanup_uncommitted(primary=True)
-            self._closed = True
-            raise PiDispatchError(8, "io")
+            try:
+                self._enter_locked()
+            except PiDispatchError:
+                raise
+            except Exception:
+                raise PiDispatchError(8, "io")
+            self._enter_ok = True
+            return self
         except BaseException:
             self._cleanup_uncommitted(primary=True)
             self._closed = True
             raise
-        self._enter_ok = True
-        return self
 
     def __exit__(self, exc_type, exc, tb):
         primary = exc_type is not None
@@ -5266,15 +5273,17 @@ class _PiDispatchTransaction:
         new_rec["status"] = "running"
         new_rec.setdefault("created", now)
         new_rec["updated"] = now
+        def _register_new_stage(path, ino):
+            self._stages.append(path)
+            self._new_stage_ino = ino
+            self._new_stage = path
+
         try:
-            staged_new = _stage_pi_json(new_rec, self._base)
+            staged_new = _stage_pi_json(
+                new_rec, self._base, register=_register_new_stage)
         except Exception:
             raise PiDispatchError(8, "new_record_stage")
-        with _pi_block_sigint():
-            stage, sino = staged_new
-            self._new_stage = stage
-            self._stages.append(stage)
-            self._new_stage_ino = sino
+        stage, sino = staged_new
         try:
             st = os.lstat(stage)
         except OSError:
@@ -5291,15 +5300,17 @@ class _PiDispatchTransaction:
             if (self.remote and rec.get("mode") == "file"
                     and rec.get("result_path")):
                 rec.pop("result_path", None)
+            def _register_cancel_stage(path, ino, _sid=sid):
+                self._stages.append(path)
+                self._cancel_stages[_sid] = path
+                self._cancel_inodes[_sid] = ino
+
             try:
-                staged_cancel = _stage_pi_json(rec, self._base)
+                staged_cancel = _stage_pi_json(
+                    rec, self._base, register=_register_cancel_stage)
             except Exception:
                 raise PiDispatchError(8, "stage_failed")
-            with _pi_block_sigint():
-                path, sino = staged_cancel
-                self._stages.append(path)
-                self._cancel_stages[sid] = path
-                self._cancel_inodes[sid] = sino
+            path, sino = staged_cancel
             try:
                 st = os.lstat(path)
             except OSError:

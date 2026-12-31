@@ -14912,7 +14912,6 @@ def _clean_results(dry_run=False):
     new_prefix_re = re.compile(
         r"^remote@[0-9a-f]{64}@([a-z0-9_-]{1,64})\.md$")
     protect_new_all = False
-    results_abs = os.path.abspath(results)
     try:
         state_names = os.listdir(state)
     except OSError:
@@ -14933,31 +14932,80 @@ def _clean_results(dry_run=False):
         if rec.get("status") == "running" and rec.get("target"):
             running.add(os.path.basename(
                 _led.pane_result_path(rec["target"])))
-        if rec.get("status") in ("running", "done"):
-            rp = rec.get("result_path")
-            if isinstance(rp, str) and rp:
-                cand = os.path.abspath(rp)
-                base_fn = os.path.basename(cand)
-                m = new_prefix_re.match(base_fn)
-                if (m is not None
-                        and os.path.dirname(cand) == results_abs
-                        and m.group(1) == fn[:-5]):
-                    running.add(base_fn)
-    removed = 0
     try:
         result_names = os.listdir(results)
     except OSError:
         return 0
+    candidates = []
     for fn in result_names:
-        if not fn.endswith(".md") or fn in running:
+        if not fn.endswith(".md"):
             continue
-        if protect_new_all and new_prefix_re.match(fn) is not None:
+        m = new_prefix_re.match(fn)
+        if m is not None:
+            if protect_new_all:
+                continue
+            path = os.path.join(results, fn)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if (stat.S_ISLNK(st.st_mode)
+                    or not stat.S_ISREG(st.st_mode)):
+                continue
+            candidates.append((fn, m.group(1), (st.st_dev, st.st_ino)))
+        elif fn in running:
+            continue
+        else:
+            candidates.append((fn, None, None))
+    removed = 0
+    for fn, sid, ino in candidates:
+        path = os.path.join(results, fn)
+        if sid is not None:
+            rec_path = os.path.join(state, sid + ".json")
+            fd = None
+            try:
+                fd = os.open(rec_path, os.O_RDONLY
+                             | getattr(os, "O_NOFOLLOW", 0))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue
+            else:
+                try:
+                    with os.fdopen(fd, "rb") as fh:
+                        fd = None
+                        json.loads(fh.read().decode("utf-8"))
+                except Exception:
+                    pass
+                finally:
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                continue
+            if not dry_run:
+                try:
+                    cur = os.lstat(path)
+                except OSError:
+                    continue
+                if (stat.S_ISLNK(cur.st_mode)
+                        or not stat.S_ISREG(cur.st_mode)
+                        or (cur.st_dev, cur.st_ino) != ino):
+                    continue
+                try:
+                    os.unlink(path)
+                    removed += 1
+                except OSError:
+                    pass
+            else:
+                removed += 1
             continue
         if dry_run:
             removed += 1
         else:
             try:
-                os.remove(os.path.join(results, fn))
+                os.remove(path)
                 removed += 1
             except OSError:
                 pass
