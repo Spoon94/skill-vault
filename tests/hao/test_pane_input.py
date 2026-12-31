@@ -2210,6 +2210,7 @@ class TestPiG3ApprovalAndPassiveTail(unittest.TestCase):
             "phase=calm",
             "q:7 unit=秒",
             "a=b c=d e=f g=h i=j k=l m=n o=p",
+            "~",
         )
         for row in positives:
             with self.subTest(row=row):
@@ -2225,7 +2226,6 @@ class TestPiG3ApprovalAndPassiveTail(unittest.TestCase):
             "⏣ custom-widget v2 ▪ 73",
             "~/",
             "/",
-            "~",
             "a/",
             "/a",
             "//a/b",
@@ -2372,3 +2372,126 @@ class TestPiG3ApprovalAndPassiveTail(unittest.TestCase):
                 c4, rc4, out4, err4, _st4 = run(icon_box, icon_box)
                 self.assertEqual(rc4, 0, (out4, err4))
                 self.assertEqual(len(c4.prompts), 1)
+
+    def test_pi_home_tail_position(self):
+        draft = {"kind": "draft", "safe_to_send": False,
+                 "reason": "unsent_text"}
+        valid_rows = (
+            "…/demo | main | demo | pi",
+            "↑20K ↓5K | R3K | 23%/128K",
+            "~/demo",
+            "phase=calm",
+        )
+        good_footers = (
+            ["~"],
+            ["  ~  "],
+            ["\xa0~\xa0"],
+            ["~", valid_rows[0]],
+            ["~", valid_rows[0], valid_rows[1]],
+            ["~", valid_rows[0], valid_rows[1], valid_rows[2]],
+            ["~", "", valid_rows[2]],
+            ["~/demo"],
+            [],
+        )
+        for width in (56, 69, 106):
+            for status in ("idle", "done"):
+                for interior in (" ", " " * width):
+                    for footer in good_footers:
+                        with self.subTest(width=width, status=status,
+                                          interior=len(interior),
+                                          footer=footer):
+                            text = pi_box_text(list(footer), width=width,
+                                               interior=interior)
+                            self._assert_kind(text, self.EMPTY, status)
+                with self.subTest(width=width, status=status,
+                                  sgr="dim"):
+                    text = pi_box_text(
+                        ["~"], width=width,
+                        interior="\x1b[2m" + " " * width + "\x1b[0m")
+                    self._assert_kind(text, self.EMPTY, status)
+        bad_footers = (
+            ["~/demo", "~"],
+            [valid_rows[0], "~"],
+            ["~", "~"],
+            ["~", valid_rows[2], "~"],
+            ["~", "~ name"],
+            ["~", "name"],
+            ["~ name"],
+            ["~ extra"],
+            ["~/"],
+            ["~", "Build 2"],
+            ["~", "some unassigned text"],
+            ["~", "plain", "text"],
+            ["", "", "~"],
+            ["~", "", "", valid_rows[2]],
+            ["~", valid_rows[2], "feat/…demo", "phase=calm",
+             "~/dev"],
+            ["~", "", valid_rows[2], "", "feat/…demo", "",
+             "phase=calm", "", "~/dev"],
+            ["~", valid_rows[2], valid_rows[2]],
+            ["~", "~/"],
+        )
+        for width in (56, 69, 106):
+            for status in ("idle", "done"):
+                for footer in bad_footers:
+                    with self.subTest(width=width, status=status,
+                                      bad_footer=footer):
+                        text = pi_box_text(list(footer), width=width)
+                        self._assert_kind(text, self.UNKNOWN, status)
+        for width in (56, 69, 106):
+            for status in ("idle", "done"):
+                with self.subTest(width=width, status=status,
+                                  interior="bright_tilde"):
+                    text = pi_box_text([], width=width, interior="~")
+                    self._assert_kind(text, draft, status)
+                with self.subTest(width=width, status=status,
+                                  interior="bright_tilde_footer"):
+                    text = pi_box_text(["~/demo"], width=width,
+                                       interior="~")
+                    self._assert_kind(text, draft, status)
+
+    def test_pi_bounded_multiword_group(self):
+        word16 = "A" + "b" * 15
+        positives = (
+            "Stream A7 · Blue Sky · lite | rx=2 | 3/5",
+            "rx=2 | Stream A7 · Blue Sky · lite | 3/5",
+            "rx=2 | 3/5 | Stream A7 · Blue Sky · lite",
+            "Stream A7 · Blue Sky Soft · lite | rx=2 | 3/5",
+            "Stream A7 · Ab " + word16 + " · lite | rx=2 | 3/5",
+            "Stream A7 Mode 2027 · Blue Sky Soft · lite | rx=2 | 3/5",
+            "Stream A7 · Blue Sky · lite | rx=2 | 3/5 | mode=on",
+        )
+        for row in positives:
+            with self.subTest(row=row):
+                self._assert_kind(pi_box_text([row]), self.EMPTY)
+        negatives = (
+            "Stream A7 · Blue · lite low | rx=2 | 3/5",
+            "Stream A7 · Blue Sky Soft North · lite | rx=2 | 3/5",
+            "Stream A7 · A Blue · lite | rx=2 | 3/5",
+            "Stream A7 · " + "A" + "b" * 16
+            + " Blue · lite | rx=2 | 3/5",
+            "Stream A7 Mode x=1 2027 · Blue Sky Soft · lite"
+            " | rx=2 | 3/5",
+            "Stream A7 · Blue Sky · lite | a | b",
+            "Stream A7 · Blue Sky · lite | rx=2 | plain",
+            "Stream A7 · Blue Sky · lite | rx=2 | a b c",
+            "Stream A7 · blue sky · lite | rx=2 | 3/5",
+            "Stream A7 · Blue Sky? · lite | rx=2 | 3/5",
+            "Stream A7 · Blue Sky. · lite | rx=2 | 3/5",
+            "Stream A7 · Type Yes · lite | rx=2 | 3/5",
+            "Stream A7 · Run Now · lite | rx=2 | 3/5",
+            "Stream A7 · Prompt Mode · lite | rx=2 | 3/5",
+            "Stream A7 · $ Run · lite | rx=2 | 3/5",
+            "Stream · Blue Sky · lite | rx=2 | 3/5",
+            "Mode +2 · Blue Sky · lite | rx=2 | 3/5",
+            "Stream A7 · Blue Sky · lite | Stream A7 · Blue Sky"
+            " · lite | rx=2",
+            "Stream A7 · " + word16 + " " + word16 + " " + word16
+            + " · lite | rx=2 | 3/5",
+            "mode=on | main section",
+            "device=4 | user input 2x · other",
+            "A V1.2 · b c",
+        )
+        for row in negatives:
+            with self.subTest(row=row):
+                self._assert_kind(pi_box_text([row]), self.UNKNOWN)

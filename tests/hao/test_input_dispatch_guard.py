@@ -851,6 +851,98 @@ class FrontendInputGuardTests(InputGuardK1Case):
                 self.assertEqual(case._running_records(), [])
 
 
+    def test_pi_home_and_display_refresh(self):
+        def run_variants(screen, base, label):
+            for mode, initial, final in (
+                    ("initial", screen, base),
+                    ("final", base, screen),
+                    ("both", screen, screen)):
+                with self.subTest(screen=label, mode=mode):
+                    case, rc, out, err, state = \
+                        self._run_ask_final_variant(initial, final)
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertEqual(len(case.prompts), 1)
+                    self.assertEqual(state["final_reads"], 1)
+
+        row1 = "…/demo | main | demo | pi"
+        multi_row = ("↑20K ↓5K | R3K | 23%/128K | Example V1.2 Mode"
+                     " 2027 · Red Go North · low")
+        base69 = _PANE.pi_box_text([], width=69)
+        multi_screen = _PANE.pi_box_text([row1, multi_row], width=69)
+        run_variants(multi_screen, base69, "multiword")
+        control_row = ("↑20K ↓5K | R3K | 23%/128K | Example V1.2 Mode"
+                       " 2027 · Red2 · low")
+        control_screen = _PANE.pi_box_text([row1, control_row],
+                                           width=69)
+        run_variants(control_screen, base69, "red2_control")
+        for width in (56, 106):
+            base = _PANE.pi_box_text([], width=width)
+            tilde_screen = _PANE.pi_box_text(["~"], width=width)
+            run_variants(tilde_screen, base, "tilde_%d" % width)
+            usage_screen = _PANE.pi_box_text(
+                ["~", "↑20K ↓5K | R3K | 23%/128K"], width=width)
+            run_variants(usage_screen, base, "tilde_usage_%d" % width)
+            subdir_screen = _PANE.pi_box_text(["~/demo"], width=width)
+            run_variants(subdir_screen, base, "subdir_%d" % width)
+
+    def test_pi_display_rejection_controls(self):
+        base = _PANE.pi_box_text([], width=69)
+
+        def assert_reject(screen, want_rc, label):
+            for mode, initial, final, want_final in (
+                    ("initial", screen, base, 0),
+                    ("final", base, screen, 1)):
+                with self.subTest(label=label, mode=mode):
+                    case, rc, out, err, state = \
+                        self._run_ask_final_variant(initial, final)
+                    self.assertEqual(rc, want_rc, (out, err))
+                    self.assertEqual(len(case.prompts), 0)
+                    self.assertEqual(state["final_reads"], want_final)
+
+        guard_lines = (
+            "hello",
+            "Build",
+            "please choose one of these options now",
+            "type yes to continue",
+            "Build 2",
+            "Step 1",
+            "/quit",
+        )
+        for line in guard_lines:
+            assert_reject(_PANE.pi_box_text([line], width=69), 8, line)
+        assert_reject(
+            _PANE.pi_box_text(["…demo | main | section | pi",
+                               "3K/1M ▄4%"], width=69), 8, "single_space")
+        assert_reject(
+            _PANE.pi_box_text(["Do you want to proceed?"], width=69),
+            5, "approval")
+        assert_reject(
+            _PANE.pi_box_text([], width=69, interior="draft text"),
+            6, "draft")
+        assert_reject(
+            _PANE.pi_box_text([], width=69)
+            + _PANE.pi_box_text([], width=69), 8, "double_box")
+        assert_reject(
+            "─" * 60 + "\n \n" + "─" * 69 + "\n"
+            + "…demo | main | demo | pi\n", 8, "truncated_border")
+        good = _PANE.pi_box_text([], width=69)
+        home_box = _PANE.pi_box_text(["~"], width=69)
+        for kind, status in (("pi", "working"), ("pi", "unknown"),
+                             ("pi", None), ("claude", "idle"),
+                             ("codex", "idle"), ("agy", "idle"),
+                             (None, "idle")):
+            for screen, label in ((good, "good"), (home_box, "home")):
+                with self.subTest(kind=kind, status=status,
+                                  screen=label):
+                    case = self._fresh()
+                    rc, payload, out, err, _reads = case._ask_meta(
+                        [screen, screen], kind, status)
+                    self.assertEqual(rc, 8, (out, err))
+                    self.assertEqual(payload.get("error"),
+                                     "input_unverified")
+                    self.assertEqual(len(case.prompts), 0)
+
+
 class FrontendReworkAndEgressGuardTests(_TR._IssueBase):
     def _seed_pi_local(self):
         self.case.reset_state()
