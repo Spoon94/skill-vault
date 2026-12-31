@@ -2038,3 +2038,348 @@ class TestPiEditorFooterDispatch(unittest.TestCase):
                     self.assertEqual(case.prompts, [])
                     self._assert_no_keys(case)
                     self.assertEqual(case._running_records(), [])
+
+
+class TestIssue56BPriorPiWork(unittest.TestCase):
+    OLD_SID = "a1b2c3d4e5f6"
+    OTHER_SID = "b2c3d4e5f6a1"
+    LITERALS = (
+        "λ=warm │ ◇7 │ dev",
+        "Δ9 · ◌2 · 缓存",
+        "mode=quiet    q=3",
+        "✦7 | sync=off | ⌁42",
+        "栈=轻量  风向=北",
+    )
+
+    @contextlib.contextmanager
+    def _ledger_env(self, case):
+        keys = ("HAO_STATE_DIR", "HAO_TRUST_DIR", "HOME", "TMPDIR",
+                "XDG_STATE_HOME", "HERDR_PANE_ID", "HAO_EGRESS_CONFIG")
+        saved = {k: os.environ.get(k) for k in keys}
+        os.environ.update({
+            "HAO_STATE_DIR": case.state,
+            "HAO_TRUST_DIR": case.trust,
+            "HOME": case.tmp.name,
+            "TMPDIR": case.tmp.name,
+            "XDG_STATE_HOME": os.path.join(case.tmp.name, "xdg"),
+        })
+        os.environ.pop("HERDR_PANE_ID", None)
+        os.environ.pop("HAO_EGRESS_CONFIG", None)
+        try:
+            yield
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def _make_case(self, kind="pi", width=None):
+        case = FrontendInputGuardTests("runTest")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.addCleanup(case.tearDown)
+        case.agent_kind = kind
+        case.agent_status = "idle"
+        if width is not None:
+            orig = case._fake_herdr
+
+            def fake_herdr(args, machine=None, _orig=orig, _w=width,
+                           _case=case):
+                if args[:2] == ["pane", "layout"]:
+                    _case.calls.append((list(args), machine))
+                    pane = (args[args.index("--pane") + 1]
+                            if "--pane" in args else args[-1])
+                    return 0, json.dumps({"result": {"layout": {
+                        "panes": [{"pane_id": pane,
+                                   "rect": {"width": _w}}]}}}), ""
+                return _orig(args, machine)
+            case._fake_herdr = fake_herdr
+        return case
+
+    def _run_ask(self, case, initial, final, argv=None):
+        state = {"at_send": False, "initial_reads": 0,
+                 "final_reads": 0, "guard_code": None}
+        orig_send = hao._send_agent_prompt
+
+        def wrapped_send(*a, _orig=orig_send, **k):
+            state["at_send"] = True
+            try:
+                res = _orig(*a, **k)
+                if isinstance(res, tuple):
+                    state["guard_code"] = res[0]
+                return res
+            finally:
+                state["at_send"] = False
+
+        def snap(pane, machine=None):
+            if state["at_send"]:
+                state["final_reads"] += 1
+                return final if isinstance(final, tuple) else (0, final)
+            state["initial_reads"] += 1
+            return 0, initial
+
+        with mock.patch.object(hao, "_send_agent_prompt",
+                               side_effect=wrapped_send), \
+                mock.patch.object(hao, "_read_input_snapshot",
+                                  side_effect=snap):
+            rc, out, err = case._run_cli(
+                argv or ["ask", "w2:p9", "ordinary task text", "--json"])
+        return rc, out, err, state
+
+    def _seed_old(self, case, sid=None, target="w2:p9", mode="file",
+                  body="OLD-RESULT-CANARY"):
+        sid = sid or self.OLD_SID
+        token = "hao-" + sid + "ff01"
+        result_path = None
+        with self._ledger_env(case):
+            ledger_mod = hao._load_module("hao_ledger", "ledger.py")
+            if mode == "file":
+                result_path = ledger_mod.pane_result_path(target)
+                os.makedirs(os.path.dirname(result_path), exist_ok=True)
+                with open(result_path, "w", encoding="utf-8") as fh:
+                    fh.write(body)
+            fields = {"token": token, "target": target, "mode": mode,
+                      "wake": None, "prompt": "old task prompt"}
+            if result_path is not None:
+                fields["result_path"] = result_path
+            lg = ledger_mod.Ledger()
+            lg.write_running(sid, **fields)
+            hits = [r.get("shortid")
+                    for r in lg.running_for(target, None)]
+            self.assertIn(sid, hits)
+        seeded = {
+            "sid": sid,
+            "token": token,
+            "record_path": os.path.join(case.state, sid + ".json"),
+            "result_path": result_path,
+        }
+        self.assertTrue(os.path.exists(seeded["record_path"]))
+        if result_path is not None:
+            self.assertTrue(os.path.exists(result_path))
+        return seeded
+
+    def _fingerprint(self, path):
+        self.assertTrue(os.path.exists(path), "missing file: " + path)
+        st = os.stat(path)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        return data, st.st_mtime_ns
+
+    def _assert_no_keys(self, case):
+        for call in case.calls:
+            self.assertNotIn("send-keys", call[0])
+            self.assertNotIn("send-text", call[0])
+
+    def _assert_untouched(self, case, seeded, state_files, result_files,
+                          old_state_fp, old_result_fp, target="w2:p9"):
+        self.assertTrue(os.path.exists(seeded["record_path"]))
+        self.assertEqual(self._fingerprint(seeded["record_path"]),
+                         old_state_fp)
+        if seeded["result_path"] is not None:
+            self.assertTrue(os.path.exists(seeded["result_path"]))
+            self.assertEqual(self._fingerprint(seeded["result_path"]),
+                             old_result_fp)
+            results_dir = os.path.dirname(seeded["result_path"])
+            self.assertEqual(sorted(os.listdir(results_dir)),
+                             result_files)
+        self.assertEqual(sorted(os.listdir(case.state)), state_files)
+        with self._ledger_env(case):
+            lg = hao._load_module("hao_ledger", "ledger.py").Ledger()
+            rec = lg.get(seeded["sid"])
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec.get("status"), "running")
+            self.assertEqual(rec, json.loads(old_state_fp[0].decode("utf-8")))
+            hits = [r.get("shortid")
+                    for r in lg.running_for(target, None)]
+            self.assertEqual(hits, [seeded["sid"]])
+
+    def _standard_pi(self, width=64, interior=" "):
+        return _PANE.pi_box_text(
+            ["…demo | main | demo | pi", "20K/10K | ▄30%"],
+            width=width, interior=interior)
+
+    def test_final_refusal_preserves_prior_pi_running_and_file_result(self):
+        initial = self._standard_pi()
+        variants = (
+            ("draft", self._standard_pi(interior="draft"), 6),
+            ("approval", initial + "Do you want to proceed? [y/N]\n", 5),
+            ("interaction",
+             initial + "Select an option: Press 1 to continue\n", 8),
+            ("unassigned",
+             initial + "some trailing terminal output text\n", 8),
+            ("geometry", initial + "─" * 64 + "\n", 8),
+        )
+        for argv in (
+                ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+                 "--json"],
+                ["ask", "w2:p9", "ordinary task text", "--json"]):
+            for name, final, want_rc in variants:
+                with self.subTest(mode=argv[-2], name=name):
+                    case = self._make_case("pi")
+                    seeded = self._seed_old(case)
+                    state_files = sorted(os.listdir(case.state))
+                    results_dir = os.path.dirname(seeded["result_path"])
+                    result_files = sorted(os.listdir(results_dir))
+                    old_state_fp = self._fingerprint(seeded["record_path"])
+                    old_result_fp = self._fingerprint(seeded["result_path"])
+                    rc, out, err, state = self._run_ask(
+                        case, initial, final, argv)
+                    self.assertEqual(rc, want_rc, (out, err))
+                    self.assertGreaterEqual(state["initial_reads"], 1)
+                    self.assertEqual(state["final_reads"], 1)
+                    self.assertEqual(state["guard_code"], want_rc)
+                    self.assertEqual(case.prompts, [])
+                    self._assert_no_keys(case)
+                    self._assert_untouched(
+                        case, seeded, state_files, result_files,
+                        old_state_fp, old_result_fp)
+
+    def test_explicit_and_narrow_file_mode_preserve_old_result(self):
+        initial = self._standard_pi(width=24)
+        final = self._standard_pi(width=24, interior="draft")
+        for name, width, argv, want_rc in (
+                ("explicit", None,
+                 ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+                  "--json"], 6),
+                ("narrow_auto", 24,
+                 ["ask", "w2:p9", "ordinary task text", "--json"], 6),
+                ("explicit_approval", None,
+                 ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+                  "--json"], 5)):
+            with self.subTest(name=name):
+                case = self._make_case("pi", width=width)
+                seeded = self._seed_old(case)
+                state_files = sorted(os.listdir(case.state))
+                results_dir = os.path.dirname(seeded["result_path"])
+                result_files = sorted(os.listdir(results_dir))
+                old_state_fp = self._fingerprint(seeded["record_path"])
+                old_result_fp = self._fingerprint(seeded["result_path"])
+                bad = (initial + "Do you want to proceed? [y/N]\n"
+                       if want_rc == 5 else final)
+                rc, out, err, state = self._run_ask(
+                    case, initial, bad, argv)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], want_rc)
+                self.assertEqual(case.prompts, [])
+                self._assert_no_keys(case)
+                self._assert_untouched(
+                    case, seeded, state_files, result_files,
+                    old_state_fp, old_result_fp)
+                if width is not None:
+                    layout_calls = [c for c in case.calls
+                                    if c[0][:2] == ["pane", "layout"]]
+                    self.assertGreaterEqual(len(layout_calls), 1)
+
+    def test_final_allow_supersedes_old_running_and_replaces_old_result(self):
+        initial = self._standard_pi()
+        good_final = _PANE.pi_box_text([self.LITERALS[0], self.LITERALS[3]],
+                                       width=64)
+        for name, width, argv in (
+                ("explicit", None,
+                 ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+                  "--json"]),
+                ("narrow_auto", 24,
+                 ["ask", "w2:p9", "ordinary task text", "--json"])):
+            with self.subTest(name=name):
+                case = self._make_case("pi", width=width)
+                seeded = self._seed_old(case)
+                old_exists = {"at_prompt": None}
+                orig = case._fake_herdr
+
+                def watch(args, machine=None, _orig=orig,
+                          _path=seeded["result_path"], _flag=old_exists,
+                          _case=case):
+                    if args[:2] == ["agent", "prompt"]:
+                        _flag["at_prompt"] = os.path.exists(_path)
+                        _case.agent_status = "working"
+                    return _orig(args, machine)
+                case._fake_herdr = watch
+                rc, out, err, state = self._run_ask(
+                    case, initial, good_final, argv)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(state["guard_code"], 0)
+                self.assertEqual(len(case.prompts), 1)
+                self._assert_no_keys(case)
+                self.assertIs(old_exists["at_prompt"], False)
+                self.assertTrue(os.path.exists(seeded["record_path"]))
+                self.assertFalse(os.path.exists(seeded["result_path"]))
+                with self._ledger_env(case):
+                    lg = hao._load_module("hao_ledger", "ledger.py").Ledger()
+                    old_rec = lg.get(seeded["sid"])
+                    self.assertEqual(old_rec.get("status"), "cancelled")
+                    data = json.loads(out)
+                    new_sid = data["shortid"]
+                    self.assertEqual(old_rec.get("superseded_by"), new_sid)
+                    new_rec = lg.get(new_sid)
+                    self.assertEqual(new_rec.get("status"), "running")
+                    self.assertEqual(new_rec.get("result_path"),
+                                     seeded["result_path"])
+                    self.assertEqual(data.get("mode"), "file")
+                    self.assertEqual(data.get("result_path"),
+                                     seeded["result_path"])
+
+    def test_other_target_running_and_non_pi_control(self):
+        initial = self._standard_pi()
+        final = self._standard_pi(interior="draft")
+        case = self._make_case("pi")
+        seeded = self._seed_old(case, sid=self.OTHER_SID, target="w2:p1")
+        state_files = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files = sorted(os.listdir(results_dir))
+        old_state_fp = self._fingerprint(seeded["record_path"])
+        old_result_fp = self._fingerprint(seeded["result_path"])
+        rc, out, err, state = self._run_ask(
+            case, initial, final,
+            ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+             "--json"])
+        self.assertEqual(rc, 6, (out, err))
+        self.assertEqual(case.prompts, [])
+        self._assert_no_keys(case)
+        self._assert_untouched(
+            case, seeded, state_files, result_files,
+            old_state_fp, old_result_fp, target="w2:p1")
+        # Non-Pi ordinary ask keeps its original behavior on final refusal.
+        case_claude = self._make_case("claude")
+        seeded_claude = self._seed_old(case_claude)
+        rc2, out2, err2, state2 = self._run_ask(
+            case_claude, EMPTY, DRAFT,
+            ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+             "--json"])
+        self.assertEqual(rc2, 6, (out2, err2))
+        self.assertEqual(state2["final_reads"], 1)
+        self.assertEqual(case_claude.prompts, [])
+        self._assert_no_keys(case_claude)
+        with self._ledger_env(case_claude):
+            lg = hao._load_module("hao_ledger", "ledger.py").Ledger()
+            old_rec = lg.get(seeded_claude["sid"])
+            self.assertEqual(old_rec.get("status"), "cancelled")
+            self.assertTrue(old_rec.get("superseded_by"))
+        self.assertFalse(os.path.exists(seeded_claude["result_path"]))
+        # Non-Pi ordinary ask positive replacement still sends once.
+        case_claude2 = self._make_case("claude")
+        seeded_claude2 = self._seed_old(case_claude2)
+        orig_c = case_claude2._fake_herdr
+
+        def claude_watch(args, machine=None, _orig=orig_c,
+                         _case=case_claude2):
+            if args[:2] == ["agent", "prompt"]:
+                _case.agent_status = "working"
+            return _orig(args, machine)
+        case_claude2._fake_herdr = claude_watch
+        rc3, out3, err3, state3 = self._run_ask(
+            case_claude2, EMPTY, EMPTY,
+            ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+             "--json"])
+        self.assertEqual(rc3, 0, (out3, err3))
+        self.assertEqual(len(case_claude2.prompts), 1)
+        with self._ledger_env(case_claude2):
+            lg = hao._load_module("hao_ledger", "ledger.py").Ledger()
+            old_rec = lg.get(seeded_claude2["sid"])
+            self.assertEqual(old_rec.get("status"), "cancelled")
+            self.assertEqual(old_rec.get("superseded_by"),
+                             json.loads(out3)["shortid"])
+        self.assertFalse(os.path.exists(seeded_claude2["result_path"]))
