@@ -432,11 +432,57 @@ def _input_guard_message(result):
     return None
 
 
+def _pi_snapshot_running(old_running):
+    frozen = []
+    for rec in old_running or ():
+        frozen.append({
+            "sid": rec.get("shortid", rec.get("sid")),
+            "token": rec.get("token"),
+            "created": rec.get("created"),
+            "target": rec.get("target"),
+            "machine": rec.get("machine"),
+            "mode": rec.get("mode"),
+            "result_path": rec.get("result_path"),
+            "status": rec.get("status"),
+        })
+    return frozen
+
+
+def _pi_snapshot_result(result_path):
+    snap = {"path": result_path, "exists": False,
+            "fingerprint": None, "invalid": False}
+    try:
+        st = os.lstat(result_path)
+    except FileNotFoundError:
+        return snap
+    except OSError:
+        snap["invalid"] = True
+        return snap
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        snap["invalid"] = True
+        return snap
+    snap["exists"] = True
+    snap["fingerprint"] = [st.st_dev, st.st_ino, st.st_size,
+                           st.st_mtime_ns]
+    return snap
+
+
 def _send_agent_prompt(pane, prompt, machine=None, agent_status=None,
                        agent_kind=None, *, _commit=None):
     """Send one agent prompt through the single prompt I/O seam."""
-    ok, rc, msg = _check_dispatch_input(
-        pane, machine, agent_status=agent_status, agent_kind=agent_kind)
+    if _commit is not None:
+        now = time.monotonic()
+        current = _HERDR_CALL_DEADLINE.get()
+        deadline = (now + 3.0 if current is None
+                    else min(current, now + 3.0))
+        with _herdr_call_deadline_scope(deadline):
+            ok, rc, msg = _check_dispatch_input(
+                pane, machine, agent_status=agent_status,
+                agent_kind=agent_kind)
+    else:
+        ok, rc, msg = _check_dispatch_input(
+            pane, machine, agent_status=agent_status,
+            agent_kind=agent_kind)
     if not ok:
         return _InputGuardRefusal(rc, msg)
     if _commit is not None:
@@ -9974,24 +10020,68 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
             # B6: non-strict still dispatches, but the token must survive.
             _ledger_warn(e)
 
-    def _deferred_commit():
-        _cancel_old_running()
-        if mode == "file":
-            _remove_result_file(result_path)
-        _write_new_running()
-
     if not pi_commit_deferred:
         try:
             _write_new_running()
         except _LocalCommitError as exc:
             return fail(exc.rc, exc.msg)
-    try:
-        _send_res = _send_agent_prompt(
-            pane, prompt, machine, agent_status=st,
-            agent_kind=input_agent_kind,
-            _commit=_deferred_commit if pi_commit_deferred else None)
-    except _LocalCommitError as exc:
-        return fail(exc.rc, exc.msg)
+    if not pi_commit_deferred:
+        try:
+            _send_res = _send_agent_prompt(
+                pane, prompt, machine, agent_status=st,
+                agent_kind=input_agent_kind)
+        except _LocalCommitError as exc:
+            return fail(exc.rc, exc.msg)
+    else:
+        pi_expected_running = _pi_snapshot_running(old_running)
+        pi_expected_result = None
+        if mode == "file":
+            pi_expected_result = _pi_snapshot_result(result_path)
+        pi_fields = {
+            "token": token, "target": pane, "machine": machine,
+            "wake": wake, "mode": mode, "result_path": result_path,
+            "caller": os.environ.get("HERDR_PANE_ID"),
+            "target_label": label, "prompt": prompt,
+            "submit_seq": submit_seq, "submit_state": st,
+        }
+        if peer_card:
+            pi_fields.update({
+                "card_id": peer_card["card_id"],
+                "card_type": peer_card["type"],
+                "card_created_at": peer_card["created_at"],
+            })
+        _send_res = None
+        tx = None
+        try:
+            with l.prepare_pi_dispatch(
+                    target=pane, shortid=shortid,
+                    expected_running=pi_expected_running,
+                    expected_result=pi_expected_result,
+                    fields=pi_fields) as tx:
+                _send_res = _send_agent_prompt(
+                    pane, prompt, machine, agent_status=st,
+                    agent_kind=input_agent_kind, _commit=tx.commit)
+        except _led.PiDispatchError as exc:
+            if exc.rc == 11:
+                return _policy_fail("E_ROUTE_DENIED")
+            if (not strict_ledger and exc.reason == "new_record_stage"
+                    and not old_running
+                    and not (pi_expected_result
+                             and pi_expected_result.get("exists"))):
+                _ledger_warn(RuntimeError("ledger write failed"))
+                try:
+                    _send_res = _send_agent_prompt(
+                        pane, prompt, machine, agent_status=st,
+                        agent_kind=input_agent_kind)
+                except _LocalCommitError as exc2:
+                    return fail(exc2.rc, exc2.msg)
+            elif exc.rc == 6:
+                return fail(6, "target busy")
+            else:
+                return fail(8, "ledger write failed")
+        else:
+            if tx is not None and getattr(tx, "committed", False):
+                wrote = True
     rc, _, err = _send_res
     _guard_msg = _input_guard_message(_send_res)
     if _guard_msg is not None:
