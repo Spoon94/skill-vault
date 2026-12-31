@@ -5220,6 +5220,12 @@ class _PiDispatchTransaction:
         self._closed = True
         return False
 
+    def _cleanup_unclaimed(self):
+        if self._closed or self._committed:
+            return
+        self._cleanup_uncommitted(primary=True)
+        self._closed = True
+
     def _enter_locked(self):
         ph_path = _pi_pane_lock_path(self.target, machine=self.machine)
         with _pi_block_sigint():
