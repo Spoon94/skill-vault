@@ -1561,7 +1561,143 @@ def _pi_single_ok(text):
     return False
 
 
-def _pi_passive_row(plain):
+def _pi_validate_plain_segment(tokens, last_cell, last_seg):
+    if not tokens or len(tokens) > 8:
+        return False, False
+    seg_evidence = False
+    has_letter = False
+    seg_modifiers = 0
+    pure_run = 0
+    max_pure_run = 0
+    pure_count = 0
+    for tok_idx, tok in enumerate(tokens):
+        if len(tok) > 80:
+            return False, False
+        last_tok = tok_idx == len(tokens) - 1
+        if not _pi_token_lexical_ok(tok, last_cell, last_seg,
+                                    last_tok):
+            return False, False
+        if _pi_is_pure_word(tok):
+            pure_count += 1
+            pure_run += 1
+            max_pure_run = max(max_pure_run, pure_run)
+        else:
+            pure_run = 0
+        if _pi_token_compact(tok):
+            seg_evidence = True
+        if _pi_token_modifier(tok):
+            seg_modifiers += 1
+        if any(_pi_char_category(ch)[0] in "LM" for ch in tok):
+            has_letter = True
+        for j in (tok_idx - 1, tok_idx + 1):
+            if 0 <= j < len(tokens):
+                if (_pi_is_icon_token(tok)
+                        and _pi_token_modifier(tokens[j])):
+                    seg_evidence = True
+                    break
+    if max_pure_run >= 2 or pure_count > 2:
+        return False, False
+    seg_ok = seg_evidence or (seg_modifiers > 0 and has_letter)
+    if len(tokens) > 1 and not seg_ok:
+        return False, False
+    return True, seg_evidence
+
+
+def _pi_cell_has_compact_token(cell):
+    segs = re.split("[" + re.escape(_PI_DOTS) + "]", cell)
+    for seg in segs:
+        seg = seg.strip(_PI_H)
+        if not seg:
+            continue
+        for tok in re.split(r"[ \xa0]+", seg):
+            if tok and _pi_token_compact(tok):
+                return True
+    return False
+
+
+_PI_TITLE_GROUP_FORBIDDEN = frozenset((
+    "type", "input", "yes", "no", "approve", "proceed", "please",
+    "prompt", "submit", "execute", "run",
+))
+
+
+def _pi_title_word_ok(tok):
+    if len(tok) < 2 or len(tok) > 16:
+        return False
+    if tok.lower() in _PI_TITLE_GROUP_FORBIDDEN:
+        return False
+    if _pi_char_category(tok[0]) not in ("Lu", "Lt"):
+        return False
+    return all(_pi_char_category(ch) == "Ll" for ch in tok[1:])
+
+
+def _pi_relaxed_cell_ok(cell, last_cell, vertical):
+    if len(cell) > 96:
+        return False, False
+    if vertical:
+        match = _PI_IDENTITY_RE.fullmatch(cell)
+        if match is not None:
+            first, _second = match.group(1), match.group(2)
+            if _pi_is_pure_word(first) and first != "pi":
+                return False, False
+    dot_positions = [m.start() for m in
+                     re.finditer("[" + re.escape(_PI_DOTS) + "]", cell)]
+    if len(dot_positions) != 2:
+        return False, False
+    i, j = dot_positions
+    if (i <= 0 or j + 1 >= len(cell)
+            or cell[i - 1] not in _PI_H or cell[i + 1] not in _PI_H
+            or cell[j - 1] not in _PI_H or cell[j + 1] not in _PI_H):
+        return False, False
+    groups = [cell[:i].strip(_PI_H), cell[i + 1:j].strip(_PI_H),
+              cell[j + 1:].strip(_PI_H)]
+    if any(not group for group in groups):
+        return False, False
+    for group in groups:
+        if _pi_tail_forbidden(group) or _pi_cell_start_forbidden(group):
+            return False, False
+    group_tokens = []
+    for group in groups:
+        tokens = [tok for tok in re.split(r"[ \xa0]+", group) if tok]
+        if not tokens or len(tokens) > 8:
+            return False, False
+        group_tokens.append(tokens)
+    all_tokens = [tok for tokens in group_tokens for tok in tokens]
+    if len(all_tokens) > 8:
+        return False, False
+    if any(len(tok) > 80 for tok in all_tokens):
+        return False, False
+    if any(tok.lower() in _PI_TITLE_GROUP_FORBIDDEN
+           for tok in all_tokens):
+        return False, False
+    ok_first, _ev_first = _pi_validate_plain_segment(
+        group_tokens[0], last_cell, False)
+    if not ok_first:
+        return False, False
+    if not any(_pi_token_compact(tok) for tok in group_tokens[0]):
+        return False, False
+    middle_raw = groups[1]
+    middle_tokens = group_tokens[1]
+    if len(middle_raw) > 40:
+        return False, False
+    if not 2 <= len(middle_tokens) <= 3:
+        return False, False
+    if re.search(r"[ \xa0]{2,}", middle_raw):
+        return False, False
+    if len(re.split(r"[ \xa0]", middle_raw)) != len(middle_tokens):
+        return False, False
+    if not all(_pi_title_word_ok(tok) for tok in middle_tokens):
+        return False, False
+    if len(group_tokens[2]) != 1:
+        return False, False
+    ok_last, _ev_last = _pi_validate_plain_segment(
+        group_tokens[2], last_cell, True)
+    if not ok_last:
+        return False, False
+    return True, False
+
+
+def _pi_passive_row(plain, *, first=False):
     stripped = plain.strip(_PI_H)
     if not stripped:
         return True
@@ -1574,19 +1710,40 @@ def _pi_passive_row(plain):
         return False
     cells, kind = split
     if kind == "single":
+        if first and cells[0] == "~":
+            return True
         return _pi_single_ok(cells[0])
-    row_evidence = False
-    last_idx = len(cells) - 1
-    for idx, cell in enumerate(cells):
+    for cell in cells:
         if _pi_tail_forbidden(cell) or _pi_cell_start_forbidden(cell):
             return False
+    row_evidence = False
+    last_idx = len(cells) - 1
+    results = []
+    for idx, cell in enumerate(cells):
         ok, evidence = _pi_validate_cell(cell, idx == last_idx,
                                          kind == "vertical")
-        if not ok:
-            return False
-        if evidence:
+        results.append((ok, evidence))
+        if ok and evidence:
             row_evidence = True
-    return row_evidence
+    bad = [idx for idx, (ok, _ev) in enumerate(results) if not ok]
+    if not bad:
+        return row_evidence
+    if (kind != "vertical" or not 3 <= len(cells) <= 12
+            or len(bad) != 1):
+        return False
+    candidate = bad[0]
+    compact_siblings = 0
+    for idx, (ok, evidence) in enumerate(results):
+        if idx == candidate:
+            continue
+        if (ok and evidence
+                and _pi_cell_has_compact_token(cells[idx])):
+            compact_siblings += 1
+    if compact_siblings < 2:
+        return False
+    ok_relaxed, _ev_relaxed = _pi_relaxed_cell_ok(
+        cells[candidate], candidate == last_idx, True)
+    return ok_relaxed
 
 
 def _pi_passive_tail(lines, start, n):
@@ -1596,6 +1753,7 @@ def _pi_passive_tail(lines, start, n):
     pending_blank = 0
     seen_nonempty = False
     seen_rows = set()
+    first_nonempty = True
     for idx in range(start, n):
         plain = _line_text(lines[idx])
         stripped = plain.strip(_PI_H)
@@ -1616,8 +1774,9 @@ def _pi_passive_tail(lines, start, n):
         if stripped in seen_rows:
             return False
         seen_rows.add(stripped)
-        if not _pi_passive_row(plain):
+        if not _pi_passive_row(plain, first=first_nonempty):
             return False
+        first_nonempty = False
     return True
 
 
