@@ -5401,3 +5401,187 @@ with mock.patch.object(hao, "run_herdr", fake_herdr), \
         self.assertEqual(len(case._running_records()), 1)
         self._g3_assert_no_temp(case, [results_dir])
         self._g3_assert_locks_free(case)
+
+    def test_prepare_manager_return_sigint_no_residue(self):
+        import signal
+        import subprocess
+        child_src = r'''
+import json, os, signal, sys
+from unittest import mock
+import test_input_dispatch_guard as M
+hao = M.hao
+ledger_mod = hao._load_module("hao_ledger", "ledger.py")
+mode = sys.argv[1]
+log_path = sys.argv[2]
+result_path = sys.argv[3] if len(sys.argv) > 3 else ""
+signal.signal(signal.SIGINT, signal.default_int_handler)
+empty = M._PANE.pi_box_text([], width=64)
+counts = {"reads": 0, "prompts": 0, "first_prompts": 0}
+def log(line):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+def fake_herdr(args, machine=None):
+    a = list(args)
+    if a[:2] == ["pane", "get"]:
+        return 0, json.dumps({"result": {"pane": {
+            "pane_id": a[2], "label": "", "workspace_id": "w2"}}}), ""
+    if a[:2] == ["agent", "get"]:
+        return 0, json.dumps({"result": {"agent": {
+            "agent": "pi", "agent_status": "idle",
+            "state_change_seq": 1}}}), ""
+    if a[:2] == ["agent", "prompt"]:
+        counts["prompts"] += 1
+        log("prompt")
+        return 0, "{}", ""
+    return 0, "{}", ""
+def read_snapshot(pane, machine=None):
+    counts["reads"] += 1
+    log("read %d" % counts["reads"])
+    return 0, empty
+seen = {"injected": False}
+def trace(frame, event, arg):
+    if (event == "return"
+            and frame.f_code is ledger_mod._PiDispatchTransaction.__enter__.__code__
+            and arg is frame.f_locals.get("self")
+            and not seen["injected"]):
+        seen["injected"] = True
+        sys.settrace(None)
+        os.kill(os.getpid(), signal.SIGINT)
+    return trace
+argv = ["ask", "w2:p9", "ordinary task text", "--mode", "file",
+        "--strict-ledger", "--json"]
+with mock.patch.object(hao, "run_herdr", fake_herdr), \
+        mock.patch.object(hao, "_read_input_snapshot", read_snapshot):
+    if mode == "retry_same_process":
+        sys.settrace(trace)
+        first = "completed"
+        try:
+            rc1 = hao.main(argv)
+            first = "returned:%d" % rc1
+        except KeyboardInterrupt:
+            first = "interrupted"
+        sys.settrace(None)
+        counts["first_prompts"] = counts["prompts"]
+        hao._ERROR_DETAIL = None
+        hao._POLICY_ERROR = None
+        hao._JSON_OUTPUT = False
+        hao._JSON_HANDLED = False
+        hao._LEDGER_WARNED = False
+        rc2 = hao.main(argv)
+        payload = {"first": first, "retry_rc": rc2,
+                   "first_prompts": counts["first_prompts"],
+                   "retry_prompts": counts["prompts"]
+                   - counts["first_prompts"]}
+        with open(result_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        sys.exit(0)
+    if mode != "normal":
+        sys.settrace(trace)
+    rc = hao.main(argv)
+    sys.exit(rc)
+'''
+        base_case = self._make_case("pi")
+        env = {k: v for k, v in base_case.env.items() if v is not None}
+        env["PATH"] = "/usr/bin:/bin"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["XDG_STATE_HOME"] = os.path.join(base_case.tmp.name, "xdg")
+        self.addCleanup(base_case.doCleanups)
+        self.addCleanup(base_case.tearDown)
+
+        def make_state_case():
+            case = FrontendInputGuardTests("runTest")
+            case.setUp()
+            self.addCleanup(case.doCleanups)
+            self.addCleanup(case.tearDown)
+            case.agent_kind = "pi"
+            case.agent_status = "idle"
+            saved = {k: os.environ.get(k) for k in env}
+            for k, v in env.items():
+                os.environ[k] = v
+            try:
+                seeded = self._seed_old(case)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            return case, seeded
+
+        def prepare_env(case):
+            env["HAO_STATE_DIR"] = case.state
+            env["HAO_TRUST_DIR"] = case.trust
+            env["HOME"] = case.tmp.name
+            env["TMPDIR"] = case.tmp.name
+
+        def run_child(mode, log_path, res_arg):
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-c", child_src, mode,
+                     log_path, res_arg],
+                    cwd=HERE, env=env, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, timeout=30)
+            except Exception as exc:
+                self.fail("child %s failed: %s" % (mode, exc))
+            return proc.returncode, proc.stdout, proc.stderr
+
+        def log_lines(path):
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as fh:
+                return [ln.strip() for ln in fh if ln.strip()]
+
+        def prompt_count(lines):
+            return len([ln for ln in lines if ln.startswith("prompt")])
+
+        # Natural exit group: uncaught KeyboardInterrupt at __enter__ return.
+        case, seeded = make_state_case()
+        prepare_env(case)
+        state_files0 = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files0 = sorted(os.listdir(results_dir))
+        rec_fp0 = self._fingerprint(seeded["record_path"])
+        res_fp0 = self._fingerprint(seeded["result_path"])
+        log_path = os.path.join(case.tmp.name, "natural.log")
+        rc, out, err = run_child("natural", log_path, "-")
+        lines = log_lines(log_path)
+        self.assertEqual(rc, -signal.SIGINT, (out, err))
+        self.assertEqual(prompt_count(lines), 0, lines)
+        self._assert_untouched(
+            case, seeded, state_files0, result_files0, rec_fp0, res_fp0)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        retry_log = os.path.join(case.tmp.name, "natural.retry.log")
+        rc2, out2, err2 = run_child("normal", retry_log, "-")
+        lines2 = log_lines(retry_log)
+        self.assertEqual(rc2, 0, (out2, err2))
+        self.assertEqual(prompt_count(lines2), 1, lines2)
+        self.assertEqual(len(case._running_records()), 1)
+        self.assertFalse(os.path.exists(seeded["result_path"]))
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+
+        # Same-process catch and immediate retry group.
+        case2, seeded2 = make_state_case()
+        prepare_env(case2)
+        results_dir2 = os.path.dirname(seeded2["result_path"])
+        log_path2 = os.path.join(case2.tmp.name, "retry_same.log")
+        res_arg = os.path.join(case2.tmp.name, "retry_same.json")
+        rc3, out3, err3 = run_child(
+            "retry_same_process", log_path2, res_arg)
+        self.assertEqual(rc3, 0, (out3, err3))
+        self.assertTrue(os.path.exists(res_arg), (out3, err3))
+        try:
+            with open(res_arg, encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except Exception as exc:
+            self.fail("retry result unreadable: %s" % exc)
+        self.assertEqual(payload.get("first"), "interrupted", payload)
+        self.assertEqual(payload.get("retry_rc"), 0, payload)
+        self.assertEqual(payload.get("first_prompts"), 0, payload)
+        self.assertEqual(payload.get("retry_prompts"), 1, payload)
+        self.assertEqual(prompt_count(log_lines(log_path2)), 1)
+        self.assertFalse(os.path.exists(seeded2["result_path"]))
+        self.assertEqual(len(case2._running_records()), 1)
+        self._g3_assert_no_temp(case2, [results_dir2])
+        self._g3_assert_locks_free(case2)
