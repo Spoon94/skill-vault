@@ -3394,3 +3394,150 @@ class TestIssue56BPriorPiWork(unittest.TestCase):
             self.assertEqual(hits, sorted([seeded1["sid"],
                                            seeded2["sid"]]))
         self._g3_assert_locks_free(case)
+
+    def test_stage_new_lstat_fault_no_residue(self):
+        import errno
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi(width=26)
+        case = self._make_case("pi", width=26)
+        seeded = self._seed_old(case)
+        state_files0 = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files0 = sorted(os.listdir(results_dir))
+        rec_fp0 = self._fingerprint(seeded["record_path"])
+        res_fp0 = self._fingerprint(seeded["result_path"])
+        real_stage = ledger_mod._stage_pi_json
+        real_lstat = os.lstat
+        stages_created = []
+        failed_once = {"done": False}
+
+        def stage_spy(*a, **k):
+            r = real_stage(*a, **k)
+            p = r[0] if isinstance(r, tuple) else r
+            stages_created.append(p)
+            return r
+
+        def lstat_wrap(path, *a, **k):
+            if (not failed_once["done"] and stages_created
+                    and path == stages_created[0]):
+                failed_once["done"] = True
+                raise OSError(errno.EIO, "injected new stage lstat fault")
+            return real_lstat(path, *a, **k)
+
+        with mock.patch.object(ledger_mod, "_stage_pi_json",
+                               side_effect=stage_spy), \
+                mock.patch.object(os, "lstat", side_effect=lstat_wrap):
+            rc, out, err, _st = self._run_ask(
+                case, initial, initial,
+                self._g3_file_argv(["--strict-ledger"]))
+        self.assertTrue(failed_once["done"])
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self._assert_no_keys(case)
+        self._assert_untouched(case, seeded, state_files0, result_files0,
+                               rec_fp0, res_fp0)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        rc_retry, out_retry, err_retry, _st_retry = self._run_ask(
+            case, initial, initial,
+            self._g3_file_argv(["--strict-ledger"]))
+        self.assertEqual(rc_retry, 0, (out_retry, err_retry))
+        self.assertEqual(len(case.prompts), 1)
+
+    def test_stage_cancel_lstat_fault_no_residue(self):
+        import errno
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi(width=26)
+        case = self._make_case("pi", width=26)
+        seeded = self._seed_old(case)
+        state_files0 = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files0 = sorted(os.listdir(results_dir))
+        rec_fp0 = self._fingerprint(seeded["record_path"])
+        res_fp0 = self._fingerprint(seeded["result_path"])
+        real_stage = ledger_mod._stage_pi_json
+        real_lstat = os.lstat
+        stages_created = []
+        failed_once = {"done": False}
+
+        def stage_spy(*a, **k):
+            r = real_stage(*a, **k)
+            p = r[0] if isinstance(r, tuple) else r
+            stages_created.append(p)
+            return r
+
+        def lstat_wrap(path, *a, **k):
+            if (not failed_once["done"] and len(stages_created) >= 2
+                    and path == stages_created[1]):
+                failed_once["done"] = True
+                raise OSError(errno.EIO, "injected cancel stage lstat fault")
+            return real_lstat(path, *a, **k)
+
+        with mock.patch.object(ledger_mod, "_stage_pi_json",
+                               side_effect=stage_spy), \
+                mock.patch.object(os, "lstat", side_effect=lstat_wrap):
+            rc, out, err, _st = self._run_ask(
+                case, initial, initial,
+                self._g3_file_argv(["--strict-ledger"]))
+        self.assertTrue(failed_once["done"])
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self._assert_no_keys(case)
+        self._assert_untouched(case, seeded, state_files0, result_files0,
+                               rec_fp0, res_fp0)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        rc_retry, out_retry, err_retry, _st_retry = self._run_ask(
+            case, initial, initial,
+            self._g3_file_argv(["--strict-ledger"]))
+        self.assertEqual(rc_retry, 0, (out_retry, err_retry))
+        self.assertEqual(len(case.prompts), 1)
+
+    def test_result_reserve_lstat_fault_no_residue(self):
+        import errno
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi(width=26)
+        case = self._make_case("pi", width=26)
+        seeded = self._seed_old(case)
+        state_files0 = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files0 = sorted(os.listdir(results_dir))
+        rec_fp0 = self._fingerprint(seeded["record_path"])
+        res_fp0 = self._fingerprint(seeded["result_path"])
+        real_reserve = ledger_mod._pi_reserve_hidden
+        real_lstat = os.lstat
+        reserved_created = []
+        failed_once = {"done": False}
+
+        def reserve_spy(*a, **k):
+            r = real_reserve(*a, **k)
+            p = r[0] if isinstance(r, tuple) else r
+            reserved_created.append(p)
+            return r
+
+        def lstat_wrap(path, *a, **k):
+            if (not failed_once["done"] and reserved_created
+                    and path == reserved_created[0]):
+                failed_once["done"] = True
+                raise OSError(errno.EIO, "injected reserve lstat fault")
+            return real_lstat(path, *a, **k)
+
+        with mock.patch.object(ledger_mod, "_pi_reserve_hidden",
+                               side_effect=reserve_spy), \
+                mock.patch.object(os, "lstat", side_effect=lstat_wrap):
+            rc, out, err, _st = self._run_ask(
+                case, initial, initial,
+                self._g3_file_argv(["--strict-ledger"]))
+        self.assertTrue(failed_once["done"])
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self._assert_no_keys(case)
+        self._assert_untouched(case, seeded, state_files0, result_files0,
+                               rec_fp0, res_fp0)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        rc_retry, out_retry, err_retry, _st_retry = self._run_ask(
+            case, initial, initial,
+            self._g3_file_argv(["--strict-ledger"]))
+        self.assertEqual(rc_retry, 0, (out_retry, err_retry))
+        self.assertEqual(len(case.prompts), 1)
