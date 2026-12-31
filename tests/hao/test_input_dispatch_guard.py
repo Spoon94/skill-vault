@@ -694,11 +694,12 @@ class FrontendInputGuardTests(InputGuardK1Case):
         self.assertEqual(case2.prompts, [])
         self.assertEqual(len(reads2), 2, reads2)
 
-    def _run_ask_final_variant(self, initial, final):
+    def _run_ask_final_variant(self, initial, final, buffer=None):
         case = self._fresh()
         case.agent_kind = "pi"
         case.agent_status = "idle"
-        state = {"at_send": False, "final_reads": 0}
+        state = {"at_send": False, "initial_reads": 0,
+                 "final_reads": 0}
         orig_send = hao._send_agent_prompt
 
         def wrapped_send(*a, _orig=orig_send, **k):
@@ -711,8 +712,11 @@ class FrontendInputGuardTests(InputGuardK1Case):
         def snap(pane, machine=None):
             if state["at_send"]:
                 state["final_reads"] += 1
-                return final if isinstance(final, tuple) else (0, final)
-            return 0, initial
+                value = final if buffer is None else buffer["final"]
+                return value if isinstance(value, tuple) else (0, value)
+            state["initial_reads"] += 1
+            value = initial if buffer is None else buffer["initial"]
+            return value if isinstance(value, tuple) else (0, value)
 
         with mock.patch.object(hao, "_send_agent_prompt",
                                side_effect=wrapped_send), \
@@ -1530,6 +1534,52 @@ class TestPiExtendedDispatch(unittest.TestCase):
                         self.assertNotEqual(rc, 0, (out, err))
 
 
+    def test_pr56_custom_footer_controlled_refresh_and_refusal(self):
+        lits = _PANE.TestPiEditorFooterDecoupling.LITERALS
+        initial = _PANE.pi_box_text([lits[0]], width=64)
+        first_case = FrontendReworkAndEgressGuardTests("runTest")
+        first_case.setUp()
+        self.addCleanup(first_case.doCleanups)
+        self.addCleanup(first_case.tearDown)
+        _w, info = first_case._claim_pi_local(sample=initial)
+        self.assertTrue(info.get("sid"))
+        good_variants = (
+            _PANE.pi_box_text([lits[2]], width=64),
+            _PANE.pi_box_text([lits[0], lits[1]], width=64),
+            _PANE.pi_raw_box(" ", [], width=64),
+        )
+        bad_variants = (
+            _PANE.pi_raw_box("draft", [lits[0]], width=64),
+            _PANE.pi_box_text([lits[0]], width=64)
+            + "Do you want to proceed? [y/N]\n",
+            _PANE.pi_box_text([lits[0]], width=64) + "─" * 64 + "\n",
+        )
+        for variant, want_delta in (
+                [(v, True) for v in good_variants]
+                + [(v, False) for v in bad_variants]):
+            case = FrontendReworkAndEgressGuardTests("runTest")
+            case.setUp()
+            self.addCleanup(case.doCleanups)
+            self.addCleanup(case.tearDown)
+            w, info = case._claim_pi_local(sample=initial)
+            sid = info["sid"]
+            before = case._prompt_count(w)
+            (rc, out, err), state = self._run_send_variant(
+                _TR.hao, initial,
+                lambda c=case, ww=w, ssid=sid: c._review(
+                    ww, ssid, "rework", "w1:p1",
+                    stdin_text=c._rework_json()),
+                variant)
+            self.assertGreaterEqual(state["initial_reads"], 1)
+            self.assertEqual(state["final_reads"], 1)
+            if want_delta:
+                self.assertEqual(rc, 0, (out, err))
+                self.assertEqual(case._prompt_count(w) - before, 1)
+            else:
+                self.assertNotEqual(rc, 0, (out, err))
+                self.assertEqual(case._prompt_count(w), before)
+
+
 class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
     DIM = "\x1b[0m\x1b[2m"
     RESET = "\x1b[0m"
@@ -1818,3 +1868,173 @@ class TestClaudeGhostAndCodexBgDispatch(unittest.TestCase):
                 old_path = os.path.join(case.state, "abcd12345678.json")
                 with open(old_path, encoding="utf-8") as fh:
                     self.assertEqual(fh.read(), old_body)
+
+
+class TestPiEditorFooterDispatch(unittest.TestCase):
+    LITERALS = (
+        "λ=warm │ ◇7 │ dev",
+        "Δ9 · ◌2 · 缓存",
+        "mode=quiet    q=3",
+        "✦7 | sync=off | ⌁42",
+        "栈=轻量  风向=北",
+    )
+
+    def _run_ask(self, initial, final, buffer=None):
+        host = FrontendInputGuardTests("runTest")
+        self.addCleanup(host.doCleanups)
+        return host._run_ask_final_variant(initial, final, buffer=buffer)
+
+    def _assert_no_keys(self, case):
+        for call in case.calls:
+            self.assertNotIn("send-keys", call[0])
+            self.assertNotIn("send-text", call[0])
+
+    def _assert_no_refusal_leak(self, case, out, err, markers):
+        blob = out + err
+        for marker in markers:
+            self.assertNotIn(marker, blob)
+        for dirpath, _dirs, files in os.walk(case.tmp.name):
+            for name in files:
+                path = os.path.join(dirpath, name)
+                try:
+                    with open(path, "rb") as fh:
+                        data = fh.read()
+                except OSError:
+                    continue
+                for marker in markers:
+                    self.assertNotIn(marker.encode("utf-8"), data)
+
+    def test_pi_refresh_at_send_positive_matrix(self):
+        def screen(branch="main", usage="20K/10K | ▄30%", inside=" ",
+                   width=64):
+            lines = ["─" * width, inside, "─" * width]
+            if branch is not None:
+                lines.append("…/demo | " + branch + " | demo | pi")
+            if usage is not None:
+                lines.append(usage)
+            return "\n".join(lines) + "\n"
+
+        branches = ["main", "main +2", "main ↑0↓0", "main ~1",
+                    "feat/…demo", "main ↑1↓2 +3 ~1 ✱2"]
+        cases = [(screen(b), screen(b)) for b in branches]
+        cases += [(screen("main"), screen(b)) for b in branches[2:]]
+        cases.append((screen(), screen(
+            usage="↑20K ↓5K | R3K CH75.00% CP1 | 23.10%/128K TTFT 1.2s")))
+        for width in (24, 25, 26, 64, 112):
+            original = _PANE.pi_box_text(
+                ["…/demo | main | demo | pi", "20K/10K | ▄30%"],
+                width=width)
+            custom = _PANE.pi_box_text([self.LITERALS[0]], width=width)
+            notail = _PANE.pi_raw_box(" ", [], width=width)
+            cases.extend([(custom, custom), (original, custom),
+                          (custom, notail)])
+        c1 = _PANE.pi_box_text([self.LITERALS[0]], width=64)
+        c2 = _PANE.pi_box_text([self.LITERALS[0], self.LITERALS[1]], width=64)
+        c3 = _PANE.pi_box_text([self.LITERALS[2], self.LITERALS[3],
+                          self.LITERALS[4]], width=64)
+        cases.extend([(c1, c2), (c2, c3)])
+        for idx, (initial, final) in enumerate(cases):
+            with self.subTest(idx=idx, initial=initial[:48],
+                              final=final[:48]):
+                buf = {"initial": initial, "final": final}
+                snapshot = dict(buf)
+                case, rc, out, err, state = self._run_ask(
+                    initial, final, buffer=buf)
+                self.assertEqual(buf, snapshot)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertGreaterEqual(state["initial_reads"], 1)
+                self.assertEqual(state["final_reads"], 1)
+                self.assertEqual(len(case.prompts), 1)
+                self._assert_no_keys(case)
+
+    def test_pi_refusal_matrix_no_side_effects_or_leaks(self):
+        lits = self.LITERALS
+        marker = "~/canary/path CANARY-77"
+        native = _PANE.pi_box_text(["…/demo | main | demo | pi",
+                              "20K/10K | ▄30%"], width=64)
+        notail = _PANE.pi_raw_box(" ", [], width=64)
+        custom = _PANE.pi_box_text([lits[0]], width=64)
+        backgrounds = {"native": native, "notail": notail,
+                       "custom": custom}
+
+        def with_inner(text, inner):
+            lines = text.splitlines()
+            lines[1] = inner
+            return "\n".join(lines) + "\n"
+
+        for bg_name, good in backgrounds.items():
+            bads = (
+                ("draft", 6,
+                 with_inner(good, "CANARY-DRAFT-77 " + marker)),
+                ("approval", 5,
+                 good + "Do you want to proceed? [y/N] " + marker + "\n"),
+                ("conflict", 8,
+                 good + "─" * 64 + " " + marker + "\n"),
+                ("interaction", 8,
+                 good + "Select an option: Press 1 to continue "
+                 + marker + "\n"),
+                ("prose", 8,
+                 good + "some trailing terminal output text "
+                 + marker + "\n"),
+            )
+            for label, want_rc, bad in bads:
+                for position in ("initial", "final"):
+                    with self.subTest(bg=bg_name, label=label,
+                                      position=position):
+                        if position == "initial":
+                            initial, final = bad, good
+                        else:
+                            initial, final = good, bad
+                        buf = {"initial": initial, "final": final}
+                        snapshot = dict(buf)
+                        case, rc, out, err, state = self._run_ask(
+                            initial, final, buffer=buf)
+                        self.assertEqual(buf, snapshot)
+                        self.assertEqual(rc, want_rc, (out, err))
+                        self.assertGreaterEqual(state["initial_reads"], 1)
+                        self.assertEqual(
+                            state["final_reads"],
+                            0 if position == "initial" else 1)
+                        self.assertEqual(case.prompts, [])
+                        self._assert_no_keys(case)
+                        self._assert_no_refusal_leak(
+                            case, out, err,
+                            [marker, "CANARY-DRAFT-77", "Do you want",
+                             "Select an option",
+                             "some trailing terminal output text"])
+                        self.assertEqual(case._running_records(), [])
+
+    def test_pi_priority_combinations_at_send(self):
+        good = _PANE.pi_box_text(["…/demo | main | demo | pi",
+                            "20K/10K | ▄30%"], width=64)
+        bads = (
+            ("draft_over_bad_footer", 6,
+             _PANE.pi_raw_box("draft", ["Select an option: Press 1 to continue"],
+                        width=64)),
+            ("approval_over_bad_footer", 5,
+             _PANE.pi_raw_box("Do you want to proceed? [y/N]",
+                        ["Select an option: Press 1 to continue"],
+                        width=64)),
+            ("conflict_over_draft", 8,
+             _PANE.pi_raw_box("draft", ["─" * 64], width=64)),
+            ("approval_over_conflict", 5,
+             _PANE.pi_raw_box(" ", ["─" * 64, "Do you want to proceed? [y/N]"],
+                        width=64)),
+        )
+        for label, want_rc, bad in bads:
+            for position in ("initial", "final"):
+                with self.subTest(label=label, position=position):
+                    if position == "initial":
+                        initial, final = bad, good
+                    else:
+                        initial, final = good, bad
+                    case, rc, out, err, state = self._run_ask(
+                        initial, final)
+                    self.assertEqual(rc, want_rc, (out, err))
+                    self.assertGreaterEqual(state["initial_reads"], 1)
+                    self.assertEqual(
+                        state["final_reads"],
+                        0 if position == "initial" else 1)
+                    self.assertEqual(case.prompts, [])
+                    self._assert_no_keys(case)
+                    self.assertEqual(case._running_records(), [])

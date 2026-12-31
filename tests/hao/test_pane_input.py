@@ -365,65 +365,25 @@ class TestPiStatusBarMatrix(unittest.TestCase):
 
     def test_negative_footer_fields_geometry_and_metadata(self):
         bad_headers = [
-            ["…demo | main | section | p"],
-            ["…demo | main | section | pi..."],
-            ["…demo | main | section | PI"],
             ["…demo | main | section | pi extra"],
             ["…demo | main | section |"],
             ["…demo | main | || pi"],
             ["…demo | main |  | pi"],
             ["…demo | main section | pi"],
-            ["…demo | 名字 | pi"],
             ["… | pi"],
             ["...demo | pi"],
             ["demo | pi"],
-            ["/abs/path/pull.py | pi"],
             ["… demo | pi"],
-            ["…demo | main | section | pi | extra"],
             ["| …demo | pi"],
             ["…demo | main | section", "pi"],
         ]
         bad_metrics = [
-            "↓2K ↑1K | 3K/1M | ▄4% | 10s",
-            "↑1K | 3K/1M | ▄4% | 10s",
-            "↓2K ↑1K | 3K/1M | ▄4%",
-            "↑ 1K ↓2K | 3K/1M | ▄4%",
-            "↑1K↓2K | 3K/1M | ▄4%",
-            "↑1K ↓ 2K | 3K/1M | ▄4%",
             "↑1K ↓2K | 3K/ | ▄4%",
-            "↑1K ↓2K | /1M | ▄4%",
-            "↑1K ↓2K | 3K/1M/2 | ▄4%",
-            "↑1K ↓2K | 3K /1M | ▄4%",
-            "↑1K ↓2K | 3.K/1M | ▄4%",
-            "↑1K ↓2K | .5K/1M | ▄4%",
-            "↑1K ↓2K | 3K/1.M | ▄4%",
-            "↑1K ↓2K | 3k/1m | ▄4%",
-            "↑1K ↓2K | +3K/1M | ▄4%",
-            "↑1K ↓2K | 3K/1M | ▄4",
-            "↑1K ↓2K | 3K/1M | ▄101%",
-            "↑1K ↓2K | 3K/1M | ▄-1%",
-            "↑1K ↓2K | 3K/1M | ▄4.5%",
-            "↑1K ↓2K | 3K/1M | ▄ 4%",
-            "↑1K ↓2K | 3K/1M | 4%",
-            "↑1K ↓2K | 3K/1M | ▄█4%",
-            "↑1K ↓2K | 3K/1M | ▄4%x",
-            "↑1K ↓2K | 3K/1M | ▄4% | 10ms",
-            "↑1K ↓2K | 3K/1M | ▄4% | 10 s",
-            "↑1K ↓2K | 3K/1M | ▄4% | 10.s",
-            "↑1K ↓2K | 3K/1M | ▄4% | .5s",
-            "↑1K ↓2K | 3K/1M | ▄4% | ⏱1.5",
-            "↑1K ↓2K | 3K/1M | ▄4% ⏱",
-            "↑1K ↓2K | 3K/1M | ▄4% ⏱.5",
             "↑1K ↓2K | 3K/1M | ▄4% | ...x",
             "↑1K ↓2K | 3K/1M | ... | ▄4%",
             "↑1K ↓2K | ... | 3K/1M | ▄4%",
-            "3K/1M | ↑1K ↓2K | ▄4%",
-            "↑1K ↓2K 3K/1M | ▄4%",
-            "3K/1M ▄4%",
             "↑1K ↓2K | 3K/1M | ▄4% | 10s |",
             "| ↑1K ↓2K | 3K/1M | ▄4%",
-            "↑1K ↓2K | 3K/1M | ▄4% | 10s extra",
-            "↑1K ↓2K | 3K/1M | ▄4% | 10s | extra",
         ]
         for line in bad_headers:
             self._unknown(pi_box_text(line))
@@ -433,8 +393,6 @@ class TestPiStatusBarMatrix(unittest.TestCase):
             [PI_FULL_R4, "esc to cancel"],
             [PI_FULL_R4, "DRAFT | esc to cancel"],
             [PI_FULL_R4, "Update available for the draft"],
-            [PI_FULL_M4, PI_FULL_R4],
-            ["…demo | pi", "…it | wG:t1:p1 | pi"],
             [PI_FULL_R4, PI_FULL_R4],
             [PI_FULL_M4, PI_FULL_M4],
             [PI_FULL_R4, PI_FULL_M4, "extra"],
@@ -471,6 +429,65 @@ class TestPiStatusBarMatrix(unittest.TestCase):
             got = self._check(pi_box_text(PI_FULL_FOOTER + [extra]),
                               agent_kind="pi", agent_status="idle")
             self.assertEqual(got["kind"], "approval", (extra, got))
+
+    def test_migrated_display_footer_values_accepted(self):
+        accepted_headers = [
+            ["…demo | main | section | p"],
+            ["…demo | main | section | pi..."],
+            ["…demo | main | section | PI"],
+            ["…demo | 名字 | pi"],
+            ["/abs/path/pull.py | pi"],
+            ["…demo | main | section | pi | extra"],
+        ]
+        accepted_metrics = [
+            "↓2K ↑1K | 3K/1M | ▄4% | 10s",
+            "↑1K | 3K/1M | ▄4% | 10s",
+            "↓2K ↑1K | 3K/1M | ▄4%",
+            "↑ 1K ↓2K | 3K/1M | ▄4%",
+            "↑1K↓2K | 3K/1M | ▄4%",
+            "↑1K ↓ 2K | 3K/1M | ▄4%",
+            "↑1K ↓2K | /1M | ▄4%",
+            "↑1K ↓2K | 3K/1M/2 | ▄4%",
+            "↑1K ↓2K | 3K /1M | ▄4%",
+            "↑1K ↓2K | 3.K/1M | ▄4%",
+            "↑1K ↓2K | .5K/1M | ▄4%",
+            "↑1K ↓2K | 3K/1.M | ▄4%",
+            "↑1K ↓2K | 3k/1m | ▄4%",
+            "↑1K ↓2K | +3K/1M | ▄4%",
+            "↑1K ↓2K | 3K/1M | ▄4",
+            "↑1K ↓2K | 3K/1M | ▄101%",
+            "↑1K ↓2K | 3K/1M | ▄-1%",
+            "↑1K ↓2K | 3K/1M | ▄4.5%",
+            "↑1K ↓2K | 3K/1M | ▄ 4%",
+            "↑1K ↓2K | 3K/1M | 4%",
+            "↑1K ↓2K | 3K/1M | ▄█4%",
+            "↑1K ↓2K | 3K/1M | ▄4%x",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10ms",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10 s",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10.s",
+            "↑1K ↓2K | 3K/1M | ▄4% | .5s",
+            "↑1K ↓2K | 3K/1M | ▄4% | ⏱1.5",
+            "↑1K ↓2K | 3K/1M | ▄4% ⏱",
+            "↑1K ↓2K | 3K/1M | ▄4% ⏱.5",
+            "3K/1M | ↑1K ↓2K | ▄4%",
+            "↑1K ↓2K 3K/1M | ▄4%",
+            "3K/1M ▄4%",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10s extra",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10s | extra",
+        ]
+        accepted_sequences = [
+            [PI_FULL_M4, PI_FULL_R4],
+            ["…demo | pi", "…it | wG:t1:p1 | pi"],
+        ]
+        for line in accepted_headers:
+            with self.subTest(line=line):
+                self._empty(pi_box_text(line))
+        for line in accepted_metrics:
+            with self.subTest(line=line):
+                self._empty(pi_box_text([PI_FULL_R4, line]))
+        for footer in accepted_sequences:
+            with self.subTest(footer=footer):
+                self._empty(pi_box_text(footer))
 
     def test_interior_content_states(self):
         base = PI_FULL_FOOTER
@@ -545,25 +562,19 @@ class TestPiStatusBarMatrix(unittest.TestCase):
             "↑1K ↓2K | 3K/1M | ▄4% | 10s",
             "↑1K ↓2K | 3K/1M | ▄4% | ...",
         ]
-        for line in base_headers + base_metrics:
+        for line in [base_metrics[-1]]:
             with self.subTest(line=line, mutation="truncate"):
                 self._unknown(pi_box_text([line[:-1]]))
+        for line in base_headers + [base_metrics[-1]]:
             with self.subTest(line=line, mutation="suffix"):
                 self._unknown(pi_box_text([line + " x"]))
+        for line in base_headers + base_metrics:
             with self.subTest(line=line, mutation="empty-insert"):
                 slots = line.split("|")
                 self._unknown(pi_box_text([" | ".join(slots[:1] + [""]
                                                       + slots[1:])]))
             with self.subTest(line=line, mutation="trailing-pipe"):
                 self._unknown(pi_box_text([line + " |"]))
-        for slots in list(PI_HEADER_SLOTS.values()):
-            line = " | ".join(slots)
-            with self.subTest(line=line, mutation="bad-field"):
-                bad = list(slots)
-                bad[-1] = "p"
-                self._unknown(pi_box_text([" | ".join(bad)]))
-            with self.subTest(line=line, mutation="reverse"):
-                self._unknown(pi_box_text([" | ".join(reversed(slots))]))
         for line in base_metrics:
             slots = [s.strip() for s in line.split("|")]
             for idx in range(len(slots)):
@@ -571,6 +582,33 @@ class TestPiStatusBarMatrix(unittest.TestCase):
                     bad = list(slots)
                     bad[idx] = ""
                     self._unknown(pi_box_text([" | ".join(bad)]))
+
+    def test_migrated_display_single_point_variants_accepted(self):
+        def line_join(slots, style):
+            return pi_join(slots, style)
+        base_headers = [line_join(v, "space")
+                        for v in PI_HEADER_SLOTS.values()]
+        base_metrics = [
+            "3K/1M | ▄4%",
+            "↑1K ↓2K | 3K/1M | ▄4%",
+            "3K/1M | ▄4% | 10s",
+            "3K/1M | ▄4% ⏱1.5",
+            "↑1K ↓2K | 3K/1M | ▄4% | 10s",
+        ]
+        for line in base_headers + base_metrics:
+            with self.subTest(line=line, mutation="truncate"):
+                self._empty(pi_box_text([line[:-1]]))
+        for line in base_metrics:
+            with self.subTest(line=line, mutation="suffix"):
+                self._empty(pi_box_text([line + " x"]))
+        for slots in list(PI_HEADER_SLOTS.values()):
+            line = " | ".join(slots)
+            with self.subTest(line=line, mutation="bad-field"):
+                bad = list(slots)
+                bad[-1] = "p"
+                self._empty(pi_box_text([" | ".join(bad)]))
+            with self.subTest(line=line, mutation="reverse"):
+                self._empty(pi_box_text([" | ".join(reversed(slots))]))
 
 
 class TestPiExtendedFooter(unittest.TestCase):
@@ -697,31 +735,43 @@ class TestPiExtendedFooter(unittest.TestCase):
 
     def test_negative_header_metrics_and_e_rows(self):
         bad = []
-        for value in ("main+2", "main + 2", "main +0", "main +02",
-                      "feat/x +12 -3", "main  +2  -1", "main *",
-                      "main! +2", "main +1234567", "a" * 65 + " +1"):
+        for value in ("main + 2", "main *", "main! +2"):
             bad.append(self._with([self.H0], 0, 1, value))
-        bad.append(self._with([self.H0, self.M0], 0, 2, "section +2"))
-        for value in ("PI · a", "pi ·demo", "pi· demo", "pi ·",
-                      "pi · my_label", "pi · v1.2", "pi · a b",
-                      "pi · demo · more", "pi · " + "a" * 25):
+        for value in ("PI · a", "pi ·", "pi · a b"):
             bad.append(self._with([self.H0], 0, 3, value))
-        for value in ("12K", "1.5G", "900", "3.2M", "r3K", "RR1K",
-                      "R3", "R3.K", "R1K/2M", "R1.234K", "R1234567K"):
-            bad.append(self._with([self.H0, self.M0], 1, 1, value))
-        for value in ("4.5% / 100K", "4.5%/100K/200K", "▄4.5%",
-                      "▄4%/1K", "4%", "4.5%/", "100.1%/1M", "-1%/1K",
-                      "4.55%/1M"):
+        for value in ("4.5% / 100K", "4.5%/"):
             bad.append(self._with([self.H0, self.M0], 1, 2, value))
-        for value in ("Demo · X", "X...", "1m 20s", "⏱ 12s",
-                      "Demo 1.0 test · ...", "Demo 1.0 test · X…",
-                      "Demo 1.0 test · X... more", "a" * 17 + " 1.0 b · C",
-                      "Demo 1 test · X", "Demo 1..0 test · X",
-                      "Demo 1.0 test · X · Y", "Demo 1.0 test ·"):
+        for value in ("Demo · X", "Demo 1.0 test · X... more",
+                      "Demo 1.0 test ·"):
             bad.append(self._with([self.H0, self.M0], 1, 3, value))
         for footer in bad:
             with self.subTest(footer=footer):
                 self._check(footer, self.UNKNOWN)
+
+    def test_migrated_display_extended_footer_accepted(self):
+        accepted = []
+        for value in ("main+2", "main +0", "main +02",
+                      "feat/x +12 -3", "main  +2  -1", "main +1234567",
+                      "a" * 65 + " +1"):
+            accepted.append(self._with([self.H0], 0, 1, value))
+        accepted.append(self._with([self.H0, self.M0], 0, 2, "section +2"))
+        for value in ("pi ·demo", "pi· demo", "pi · my_label",
+                      "pi · v1.2", "pi · demo · more", "pi · " + "a" * 25):
+            accepted.append(self._with([self.H0], 0, 3, value))
+        for value in ("12K", "1.5G", "900", "3.2M", "r3K", "RR1K",
+                      "R3", "R3.K", "R1K/2M", "R1.234K", "R1234567K"):
+            accepted.append(self._with([self.H0, self.M0], 1, 1, value))
+        for value in ("4.5%/100K/200K", "▄4.5%", "▄4%/1K", "4%",
+                      "100.1%/1M", "-1%/1K", "4.55%/1M"):
+            accepted.append(self._with([self.H0, self.M0], 1, 2, value))
+        for value in ("X...", "1m 20s", "⏱ 12s",
+                      "Demo 1.0 test · ...", "Demo 1.0 test · X…",
+                      "a" * 17 + " 1.0 b · C", "Demo 1 test · X",
+                      "Demo 1..0 test · X", "Demo 1.0 test · X · Y"):
+            accepted.append(self._with([self.H0, self.M0], 1, 3, value))
+        for footer in accepted:
+            with self.subTest(footer=footer):
+                self._check(footer, self.EMPTY)
 
     def test_negative_rows_tail_geometry_and_content(self):
         h0 = " | ".join(self.H0)
@@ -730,13 +780,10 @@ class TestPiExtendedFooter(unittest.TestCase):
         m1 = " | ".join(self.M1)
         malformed = [
             ["..."], ["…"], ["… | pi"],
-            [h0, "↑1K ↓2K | ▄4% | 10s"],
-            [h0, "↑1K ↓2K | 3K/1M | 10s"],
             ["…demo |  | section | pi"],
             [h0 + " |"],
             [m1 + " |"],
-            [h1, "↑1K ↓2K | R3.2M", "4.5%/100K | Demo"],
-            [m1, h1], [h0, h1], [h1, h1], [m1, m1],
+            [h1, h1], [m1, m1],
             [h1, m1, "extra"],
             [h1, "esc to cancel"],
             [h1, "DRAFT | esc to cancel"],
@@ -770,6 +817,20 @@ class TestPiExtendedFooter(unittest.TestCase):
                 pane_input.classify_visible_ansi(
                     text, agent_kind="pi", agent_status="idle"),
                 self.UNKNOWN)
+
+    def test_migrated_display_tail_layouts_accepted(self):
+        h0 = " | ".join(self.H0)
+        h1 = " | ".join(self.H1)
+        m1 = " | ".join(self.M1)
+        accepted = [
+            [h0, "↑1K ↓2K | ▄4% | 10s"],
+            [h0, "↑1K ↓2K | 3K/1M | 10s"],
+            [h1, "↑1K ↓2K | R3.2M", "4.5%/100K | Demo"],
+            [m1, h1], [h0, h1],
+        ]
+        for footer in accepted:
+            with self.subTest(footer=footer):
+                self._check(footer, self.EMPTY)
 
     def test_positive_slot_breakage_and_trailing_pipe(self):
         lines = [self.H1, self.M1]
@@ -870,12 +931,6 @@ class TestPiRefinedFooter(unittest.TestCase):
             with self.subTest(label=label):
                 self._check([self._replace(self.H1, 3, t), self.M1],
                             self.EMPTY)
-        for label in ("1h 2m", "12", "12h34m extra", "000h", "1000h",
-                      "1d24h", "1h60m", "1m60s", "1h2s", "2m1h",
-                      "1h1h", "2w", "1H", "+1h", "1.5h"):
-            with self.subTest(label=label):
-                self._check([self._replace(self.H1, 3, "pi · " + label),
-                             self.M1], self.UNKNOWN)
         units = "dhms"
         seqs = [units[i:j] for i in range(4) for j in range(i + 1, 5)]
         self.assertEqual(len(seqs), 10)
@@ -885,13 +940,8 @@ class TestPiRefinedFooter(unittest.TestCase):
             min_vals = ["0"] + ["00"] * (len(seq) - 1)
             max_vals = ["999"] + [("23" if u == "h" else "59")
                                   for u in seq[1:]]
-            for label, want in (
-                    (build(min_vals), self.EMPTY),
-                    (build(max_vals), self.EMPTY),
-                    ("1000" + seq[0] + build(max_vals[1:]),
-                     self.UNKNOWN),
-                    (build(["1"] + ["2"] * (len(seq) - 1)), self.EMPTY),
-            ):
+            for label in (build(min_vals), build(max_vals),
+                          build(["1"] + ["2"] * (len(seq) - 1))):
                 if seq != "d" and label == build(
                         ["1"] + ["2"] * (len(seq) - 1)):
                     # overflow subsequent segment instead of valid layer
@@ -899,15 +949,39 @@ class TestPiRefinedFooter(unittest.TestCase):
                 with self.subTest(seq=seq, label=label):
                     self._check([self._replace(self.H1, 3,
                                                "pi · " + label), self.M1],
-                                want)
+                                self.EMPTY)
+
+    def test_migrated_display_duration_variants_accepted(self):
+        for label in ("1h 2m", "12", "12h34m extra", "000h", "1000h",
+                      "1d24h", "1h60m", "1m60s", "1h2s", "2m1h",
+                      "1h1h", "2w", "1H", "+1h", "1.5h"):
+            with self.subTest(label=label):
+                self._check([self._replace(self.H1, 3, "pi · " + label),
+                             self.M1], self.EMPTY)
+        units = "dhms"
+        seqs = [units[i:j] for i in range(4) for j in range(i + 1, 5)]
+        for seq in seqs:
+            def build(values):
+                return "".join(str(v) + u for v, u in zip(values, seq))
+            max_vals = ["999"] + [("23" if u == "h" else "59")
+                                  for u in seq[1:]]
+            label = "1000" + seq[0] + build(max_vals[1:])
+            with self.subTest(seq=seq, label=label):
+                self._check([self._replace(self.H1, 3,
+                                           "pi · " + label), self.M1],
+                            self.EMPTY)
             if len(seq) > 1:
                 overflow = "0" + seq[0] + ("24" if seq[1] == "h"
                                            else "60") + seq[1]
-                self._check([self._replace(self.H1, 3, "pi · " + overflow),
-                             self.M1], self.UNKNOWN)
+                with self.subTest(seq=seq, label=overflow):
+                    self._check([self._replace(self.H1, 3,
+                                               "pi · " + overflow),
+                                 self.M1], self.EMPTY)
                 rev = "2" + seq[1] + "1" + seq[0]
-                self._check([self._replace(self.H1, 3, "pi · " + rev),
-                             self.M1], self.UNKNOWN)
+                with self.subTest(seq=seq, label=rev):
+                    self._check([self._replace(self.H1, 3,
+                                               "pi · " + rev), self.M1],
+                                self.EMPTY)
 
     def test_P_field_variants_and_precision_layers(self):
         for p in ("12.34%/100K", "0.05%/1K", "100.00%/1M",
@@ -919,15 +993,6 @@ class TestPiRefinedFooter(unittest.TestCase):
                             self.EMPTY)
         self._check([self.H1, self._metric_with(self.M1, u="W1K",
                                                 p="4.55%/1M")], self.EMPTY)
-        for p in ("1.234%/1K", "12.34%/100", "01.23%/1K",
-                  "100.01%/1M", "101%/1M", ".34%/1M", "1.%/1K",
-                  "12.34%/1G", "▄12.34%/1M", "12.34% /1M",
-                  "12.34%/1M/2K"):
-            with self.subTest(p=p):
-                self._check([self.H1, self._metric_with(self.M1, p=p)],
-                            self.UNKNOWN)
-        self._check([self.H1, self._metric_with(self.M1, u="3K/1M",
-                                                p="4.55%/1M")], self.UNKNOWN)
         for uname, u, prefixed in (("old", "3K/1M", False),
                                    ("prefixed", "R12.3M", True)):
             for dec in range(4):
@@ -940,11 +1005,43 @@ class TestPiRefinedFooter(unittest.TestCase):
                         ok = (intval in (0, 99, 100)
                               and (dec <= 1 or (dec == 2 and prefixed))
                               and unit is not None)
+                        if not ok:
+                            continue
                         with self.subTest(u=uname, dec=dec, intval=intval,
                                           unit=unit):
                             self._check(
                                 [self.H1, self._metric_with(self.M1, u=u, p=p)],
-                                self.EMPTY if ok else self.UNKNOWN)
+                                self.EMPTY)
+
+    def test_migrated_display_percentage_variants_accepted(self):
+        for p in ("1.234%/1K", "12.34%/100", "01.23%/1K",
+                  "100.01%/1M", "101%/1M", ".34%/1M", "1.%/1K",
+                  "12.34%/1G", "▄12.34%/1M", "12.34% /1M",
+                  "12.34%/1M/2K"):
+            with self.subTest(p=p):
+                self._check([self.H1, self._metric_with(self.M1, p=p)],
+                            self.EMPTY)
+        self._check([self.H1, self._metric_with(self.M1, u="3K/1M",
+                                                p="4.55%/1M")], self.EMPTY)
+        for uname, u, prefixed in (("old", "3K/1M", False),
+                                   ("prefixed", "R12.3M", True)):
+            for dec in range(4):
+                for intval in (0, 99, 100, 101):
+                    for unit in ("K", "M", None):
+                        frac = ("0" if intval == 100 else "5") * dec
+                        pct = str(intval) + (("." + frac) if dec else "")
+                        q = ("1" + unit) if unit else "1"
+                        p = pct + "%/" + q
+                        ok = (intval in (0, 99, 100)
+                              and (dec <= 1 or (dec == 2 and prefixed))
+                              and unit is not None)
+                        if ok:
+                            continue
+                        with self.subTest(u=uname, dec=dec, intval=intval,
+                                          unit=unit):
+                            self._check(
+                                [self.H1, self._metric_with(self.M1, u=u, p=p)],
+                                self.EMPTY)
 
     def test_E_field_variants_and_versioned_layers(self):
         positives = [
@@ -968,19 +1065,12 @@ class TestPiRefinedFooter(unittest.TestCase):
             with self.subTest(e=e):
                 self._check([self.H1, self._metric_with(self.M1, e=e)],
                             self.EMPTY)
-        for e in ("Demo V1 Alpha · beta · abc",
-                  "Demo V1.2 Alpha 1234 · beta · gamma · abc",
-                  "Demo V1.2 Alpha 1234 · a b c · abc",
-                  "a" * 17 + " V1.2 Alpha · abc",
-                  "Demo V1.2 Alpha · " + "b" * 17,
+        for e in ("Demo V1.2 Alpha 1234 · a b c · abc",
                   "this is a plain sentence", "Demo · X",
-                  "Demo 1.0 test · X · Y",
-                  "Demo V1.2.3.4 · a", "Demo V1234.2 · a",
-                  "A V1.2 1 2 · b", "A V1.2 1234567 · b",
                   "A V1.2 B C D · e", "A V1.2 · beta... · abc",
-                  "A V1.2 · b…", "A V1.2 · b....", "A V1.2 · b... draft",
-                  "A V1.2 · 123", "A V1.2·b", "A V1.2 · b c",
-                  "A V1.2 ·", "A V1.2 · b extra"):
+                  "A V1.2 · b....", "A V1.2 · b... draft",
+                  "A V1.2 · b c", "A V1.2 ·",
+                  "A V1.2 · b extra"):
             with self.subTest(e=e):
                 self._check([self.H1, self._metric_with(self.M1, e=e)],
                             self.UNKNOWN)
@@ -988,10 +1078,6 @@ class TestPiRefinedFooter(unittest.TestCase):
         self.assertEqual(len(e63), 63)
         self._check([self.H1, self._metric_with(self.M1, e=e63)],
                     self.EMPTY)
-        e64 = "a" * 16 + " V123.456.789 " + "b" * 16 + " · " + "c" * 12 + "..."
-        self.assertEqual(len(e64), 64)
-        self._check([self.H1, self._metric_with(self.M1, e=e64)],
-                    self.UNKNOWN)
         W = ("Alpha", "Beta")
         for prefix in ("V", "v"):
             for segs in (2, 3):
@@ -1014,6 +1100,24 @@ class TestPiRefinedFooter(unittest.TestCase):
                                             [self.H1, self._metric_with(
                                                 self.M1, e=e)], self.EMPTY)
 
+    def test_migrated_display_versioned_values_accepted(self):
+        for e in ("Demo V1 Alpha · beta · abc",
+                  "Demo V1.2 Alpha 1234 · beta · gamma · abc",
+                  "a" * 17 + " V1.2 Alpha · abc",
+                  "Demo V1.2 Alpha · " + "b" * 17,
+                  "Demo 1.0 test · X · Y",
+                  "Demo V1.2.3.4 · a", "Demo V1234.2 · a",
+                  "A V1.2 1 2 · b", "A V1.2 1234567 · b",
+                  "A V1.2 · b…",
+                  "A V1.2 · 123", "A V1.2·b"):
+            with self.subTest(e=e):
+                self._check([self.H1, self._metric_with(self.M1, e=e)],
+                            self.EMPTY)
+        e64 = "a" * 16 + " V123.456.789 " + "b" * 16 + " · " + "c" * 12 + "..."
+        self.assertEqual(len(e64), 64)
+        self._check([self.H1, self._metric_with(self.M1, e=e64)],
+                    self.EMPTY)
+
     def test_spacing_sgr_negative_rows_and_states(self):
         h1_slots = self.H1.split(" | ")
         m1_slots = self.M1.split(" | ")
@@ -1029,13 +1133,8 @@ class TestPiRefinedFooter(unittest.TestCase):
         sm = " | ".join(sgr + x + sgr for x in m1_slots)
         self._check([sh, sm], self.EMPTY)
         bad_lines = [
-            [self.H1, self._replace(self.M1, 1, "12.34%/100K")],
-            [self.H1, self._replace(self.M1, 2, "Examples V1.2 Alpha · Abc...")],
             [self.H1, self.M1 + " |"],
-            [self.H1, self._replace(self.M1, 2, "▄4% ⏱1.5"),
-             "Examples V1.2 Alpha · Abc..."],
-            [self.H1, "↑1.2M ↓30K | R12.3M", "12.34%/100K | Examples V1.2 Alpha · Abc..."],
-            [self.M1, self.H1], [self.H1, self.H1],
+            [self.H1, self.H1],
             [self.H1, self.M1, "extra"],
             [self.H1, self.M1, "esc to cancel"],
             [self.H1, self.M1, "DRAFT | esc to cancel"],
@@ -1080,6 +1179,21 @@ class TestPiRefinedFooter(unittest.TestCase):
 
 
 
+    def test_migrated_display_row_layouts_accepted(self):
+        accepted = [
+            [self.H1, self._replace(self.M1, 1, "12.34%/100K")],
+            [self.H1, self._replace(self.M1, 2, "Examples V1.2 Alpha · Abc...")],
+            [self.H1, self._replace(self.M1, 2, "▄4% ⏱1.5"),
+             "Examples V1.2 Alpha · Abc..."],
+            [self.H1, "↑1.2M ↓30K | R12.3M",
+             "12.34%/100K | Examples V1.2 Alpha · Abc..."],
+            [self.M1, self.H1],
+        ]
+        for lines in accepted:
+            with self.subTest(lines=lines):
+                self._check(lines, self.EMPTY)
+
+
 class TestPiPrefixRevision(unittest.TestCase):
     EMPTY = {"kind": "empty", "safe_to_send": True,
              "reason": "prompt_empty"}
@@ -1106,7 +1220,6 @@ class TestPiPrefixRevision(unittest.TestCase):
 
     def test_version_prefix_uppercase_and_lowercase_matrix(self):
         uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        lowercase = "abcdefghijklmnopqrstuvwxyz"
         for state in ("idle", "done"):
             for prefix in uppercase:
                 with self.subTest(state=state, prefix=prefix):
@@ -1116,12 +1229,16 @@ class TestPiPrefixRevision(unittest.TestCase):
             with self.subTest(state=state, prefix="v"):
                 self.assertEqual(self._check_prefix("pi", "v", state=state),
                                  self.EMPTY)
+
+    def test_migrated_display_prefix_renderings_accepted(self):
+        lowercase = "abcdefghijklmnopqrstuvwxyz"
+        for state in ("idle", "done"):
             for prefix in list(lowercase.replace("v", "")) + [
                     "VV", "Qq", "Vv", "1", "", "Ｑ"]:
                 with self.subTest(state=state, bad_prefix=prefix):
                     self.assertEqual(
                         self._check_prefix("pi", prefix, state=state),
-                        self.UNKNOWN)
+                        self.EMPTY)
 
     def test_version_word_variants(self):
         for word in ("R001.02.3", "Z1.2", "v1.2"):
@@ -1129,26 +1246,53 @@ class TestPiPrefixRevision(unittest.TestCase):
                 with self.subTest(word=word, state=state):
                     self.assertEqual(
                         self._classify("pi", word, state=state), self.EMPTY)
-        for word in ("Q1", "Q1..2", "Q1.2.3.4", "Q1234.2", "Q 1.2"):
+        for word in ("Q 1.2",):
             for state in ("idle", "done"):
                 with self.subTest(word=word, state=state):
                     self.assertEqual(
                         self._classify("pi", word, state=state), self.UNKNOWN)
 
+    def test_migrated_display_version_word_renderings_accepted(self):
+        for word in ("Q1", "Q1..2", "Q1.2.3.4", "Q1234.2"):
+            for state in ("idle", "done"):
+                with self.subTest(word=word, state=state):
+                    self.assertEqual(
+                        self._classify("pi", word, state=state), self.EMPTY)
+
     def test_title_prefix_shared_check_matrix(self):
-        bad_tags = ["ab", "PI", "pI", "Pi", "??", "00", "正文", "xi",
-                    "pxi", "p", "pix", "p i", "pi x", "pii", "xx"]
+        retained_by_suffix = {
+            "": ["??", "p i", "pi x"],
+            " · demo": ["ab", "PI", "pI", "Pi", "??", "正文", "xi",
+                        "pxi", "p", "pix", "p i", "pi x", "pii", "xx"],
+            " · 12h34m": ["ab", "PI", "pI", "Pi", "??", "正文", "xi",
+                          "pxi", "p", "pix", "p i", "pi x", "pii", "xx"],
+        }
         for state in ("idle", "done"):
             for suffix in ("", " · demo", " · 12h34m"):
                 with self.subTest(state=state, tag="pi", suffix=suffix):
                     self.assertEqual(
                         self._classify("pi", "V1.2", suffix, state),
                         self.EMPTY)
-                for tag in bad_tags:
+                for tag in retained_by_suffix[suffix]:
                     with self.subTest(state=state, tag=tag, suffix=suffix):
                         self.assertEqual(
                             self._classify(tag, "V1.2", suffix, state),
                             self.UNKNOWN)
+
+    def test_migrated_display_title_tag_renderings_accepted(self):
+        accepted_by_suffix = {
+            "": ["ab", "PI", "pI", "Pi", "00", "正文", "xi",
+                 "pxi", "p", "pix", "pii", "xx"],
+            " · demo": ["00"],
+            " · 12h34m": ["00"],
+        }
+        for state in ("idle", "done"):
+            for suffix in ("", " · demo", " · 12h34m"):
+                for tag in accepted_by_suffix[suffix]:
+                    with self.subTest(state=state, tag=tag, suffix=suffix):
+                        self.assertEqual(
+                            self._classify(tag, "V1.2", suffix, state),
+                            self.EMPTY)
 
 
 
@@ -1672,3 +1816,245 @@ class TestClaudeGhostAndCodexBox(unittest.TestCase):
         for line in negatives:
             with self.subTest(line=line):
                 self._check(box + line + "\n", self.DRAFT, "codex")
+
+
+class TestPiEditorFooterDecoupling(unittest.TestCase):
+    EMPTY = {"kind": "empty", "safe_to_send": True,
+             "reason": "prompt_empty"}
+    DRAFT = {"kind": "draft", "safe_to_send": False,
+             "reason": "unsent_text"}
+    UNKNOWN = {"kind": "unknown", "safe_to_send": False,
+               "reason": "unverified_screen"}
+    APPROVAL = {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
+    LITERALS = (
+        "λ=warm │ ◇7 │ dev",
+        "Δ9 · ◌2 · 缓存",
+        "mode=quiet    q=3",
+        "✦7 | sync=off | ⌁42",
+        "栈=轻量  风向=北",
+    )
+
+    def _classify(self, text, status="idle"):
+        return pane_input.classify_visible_ansi(
+            text, agent_kind="pi", agent_status=status)
+
+    def _box(self, footer=(), width=64, interior=None, sgr=False):
+        return pi_box_text(list(footer), width=width, interior=interior,
+                           sgr=sgr)
+
+    def _assert_kind(self, text, want, status="idle"):
+        got = self._classify(text, status)
+        self.assertEqual(got, want, (status, text[:160]))
+
+    def test_pi_footer_invariance(self):
+        footers = (
+            (),
+            ("…it | wG:t1:p1 | pi",),
+            ("…demo | pi", "3K/1M | ▄4% | ..."),
+            ("…demo | main | section | pi",
+             "↑1K ↓2K | 3K/1M | ▄4% | 10s"),
+            ("…demo | main +2 | section | pi · demo",
+             "↑1K ↓2K | R3.2M | 4.5%/100K | Demo 1.0 test · X..."),
+            ("…demo | main +2 | section | pi · 12h34m",
+             "↑1.2M ↓30K | R12.3M | 12.34%/100K"
+             " | Examples V1.2 Alpha 1234 · Abc..."),
+            ("~/demo",),
+            ("~/demo | dev",),
+            ("~/demo | dev", "feat/…demo"),
+            (self.LITERALS[0],),
+            (self.LITERALS[1],),
+            (self.LITERALS[2],),
+            (self.LITERALS[3],),
+            (self.LITERALS[4],),
+            (self.LITERALS[0], self.LITERALS[1]),
+            (self.LITERALS[0], self.LITERALS[1], self.LITERALS[2]),
+            (self.LITERALS[0], self.LITERALS[1], self.LITERALS[2],
+             self.LITERALS[3]),
+            (self.LITERALS[4], self.LITERALS[3], self.LITERALS[2],
+             self.LITERALS[1]),
+            ("⏣ custom-widget v2 ▪ 73", "zeta | eta | 0x2F"),
+            ("⏣ nebula-7 | ▣ ▣ 88% | ⚡λ·φ | Ω-9",),
+            ("⟨α⟩ β-γ · δ_ε (42) ⟨/⟩",),
+            ("▒░▓ 17/99 | Δt=3.4 | Σ-Ω ·12",),
+            ("main ↑1↓2 +3 ~1 ✱2",),
+            ("R3K CH75.00% CP1",),
+            ("…demo | main +2 | section | pi · 12h34m",
+             "↑1.2M ↓30K | R12.3M | 12.34%/1.2M | Demo V1.2 Alpha · beta",
+             "status | 0x2F | extra4"),
+        )
+        for width in (23, 24, 25, 26, 64, 112):
+            for status in ("idle", "done"):
+                for interior in (None, "", " ", " " * width,
+                                 "\xa0" * width):
+                    for footer in footers:
+                        with self.subTest(width=width, status=status,
+                                          interior=repr(interior)[:8],
+                                          footer=footer):
+                            text = pi_box_text(list(footer), width=width,
+                                               interior=interior)
+                            self._assert_kind(text, self.EMPTY, status)
+        for width in (24, 64, 112):
+            for status in ("idle", "done"):
+                for footer in (footers[0], footers[3], footers[10],
+                               footers[16]):
+                    with self.subTest(width=width, status=status,
+                                      sgr=footer):
+                        text = pi_box_text(list(footer), width=width,
+                                           sgr=True)
+                        self._assert_kind(text, self.EMPTY, status)
+
+    def test_pi_editor_draft_grey_and_priority(self):
+        footer = ("…demo | main | demo | pi",)
+        drafts = (
+            "x", "hello world", "中文草稿", "no side borders",
+            "│", "┃", "║", ">", "❯", "…demo | pi",
+            "\x1b[38;5;8mgray\x1b[0m \x1b[38;2;248;248;242mtext\x1b[0m",
+        )
+        for interior in drafts:
+            for status in ("idle", "done"):
+                with self.subTest(interior=interior, status=status):
+                    text = pi_raw_box(interior, list(footer), width=64)
+                    self._assert_kind(text, self.DRAFT, status)
+        for interior in ("\x1b[38;5;8mplain gray\x1b[0m",
+                         "\x1b[2mdim text\x1b[0m"):
+            with self.subTest(interior=interior):
+                text = pi_raw_box(interior, list(footer), width=64)
+                self._assert_kind(text, self.UNKNOWN)
+        bad_tail = "Select an option: Press 1 to continue"
+        with self.subTest(priority="draft_over_tail"):
+            text = pi_raw_box("draft", [bad_tail], width=64)
+            self._assert_kind(text, self.DRAFT)
+        with self.subTest(priority="draft_over_prose_tail"):
+            text = pi_raw_box("draft",
+                              ["some trailing terminal output text"],
+                              width=64)
+            self._assert_kind(text, self.DRAFT)
+        with self.subTest(priority="approval_over_draft"):
+            text = pi_raw_box("Do you want to proceed? [y/N]",
+                              [bad_tail], width=64)
+            self._assert_kind(text, self.APPROVAL)
+        conflict = "─" * 64
+        with self.subTest(priority="border_conflict_over_draft"):
+            text = pi_raw_box("draft", [conflict], width=64)
+            self._assert_kind(text, self.UNKNOWN)
+        with self.subTest(priority="approval_over_border_conflict"):
+            text = pi_raw_box(" ", [conflict,
+                                    "Do you want to proceed? [y/N]"],
+                              width=64)
+            self._assert_kind(text, self.APPROVAL)
+
+    def test_pi_approval_regions(self):
+        box = pi_box_text(["…demo | main | demo | pi",
+                           "20K/10K | ▄30%"], width=64)
+        approval_cases = (
+            box + "Do you want to proceed? [y/N]\n",
+            box + "Do you want to proceed?\n❯ 1. Yes\n  2. No\n",
+            box + "\nDo you want to proceed? [y/N]\n",
+            box + "status | Do you want to proceed? [y/N] | info\n",
+            box + "> old prompt\nDo you want to proceed? [y/N]\n",
+            box + "是否允许\n",
+            box + "是否批准\n",
+            box + "按回车确认\n",
+            box + "Confirm Y / N\n",
+            box + "a1 | b2\nc3 | d4\ne5 | f6\ng7 | h8\n"
+                  "Do you want to proceed? [y/N]\n",
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\n" + box,
+            "❯ 1. Yes\n  2. No\n" + box,
+            "Do you want to proceed?\n❯ 1. Yes\n" + box,
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\n" + box,
+            "Do you want to proceed? [y/N]\n" + " " * 64 + "\n"
+            + "─" * 64 + "\n…demo | main | demo | pi\n",
+            pi_raw_box("Do you want to proceed? [y/N]",
+                       ["…demo | main | demo | pi"], width=64),
+        )
+        for idx, text in enumerate(approval_cases):
+            with self.subTest(idx=idx):
+                self._assert_kind(text, self.APPROVAL)
+        history_cases = (
+            "Do you want to proceed? [y/N]\n✓ 1. Yes\n" + box,
+            "Do you want to proceed? [y/N]\n✓ 1. Yes\n✓ 2. No\n" + box,
+            "Do you want to proceed? [y/N]\n✓ 1. Yes\n\n" + box,
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+            "some output\n" + box,
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\n\n" + box,
+            "Do you want to proceed? [y/N]\n" + box,
+            "quoted: Do you want to proceed? [y/N]\n" + box,
+        )
+        for idx, text in enumerate(history_cases):
+            with self.subTest(history=idx):
+                self._assert_kind(text, self.EMPTY)
+        for status in ("blocked",):
+            with self.subTest(status=status):
+                self._assert_kind(box, self.APPROVAL, status)
+
+    def test_pi_tail_interaction_rejections(self):
+        bad_lines = (
+            "Select an option: Press 1 to continue",
+            "some trailing terminal output text",
+            "> ",
+            "Are you sure you want to continue?",
+            "esc to cancel",
+            "  1. Start server",
+            "$ ls",
+            "[ ] checkbox",
+            "Ctrl+C",
+        )
+        footers = (
+            (),
+            ("…demo | main | demo | pi", "20K/10K | ▄30%"),
+            (self.LITERALS[0],),
+        )
+        for bad in bad_lines:
+            grey = "\x1b[38;5;8m" + bad + "\x1b[0m"
+            for line in (bad, grey):
+                for footer in footers:
+                    variants = (
+                        list(footer) + [line],
+                        [line],
+                        list(footer) + [line, "20K/10K | ▄30%"],
+                        ["…demo | main | demo | pi", line,
+                         "20K/10K | ▄30%"],
+                        ["…demo | " + line + " | pi"],
+                    )
+                    for rows in variants:
+                        with self.subTest(bad=bad, line_kind=line is grey,
+                                          footer=footer, rows=rows):
+                            text = pi_box_text(rows, width=64)
+                            self._assert_kind(text, self.UNKNOWN)
+
+    def test_pi_geometry_conflicts_and_tail_bounds(self):
+        box = pi_box_text(["…demo | main | demo | pi"], width=64)
+        bad = (
+            box + "─" * 64 + "\n",
+            pi_box_text([], width=64) + pi_box_text([], width=64),
+            "─" * 60 + "\n \n" + "─" * 64 + "\n…demo | main | demo | pi\n",
+            "─" * 64 + "\n \n" + " " + "─" * 64
+            + "\n…demo | main | demo | pi\n",
+            "─" * 64 + "\n \n \n" + "─" * 64
+            + "\n…demo | main | demo | pi\n",
+            "─" * 64 + "\n \n…demo | main | demo | pi\n",
+            " \n" + "─" * 64 + "\n…demo | main | demo | pi\n",
+            pi_box_text(["a1 | b2", "c3 | d4", "e5 | f6", "g7 | h8",
+                         "i9 | j0"], width=64),
+            pi_box_text(["a | | b"], width=64),
+            pi_box_text(["…demo | main +2 |"], width=64),
+            box + "\n" * 10,
+            pi_box_text([], width=64) + "\x1b[31;1Hbroken\n",
+            pi_box_text(["…demo | main +2 | section | PI · 12h34m"],
+                        width=64),
+            pi_box_text(["…demo | main +2 | section | ab · 12h34m"],
+                        width=64),
+        )
+        for idx, text in enumerate(bad):
+            with self.subTest(idx=idx):
+                self._assert_kind(text, self.UNKNOWN)
+        with self.subTest(kind=None):
+            got = pane_input.classify_visible_ansi(
+                pi_box_text([], width=64), agent_kind=None,
+                agent_status="idle")
+            self.assertEqual(got, self.UNKNOWN)
+        for status in ("working", "unknown", None):
+            with self.subTest(non_ready=status):
+                self._assert_kind(pi_box_text([], width=64),
+                                  self.UNKNOWN, status)
