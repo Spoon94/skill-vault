@@ -4669,7 +4669,10 @@ def _pi_pane_lock_path(target):
 
 
 def _stage_pi_json(obj, directory=None):
-    """Stage one JSON object under a random hidden O_EXCL 0600 name."""
+    """Stage one JSON object under a random hidden O_EXCL 0600 name.
+
+    Returns ``(path, (dev, ino))`` for the created file.
+    """
     if directory is None:
         directory = state_dir()
     try:
@@ -4681,35 +4684,68 @@ def _stage_pi_json(obj, directory=None):
         path = os.path.join(directory,
                             ".pi-stage-" + secrets.token_hex(12))
         fd = None
+        created = False
+        ino = None
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            created = True
+            st = os.fstat(fd)
+            ino = (st.st_dev, st.st_ino)
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fd = None
                 fh.write(raw)
                 fh.flush()
                 os.fsync(fh.fileno())
-            return path
+            return path, ino
         except FileExistsError:
-            if fd is not None:
+            if created and ino is not None:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    fd = None
+                try:
+                    cur = os.lstat(path)
+                    if (not stat.S_ISLNK(cur.st_mode)
+                            and stat.S_ISREG(cur.st_mode)
+                            and (cur.st_dev, cur.st_ino) == ino):
+                        os.unlink(path)
+                except OSError:
+                    pass
+            elif fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
             continue
-        except OSError as exc:
-            last_err = exc
-            if fd is not None:
+        except Exception as exc:
+            if created and ino is not None:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    fd = None
+                try:
+                    cur = os.lstat(path)
+                    if (not stat.S_ISLNK(cur.st_mode)
+                            and stat.S_ISREG(cur.st_mode)
+                            and (cur.st_dev, cur.st_ino) == ino):
+                        os.unlink(path)
+                except OSError:
+                    pass
+            elif fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-            break
+            if isinstance(exc, OSError):
+                last_err = exc
+                break
+            raise PiDispatchError(8, "stage_failed")
     if last_err is None:
         last_err = OSError("stage name collision")
     raise PiDispatchError(8, "stage_failed")
@@ -4889,16 +4925,23 @@ def _pi_result_snapshot_current(path):
 
 
 def _pi_reserve_hidden(directory, prefix):
+    """Reserve one hidden 0600 name; return ``(path, (dev, ino))``."""
     for _ in range(8):
         path = os.path.join(directory,
                             prefix + secrets.token_hex(12) + ".tmp")
         fd = None
+        created = False
+        ino = None
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            created = True
+            st = os.fstat(fd)
+            ino = (st.st_dev, st.st_ino)
             os.fchmod(fd, 0o600)
             os.close(fd)
-            return path
+            fd = None
+            return path, ino
         except FileExistsError:
             if fd is not None:
                 try:
@@ -4906,16 +4949,22 @@ def _pi_reserve_hidden(directory, prefix):
                 except OSError:
                     pass
             continue
-        except OSError:
+        except Exception:
             if fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+                fd = None
+            if created and ino is not None:
+                try:
+                    cur = os.lstat(path)
+                    if (not stat.S_ISLNK(cur.st_mode)
+                            and stat.S_ISREG(cur.st_mode)
+                            and (cur.st_dev, cur.st_ino) == ino):
+                        os.unlink(path)
+                except OSError:
+                    pass
             raise
     raise OSError("hidden reserve collision")
 
@@ -5081,18 +5130,19 @@ class _PiDispatchTransaction:
         new_rec.setdefault("created", now)
         new_rec["updated"] = now
         try:
-            stage = _stage_pi_json(new_rec, self._base)
+            stage, sino = _stage_pi_json(new_rec, self._base)
         except Exception:
             raise PiDispatchError(8, "new_record_stage")
         self._new_stage = stage
         self._stages.append(stage)
+        self._new_stage_ino = sino
         try:
             st = os.lstat(stage)
         except OSError:
             raise PiDispatchError(8, "new_record_stage")
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or (st.st_dev, st.st_ino) != sino):
             raise PiDispatchError(8, "new_record_stage")
-        self._new_stage_ino = (st.st_dev, st.st_ino)
         for sid in sorted(self._expected):
             rec = copy.deepcopy(self._old_records[sid])
             rec["status"] = "cancelled"
@@ -5100,18 +5150,19 @@ class _PiDispatchTransaction:
             rec["updated"] = now
             rec["superseded_by"] = self.shortid
             try:
-                path = _stage_pi_json(rec, self._base)
+                path, sino = _stage_pi_json(rec, self._base)
             except Exception:
                 raise PiDispatchError(8, "stage_failed")
             self._stages.append(path)
             self._cancel_stages[sid] = path
+            self._cancel_inodes[sid] = sino
             try:
                 st = os.lstat(path)
             except OSError:
                 raise PiDispatchError(8, "stage_failed")
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                    or (st.st_dev, st.st_ino) != sino):
                 raise PiDispatchError(8, "stage_failed")
-            self._cancel_inodes[sid] = (st.st_dev, st.st_ino)
         for sid in sorted(self._expected):
             old_path = _path(sid)
             try:
@@ -5286,14 +5337,15 @@ class _PiDispatchTransaction:
             if (self.expected_result is not None
                     and bool(self.expected_result.get("exists"))):
                 result_path = pane_result_path(self.target)
-                backup = _pi_reserve_hidden(
+                backup, rino = _pi_reserve_hidden(
                     os.path.dirname(result_path), ".pi-result-")
                 self._result_reserved = backup
+                self._result_reserved_ino = rino
                 rst = os.lstat(backup)
                 if (stat.S_ISLNK(rst.st_mode)
-                        or not stat.S_ISREG(rst.st_mode)):
+                        or not stat.S_ISREG(rst.st_mode)
+                        or (rst.st_dev, rst.st_ino) != rino):
                     raise OSError("result reservation not regular")
-                self._result_reserved_ino = (rst.st_dev, rst.st_ino)
                 os.replace(result_path, backup)
                 exp_fp = tuple(
                     int(x) for x in self.expected_result["fingerprint"])
