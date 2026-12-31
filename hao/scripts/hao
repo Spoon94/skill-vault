@@ -298,6 +298,13 @@ class _InputGuardRefusal(tuple):
         return obj
 
 
+class _LocalCommitError(Exception):
+    def __init__(self, rc, msg):
+        super().__init__(msg)
+        self.rc = rc
+        self.msg = msg
+
+
 class _InputPreflightEvidence:
     __slots__ = ("pane", "machine", "agent_status", "agent_kind")
 
@@ -426,12 +433,14 @@ def _input_guard_message(result):
 
 
 def _send_agent_prompt(pane, prompt, machine=None, agent_status=None,
-                       agent_kind=None):
+                       agent_kind=None, *, _commit=None):
     """Send one agent prompt through the single prompt I/O seam."""
     ok, rc, msg = _check_dispatch_input(
         pane, machine, agent_status=agent_status, agent_kind=agent_kind)
     if not ok:
         return _InputGuardRefusal(rc, msg)
+    if _commit is not None:
+        _commit()
     return run_herdr(["agent", "prompt", pane, prompt], machine)
 
 
@@ -9896,6 +9905,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     except AttributeError as le:
         _ledger_warn(le)
         running_for = None
+    old_running = []
     if running_for is not None:
         failures = []
         try:
@@ -9913,43 +9923,75 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         for old in old_running:
             if _protected_task_record(old):
                 return _policy_fail("E_ROUTE_DENIED")
+    pi_commit_deferred = (input_agent_kind == "pi" and machine is None)
+
+    def _cancel_old_running():
         for old in old_running:
             try:
                 l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
                 _ledger_warn(ce)
-    result_path = None
-    if mode == "file":
-        result_path = _led.pane_result_path(pane)
+
+    def _remove_result_file(path):
+        if not path:
+            return
         try:
-            if os.path.exists(result_path):
-                os.remove(result_path)
+            if os.path.exists(path):
+                os.remove(path)
         except OSError:
             pass
+
+    result_path = None
+    if not pi_commit_deferred:
+        _cancel_old_running()
+        if mode == "file":
+            result_path = _led.pane_result_path(pane)
+            _remove_result_file(result_path)
+    elif mode == "file":
+        result_path = _led.pane_result_path(pane)
     prompt = build_prompt(text, token, result_path, text_only=text_only,
                           tier=tier, max_lines=max_lines, role=role)
     assert token not in prompt, "full token must not appear in prompt (echo guard)"
     wrote = False
+
+    def _write_new_running():
+        nonlocal wrote
+        try:
+            l.write_running(
+                shortid, token=token, target=pane, machine=machine,
+                wake=wake, mode=mode, result_path=result_path,
+                caller=os.environ.get("HERDR_PANE_ID"),
+                target_label=label,
+                prompt=prompt, submit_seq=submit_seq, submit_state=st,
+                **({"card_id": peer_card["card_id"],
+                    "card_type": peer_card["type"],
+                    "card_created_at": peer_card["created_at"]}
+                   if peer_card else {}))
+            wrote = True
+        except Exception as e:
+            if strict_ledger:
+                raise _LocalCommitError(8, f"ledger write failed: {e}")
+            # B6: non-strict still dispatches, but the token must survive.
+            _ledger_warn(e)
+
+    def _deferred_commit():
+        _cancel_old_running()
+        if mode == "file":
+            _remove_result_file(result_path)
+        _write_new_running()
+
+    if not pi_commit_deferred:
+        try:
+            _write_new_running()
+        except _LocalCommitError as exc:
+            return fail(exc.rc, exc.msg)
     try:
-        l.write_running(shortid, token=token, target=pane, machine=machine,
-                        wake=wake, mode=mode, result_path=result_path,
-                        caller=os.environ.get("HERDR_PANE_ID"),
-                        target_label=label,
-                        prompt=prompt, submit_seq=submit_seq, submit_state=st,
-                        **({"card_id": peer_card["card_id"],
-                            "card_type": peer_card["type"],
-                            "card_created_at": peer_card["created_at"]}
-                           if peer_card else {}))
-        wrote = True
-    except Exception as e:
-        if strict_ledger:
-            _set_error(f"ledger write failed: {e}")
-            return 8
-        # B6: non-strict still dispatches, but the token must survive.
-        _ledger_warn(e)
-    _send_res = _send_agent_prompt(
-        pane, prompt, machine, agent_status=st,
-        agent_kind=input_agent_kind)
+        _send_res = _send_agent_prompt(
+            pane, prompt, machine, agent_status=st,
+            agent_kind=input_agent_kind,
+            _commit=_deferred_commit if pi_commit_deferred else None)
+    except _LocalCommitError as exc:
+        return fail(exc.rc, exc.msg)
     rc, _, err = _send_res
     _guard_msg = _input_guard_message(_send_res)
     if _guard_msg is not None:
