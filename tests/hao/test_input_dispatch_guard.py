@@ -3084,3 +3084,313 @@ class TestIssue56BPriorPiWork(unittest.TestCase):
                 self._g3_assert_no_marker(case, out, err, marker)
                 self._g3_assert_no_temp(case, [results_dir])
                 self._g3_assert_locks_free(case)
+
+    def test_publish_link_lstat_fault_no_residue(self):
+        import errno
+        initial = self._standard_pi(width=26)
+        case = self._make_case("pi", width=26)
+        seeded = self._seed_old(case)
+        state_files = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files = sorted(os.listdir(results_dir))
+        old_state_fp = self._fingerprint(seeded["record_path"])
+        old_result_fp = self._fingerprint(seeded["result_path"])
+        argv = self._g3_file_argv(["--strict-ledger"])
+        real_link = os.link
+        real_lstat = os.lstat
+        seen = {"new_path": None, "fired": False}
+
+        def link_wrapper(src, dst, *a, **k):
+            res = real_link(src, dst, *a, **k)
+            if (isinstance(dst, str) and dst.endswith(".json")
+                    and os.path.dirname(dst) == case.state
+                    and not os.path.basename(dst).startswith(".")):
+                seen["new_path"] = dst
+            return res
+
+        def lstat_wrapper(path, *a, **k):
+            if (not seen["fired"] and seen["new_path"] is not None
+                    and path == seen["new_path"]):
+                seen["fired"] = True
+                raise OSError(errno.EIO, "injected lstat fault")
+            return real_lstat(path, *a, **k)
+
+        with mock.patch.object(os, "link", side_effect=link_wrapper), \
+                mock.patch.object(os, "lstat", side_effect=lstat_wrapper):
+            rc, out, err, state = self._run_ask(
+                case, initial, initial, argv)
+        self.assertTrue(seen["fired"])
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self.assertGreaterEqual(state["initial_reads"], 1)
+        self._assert_no_keys(case)
+        self._assert_untouched(case, seeded, state_files, result_files,
+                               old_state_fp, old_result_fp)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        orig = case._fake_herdr
+        watch = {"exists": None}
+
+        def fake_watch(args, machine=None, _orig=orig,
+                       _path=seeded["result_path"], _flag=watch,
+                       _case=case):
+            if args[:2] == ["agent", "prompt"]:
+                _flag["exists"] = os.path.exists(_path)
+                _case.agent_status = "working"
+            return _orig(args, machine)
+
+        case._fake_herdr = fake_watch
+        rc2, out2, err2, state2 = self._run_ask(
+            case, initial, initial, argv)
+        self.assertEqual(rc2, 0, (out2, err2))
+        self.assertEqual(len(case.prompts), 1)
+        self.assertEqual(state2["final_reads"], 1)
+        self.assertIs(watch["exists"], False)
+        self._assert_no_keys(case)
+        running = case._running_records()
+        self.assertEqual(len(running), 1)
+        self.assertEqual(running[0].get("target"), "w2:p9")
+        self.assertFalse(os.path.exists(seeded["result_path"]))
+        for name in os.listdir(case.state):
+            self.assertFalse(name.startswith(".pi-"), name)
+        self._g3_assert_locks_free(case)
+        self.assertEqual(os.listdir(results_dir), [])
+
+    def test_backup_link_lstat_fault_no_residue(self):
+        import errno
+        initial = self._standard_pi(width=26)
+        case = self._make_case("pi", width=26)
+        seeded = self._seed_old(case)
+        state_files = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded["result_path"])
+        result_files = sorted(os.listdir(results_dir))
+        old_state_fp = self._fingerprint(seeded["record_path"])
+        old_result_fp = self._fingerprint(seeded["result_path"])
+        argv = self._g3_file_argv(["--strict-ledger"])
+        real_link = os.link
+        real_lstat = os.lstat
+        seen = {"backup_path": None, "fired": False}
+
+        def link_wrapper(src, dst, *a, **k):
+            res = real_link(src, dst, *a, **k)
+            if (src == seeded["record_path"]
+                    and isinstance(dst, str)
+                    and os.path.basename(dst).startswith(".pi-bak-")):
+                seen["backup_path"] = dst
+            return res
+
+        def lstat_wrapper(path, *a, **k):
+            if (not seen["fired"] and seen["backup_path"] is not None
+                    and path == seen["backup_path"]):
+                seen["fired"] = True
+                raise OSError(errno.EIO, "injected backup lstat fault")
+            return real_lstat(path, *a, **k)
+
+        with mock.patch.object(os, "link", side_effect=link_wrapper), \
+                mock.patch.object(os, "lstat", side_effect=lstat_wrapper):
+            rc, out, err, state = self._run_ask(
+                case, initial, initial, argv)
+        self.assertTrue(seen["fired"])
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self._assert_no_keys(case)
+        self._assert_untouched(case, seeded, state_files, result_files,
+                               old_state_fp, old_result_fp)
+        self._g3_assert_no_temp(case, [results_dir])
+        self._g3_assert_locks_free(case)
+        orig = case._fake_herdr
+        watch = {"exists": None}
+
+        def fake_watch(args, machine=None, _orig=orig,
+                       _path=seeded["result_path"], _flag=watch,
+                       _case=case):
+            if args[:2] == ["agent", "prompt"]:
+                _flag["exists"] = os.path.exists(_path)
+                _case.agent_status = "working"
+            return _orig(args, machine)
+
+        case._fake_herdr = fake_watch
+        rc2, out2, err2, state2 = self._run_ask(
+            case, initial, initial, argv)
+        self.assertEqual(rc2, 0, (out2, err2))
+        self.assertEqual(len(case.prompts), 1)
+        self.assertEqual(state2["final_reads"], 1)
+        self.assertIs(watch["exists"], False)
+        self._assert_no_keys(case)
+        running = case._running_records()
+        self.assertEqual(len(running), 1)
+        self.assertEqual(running[0].get("target"), "w2:p9")
+        self.assertFalse(os.path.exists(seeded["result_path"]))
+        for name in os.listdir(case.state):
+            self.assertFalse(name.startswith(".pi-"), name)
+        self._g3_assert_locks_free(case)
+        self.assertEqual(os.listdir(results_dir), [])
+
+    def test_backup_link_collision_keeps_foreign_files(self):
+        import errno
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi(width=26)
+        argv = self._g3_file_argv(["--strict-ledger"])
+        # (a) one collision with a foreign same-name file, then success.
+        case = self._make_case("pi", width=26)
+        seeded = self._seed_old(case)
+        results_dir = os.path.dirname(seeded["result_path"])
+        real_link = os.link
+        state = {"collided": False, "sentinel": None}
+
+        def link_wrapper(src, dst, *a, **k):
+            if (src == seeded["record_path"]
+                    and isinstance(dst, str)
+                    and os.path.basename(dst).startswith(".pi-bak-")
+                    and not state["collided"]):
+                state["collided"] = True
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                             0o600)
+                try:
+                    os.write(fd, b"foreign-backup-sentinel")
+                finally:
+                    os.close(fd)
+                state["sentinel"] = dst
+                raise FileExistsError(errno.EEXIST, "injected collision")
+            return real_link(src, dst, *a, **k)
+
+        with mock.patch.object(os, "link", side_effect=link_wrapper):
+            rc, out, err, _st = self._run_ask(
+                case, initial, initial, argv)
+        self.assertTrue(state["collided"])
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(len(case.prompts), 1)
+        with open(state["sentinel"], "rb") as fh:
+            self.assertEqual(fh.read(), b"foreign-backup-sentinel")
+        for name in os.listdir(case.state):
+            if name.startswith(".pi-"):
+                self.assertEqual(name, os.path.basename(state["sentinel"]))
+        self.assertEqual(len(case._running_records()), 1)
+        self.assertFalse(os.path.exists(seeded["result_path"]))
+        self.assertEqual(os.listdir(results_dir), [])
+        self._g3_assert_locks_free(case)
+        # (b) all eight backup candidates collide with foreign files.
+        case2 = self._make_case("pi", width=26)
+        seeded2 = self._seed_old(case2)
+        results_dir2 = os.path.dirname(seeded2["result_path"])
+        state_files2 = sorted(os.listdir(case2.state))
+        result_files2 = sorted(os.listdir(results_dir2))
+        old_fp2 = self._fingerprint(seeded2["record_path"])
+        res_fp2 = self._fingerprint(seeded2["result_path"])
+        sentinels = []
+
+        def all_collide(src, dst, *a, **k):
+            if (src == seeded2["record_path"]
+                    and isinstance(dst, str)
+                    and os.path.basename(dst).startswith(".pi-bak-")):
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                             0o600)
+                try:
+                    os.write(fd, ("foreign-%d" % len(sentinels))
+                             .encode("ascii"))
+                finally:
+                    os.close(fd)
+                sentinels.append(dst)
+                raise FileExistsError(errno.EEXIST, "injected collision")
+            return real_link(src, dst, *a, **k)
+
+        with mock.patch.object(os, "link", side_effect=all_collide):
+            rc2, out2, err2, _st2 = self._run_ask(
+                case2, initial, initial, argv)
+        self.assertEqual(len(sentinels), 8)
+        self.assertEqual(rc2, 8, (out2, err2))
+        self.assertEqual(case2.prompts, [])
+        self._assert_no_keys(case2)
+        for idx, path in enumerate(sentinels):
+            self.assertTrue(os.path.exists(path))
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(),
+                                 ("foreign-%d" % idx).encode("ascii"))
+        expected = sorted(state_files2 + [os.path.basename(p)
+                                         for p in sentinels])
+        self.assertEqual(sorted(os.listdir(case2.state)), expected)
+        self.assertEqual(sorted(os.listdir(results_dir2)), result_files2)
+        self.assertEqual(self._fingerprint(seeded2["record_path"]), old_fp2)
+        self.assertEqual(self._fingerprint(seeded2["result_path"]),
+                         res_fp2)
+        self.assertEqual(len(case2._running_records()), 1)
+        with self._ledger_env(case2):
+            lg = ledger_mod.Ledger()
+            rec = lg.get(seeded2["sid"])
+            self.assertEqual(rec.get("status"), "running")
+            hits = [r.get("shortid")
+                    for r in lg.running_for("w2:p9", None)]
+            self.assertEqual(hits, [seeded2["sid"]])
+        self._g3_assert_locks_free(case2)
+
+    def test_cleanup_skips_replaced_inode_backup(self):
+        import errno
+        ledger_mod = self._g3_ledger()
+        initial = self._standard_pi(width=26)
+        case = self._make_case("pi", width=26)
+        seeded1 = self._seed_old(case)
+        seeded2 = self._seed_old(case, sid=self.OTHER_SID, target="w2:p9",
+                                 mode="sentinel")
+        state_files = sorted(os.listdir(case.state))
+        results_dir = os.path.dirname(seeded1["result_path"])
+        result_files = sorted(os.listdir(results_dir))
+        fp1 = self._fingerprint(seeded1["record_path"])
+        fp2 = self._fingerprint(seeded2["record_path"])
+        res_fp = self._fingerprint(seeded1["result_path"])
+        argv = self._g3_file_argv(["--strict-ledger"])
+        real_link = os.link
+        info = {"first": None, "fired": False, "sentinel": None}
+
+        def link_wrapper(src, dst, *a, **k):
+            if (isinstance(dst, str)
+                    and os.path.basename(dst).startswith(".pi-bak-")):
+                if info["first"] is None:
+                    res = real_link(src, dst, *a, **k)
+                    info["first"] = dst
+                    return res
+                if not info["fired"]:
+                    info["fired"] = True
+                    first = info["first"]
+                    try:
+                        os.unlink(first)
+                    except OSError:
+                        pass
+                    fd = os.open(first, os.O_WRONLY | os.O_CREAT
+                                 | os.O_EXCL, 0o600)
+                    try:
+                        os.write(fd, b"foreign-different-inode")
+                    finally:
+                        os.close(fd)
+                    info["sentinel"] = first
+                    raise OSError(errno.EIO, "injected backup fault")
+            return real_link(src, dst, *a, **k)
+
+        with mock.patch.object(os, "link", side_effect=link_wrapper):
+            rc, out, err, _st = self._run_ask(
+                case, initial, initial, argv)
+        self.assertTrue(info["fired"])
+        self.assertEqual(rc, 8, (out, err))
+        self.assertEqual(case.prompts, [])
+        self._assert_no_keys(case)
+        self.assertEqual(self._fingerprint(seeded1["record_path"]), fp1)
+        self.assertEqual(self._fingerprint(seeded2["record_path"]), fp2)
+        self.assertEqual(self._fingerprint(seeded1["result_path"]), res_fp)
+        self.assertTrue(os.path.exists(info["sentinel"]))
+        with open(info["sentinel"], "rb") as fh:
+            self.assertEqual(fh.read(), b"foreign-different-inode")
+        expected = sorted(state_files
+                          + [os.path.basename(info["sentinel"])])
+        self.assertEqual(sorted(os.listdir(case.state)), expected)
+        self.assertEqual(sorted(os.listdir(results_dir)), result_files)
+        self.assertEqual(len(case._running_records()), 2)
+        with self._ledger_env(case):
+            lg = ledger_mod.Ledger()
+            self.assertEqual(
+                lg.get(seeded1["sid"]).get("status"), "running")
+            self.assertEqual(
+                lg.get(seeded2["sid"]).get("status"), "running")
+            hits = sorted(r.get("shortid")
+                          for r in lg.running_for("w2:p9", None))
+            self.assertEqual(hits, sorted([seeded1["sid"],
+                                           seeded2["sid"]]))
+        self._g3_assert_locks_free(case)
