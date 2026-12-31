@@ -942,6 +942,108 @@ class FrontendInputGuardTests(InputGuardK1Case):
                                      "input_unverified")
                     self.assertEqual(len(case.prompts), 0)
 
+    def test_pi_abbreviation_initial(self):
+        row1 = "…/demo | main | demo | pi"
+        row_tmpl = ("↑20K ↓5K | R3K | 23%/128K | Example V1.2 Mode"
+                    " 2027 · {mid} · low")
+
+        def screen(mid=None, row=None, interior=None):
+            line = row if row is not None else row_tmpl.format(mid=mid)
+            return _PANE.pi_box_text([row1, line], width=69,
+                                     interior=interior)
+
+        def assert_no_keys_or_records(case):
+            for call in case.calls:
+                self.assertNotIn("send-keys", call[0])
+                self.assertNotIn("send-text", call[0])
+            self.assertEqual(case._running_records(), [])
+            names = (sorted(os.listdir(case.state))
+                     if os.path.isdir(case.state) else [])
+            self.assertEqual([n for n in names if n.endswith(".json")],
+                             [])
+
+        good = screen("Red Ab North")
+        for mid in ("Red Ab North", "AB Red North"):
+            cand = screen(mid)
+            for label, initial, final in (
+                    ("initial_only", cand, good),
+                    ("both", cand, cand)):
+                with self.subTest(mid=mid, mode=label):
+                    case, rc, out, err, state = \
+                        self._run_ask_final_variant(initial, final)
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertEqual(len(case.prompts), 1)
+                    self.assertEqual(state["final_reads"], 1)
+        bad_screens = (
+            ("interaction_no", screen("Red NO North"), 8),
+            ("interaction_yes", screen("Red YES North"), 8),
+            ("truncated_border",
+             "─" * 60 + "\n \n" + "─" * 69 + "\n" + row1 + "\n"
+             + row_tmpl.format(mid="Red AB North") + "\n", 8),
+            ("approval",
+             good + "Do you want to proceed? [y/N]\n", 5),
+            ("draft", screen("Red AB North", interior="draft text"), 6),
+        )
+        for label, bad, want_rc in bad_screens:
+            with self.subTest(negative=label):
+                case, rc, out, err, state = \
+                    self._run_ask_final_variant(bad, good)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(len(case.prompts), 0)
+                self.assertEqual(state["final_reads"], 0)
+                assert_no_keys_or_records(case)
+
+    def test_pi_abbreviation_final(self):
+        row1 = "…/demo | main | demo | pi"
+        row_tmpl = ("↑20K ↓5K | R3K | 23%/128K | Example V1.2 Mode"
+                    " 2027 · {mid} · low")
+
+        def screen(mid=None, row=None, interior=None):
+            line = row if row is not None else row_tmpl.format(mid=mid)
+            return _PANE.pi_box_text([row1, line], width=69,
+                                     interior=interior)
+
+        def assert_no_keys_or_records(case):
+            for call in case.calls:
+                self.assertNotIn("send-keys", call[0])
+                self.assertNotIn("send-text", call[0])
+            self.assertEqual(case._running_records(), [])
+            names = (sorted(os.listdir(case.state))
+                     if os.path.isdir(case.state) else [])
+            self.assertEqual([n for n in names if n.endswith(".json")],
+                             [])
+
+        good = screen("Red Ab North")
+        for mid in ("Red Ab North", "AB Red North"):
+            cand = screen(mid)
+            for label, initial, final in (
+                    ("final_only", good, cand),
+                    ("both", cand, cand)):
+                with self.subTest(mid=mid, mode=label):
+                    case, rc, out, err, state = \
+                        self._run_ask_final_variant(initial, final)
+                    self.assertEqual(rc, 0, (out, err))
+                    self.assertEqual(len(case.prompts), 1)
+                    self.assertEqual(state["final_reads"], 1)
+        bad_screens = (
+            ("interaction_no", screen("Red NO North"), 8),
+            ("interaction_yes", screen("Red YES North"), 8),
+            ("truncated_border",
+             "─" * 60 + "\n \n" + "─" * 69 + "\n" + row1 + "\n"
+             + row_tmpl.format(mid="Red AB North") + "\n", 8),
+            ("approval",
+             good + "Do you want to proceed? [y/N]\n", 5),
+            ("draft", screen("Red AB North", interior="draft text"), 6),
+        )
+        for label, bad, want_rc in bad_screens:
+            with self.subTest(negative=label):
+                case, rc, out, err, state = \
+                    self._run_ask_final_variant(good, bad)
+                self.assertEqual(rc, want_rc, (out, err))
+                self.assertEqual(len(case.prompts), 0)
+                self.assertEqual(state["final_reads"], 1)
+                assert_no_keys_or_records(case)
+
 
 class FrontendReworkAndEgressGuardTests(_TR._IssueBase):
     def _seed_pi_local(self):

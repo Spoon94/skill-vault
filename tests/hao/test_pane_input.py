@@ -2495,3 +2495,96 @@ class TestPiG3ApprovalAndPassiveTail(unittest.TestCase):
         for row in negatives:
             with self.subTest(row=row):
                 self._assert_kind(pi_box_text([row]), self.UNKNOWN)
+
+    def test_pi_abbreviation_group_bounds(self):
+        row1 = "…/demo | main | demo | pi"
+        row_tmpl = ("↑20K ↓5K | R3K | 23%/128K | Example V1.2 Mode"
+                    " 2027 · {mid} · low")
+        draft = {"kind": "draft", "safe_to_send": False,
+                 "reason": "unsent_text"}
+
+        def make_box(mid=None, row=None, **kwargs):
+            line = row if row is not None else row_tmpl.format(mid=mid)
+            return pi_box_text([row1, line], width=69, **kwargs)
+
+        empty_mids = (
+            "Red Ab North",
+            "Red Go North",
+            "Red AB North",
+            "AB Red North",
+            "Red North AB",
+            "USB Hub Mode",
+            "CPU Fan Speed",
+            "XY Lake",
+            "Lake XYZ",
+        )
+        unknown_mids = (
+            "Red NO North",
+            "NO Red North",
+            "Red YES North",
+            "Red ok North",
+            "Red OK North",
+            "Red ON Net",
+            "Type AB C",
+            "Type AB North",
+            "UP Red North",
+            "Red A North",
+            "Red ABCD North",
+            "Red aB North",
+            "Red ＡＢ North",
+            "AB CD North",
+            "RED AB SKY",
+            "red ab north",
+        )
+        closed_upper = (
+            "Red STOP North",
+            "Red GO North",
+            "Red END Net",
+            "Red GET Net",
+        )
+        structural = (
+            ("free_prose", make_box(
+                row="Example V1.2 Mode 2027 Red AB North low")),
+            ("one_compact_sibling", make_box(
+                row="Example V1.2 Mode 2027 · Red AB North · low"
+                " | rx=2 | plain")),
+            ("two_relaxed_cells", make_box(
+                row="Example V1.2 Mode 2027 · Red AB North · low"
+                " | Example V1.2 Mode 2027 · AB Red North · low"
+                " | rx=2")),
+            ("last_group_two_words", make_box(
+                row="Example V1.2 Mode 2027 · Red AB North · low extra"
+                " | rx=2 | 3/5")),
+            ("border_conflict",
+             "─" * 60 + "\n \n" + "─" * 69 + "\n" + row1 + "\n"
+             + row_tmpl.format(mid="Red AB North") + "\n"),
+            ("double_box",
+             make_box("Red AB North") + make_box("Red AB North")),
+        )
+        for status in ("idle", "done"):
+            for mid in empty_mids:
+                with self.subTest(status=status, mid=mid):
+                    self._assert_kind(make_box(mid), self.EMPTY, status)
+            for mid in unknown_mids + closed_upper:
+                with self.subTest(status=status, mid=mid):
+                    self._assert_kind(make_box(mid), self.UNKNOWN, status)
+            for row in (
+                "rx=2 | 3/5 | " + row_tmpl.format(mid="Red AB North"),
+                "rx=2 | 3/5 | " + row_tmpl.format(mid="AB Red North"),
+                row_tmpl.format(mid="Red AB North") + " | rx=2 | 3/5",
+                row_tmpl.format(mid="AB Red North") + " | rx=2 | 3/5",
+            ):
+                with self.subTest(status=status, row=row[:48]):
+                    self._assert_kind(make_box(row=row), self.EMPTY, status)
+            for label, text in structural:
+                with self.subTest(status=status, structural=label):
+                    self._assert_kind(text, self.UNKNOWN, status)
+            good = make_box("Red AB North")
+            self._assert_kind(good + "Do you want to proceed? [y/N]\n",
+                              self.APPROVAL, status)
+            self._assert_kind(
+                good + "Do you want to proceed?\n❯ 1. Yes\n  2. No\n",
+                self.APPROVAL, status)
+            self._assert_kind(
+                make_box("Red AB North", interior="draft text"),
+                draft, status)
