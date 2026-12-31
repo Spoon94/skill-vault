@@ -1069,7 +1069,7 @@ def _pi_approval_scan(lines, start, n):
     runs = []
     current = []
     for raw, text in zip(raw_all, norm):
-        if (not raw.strip() or not text or _pi_completion_echo(raw)
+        if (not raw.strip() or not text
                 or _is_horizontal_border(raw) or _pi_conflict_line(raw)):
             if current:
                 runs.append(current)
