@@ -4954,7 +4954,9 @@ class _PiDispatchTransaction:
         self._backups = {}
         self._backup_inodes = {}
         self._result_reserved = None
+        self._result_reserved_ino = None
         self._result_backup = None
+        self._result_backup_ino = None
         self._keep_paths = set()
         self._old_records = {}
         self._enter_ok = False
@@ -5129,6 +5131,8 @@ class _PiDispatchTransaction:
                                     ".pi-bak-" + secrets.token_hex(12))
                 try:
                     os.link(old_path, cand)
+                    self._backups[sid] = cand
+                    self._backup_inodes[sid] = (st.st_dev, st.st_ino)
                     backup = cand
                     break
                 except FileExistsError:
@@ -5144,8 +5148,6 @@ class _PiDispatchTransaction:
             if ((bst.st_dev, bst.st_ino) != (st.st_dev, st.st_ino)
                     or not stat.S_ISREG(bst.st_mode)):
                 raise PiDispatchError(8, "backup_failed")
-            self._backups[sid] = backup
-            self._backup_inodes[sid] = (bst.st_dev, bst.st_ino)
 
     def _verify_locked(self):
         if self._placeholder is None:
@@ -5272,10 +5274,10 @@ class _PiDispatchTransaction:
                 os.link(self._new_stage, new_path)
             except FileExistsError:
                 raise PiDispatchError(6, "new_sid_conflict")
+            steps.append(("new", new_path, self._new_stage_ino))
             st = os.lstat(new_path)
             if (st.st_dev, st.st_ino) != self._new_stage_ino:
                 raise OSError("new record inode mismatch")
-            steps.append(("new", new_path, self._new_stage_ino))
             for sid in sorted(self._cancel_stages):
                 src = self._cancel_stages[sid]
                 dst = _path(sid)
@@ -5287,11 +5289,17 @@ class _PiDispatchTransaction:
                 backup = _pi_reserve_hidden(
                     os.path.dirname(result_path), ".pi-result-")
                 self._result_reserved = backup
+                rst = os.lstat(backup)
+                if (stat.S_ISLNK(rst.st_mode)
+                        or not stat.S_ISREG(rst.st_mode)):
+                    raise OSError("result reservation not regular")
+                self._result_reserved_ino = (rst.st_dev, rst.st_ino)
                 os.replace(result_path, backup)
-                self._result_backup = backup
-                steps.append(("result", result_path, backup))
                 exp_fp = tuple(
                     int(x) for x in self.expected_result["fingerprint"])
+                self._result_backup = backup
+                self._result_backup_ino = (exp_fp[0], exp_fp[1])
+                steps.append(("result", result_path, backup))
                 bst = os.lstat(backup)
                 if (bst.st_dev, bst.st_ino) != (exp_fp[0], exp_fp[1]):
                     raise OSError("result backup inode mismatch")
@@ -5383,23 +5391,60 @@ class _PiDispatchTransaction:
         except OSError:
             pass
 
-    def _cleanup_after_commit_success(self):
-        self._remove_tracked(self._new_stage)
-        for path in list(self._cancel_stages.values()):
-            self._remove_tracked(path)
-        for path in list(self._backups.values()):
-            self._remove_tracked(path)
+    def _unlink_owned(self, path, ino):
+        if not path or ino is None or path in self._keep_paths:
+            return False
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            self._keep_paths.add(path)
+            return False
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or (st.st_dev, st.st_ino) != ino):
+            self._keep_paths.add(path)
+            return False
+        try:
+            os.unlink(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            self._keep_paths.add(path)
+            return False
+
+    def _stage_owned_ino(self, path):
+        if path == self._new_stage:
+            return self._new_stage_ino
+        for sid, stage in self._cancel_stages.items():
+            if stage == path:
+                return self._cancel_inodes.get(sid)
+        return None
+
+    def _cleanup_result_artifacts(self):
         if self._result_backup is not None:
-            self._remove_tracked(self._result_backup)
+            self._unlink_owned(self._result_backup,
+                               self._result_backup_ino)
         if (self._result_reserved is not None
                 and self._result_reserved != self._result_backup):
-            self._remove_tracked(self._result_reserved)
+            self._unlink_owned(self._result_reserved,
+                               self._result_reserved_ino)
+
+    def _cleanup_after_commit_success(self):
+        for path in list(self._stages):
+            self._unlink_owned(path, self._stage_owned_ino(path))
+        for sid, path in list(self._backups.items()):
+            self._unlink_owned(path, self._backup_inodes.get(sid))
+        self._cleanup_result_artifacts()
         self._stages = []
         self._new_stage = None
         self._cancel_stages = {}
         self._backups = {}
         self._result_backup = None
+        self._result_backup_ino = None
         self._result_reserved = None
+        self._result_reserved_ino = None
 
     def _release_record_locks(self, keep_created):
         if self._locks_released:
@@ -5444,17 +5489,10 @@ class _PiDispatchTransaction:
     def _cleanup_uncommitted(self):
         self._release_record_locks(keep_created=False)
         for path in list(self._stages):
-            self._remove_tracked(path)
-        for path in list(self._backups.values()):
-            if path in self._keep_paths:
-                continue
-            self._remove_tracked(path)
-        if (self._result_reserved is not None
-                and self._result_reserved not in self._keep_paths):
-            self._remove_tracked(self._result_reserved)
-        if (self._result_backup is not None
-                and self._result_backup not in self._keep_paths):
-            self._remove_tracked(self._result_backup)
+            self._unlink_owned(path, self._stage_owned_ino(path))
+        for sid, path in list(self._backups.items()):
+            self._unlink_owned(path, self._backup_inodes.get(sid))
+        self._cleanup_result_artifacts()
         self._release_placeholder()
         if self._created_state_dir and self._base:
             try:
