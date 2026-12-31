@@ -1620,6 +1620,13 @@ _PI_TITLE_GROUP_FORBIDDEN = frozenset((
     "prompt", "submit", "execute", "run",
 ))
 
+_PI_ABBR_GROUP_FORBIDDEN = frozenset((
+    "ok", "on", "off", "up", "down", "left", "right", "back", "next",
+    "prev", "go", "stop", "exit", "quit", "end", "del", "esc", "tab",
+    "alt", "cmd", "ctrl", "hotkey", "key", "send", "save", "edit",
+    "open", "copy", "cut", "get", "put", "set", "do", "to",
+))
+
 
 def _pi_title_word_ok(tok):
     if len(tok) < 2 or len(tok) > 16:
@@ -1629,6 +1636,27 @@ def _pi_title_word_ok(tok):
     if _pi_char_category(tok[0]) not in ("Lu", "Lt"):
         return False
     return all(_pi_char_category(ch) == "Ll" for ch in tok[1:])
+
+
+def _pi_middle_group_ok(tokens):
+    if all(_pi_title_word_ok(tok) for tok in tokens):
+        return True
+    kinds = []
+    for tok in tokens:
+        if _pi_title_word_ok(tok):
+            kinds.append("T")
+        elif re.fullmatch(r"[A-Z]{2,3}", tok) is not None:
+            kinds.append("S")
+        else:
+            return False
+    if "".join(kinds) not in ("ST", "TS", "STT", "TST", "TTS"):
+        return False
+    for tok in tokens:
+        folded = tok.casefold()
+        if (folded in _PI_TITLE_GROUP_FORBIDDEN
+                or folded in _PI_ABBR_GROUP_FORBIDDEN):
+            return False
+    return True
 
 
 def _pi_relaxed_cell_ok(cell, last_cell, vertical):
@@ -1686,7 +1714,7 @@ def _pi_relaxed_cell_ok(cell, last_cell, vertical):
         return False, False
     if len(re.split(r"[ \xa0]", middle_raw)) != len(middle_tokens):
         return False, False
-    if not all(_pi_title_word_ok(tok) for tok in middle_tokens):
+    if not _pi_middle_group_ok(middle_tokens):
         return False, False
     if len(group_tokens[2]) != 1:
         return False, False
