@@ -815,353 +815,1052 @@ def _pi_border_width(plain):
 
 
 _PI_SLOT_STRIP = " \xa0"
-_PI_QUANTITY = r"[0-9]+(?:\.[0-9]+)?[KM]?"
-_PI_F_RE = re.compile(
-    r"^↑" + _PI_QUANTITY + r"[ \xa0]+↓" + _PI_QUANTITY + r"$")
-_PI_U_RE = re.compile(
-    r"^" + _PI_QUANTITY + r"/" + _PI_QUANTITY + r"$")
-_PI_P_RE = re.compile(r"^[▁▂▃▄▅▆▇█](?:100|[0-9]|[1-9][0-9])%$")
-_PI_P_CLOCK_RE = re.compile(
-    r"^[▁▂▃▄▅▆▇█](?:100|[0-9]|[1-9][0-9])%[ \xa0]+⏱"
-    r"[0-9]+(?:\.[0-9]+)?$")
-_PI_E_PIPE_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?s|\.\.\.)$")
-_PI_IDENT_BASE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,63}$")
-_PI_I_COUNT_RE = re.compile(
-    r"^([A-Za-z0-9_][A-Za-z0-9_.:/-]{0,63})"
-    r"(?:[ \xa0]\+([1-9][0-9]{0,5}))?$")
-_PI_T_RE = re.compile(
-    r"^pi(?:[ \xa0]·[ \xa0][A-Za-z][A-Za-z0-9]{0,23})?$")
-_PI_Q = r"[0-9]{1,6}(?:\.[0-9]{1,2})?[KM]"
-_PI_NEW_U_RE = re.compile(r"^[A-Z]" + _PI_Q + r"$")
-_PI_NEW_P_RE = re.compile(
-    r"^(?:(?:[0-9]|[1-9][0-9])(?:\.[0-9])?|100(?:\.0)?)%/"
-    + _PI_Q + r"$")
-_PI_NEW_P_2DEC_RE = re.compile(
-    r"^(?:(?:0|[1-9][0-9]?)\.[0-9]{2}|100\.00)%/"
-    + _PI_Q + r"$")
-_PI_NEW_E_RE = re.compile(
-    r"^[A-Za-z][A-Za-z0-9]{0,15}[ \xa0][0-9]{1,3}\.[0-9]{1,3}"
-    r"[ \xa0][A-Za-z][A-Za-z0-9]{0,15}[ \xa0]·[ \xa0]"
-    r"[A-Za-z][A-Za-z0-9]{0,15}(?:\.\.\.)?$")
-_PI_E_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,15}$")
-_PI_VERSION_TOKEN_RE = re.compile(
-    r"^[A-Zv][0-9]{1,3}(?:\.[0-9]{1,3}){1,2}$")
-_PI_DIGIT_WORD_RE = re.compile(r"^[0-9]{1,6}$")
-_PI_T_H = " \xa0"
+_PI_H = _PI_SLOT_STRIP
+_PI_DOTS = "·•∙⋅‧"
+_PI_ALLOWED_PUNCT = frozenset("._:/~+%#@-=…·•∙⋅‧()[]")
+_PI_SPECIAL_SYMBOLS = frozenset("⟨⟩⟪⟫")
+_PI_NON_ICON_SYMBOLS = frozenset("=+~<>")
+_PI_APPROVAL_EXTRA_PATTERNS = (
+    re.compile(r"(?<![A-Za-z])[Yy]\s*/\s*[Nn](?![A-Za-z])"),
+    re.compile(r"\byes\s*/\s*no\b", re.I),
+    re.compile(r"(?:是否\s*允许|是否\s*批准|按\s*回车\s*确认)"),
+    re.compile(r"[\[(]\s*(?:confirm|allow|approve|yes)\s*[\])]",
+               re.I),
+    re.compile(r"[\[【]\s*(?:确认|允许|批准)\s*[\]】]"),
+    re.compile(
+        r"\b1[.)]\s*(?:yes|allow|confirm)\b.*"
+        r"\b2[.)]\s*(?:no|deny|reject|cancel)\b", re.I | re.S),
+    re.compile(
+        r"\b(?:confirm|allow|deny|yes)\s*/\s*"
+        r"(?:cancel|deny|reject|no)\b", re.I),
+    re.compile(
+        r"\b(?:cancel|deny|reject|no)\s*/\s*"
+        r"(?:confirm|allow|yes)\b", re.I),
+    re.compile(
+        r"^(?:confirm|allow|approve|yes)"
+        r"(?:\s*[/|·]\s*(?:cancel|deny|reject|no))?[?？]?$",
+        re.I),
+)
+_PI_INTERACTION_EN_RE = re.compile(
+    r"\b(?:press|select|choose|continue|confirm|allow|deny|accept"
+    r"|reject|enter|esc|cancel)\b", re.I)
+_PI_INTERACTION_CN_RE = re.compile(
+    r"(?:请选择|按键|按回车|是否|继续|确认|取消)")
+_PI_KEY_COMBO_RE = re.compile(
+    r"\b(?:ctrl|alt|shift|cmd|command|meta|option)\s*\+", re.I)
+_PI_CHECKBOX_RE = re.compile(r"\[[ xX✓✔]*\]|☐|☑|☒")
+_PI_OPTION_ATOM_RE = re.compile(
+    r"(?:^|[|│][ \xa0]*|[ \xa0]{2,})[0-9]{1,2}[.)][ \xa0]")
+_PI_COMMAND_ATOM_RE = re.compile(
+    r"(?:^|[|│][ \xa0]*|[ \xa0]{2,})[$#][ \xa0]")
+_PI_OPTION_LINE_RE = re.compile(
+    r"^[❯>›]?[ \xa0]*[0-9]{1,2}[.)][ \xa0]+\S.*")
+_PI_IDENTITY_RE = re.compile(
+    r"^([^ \xa0·•∙⋅‧]+)[ \xa0]+[·•∙⋅‧][ \xa0]+"
+    r"([^ \xa0·•∙⋅‧]+)$")
+_PI_CELL_START_RE = re.compile(
+    r"^(?:[0-9]{1,2}[.)]|[$#])(?:[ \xa0]|$)")
+_PI_SOFT_APPROVAL_WORDS = frozenset((
+    "allow", "approval", "approve", "cancel", "confirm", "deny", "do",
+    "enter", "n", "no", "permission", "reject", "to", "want", "y", "yes",
+    "you",
+))
+_PI_APPROVAL_ALL_PATTERNS = _APPROVAL_PATTERNS + _PI_APPROVAL_EXTRA_PATTERNS
+_PI_NORM_SEPS = "|│┃║·•∙⋅‧"
+_PI_SOFT_RAW_MAX = 4096
+_PI_SOFT_VIEW_MAX = 4096
 
 
-def _pi_c_ok(slot):
-    if not isinstance(slot, str) or not slot.startswith("…"):
+def _pi_border_span(plain):
+    stripped = plain.strip(_PI_H)
+    if not stripped or any(ch != "─" for ch in stripped):
+        return None
+    width = _pi_border_width(plain)
+    if width is None or width != len(stripped):
+        return None
+    start = len(plain) - len(plain.lstrip(_PI_H))
+    return start, width
+
+
+def _pi_conflict_line(plain):
+    stripped = plain.strip(_PI_H)
+    if not stripped:
         return False
-    rest = slot[1:]
-    if not rest:
-        return False
-    return all(ch.isprintable() and not ch.isspace() and ch != "|"
-               for ch in rest)
-
-
-def _pi_i_ok(slot):
-    if len(slot) > 72:
-        return False
-    match = _PI_I_COUNT_RE.fullmatch(slot)
-    if match is None:
-        return False
-    return len(match.group(1)) <= 64
-
-
-def _pi_j_ok(slot):
-    return (_PI_IDENT_BASE_RE.fullmatch(slot) is not None
-            and len(slot) <= 64)
-
-
-def _pi_duration_ok(text):
-    units = "dhms"
-    pos = 0
-    seg = 0
-    prev = None
-    while pos < len(text):
-        start = pos
-        while pos < len(text) and "0" <= text[pos] <= "9":
-            pos += 1
-        digits = text[start:pos]
-        if not digits:
-            return False
-        if seg == 0:
-            if len(digits) > 3:
-                return False
-            if len(digits) == 3 and digits[0] == "0":
-                return False
-        elif len(digits) > 2:
-            return False
-        if pos >= len(text):
-            return False
-        unit = text[pos]
-        pos += 1
-        if unit not in units:
-            return False
-        idx = units.index(unit)
-        if prev is not None and idx != prev + 1:
-            return False
-        prev = idx
-        if seg > 0:
-            value = int(digits)
-            if unit == "h" and value > 23:
-                return False
-            if unit in ("m", "s") and value > 59:
-                return False
-        seg += 1
-        if seg > 4:
-            return False
-    return 1 <= seg <= 4
-
-
-def _pi_t_ok(slot):
-    if not isinstance(slot, str) or len(slot) > 29:
-        return False
-    if slot == "pi":
+    border_chars = _BORDER_LINE_CHARS | frozenset(_BOX_EDGE_CHARS)
+    if (all(ch in border_chars for ch in stripped)
+            and any(ch in "─═━" for ch in stripped)):
         return True
-    if (slot[:2] != "pi" or len(slot) < 6
-            or slot[2] not in _PI_T_H or slot[3] != "·"
-            or slot[4] not in _PI_T_H):
+    lead = 0
+    for ch in stripped:
+        if ch in "─═━":
+            lead += 1
+        else:
+            break
+    if lead >= 4:
+        return True
+    trail = 0
+    for ch in reversed(stripped):
+        if ch in "─═━":
+            trail += 1
+        else:
+            break
+    return trail >= 4
+
+
+def _pi_locate_box(lines, n):
+    start = max(0, n - 16)
+    borders = []
+    for idx in range(start, n):
+        plain = _line_text(lines[idx])
+        span = _pi_border_span(plain)
+        if span is not None:
+            borders.append((idx, span[0], span[1]))
+        elif _pi_conflict_line(plain):
+            return None
+    if len(borders) != 2:
+        return None
+    first, second = borders
+    t, ts, tw = first
+    b, bs, bw = second
+    if b != t + 2 or ts != bs or tw != bw:
+        return None
+    return t, b
+
+
+def _pi_norm_scan(plain):
+    text = plain
+    for sep in "|│┃║·•∙⋅‧":
+        text = text.replace(sep, " ")
+    return re.sub(r"[ \xa0]+", " ", text).strip()
+
+
+def _pi_approval_text_hit(text):
+    if not text:
         return False
-    rest = slot[5:]
-    if not rest:
-        return False
-    if "A" <= rest[0] <= "Z" or "a" <= rest[0] <= "z":
-        return _PI_T_RE.fullmatch(slot) is not None
-    if "0" <= rest[0] <= "9":
-        return _pi_duration_ok(rest)
+    for pattern in _APPROVAL_PATTERNS:
+        if pattern.search(text):
+            return True
+    for pattern in _PI_APPROVAL_EXTRA_PATTERNS:
+        if pattern.search(text):
+            return True
     return False
 
 
-def _pi_new_u_ok(slot):
-    return (len(slot) <= 11
-            and _PI_NEW_U_RE.fullmatch(slot) is not None)
+def _pi_is_ascii_letter(ch):
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z")
 
 
-def _pi_u_ok(slot):
-    return ((_PI_U_RE.fullmatch(slot) is not None)
-            or _pi_new_u_ok(slot))
+def _pi_is_word_char(ch):
+    return ch == "_" or ch.isalnum()
 
 
-def _pi_p_ok(slot, prefixed_u=False):
-    if _PI_P_RE.fullmatch(slot) is not None:
-        return True
-    if len(slot) > 18:
-        return False
-    if _PI_NEW_P_RE.fullmatch(slot) is not None:
-        return True
-    return (prefixed_u and len(slot) <= 18
-            and _PI_NEW_P_2DEC_RE.fullmatch(slot) is not None)
+def _pi_soft_join(raw_lines, subset):
+    parts = []
+    raw_bounds = []
+    pos = 0
+    for idx, line in enumerate(raw_lines):
+        if idx > 0:
+            if (idx - 1) in subset:
+                raw_bounds.append(pos)
+            else:
+                parts.append(" ")
+                pos += 1
+        parts.append(line)
+        pos += len(line)
+    return "".join(parts), raw_bounds
 
 
-def _pi_p_clock_ok(slot):
-    return _PI_P_CLOCK_RE.fullmatch(slot) is not None
-
-
-def _pi_e_words(text):
-    if not text:
-        return None
-    tokens = []
-    cur = []
-    for ch in text:
-        if ch in _PI_T_H:
-            if not cur:
-                return None
-            tokens.append("".join(cur))
-            cur = []
+def _pi_soft_normalize(raw, boundaries):
+    chunks = []
+    idx = 0
+    total = len(raw)
+    while idx < total:
+        ch = raw[idx]
+        if ch in _PI_NORM_SEPS or ch in " \xa0":
+            end = idx + 1
+            while (end < total
+                   and (raw[end] in _PI_NORM_SEPS or raw[end] in " \xa0")):
+                end += 1
+            chunks.append((" ", idx, end))
+            idx = end
         else:
-            cur.append(ch)
-    if not cur:
-        return None
-    tokens.append("".join(cur))
-    return tokens
+            chunks.append((ch, idx, idx + 1))
+            idx += 1
+    start = 0
+    end = len(chunks)
+    while start < end and not chunks[start][0].strip():
+        start += 1
+    while end > start and not chunks[end - 1][0].strip():
+        end -= 1
+    text_chars = []
+    raw_to_out = {}
+    for chunk_idx in range(start, end):
+        ch, r0, r1 = chunks[chunk_idx]
+        out_idx = len(text_chars)
+        text_chars.append(ch)
+        for pos in range(r0, r1):
+            raw_to_out[pos] = out_idx
+    out_bounds = []
+    for boundary in boundaries:
+        out_bounds.append(raw_to_out.get(boundary))
+    return "".join(text_chars), out_bounds
 
 
-def _pi_versioned_e_ok(slot):
-    if not isinstance(slot, str) or len(slot) > 63:
+def _pi_soft_view_hit(raw_lines, subset):
+    raw, raw_bounds = _pi_soft_join(raw_lines, subset)
+    if not raw or len(raw) > _PI_SOFT_RAW_MAX:
         return False
-    text = slot
-    if text.endswith("..."):
-        text = text[:-3]
-    if not text:
+    text, out_bounds = _pi_soft_normalize(raw, raw_bounds)
+    if not text or len(text) > _PI_SOFT_VIEW_MAX:
         return False
-    parts = text.split("·")
-    if len(parts) not in (2, 3):
+    for boundary in out_bounds:
+        if boundary is None or boundary <= 0 or boundary >= len(text):
+            continue
+        if not (_pi_is_ascii_letter(text[boundary - 1])
+                and _pi_is_ascii_letter(text[boundary])):
+            continue
+        start = boundary
+        while start > 0 and _pi_is_ascii_letter(text[start - 1]):
+            start -= 1
+        end = boundary
+        while end < len(text) and _pi_is_ascii_letter(text[end]):
+            end += 1
+        if start >= boundary or end <= boundary:
+            continue
+        if text[start:end].lower() not in _PI_SOFT_APPROVAL_WORDS:
+            continue
+        if start > 0 and _pi_is_word_char(text[start - 1]):
+            continue
+        if end < len(text) and _pi_is_word_char(text[end]):
+            continue
+        for pattern in _PI_APPROVAL_ALL_PATTERNS:
+            for match in pattern.finditer(text):
+                if match.start() <= start and match.end() >= end:
+                    return True
+    return False
+
+
+def _pi_soft_approval_hit(raw_lines):
+    if len(raw_lines) < 2 or len(raw_lines) > 4:
         return False
-    left = parts[0]
-    if not left or left[-1] not in _PI_T_H:
+    eligible = []
+    for idx in range(len(raw_lines) - 1):
+        left = raw_lines[idx]
+        right = raw_lines[idx + 1]
+        if (left and right and _pi_is_ascii_letter(left[-1])
+                and _pi_is_ascii_letter(right[0])):
+            eligible.append(idx)
+    if not eligible:
         return False
-    left_words = _pi_e_words(left[:-1])
-    if left_words is None or not (2 <= len(left_words) <= 5):
+    for mask in range(1, 1 << len(eligible)):
+        subset = {eligible[j] for j in range(len(eligible))
+                  if mask & (1 << j)}
+        if _pi_soft_view_hit(raw_lines, subset):
+            return True
+    return False
+
+
+def _pi_approval_scan(lines, start, n):
+    raw_all = [_line_text(lines[idx]) for idx in range(start, n)]
+    norm = [_pi_norm_scan(raw) for raw in raw_all]
+    for text in norm:
+        if _pi_approval_text_hit(text):
+            return True
+    runs = []
+    current = []
+    for raw, text in zip(raw_all, norm):
+        if (not raw.strip() or not text
+                or _is_horizontal_border(raw) or _pi_conflict_line(raw)):
+            if current:
+                runs.append(current)
+                current = []
+            continue
+        current.append((raw, text))
+    if current:
+        runs.append(current)
+    for run in runs:
+        for width in (2, 3, 4):
+            for pos in range(0, len(run) - width + 1):
+                chunk = " ".join(item[1] for item in run[pos:pos + width])
+                if chunk and _pi_approval_text_hit(
+                        re.sub(r"\s+", " ", chunk).strip()):
+                    return True
+        raw_run = [item[0] for item in run]
+        for width in (2, 3, 4):
+            for pos in range(0, len(raw_run) - width + 1):
+                if _pi_soft_approval_hit(raw_run[pos:pos + width]):
+                    return True
+    return False
+
+
+def _pi_completion_echo(plain):
+    return any(ch in plain for ch in "✓✔√☑✅")
+
+
+def _pi_pointer_line(plain):
+    stripped = plain.strip(_PI_H)
+    if not stripped or stripped[0] not in "❯>›":
         return False
-    if _PI_E_WORD_RE.fullmatch(left_words[0]) is None:
+    return bool(stripped[1:].strip(_PI_H))
+
+
+def _pi_option_text(plain):
+    stripped = plain.strip(_PI_H)
+    stripped = stripped.lstrip("❯>›").strip(_PI_H)
+    if _PI_OPTION_LINE_RE.fullmatch(plain.strip(_PI_H)) is not None:
+        match = re.match(r"^[❯>›]?[ \xa0]*[0-9]{1,2}[.)][ \xa0]+(.+)$",
+                         plain.strip(_PI_H))
+        return match.group(1) if match else None
+    return None
+
+
+def _pi_overlay_line(plain):
+    if _pi_completion_echo(plain):
         return False
-    if _PI_VERSION_TOKEN_RE.fullmatch(left_words[1]) is None:
+    if _pi_approval_text_hit(_pi_norm_scan(plain)):
+        return True
+    if _PI_OPTION_LINE_RE.fullmatch(plain.strip(_PI_H)) is not None:
+        return True
+    return _pi_pointer_line(plain)
+
+
+def _pi_active_overlay_approval(lines, t):
+    if t <= 0:
         return False
-    extras = left_words[2:]
-    if len(extras) > 3:
+    idx = t - 1
+    gap = 0
+    while idx >= 0 and not _line_text(lines[idx]).strip(_PI_H):
+        gap += 1
+        idx -= 1
+    if gap > 1 or idx < 0:
         return False
-    w_count = 0
-    num_count = 0
-    for token in extras:
-        if _PI_E_WORD_RE.fullmatch(token) is not None:
-            w_count += 1
-        elif _PI_DIGIT_WORD_RE.fullmatch(token) is not None:
-            num_count += 1
-        else:
-            return False
-    if w_count > 2 or num_count > 1:
+    suffix = []
+    cursor = idx
+    while cursor >= 0:
+        plain = _line_text(lines[cursor])
+        if not plain.strip(_PI_H):
+            break
+        if _pi_completion_echo(plain):
+            break
+        if not _pi_overlay_line(plain):
+            break
+        suffix.append(plain)
+        cursor -= 1
+    if not suffix:
         return False
-    rights = []
-    if len(parts) == 2:
-        right = parts[1]
-        if not right or right[0] not in _PI_T_H:
-            return False
-        right = right[1:]
-        if _PI_E_WORD_RE.fullmatch(right) is None:
-            return False
-        rights.append(right)
-    else:
-        mid = parts[1]
-        right = parts[2]
-        if (len(mid) < 2 or mid[0] not in _PI_T_H
-                or mid[-1] not in _PI_T_H):
-            return False
-        mid = mid[1:-1]
-        if _PI_E_WORD_RE.fullmatch(mid) is None:
-            return False
-        if not right or right[0] not in _PI_T_H:
-            return False
-        right = right[1:]
-        if _PI_E_WORD_RE.fullmatch(right) is None:
-            return False
-        rights.extend([mid, right])
-    if len(left_words) + len(rights) > 7:
+    suffix.reverse()
+    pointer_options = []
+    option_texts = []
+    question_hit = False
+    for line in suffix:
+        norm = _pi_norm_scan(line)
+        if _pi_approval_text_hit(norm):
+            question_hit = True
+        if _pi_pointer_line(line):
+            pointer_options.append(norm)
+        opt = _pi_option_text(line)
+        if opt is not None:
+            option_texts.append(opt)
+    if not pointer_options:
+        return False
+    confirm_re = re.compile(
+        r"\b(?:yes|allow|confirm|accept|approve|continue|proceed)\b"
+        r"|允许|确认|继续", re.I)
+    reject_re = re.compile(
+        r"\b(?:no|deny|reject|cancel|stop)\b|拒绝|取消", re.I)
+    has_pointer_confirm = any(confirm_re.search(x) for x in pointer_options)
+    has_pointer_reject = any(reject_re.search(x) for x in pointer_options)
+    has_confirm = any(confirm_re.search(x) for x in option_texts)
+    has_reject = any(reject_re.search(x) for x in option_texts)
+    return ((has_pointer_confirm and has_reject)
+            or (has_pointer_reject and has_confirm)
+            or (bool(pointer_options) and question_hit))
+
+
+def _pi_tail_forbidden(plain):
+    if "\t" in plain:
+        return True
+    if "?" in plain or "？" in plain:
+        return True
+    if any(ch in plain for ch in ">❯›"):
+        return True
+    for ch in plain:
+        if ch in _BORDER_LINE_CHARS or ch in "┃║":
+            return True
+    stripped = plain.strip(_PI_H)
+    if not stripped:
+        return False
+    if _PI_COMMAND_ATOM_RE.search(stripped) is not None:
+        return True
+    if _PI_OPTION_ATOM_RE.search(stripped) is not None:
+        return True
+    if _PI_CHECKBOX_RE.search(stripped) is not None:
+        return True
+    if _PI_KEY_COMBO_RE.search(stripped) is not None:
+        return True
+    if _PI_INTERACTION_EN_RE.search(stripped) is not None:
+        return True
+    if _PI_INTERACTION_CN_RE.search(stripped) is not None:
+        return True
+    return False
+
+
+def _pi_cell_start_forbidden(text):
+    return _PI_CELL_START_RE.match(text.strip(_PI_H)) is not None
+
+
+def _pi_split_cells(stripped):
+    if "|" in stripped or "│" in stripped:
+        if stripped[0] in "|│" or stripped[-1] in "|│":
+            return None
+        cells = [c.strip(_PI_H) for c in re.split(r"[|│]", stripped)]
+        if any(not c for c in cells):
+            return None
+        if not 2 <= len(cells) <= 12:
+            return None
+        return cells, "vertical"
+    dot_indices = []
+    for i, ch in enumerate(stripped):
+        if (ch in _PI_DOTS and i > 0 and stripped[i - 1] in _PI_H
+                and i + 1 < len(stripped)
+                and stripped[i + 1] in _PI_H):
+            dot_indices.append(i)
+    if dot_indices:
+        cells = []
+        prev = 0
+        for i in dot_indices:
+            cells.append(stripped[prev:i].strip(_PI_H))
+            prev = i + 1
+        cells.append(stripped[prev:].strip(_PI_H))
+        if any(not c for c in cells):
+            return None
+        if not 2 <= len(cells) <= 12:
+            return None
+        return cells, "dot"
+    if re.search(r"[ \xa0]{2,}", stripped):
+        cells = [c.strip(_PI_H)
+                 for c in re.split(r"[ \xa0]{2,}", stripped)]
+        if any(not c for c in cells):
+            return None
+        if not 2 <= len(cells) <= 12:
+            return None
+        return cells, "space"
+    return [stripped], "single"
+
+
+def _pi_char_category(ch):
+    return unicodedata.category(ch)
+
+
+def _pi_token_chars_ok(tok):
+    last_base = False
+    for ch in tok:
+        cat = _pi_char_category(ch)
+        if cat[0] == "M":
+            if not last_base:
+                return False
+            continue
+        if (cat[0] in "LNS" or ch in _PI_ALLOWED_PUNCT
+                or ch in _PI_SPECIAL_SYMBOLS or cat in ("Ps", "Pe")):
+            last_base = cat[0] in "LNS"
+            continue
         return False
     return True
 
 
-def _pi_e_ok(slot):
-    if _PI_E_PIPE_RE.fullmatch(slot) is not None:
-        return True
-    if len(slot) > 63:
+def _pi_is_pure_word(tok):
+    if not tok:
         return False
-    return (_PI_NEW_E_RE.fullmatch(slot) is not None
-            or _pi_versioned_e_ok(slot))
+    return all(_pi_char_category(ch)[0] in "LM" for ch in tok)
 
 
-def _valid_pi_header(slots):
-    if len(slots) not in (2, 3, 4):
-        return False
-    if not _pi_c_ok(slots[0]) or not _pi_t_ok(slots[-1]):
-        return False
-    if len(slots) == 2:
-        return True
-    if not _pi_i_ok(slots[1]):
-        return False
-    if len(slots) == 3:
-        return True
-    return _pi_j_ok(slots[2])
-
-
-def _valid_pi_metrics(slots):
-    if len(slots) < 2 or len(slots) > 4:
-        return False
-    start = 1 if _PI_F_RE.fullmatch(slots[0]) is not None else 0
-    rest = slots[start:]
-    if not _pi_u_ok(rest[0]):
-        return False
-    prefixed_u = _pi_new_u_ok(rest[0])
-    if len(rest) == 2:
-        return (_pi_p_ok(rest[1], prefixed_u)
-                or _pi_p_clock_ok(rest[1]))
-    if len(rest) == 3:
-        return (_pi_p_ok(rest[1], prefixed_u)
-                and _pi_e_ok(rest[2]))
-    return False
-
-
-def _parse_pi_status_line(plain):
-    if not isinstance(plain, str):
-        return "invalid"
-    line = plain.strip(_PI_SLOT_STRIP)
-    if not line:
-        return "invalid"
-    slots = [slot.strip(_PI_SLOT_STRIP) for slot in line.split("|")]
-    if not slots or any(not slot for slot in slots):
-        return "invalid"
-    if slots[0].startswith("…"):
-        return "header" if _valid_pi_header(slots) else "invalid"
-    return "metrics" if _valid_pi_metrics(slots) else "invalid"
-
-
-def _valid_pi_footer(plain_lines):
-    kinds = []
-    for plain in plain_lines:
-        if not isinstance(plain, str):
+def _pi_token_modifier(tok):
+    has_digit = False
+    for ch in tok:
+        cat = _pi_char_category(ch)
+        if cat[0] in "LM":
             return False
-        if not plain.strip(_PI_SLOT_STRIP):
+        if cat[0] == "N":
+            has_digit = True
+    return has_digit
+
+
+def _pi_is_icon_token(tok):
+    if not tok:
+        return False
+    for ch in tok:
+        cat = _pi_char_category(ch)
+        if not ((cat[0] == "S" and ch not in _PI_NON_ICON_SYMBOLS)
+                or cat in ("Ps", "Pe") or ch in _PI_SPECIAL_SYMBOLS):
+            return False
+    return True
+
+
+def _pi_keyvalue_evidence(tok):
+    seps = [ch for ch in tok if ch in "=:"]
+    if len(seps) != 1:
+        return False
+    sep = seps[0]
+    left, right = tok.split(sep, 1)
+    return (bool(left) and bool(right)
+            and any(ch.isalnum() for ch in left)
+            and any(ch.isalnum() for ch in right))
+
+
+def _pi_hierarchy_evidence(tok):
+    if "/" not in tok:
+        return False
+    if tok.endswith("/") or "//" in tok:
+        return False
+    parts = tok.split("/")
+    if parts and parts[0] == "":
+        parts = ["/"] + parts[1:]
+    if any(not part for part in parts):
+        return False
+    if parts[0] in (".", ".."):
+        return False
+    return (len(parts) >= 2
+            and any(any(ch.isalnum() for ch in part) for part in parts))
+
+
+def _pi_ellipsis_evidence(tok):
+    has_word = any(ch not in ".…" for ch in tok)
+    if not has_word:
+        return False
+    return "…" in tok or "..." in tok
+
+
+def _pi_token_compact(tok):
+    classes = set()
+    for ch in tok:
+        cat = _pi_char_category(ch)
+        if cat[0] in "LM":
+            classes.add("L")
+        elif cat[0] == "N":
+            classes.add("N")
+        elif ((cat[0] == "S" and ch not in _PI_NON_ICON_SYMBOLS)
+              or cat in ("Ps", "Pe") or ch in _PI_SPECIAL_SYMBOLS):
+            classes.add("V")
+    if len(classes) >= 2:
+        return True
+    if _pi_keyvalue_evidence(tok):
+        return True
+    if _pi_hierarchy_evidence(tok):
+        return True
+    return _pi_ellipsis_evidence(tok)
+
+
+def _pi_token_lexical_ok(tok, last_cell, last_seg, last_tok):
+    if not _pi_token_chars_ok(tok):
+        return False
+    if all(ch in _PI_ALLOWED_PUNCT for ch in tok):
+        if tok in ("...", "…"):
+            if not (last_cell and last_seg and last_tok):
+                return False
+        else:
+            return False
+    if "..." in tok:
+        if tok == "...":
+            if not (last_cell and last_seg and last_tok):
+                return False
+        else:
+            if not tok.endswith("..."):
+                return False
+            prefix = tok[:-3]
+            if (not prefix or prefix.endswith(".") or "..." in prefix
+                    or not (last_seg and last_tok)):
+                return False
+    if "…" in tok:
+        if tok == "…":
+            if not (last_cell and last_seg and last_tok):
+                return False
+        elif not any(ch not in ".…" for ch in tok):
+            return False
+    if tok.endswith("...") or tok.endswith("…"):
+        if not (last_seg and last_tok):
+            return False
+    if "/" in tok:
+        if (_pi_token_lexical_slash_ok(tok) is False):
+            return False
+    return True
+
+
+def _pi_token_lexical_slash_ok(tok):
+    if tok in ("/", "//"):
+        return False
+    if tok.endswith("/") or "//" in tok:
+        return False
+    return True
+
+
+def _pi_validate_cell(cell, last_cell, vertical):
+    if len(cell) > 96:
+        return False, False
+    if vertical:
+        match = _PI_IDENTITY_RE.fullmatch(cell)
+        if match is not None:
+            first, _second = match.group(1), match.group(2)
+            if _pi_is_pure_word(first) and first != "pi":
+                return False, False
+    segs = re.split("[" + re.escape(_PI_DOTS) + "]", cell)
+    segs = [seg.strip(_PI_H) for seg in segs]
+    if any(not seg for seg in segs):
+        return False, False
+    for seg in segs:
+        if _pi_tail_forbidden(seg) or _pi_cell_start_forbidden(seg):
+            return False, False
+    all_tokens = []
+    seg_tokens_list = []
+    for seg in segs:
+        tokens = [tok for tok in re.split(r"[ \xa0]+", seg) if tok]
+        if not tokens or len(tokens) > 8:
+            return False, False
+        seg_tokens_list.append(tokens)
+        all_tokens.extend(tokens)
+    if len(all_tokens) > 8:
+        return False, False
+    cell_evidence = False
+    for seg_idx, tokens in enumerate(seg_tokens_list):
+        last_seg = seg_idx == len(seg_tokens_list) - 1
+        seg_evidence = False
+        has_letter = False
+        seg_modifiers = 0
+        pure_run = 0
+        max_pure_run = 0
+        pure_count = 0
+        for tok_idx, tok in enumerate(tokens):
+            if len(tok) > 80:
+                return False, False
+            last_tok = tok_idx == len(tokens) - 1
+            if not _pi_token_lexical_ok(tok, last_cell, last_seg,
+                                        last_tok):
+                return False, False
+            pure = _pi_is_pure_word(tok)
+            if pure:
+                pure_count += 1
+                pure_run += 1
+                max_pure_run = max(max_pure_run, pure_run)
+            else:
+                pure_run = 0
+            if _pi_token_compact(tok):
+                seg_evidence = True
+            if _pi_token_modifier(tok):
+                seg_modifiers += 1
+            if any(_pi_char_category(ch)[0] in "LM" for ch in tok):
+                has_letter = True
+            for j in (tok_idx - 1, tok_idx + 1):
+                if 0 <= j < len(tokens):
+                    if (_pi_is_icon_token(tok)
+                            and _pi_token_modifier(tokens[j])):
+                        seg_evidence = True
+                        break
+        if max_pure_run >= 2 or pure_count > 2:
+            return False, False
+        seg_ok = seg_evidence or (seg_modifiers > 0 and has_letter)
+        if len(tokens) > 1 and not seg_ok:
+            return False, False
+        if seg_ok:
+            cell_evidence = True
+    return True, cell_evidence
+
+
+def _pi_hierarchy_component_ok(part, first):
+    if not part or part in (".", ".."):
+        return False
+    if first and part in ("~", "…"):
+        return True
+    has_alnum = False
+    prev_base = False
+    for ch in part:
+        cat = _pi_char_category(ch)
+        if cat[0] in ("L", "N"):
+            has_alnum = True
+            prev_base = True
+        elif cat[0] == "M":
+            if not prev_base:
+                return False
+        elif ch in "._~-…":
+            prev_base = False
+        else:
+            return False
+    return has_alnum
+
+
+def _pi_hierarchy_ok(text):
+    body = text[1:] if text.startswith("/") else text
+    if not body:
+        return False
+    parts = body.split("/")
+    if len(parts) < 2:
+        return False
+    return all(_pi_hierarchy_component_ok(part, idx == 0)
+               for idx, part in enumerate(parts))
+
+
+def _pi_bracket_tag_ok(tok):
+    if len(tok) < 3 or not (tok.startswith("(") and tok.endswith(")")):
+        return False
+    inner = tok[1:-1]
+    if not 1 <= len(inner) <= 32:
+        return False
+    has_alnum = False
+    for ch in inner:
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9"):
+            has_alnum = True
+        elif ch in "._-/…":
             continue
-        kind = _parse_pi_status_line(plain)
-        if kind == "invalid":
+        else:
             return False
-        kinds.append(kind)
-    if len(kinds) == 0:
+    return has_alnum
+
+
+def _pi_kv_side_ok(side):
+    if not side:
+        return False
+    has_alnum = False
+    for ch in side:
+        cat = _pi_char_category(ch)
+        if cat[0] in ("L", "N"):
+            has_alnum = True
+        elif ch in "._+%/…-":
+            continue
+        else:
+            return False
+    return has_alnum
+
+
+def _pi_kv_pair_ok(tok):
+    seps = [ch for ch in tok if ch in "=:"]
+    if len(seps) != 1:
+        return False
+    left, right = tok.split(seps[0], 1)
+    return _pi_kv_side_ok(left) and _pi_kv_side_ok(right)
+
+
+def _pi_single_ok(text):
+    if not text or len(text) > 96:
+        return False
+    if _pi_tail_forbidden(text) or _pi_cell_start_forbidden(text):
+        return False
+    tokens = [tok for tok in re.split(r"[ \xa0]+", text) if tok]
+    if not tokens or len(tokens) > 8:
+        return False
+    for idx, tok in enumerate(tokens):
+        if len(tok) > 80:
+            return False
+        if not _pi_token_lexical_ok(tok, True, True,
+                                    idx == len(tokens) - 1):
+            return False
+    if len(tokens) == 1 and _pi_hierarchy_ok(tokens[0]):
         return True
-    if len(kinds) == 1:
-        return kinds[0] in ("header", "metrics")
-    if len(kinds) == 2:
-        return kinds == ["header", "metrics"]
+    if (len(tokens) == 2 and _pi_hierarchy_ok(tokens[0])
+            and _pi_bracket_tag_ok(tokens[1])):
+        return True
+    if all(_pi_kv_pair_ok(tok) for tok in tokens):
+        return True
     return False
 
 
-def _classify_pi_box(lines, start):
-    border_indices = []
-    widths = {}
-    for idx in range(start, len(lines)):
+def _pi_validate_plain_segment(tokens, last_cell, last_seg):
+    if not tokens or len(tokens) > 8:
+        return False, False
+    seg_evidence = False
+    has_letter = False
+    seg_modifiers = 0
+    pure_run = 0
+    max_pure_run = 0
+    pure_count = 0
+    for tok_idx, tok in enumerate(tokens):
+        if len(tok) > 80:
+            return False, False
+        last_tok = tok_idx == len(tokens) - 1
+        if not _pi_token_lexical_ok(tok, last_cell, last_seg,
+                                    last_tok):
+            return False, False
+        if _pi_is_pure_word(tok):
+            pure_count += 1
+            pure_run += 1
+            max_pure_run = max(max_pure_run, pure_run)
+        else:
+            pure_run = 0
+        if _pi_token_compact(tok):
+            seg_evidence = True
+        if _pi_token_modifier(tok):
+            seg_modifiers += 1
+        if any(_pi_char_category(ch)[0] in "LM" for ch in tok):
+            has_letter = True
+        for j in (tok_idx - 1, tok_idx + 1):
+            if 0 <= j < len(tokens):
+                if (_pi_is_icon_token(tok)
+                        and _pi_token_modifier(tokens[j])):
+                    seg_evidence = True
+                    break
+    if max_pure_run >= 2 or pure_count > 2:
+        return False, False
+    seg_ok = seg_evidence or (seg_modifiers > 0 and has_letter)
+    if len(tokens) > 1 and not seg_ok:
+        return False, False
+    return True, seg_evidence
+
+
+def _pi_cell_has_compact_token(cell):
+    segs = re.split("[" + re.escape(_PI_DOTS) + "]", cell)
+    for seg in segs:
+        seg = seg.strip(_PI_H)
+        if not seg:
+            continue
+        for tok in re.split(r"[ \xa0]+", seg):
+            if tok and _pi_token_compact(tok):
+                return True
+    return False
+
+
+_PI_TITLE_GROUP_FORBIDDEN = frozenset((
+    "type", "input", "yes", "no", "approve", "proceed", "please",
+    "prompt", "submit", "execute", "run",
+))
+
+_PI_ABBR_GROUP_FORBIDDEN = frozenset((
+    "ok", "on", "off", "up", "down", "left", "right", "back", "next",
+    "prev", "go", "stop", "exit", "quit", "end", "del", "esc", "tab",
+    "alt", "cmd", "ctrl", "hotkey", "key", "send", "save", "edit",
+    "open", "copy", "cut", "get", "put", "set", "do", "to",
+))
+
+
+def _pi_title_word_ok(tok):
+    if len(tok) < 2 or len(tok) > 16:
+        return False
+    if tok.lower() in _PI_TITLE_GROUP_FORBIDDEN:
+        return False
+    if _pi_char_category(tok[0]) not in ("Lu", "Lt"):
+        return False
+    return all(_pi_char_category(ch) == "Ll" for ch in tok[1:])
+
+
+def _pi_middle_group_ok(tokens):
+    if all(_pi_title_word_ok(tok) for tok in tokens):
+        return True
+    kinds = []
+    for tok in tokens:
+        if _pi_title_word_ok(tok):
+            kinds.append("T")
+        elif re.fullmatch(r"[A-Z]{2,3}", tok) is not None:
+            kinds.append("S")
+        else:
+            return False
+    if "".join(kinds) not in ("ST", "TS", "STT", "TST", "TTS"):
+        return False
+    for tok in tokens:
+        folded = tok.casefold()
+        if (folded in _PI_TITLE_GROUP_FORBIDDEN
+                or folded in _PI_ABBR_GROUP_FORBIDDEN):
+            return False
+    return True
+
+
+def _pi_relaxed_cell_ok(cell, last_cell, vertical):
+    if len(cell) > 96:
+        return False, False
+    if vertical:
+        match = _PI_IDENTITY_RE.fullmatch(cell)
+        if match is not None:
+            first, _second = match.group(1), match.group(2)
+            if _pi_is_pure_word(first) and first != "pi":
+                return False, False
+    dot_positions = [m.start() for m in
+                     re.finditer("[" + re.escape(_PI_DOTS) + "]", cell)]
+    if len(dot_positions) != 2:
+        return False, False
+    i, j = dot_positions
+    if (i <= 0 or j + 1 >= len(cell)
+            or cell[i - 1] not in _PI_H or cell[i + 1] not in _PI_H
+            or cell[j - 1] not in _PI_H or cell[j + 1] not in _PI_H):
+        return False, False
+    groups = [cell[:i].strip(_PI_H), cell[i + 1:j].strip(_PI_H),
+              cell[j + 1:].strip(_PI_H)]
+    if any(not group for group in groups):
+        return False, False
+    for group in groups:
+        if _pi_tail_forbidden(group) or _pi_cell_start_forbidden(group):
+            return False, False
+    group_tokens = []
+    for group in groups:
+        tokens = [tok for tok in re.split(r"[ \xa0]+", group) if tok]
+        if not tokens or len(tokens) > 8:
+            return False, False
+        group_tokens.append(tokens)
+    all_tokens = [tok for tokens in group_tokens for tok in tokens]
+    if len(all_tokens) > 8:
+        return False, False
+    if any(len(tok) > 80 for tok in all_tokens):
+        return False, False
+    if any(tok.lower() in _PI_TITLE_GROUP_FORBIDDEN
+           for tok in all_tokens):
+        return False, False
+    ok_first, _ev_first = _pi_validate_plain_segment(
+        group_tokens[0], last_cell, False)
+    if not ok_first:
+        return False, False
+    if not any(_pi_token_compact(tok) for tok in group_tokens[0]):
+        return False, False
+    middle_raw = groups[1]
+    middle_tokens = group_tokens[1]
+    if len(middle_raw) > 40:
+        return False, False
+    if not 2 <= len(middle_tokens) <= 3:
+        return False, False
+    if re.search(r"[ \xa0]{2,}", middle_raw):
+        return False, False
+    if len(re.split(r"[ \xa0]", middle_raw)) != len(middle_tokens):
+        return False, False
+    if not _pi_middle_group_ok(middle_tokens):
+        return False, False
+    if len(group_tokens[2]) != 1:
+        return False, False
+    ok_last, _ev_last = _pi_validate_plain_segment(
+        group_tokens[2], last_cell, True)
+    if not ok_last:
+        return False, False
+    return True, False
+
+
+def _pi_passive_row(plain, *, first=False):
+    stripped = plain.strip(_PI_H)
+    if not stripped:
+        return True
+    if len(stripped) > 256:
+        return False
+    if _pi_tail_forbidden(plain):
+        return False
+    split = _pi_split_cells(stripped)
+    if split is None:
+        return False
+    cells, kind = split
+    if kind == "single":
+        if first and cells[0] == "~":
+            return True
+        return _pi_single_ok(cells[0])
+    for cell in cells:
+        if _pi_tail_forbidden(cell) or _pi_cell_start_forbidden(cell):
+            return False
+    row_evidence = False
+    last_idx = len(cells) - 1
+    results = []
+    for idx, cell in enumerate(cells):
+        ok, evidence = _pi_validate_cell(cell, idx == last_idx,
+                                         kind == "vertical")
+        results.append((ok, evidence))
+        if ok and evidence:
+            row_evidence = True
+    bad = [idx for idx, (ok, _ev) in enumerate(results) if not ok]
+    if not bad:
+        return row_evidence
+    if (kind != "vertical" or not 3 <= len(cells) <= 12
+            or len(bad) != 1):
+        return False
+    candidate = bad[0]
+    compact_siblings = 0
+    for idx, (ok, evidence) in enumerate(results):
+        if idx == candidate:
+            continue
+        if (ok and evidence
+                and _pi_cell_has_compact_token(cells[idx])):
+            compact_siblings += 1
+    if compact_siblings < 2:
+        return False
+    ok_relaxed, _ev_relaxed = _pi_relaxed_cell_ok(
+        cells[candidate], candidate == last_idx, True)
+    return ok_relaxed
+
+
+def _pi_passive_tail(lines, start, n):
+    if n - start > 8:
+        return False
+    nonempty = 0
+    pending_blank = 0
+    seen_nonempty = False
+    seen_rows = set()
+    first_nonempty = True
+    for idx in range(start, n):
         plain = _line_text(lines[idx])
-        width = _pi_border_width(plain)
-        if width is not None:
-            border_indices.append(idx)
-            widths[idx] = width
-    if not border_indices:
+        stripped = plain.strip(_PI_H)
+        if not stripped:
+            pending_blank += 1
+            continue
+        if seen_nonempty or nonempty:
+            if pending_blank > 1:
+                return False
+        else:
+            if pending_blank > 1:
+                return False
+        pending_blank = 0
+        seen_nonempty = True
+        nonempty += 1
+        if nonempty > 4:
+            return False
+        if stripped in seen_rows:
+            return False
+        seen_rows.add(stripped)
+        if not _pi_passive_row(plain, first=first_nonempty):
+            return False
+        first_nonempty = False
+    return True
+
+
+def _pi_classify_entry(lines, n, agent_status):
+    approval = {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
+    unknown = {"kind": "unknown", "safe_to_send": False,
+               "reason": "unverified_screen"}
+    if agent_status == "blocked":
+        return approval
+    box = _pi_locate_box(lines, n)
+    if box is None:
+        if _pi_approval_scan(lines, 0, n):
+            return approval
+        if agent_status not in ("idle", "done"):
+            return None
+        return unknown
+    top_idx, bottom_idx = box
+    if _pi_approval_scan(lines, top_idx, n):
+        return approval
+    if _pi_active_overlay_approval(lines, top_idx):
+        return approval
+    if agent_status not in ("idle", "done"):
         return None
-    if len(border_indices) != 2:
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    top_idx, bottom_idx = border_indices
-    if bottom_idx != top_idx + 2:
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    if widths[top_idx] != widths[bottom_idx]:
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    footer_plain = [_line_text(lines[idx])
-                    for idx in range(bottom_idx + 1, len(lines))]
-    if not _valid_pi_footer(footer_plain):
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
+    if n - (bottom_idx + 1) > 8:
+        return unknown
     interior = lines[top_idx + 1]
-    interior_plain = _line_text(interior)
-    if all(ch in _PI_SLOT_STRIP for ch in interior_plain):
+    interior_stripped = _line_text(interior).strip(_PI_H)
+    if interior_stripped:
+        non_h = [item for item in interior if item[0] not in _PI_H]
+        if non_h and all(dim or grey for _ch, dim, grey in non_h):
+            return unknown
+        return {"kind": "draft", "safe_to_send": False,
+                "reason": "unsent_text"}
+    if _pi_passive_tail(lines, bottom_idx + 1, n):
         return {"kind": "empty", "safe_to_send": True,
                 "reason": "prompt_empty"}
-    non_ws = [item for item in interior
-              if item[0] not in _PI_SLOT_STRIP]
-    if all(dim or grey for _ch, dim, grey in non_ws):
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
-    return {"kind": "draft", "safe_to_send": False,
-            "reason": "unsent_text"}
+    return unknown
 
 
 def classify_visible_ansi(text, agent_status=None, agent_kind=None):
     """Classify a visible ANSI snapshot into one of five safe input states."""
+    if agent_kind == "pi" and agent_status == "blocked":
+        return {"kind": "approval", "safe_to_send": False,
+                "reason": "approval_modal"}
     ok, lines, bg_lines = _parse_ansi_with_bg(text)
     if not ok:
         return {"kind": "unknown", "safe_to_send": False,
                 "reason": "unverified_screen"}
+    n = len(lines)
+    if n and not lines[-1]:
+        n -= 1
+    if agent_kind == "pi":
+        pi_state = _pi_classify_entry(lines, n, agent_status)
+        if pi_state is not None:
+            return pi_state
     start = max(0, len(lines) - 16)
     candidates = []
     for idx in range(start, len(lines)):
@@ -1172,12 +1871,6 @@ def classify_visible_ansi(text, agent_status=None, agent_kind=None):
     if _is_approval(lines, agent_status, prompt_idx, agent_kind):
         return {"kind": "approval", "safe_to_send": False,
                 "reason": "approval_modal"}
-    if agent_kind == "pi" and agent_status in ("idle", "done"):
-        pi_state = _classify_pi_box(lines, start)
-        if pi_state is not None:
-            return pi_state
-        return {"kind": "unknown", "safe_to_send": False,
-                "reason": "unverified_screen"}
     if agent_kind == "codex" and agent_status in ("idle", "done"):
         codex_state = _classify_codex_bg_box(lines, bg_lines, start)
         if codex_state is not None:

@@ -24,7 +24,9 @@ import shutil
 import stat
 import sys
 import secrets
+import signal
 import tempfile
+import threading
 import time
 
 SHORTID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
@@ -3378,6 +3380,23 @@ class Ledger:
             fcntl.flock(lf, fcntl.LOCK_UN)
         return rec
 
+    def prepare_pi_dispatch(self, *, target, shortid, expected_running,
+                            expected_result, fields, machine=None,
+                            machine_match=None, machine_maybe=None,
+                            destination=None):
+        """Prepare one ordinary Pi dispatch transaction (local or remote).
+
+        Entry acquires the machine-scoped per-pane placeholder and the record
+        locks without waiting, verifies the frozen snapshot under those locks,
+        and stages the new record plus old-record cancellation copies before
+        the final input check.  The yielded transaction's ``commit``
+        publishes the staged state atomically and rolls back on failure.
+        """
+        return _PiDispatchTransaction(
+            self, target, shortid, expected_running, expected_result,
+            fields, machine=machine, machine_match=machine_match,
+            machine_maybe=machine_maybe, destination=destination)
+
     def _controlled_txn(self, shortid, mutate_fn, now=None,
                         lock_timeout=None, deadline_mono=None):
         """Run one single-record controlled transition under ``.json.lock``.
@@ -4635,3 +4654,1264 @@ class Ledger:
         if not stats.get("kept_protected"):
             stats.pop("kept_protected", None)
         return stats
+
+
+class PiDispatchError(Exception):
+    """Typed local Pi dispatch failure (fixed rc and reason category)."""
+
+    def __init__(self, rc, reason):
+        super().__init__(reason)
+        self.rc = int(rc)
+        self.reason = reason
+
+
+_PiDispatchError = PiDispatchError
+
+
+def _pi_dispatch_key(machine, target):
+    raw = json.dumps([machine or "", target or ""], ensure_ascii=True,
+                     separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _pi_remote_result_path(target, machine, shortid):
+    if not SHORTID_RE.match(shortid or ""):
+        raise ValueError("invalid shortid")
+    key = _pi_dispatch_key(machine, target)
+    base = os.path.join(os.path.dirname(state_dir()), "results")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return os.path.join(base, "remote@" + key + "@" + shortid + ".md")
+
+
+def _pi_pane_lock_path(target, *, machine=None):
+    if machine is None:
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", target or "")
+        return os.path.join(state_dir(), ".pi-pane-" + safe + ".lock")
+    key = _pi_dispatch_key(machine, target)
+    return os.path.join(state_dir(), ".pi-remote-" + key + ".lock")
+
+
+def _stage_pi_json(obj, directory=None, register=None):
+    """Stage one JSON object under a random hidden O_EXCL 0600 name.
+
+    Returns ``(path, (dev, ino))`` for the created file.  When ``register``
+    is given, it is called as ``register(path, (dev, ino))`` inside a short
+    SIGINT-blocked handoff before returning; ownership of the staged file
+    passes to that registration.
+    """
+    if directory is None:
+        directory = state_dir()
+    try:
+        raw = json.dumps(obj, ensure_ascii=True).encode("utf-8")
+    except Exception:
+        raise PiDispatchError(8, "stage_failed")
+    last_err = None
+    for _ in range(8):
+        path = os.path.join(directory,
+                            ".pi-stage-" + secrets.token_hex(12))
+        fd = None
+        created = False
+        ino = None
+        handed_off = False
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            created = True
+            st = os.fstat(fd)
+            ino = (st.st_dev, st.st_ino)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fd = None
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if register is not None:
+                with _pi_block_sigint():
+                    register(path, ino)
+                    handed_off = True
+            return path, ino
+        except FileExistsError:
+            if not handed_off and created and ino is not None:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    fd = None
+                try:
+                    cur = os.lstat(path)
+                    if (not stat.S_ISLNK(cur.st_mode)
+                            and stat.S_ISREG(cur.st_mode)
+                            and (cur.st_dev, cur.st_ino) == ino):
+                        os.unlink(path)
+                except OSError:
+                    pass
+            elif not handed_off and fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            continue
+        except BaseException as exc:
+            if handed_off:
+                raise
+            if created and ino is not None:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    fd = None
+                try:
+                    cur = os.lstat(path)
+                    if (not stat.S_ISLNK(cur.st_mode)
+                            and stat.S_ISREG(cur.st_mode)
+                            and (cur.st_dev, cur.st_ino) == ino):
+                        os.unlink(path)
+                except OSError:
+                    pass
+            elif fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if isinstance(exc, OSError):
+                last_err = exc
+                break
+            if isinstance(exc, Exception):
+                raise PiDispatchError(8, "stage_failed")
+            raise
+    if last_err is None:
+        last_err = OSError("stage name collision")
+    raise PiDispatchError(8, "stage_failed")
+
+
+@contextlib.contextmanager
+def _pi_block_sigint():
+    old = None
+    sigmod = None
+    try:
+        import signal as sigmod
+        import threading as _threading
+        if (hasattr(sigmod, "pthread_sigmask")
+                and _threading.current_thread()
+                is _threading.main_thread()):
+            old = sigmod.pthread_sigmask(sigmod.SIG_BLOCK,
+                                         {sigmod.SIGINT})
+    except Exception:
+        old = None
+        sigmod = None
+    try:
+        yield
+    finally:
+        if old is not None:
+            try:
+                sigmod.pthread_sigmask(sigmod.SIG_SETMASK, old)
+            except Exception:
+                pass
+
+
+def _pi_placeholder_stat_ok(st):
+    try:
+        euid = os.geteuid()
+    except AttributeError:
+        euid = None
+    return (stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+            and stat.S_IMODE(st.st_mode) == 0o600
+            and (euid is None or st.st_uid == euid)
+            and st.st_nlink == 1 and st.st_size == 0)
+
+
+def _pi_acquire_placeholder(path):
+    """Acquire one machine-scoped pane placeholder under a flock.
+
+    Creates an exclusive 0600 marker first; on EEXIST opens the existing
+    marker once without truncating or chmodding, locks it nonblocking, and
+    accepts only an euid-owned 0600 zero-byte regular single-link file whose
+    path inode matches the locked fd.  Empty leftovers from killed holders are
+    safely reused; foreign/nonempty markers stay untouched and return busy.
+    """
+    if os.path.dirname(path) != state_dir():
+        raise PiDispatchError(8, "io")
+    flags = (os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+    fd = None
+    created = False
+    locked = False
+    try:
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
+            try:
+                os.set_inheritable(fd, False)
+            except Exception:
+                pass
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                raise PiDispatchError(8, "io")
+        except FileExistsError:
+            try:
+                fd = os.open(path, flags, 0o600)
+            except FileNotFoundError:
+                raise PiDispatchError(6, "target_busy")
+            except OSError:
+                raise PiDispatchError(8, "io")
+            try:
+                os.set_inheritable(fd, False)
+            except Exception:
+                pass
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN,
+                             getattr(errno, "EWOULDBLOCK", errno.EAGAIN)):
+                raise PiDispatchError(6, "target_busy")
+            raise PiDispatchError(8, "io")
+        fst = os.fstat(fd)
+        try:
+            lst = os.lstat(path)
+        except FileNotFoundError:
+            raise PiDispatchError(6, "target_busy")
+        except OSError:
+            raise PiDispatchError(8, "io")
+        if (not _pi_placeholder_stat_ok(fst)
+                or not _pi_placeholder_stat_ok(lst)
+                or (fst.st_dev, fst.st_ino)
+                != (lst.st_dev, lst.st_ino)):
+            raise PiDispatchError(6, "target_busy")
+        return fd, path, fst.st_dev, fst.st_ino
+    except BaseException:
+        if fd is not None:
+            if locked and created:
+                try:
+                    fst = os.fstat(fd)
+                except OSError:
+                    fst = None
+                if fst is not None:
+                    try:
+                        lst = os.lstat(path)
+                        if (not stat.S_ISLNK(lst.st_mode)
+                                and stat.S_ISREG(lst.st_mode)
+                                and (lst.st_dev, lst.st_ino)
+                                == (fst.st_dev, fst.st_ino)):
+                            os.unlink(path)
+                    except OSError:
+                        pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = None
+        raise
+
+
+def _try_pi_record_lock(lock_path):
+    """Try one nonblocking exclusive lock on a standard .json.lock path."""
+    fd = None
+    created = False
+    st_fd = None
+    try:
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            created = True
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        except FileExistsError:
+            fd = os.open(lock_path, os.O_RDWR
+                         | getattr(os, "O_NOFOLLOW", 0))
+            created = False
+        st_fd = os.fstat(fd)
+        st_path = os.lstat(lock_path)
+        if (not stat.S_ISREG(st_fd.st_mode)
+                or (st_fd.st_dev, st_fd.st_ino)
+                != (st_path.st_dev, st_path.st_ino)):
+            raise PiDispatchError(8, "lock_io")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EINTR,
+                             getattr(errno, "EWOULDBLOCK", errno.EAGAIN)):
+                raise PiDispatchError(6, "lock_busy")
+            raise PiDispatchError(8, "lock_io")
+        return fd, created
+    except BaseException as exc:
+        if fd is not None:
+            if created:
+                try:
+                    fst = st_fd if st_fd is not None else os.fstat(fd)
+                    cur = os.lstat(lock_path)
+                    if (not stat.S_ISLNK(cur.st_mode)
+                            and stat.S_ISREG(cur.st_mode)
+                            and (cur.st_dev, cur.st_ino)
+                            == (fst.st_dev, fst.st_ino)):
+                        os.unlink(lock_path)
+                except Exception:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if isinstance(exc, OSError):
+            raise PiDispatchError(8, "lock_io")
+        raise
+
+
+def _pi_record_protected(rec):
+    if _is_protected_rec(rec) or _is_controlled_rec(rec):
+        return True
+    label = rec.get("target_label")
+    return isinstance(label, str) and "#" in label
+
+
+def _pi_scan_records(base):
+    records = {}
+    try:
+        names = os.listdir(base)
+    except OSError:
+        raise PiDispatchError(8, "record_io")
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        sid = name[:-5]
+        path = os.path.join(base, name)
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise PiDispatchError(8, "record_io")
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise PiDispatchError(8, "bad_record")
+        fd = None
+        try:
+            fd = os.open(path, os.O_RDONLY
+                         | getattr(os, "O_NOFOLLOW", 0))
+            fst = os.fstat(fd)
+            if (not stat.S_ISREG(fst.st_mode)
+                    or (fst.st_dev, fst.st_ino)
+                    != (st.st_dev, st.st_ino)):
+                raise PiDispatchError(8, "bad_record")
+            with os.fdopen(fd, "rb") as fh:
+                fd = None
+                raw = fh.read()
+        except PiDispatchError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            raise
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            raise PiDispatchError(8, "record_io")
+        try:
+            rec = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise PiDispatchError(8, "bad_record")
+        if not isinstance(rec, dict):
+            raise PiDispatchError(8, "bad_record")
+        records[sid] = (rec, st)
+    return records
+
+
+def _pi_same_target_running(records, target, machine=None,
+                            machine_match=None):
+    out = {}
+    for sid, info in records.items():
+        rec = info[0]
+        if not _record_occupies_seat(rec):
+            continue
+        if rec.get("target") != target:
+            continue
+        if not _same_machine(rec, machine, machine_match):
+            continue
+        if _controlled_expired_running(rec):
+            continue
+        out[sid] = rec
+    return out
+
+
+def _pi_fingerprint(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _pi_result_snapshot_current(path):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False, None
+    except OSError:
+        raise PiDispatchError(8, "bad_result")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise PiDispatchError(8, "bad_result")
+    return True, _pi_fingerprint(st)
+
+
+def _pi_reserve_hidden(directory, prefix):
+    """Reserve one hidden 0600 name; return ``(path, (dev, ino))``."""
+    for _ in range(8):
+        path = os.path.join(directory,
+                            prefix + secrets.token_hex(12) + ".tmp")
+        fd = None
+        created = False
+        ino = None
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            created = True
+            st = os.fstat(fd)
+            ino = (st.st_dev, st.st_ino)
+            os.fchmod(fd, 0o600)
+            os.close(fd)
+            fd = None
+            return path, ino
+        except FileExistsError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            continue
+        except BaseException:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = None
+            if created and ino is not None:
+                try:
+                    cur = os.lstat(path)
+                    if (not stat.S_ISLNK(cur.st_mode)
+                            and stat.S_ISREG(cur.st_mode)
+                            and (cur.st_dev, cur.st_ino) == ino):
+                        os.unlink(path)
+                except OSError:
+                    pass
+            raise
+    raise OSError("hidden reserve collision")
+
+
+class _PiDispatchTransaction:
+    def __init__(self, ledger, target, shortid, expected_running,
+                 expected_result, fields, machine=None,
+                 machine_match=None, machine_maybe=None,
+                 destination=None):
+        self._ledger = ledger
+        self.target = target
+        self.shortid = shortid
+        self.expected_result = expected_result
+        self.fields = dict(fields or {})
+        self.machine = machine or None
+        self.remote = self.machine is not None
+        self.machine_match = machine_match
+        self.machine_maybe = machine_maybe
+        self.destination = destination
+        self._result_conflict = False
+        self._expected = {}
+        for item in (expected_running or ()):
+            if not isinstance(item, dict):
+                raise PiDispatchError(8, "bad_args")
+            sid = item.get("sid", item.get("shortid"))
+            if not isinstance(sid, str) or not SHORTID_RE.match(sid):
+                raise PiDispatchError(8, "bad_args")
+            if sid in self._expected or sid == shortid:
+                raise PiDispatchError(8, "bad_args")
+            self._expected[sid] = {
+                key: item.get(key) for key in
+                ("token", "created", "target", "machine", "mode",
+                 "result_path", "status")}
+        self._base = None
+        self._created_state_dir = False
+        self._placeholder = None
+        self._locks = []
+        self._locks_released = False
+        self._stages = []
+        self._new_stage = None
+        self._new_stage_ino = None
+        self._cancel_stages = {}
+        self._cancel_inodes = {}
+        self._backups = {}
+        self._backup_inodes = {}
+        self._result_reserved = None
+        self._result_reserved_ino = None
+        self._result_backup = None
+        self._result_backup_ino = None
+        self._keep_paths = set()
+        self._old_records = {}
+        self._enter_ok = False
+        self._committed = False
+        self._commit_called = False
+        self._closed = False
+        self._rollback_failed = False
+
+    def _guarded_action(self, fn, primary):
+        try:
+            fn()
+        except Exception:
+            pass
+        except BaseException:
+            if not primary:
+                raise
+
+    def __enter__(self):
+        if self._closed:
+            raise PiDispatchError(8, "bad_state")
+        if not isinstance(self.target, str) or not self.target:
+            raise PiDispatchError(8, "bad_args")
+        if (not isinstance(self.shortid, str)
+                or not SHORTID_RE.match(self.shortid)):
+            raise PiDispatchError(8, "bad_args")
+        if self.remote:
+            if not isinstance(self.machine, str) or not self.machine:
+                raise PiDispatchError(8, "bad_args")
+            if (self.fields.get("machine") != self.machine
+                    or self.fields.get("target") != self.target):
+                raise PiDispatchError(8, "bad_args")
+            if self.destination is not None:
+                if (not isinstance(self.destination, dict)
+                        or self.fields.get("result_path")
+                        != self.destination.get("path")):
+                    raise PiDispatchError(8, "bad_args")
+        base = state_dir()
+        self._base = base
+        self._created_state_dir = not os.path.isdir(base)
+        try:
+            _ensure_dir()
+        except Exception:
+            self._created_state_dir = False
+            raise PiDispatchError(8, "io")
+        except BaseException:
+            self._cleanup_uncommitted(primary=True)
+            self._closed = True
+            raise
+        try:
+            try:
+                self._enter_locked()
+            except PiDispatchError:
+                raise
+            except Exception:
+                raise PiDispatchError(8, "io")
+            self._enter_ok = True
+            return self
+        except BaseException:
+            self._cleanup_uncommitted(primary=True)
+            self._closed = True
+            raise
+
+    def __exit__(self, exc_type, exc, tb):
+        primary = exc_type is not None
+        if self._committed:
+            self._guarded_action(self._release_placeholder, primary)
+        else:
+            self._cleanup_uncommitted(primary=primary)
+        self._closed = True
+        return False
+
+    def _cleanup_unclaimed(self):
+        if self._closed or self._committed:
+            return
+        self._cleanup_uncommitted(primary=True)
+        self._closed = True
+
+    def _enter_locked(self):
+        ph_path = _pi_pane_lock_path(self.target, machine=self.machine)
+        with _pi_block_sigint():
+            self._placeholder = _pi_acquire_placeholder(ph_path)
+        sids = sorted(set(self._expected) | {self.shortid})
+        for sid in sids:
+            lock_path = _path(sid) + ".lock"
+            lfd = None
+            created = False
+            try:
+                with _pi_block_sigint():
+                    lfd, created = _try_pi_record_lock(lock_path)
+                    st = os.fstat(lfd)
+                    self._locks.append({
+                        "sid": sid, "fd": lfd, "path": lock_path,
+                        "created": bool(created),
+                        "dev": st.st_dev, "ino": st.st_ino})
+                    lfd = None
+            except BaseException as exc:
+                if lfd is not None:
+                    fst = None
+                    try:
+                        fst = os.fstat(lfd)
+                    except OSError:
+                        fst = None
+                    if created and fst is not None:
+                        try:
+                            cur = os.lstat(lock_path)
+                            if (not stat.S_ISLNK(cur.st_mode)
+                                    and stat.S_ISREG(cur.st_mode)
+                                    and (cur.st_dev, cur.st_ino)
+                                    == (fst.st_dev, fst.st_ino)):
+                                os.unlink(lock_path)
+                        except Exception:
+                            pass
+                    try:
+                        os.close(lfd)
+                    except OSError:
+                        pass
+                if isinstance(exc, PiDispatchError):
+                    raise
+                if isinstance(exc, OSError):
+                    raise PiDispatchError(8, "lock_io")
+                raise
+        records = self._verify_locked()
+        self._old_records = {
+            sid: copy.deepcopy(records[sid][0])
+            for sid in self._expected}
+        now = time.time()
+        new_rec = dict(self.fields)
+        new_rec["status"] = "running"
+        new_rec.setdefault("created", now)
+        new_rec["updated"] = now
+        def _register_new_stage(path, ino):
+            self._stages.append(path)
+            self._new_stage_ino = ino
+            self._new_stage = path
+
+        try:
+            staged_new = _stage_pi_json(
+                new_rec, self._base, register=_register_new_stage)
+        except Exception:
+            raise PiDispatchError(8, "new_record_stage")
+        stage, sino = staged_new
+        try:
+            st = os.lstat(stage)
+        except OSError:
+            raise PiDispatchError(8, "new_record_stage")
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or (st.st_dev, st.st_ino) != sino):
+            raise PiDispatchError(8, "new_record_stage")
+        for sid in sorted(self._expected):
+            rec = copy.deepcopy(self._old_records[sid])
+            rec["status"] = "cancelled"
+            rec["cancelled_at"] = now
+            rec["updated"] = now
+            rec["superseded_by"] = self.shortid
+            if (self.remote and rec.get("mode") == "file"
+                    and rec.get("result_path")):
+                rec.pop("result_path", None)
+            def _register_cancel_stage(path, ino, _sid=sid):
+                self._stages.append(path)
+                self._cancel_stages[_sid] = path
+                self._cancel_inodes[_sid] = ino
+
+            try:
+                staged_cancel = _stage_pi_json(
+                    rec, self._base, register=_register_cancel_stage)
+            except Exception:
+                raise PiDispatchError(8, "stage_failed")
+            path, sino = staged_cancel
+            try:
+                st = os.lstat(path)
+            except OSError:
+                raise PiDispatchError(8, "stage_failed")
+            if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                    or (st.st_dev, st.st_ino) != sino):
+                raise PiDispatchError(8, "stage_failed")
+        for sid in sorted(self._expected):
+            old_path = _path(sid)
+            try:
+                st = os.lstat(old_path)
+            except FileNotFoundError:
+                raise PiDispatchError(6, "record_gone")
+            except OSError:
+                raise PiDispatchError(8, "record_io")
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise PiDispatchError(8, "bad_record")
+            scanned = records[sid][1]
+            if (st.st_dev, st.st_ino) != (scanned.st_dev, scanned.st_ino):
+                raise PiDispatchError(6, "record_changed")
+            backup = None
+            for _ in range(8):
+                cand = os.path.join(self._base,
+                                    ".pi-bak-" + secrets.token_hex(12))
+                try:
+                    with _pi_block_sigint():
+                        os.link(old_path, cand)
+                        self._backups[sid] = cand
+                        self._backup_inodes[sid] = (st.st_dev,
+                                                    st.st_ino)
+                    backup = cand
+                    break
+                except FileExistsError:
+                    continue
+                except OSError:
+                    raise PiDispatchError(8, "backup_failed")
+            if backup is None:
+                raise PiDispatchError(8, "backup_failed")
+            try:
+                bst = os.lstat(backup)
+            except OSError:
+                raise PiDispatchError(8, "backup_failed")
+            if ((bst.st_dev, bst.st_ino) != (st.st_dev, st.st_ino)
+                    or not stat.S_ISREG(bst.st_mode)):
+                raise PiDispatchError(8, "backup_failed")
+
+    def _verify_placeholder_locked(self):
+        if self._placeholder is None:
+            raise PiDispatchError(8, "lock_lost")
+        fd, ph_path, pdev, pino = self._placeholder
+        try:
+            fst = os.fstat(fd)
+        except OSError:
+            raise PiDispatchError(8, "lock_lost")
+        try:
+            st = os.lstat(ph_path)
+        except FileNotFoundError:
+            raise PiDispatchError(6, "target_busy")
+        except OSError:
+            raise PiDispatchError(8, "lock_lost")
+        expected_path = _pi_pane_lock_path(self.target,
+                                           machine=self.machine)
+        if (ph_path != expected_path
+                or not _pi_placeholder_stat_ok(fst)
+                or not _pi_placeholder_stat_ok(st)
+                or (fst.st_dev, fst.st_ino) != (pdev, pino)
+                or (st.st_dev, st.st_ino) != (pdev, pino)):
+            raise PiDispatchError(6, "target_busy")
+
+    def _verify_locked(self):
+        self._verify_placeholder_locked()
+        for item in self._locks:
+            try:
+                fst = os.fstat(item["fd"])
+                lst = os.lstat(item["path"])
+            except OSError:
+                raise PiDispatchError(8, "lock_lost")
+            if (not stat.S_ISREG(fst.st_mode)
+                    or (fst.st_dev, fst.st_ino) != (item["dev"],
+                                                    item["ino"])
+                    or (lst.st_dev, lst.st_ino) != (item["dev"],
+                                                    item["ino"])):
+                raise PiDispatchError(8, "lock_lost")
+        if os.path.lexists(_path(self.shortid)):
+            raise PiDispatchError(6, "new_sid_conflict")
+        records = _pi_scan_records(self._base)
+        for sid, item in self._expected.items():
+            info = records.get(sid)
+            if info is None:
+                raise PiDispatchError(6, "record_gone")
+            rec = info[0]
+            if _pi_record_protected(rec):
+                raise PiDispatchError(11, "protected")
+            if (rec.get("status") != "running"
+                    or not _record_occupies_seat(rec)):
+                raise PiDispatchError(6, "record_changed")
+            for key in ("token", "created", "target", "machine", "mode",
+                        "result_path", "status"):
+                if rec.get(key) != item.get(key):
+                    raise PiDispatchError(6, "record_changed")
+        same = _pi_same_target_running(
+            records, self.target, self.machine, self.machine_match)
+        extra = set(same) - set(self._expected)
+        missing = set(self._expected) - set(same)
+        if extra:
+            for sid in extra:
+                if _pi_record_protected(same[sid]):
+                    raise PiDispatchError(11, "protected")
+            raise PiDispatchError(6, "target_busy")
+        if missing:
+            raise PiDispatchError(6, "record_changed")
+        if self.machine is not None and self.machine_maybe is not None:
+            for sid, info in records.items():
+                if sid in self._expected:
+                    continue
+                rec = info[0]
+                if not _record_occupies_seat(rec):
+                    continue
+                if rec.get("target") != self.target:
+                    continue
+                if _controlled_expired_running(rec):
+                    continue
+                stored = (rec.get("machine",
+                                  rec.get("target_machine")) or None)
+                if not self.machine_maybe(stored):
+                    continue
+                if _pi_record_protected(rec):
+                    raise PiDispatchError(11, "protected")
+                raise PiDispatchError(6, "target_busy")
+        if (self.remote or self.expected_result is not None
+                or self.destination is not None):
+            self._verify_result(records)
+        return records
+
+    def _pi_old_result_path_ok(self, sid, rec, path):
+        if not isinstance(path, str) or not path:
+            return False
+        try:
+            candidates = {pane_result_path(self.target)}
+        except Exception:
+            candidates = set()
+        if self.remote:
+            try:
+                candidates.add(_pi_remote_result_path(
+                    self.target, self.machine, sid))
+            except Exception:
+                pass
+            stored = rec.get("machine")
+            if (isinstance(stored, str) and stored
+                    and stored != self.machine
+                    and (self.machine_match is None
+                         or self.machine_match(stored))):
+                try:
+                    candidates.add(_pi_remote_result_path(
+                        self.target, stored, sid))
+                except Exception:
+                    pass
+        return path in candidates
+
+    def _verify_remote_result(self, records):
+        if self.destination is not None:
+            dest = self.destination
+            if not isinstance(dest, dict):
+                raise PiDispatchError(8, "bad_result")
+            try:
+                dest_path = _pi_remote_result_path(
+                    self.target, self.machine, self.shortid)
+            except Exception:
+                raise PiDispatchError(8, "bad_result")
+            if dest.get("path") != dest_path:
+                raise PiDispatchError(6, "result_path_changed")
+            if dest.get("invalid"):
+                raise PiDispatchError(8, "bad_result")
+            cur_exists, _cur_fp = _pi_result_snapshot_current(dest_path)
+            if cur_exists or bool(dest.get("exists")):
+                raise PiDispatchError(6, "destination_busy")
+            for _sid, info in records.items():
+                rec = info[0]
+                if rec.get("result_path") == dest_path:
+                    raise PiDispatchError(6, "destination_busy")
+        old_file = []
+        for sid in self._expected:
+            info = records.get(sid)
+            if info is None:
+                continue
+            rec = info[0]
+            if (rec.get("mode") == "file"
+                    and isinstance(rec.get("result_path"), str)
+                    and rec.get("result_path")):
+                old_file.append((sid, rec))
+        exp = self.expected_result
+        if exp is None:
+            if old_file:
+                self._result_conflict = True
+            return
+        if not isinstance(exp, dict):
+            raise PiDispatchError(8, "bad_result")
+        if exp.get("conflict"):
+            self._result_conflict = True
+            return
+        if len(old_file) != 1:
+            self._result_conflict = True
+            return
+        owner_sid, owner_rec = old_file[0]
+        source_path = owner_rec.get("result_path")
+        if not isinstance(source_path, str) or exp.get("path") != source_path:
+            self._result_conflict = True
+            return
+        if not self._pi_old_result_path_ok(owner_sid, owner_rec,
+                                           source_path):
+            self._result_conflict = True
+            return
+        if exp.get("invalid"):
+            raise PiDispatchError(8, "bad_result")
+        exp_exists = bool(exp.get("exists"))
+        exp_fp = exp.get("fingerprint")
+        cur_exists, cur_fp = _pi_result_snapshot_current(source_path)
+        if cur_exists != exp_exists:
+            raise PiDispatchError(6, "result_changed")
+        exp_tuple = None
+        if exp_exists:
+            if (not isinstance(exp_fp, (list, tuple))
+                    or len(exp_fp) != 4):
+                raise PiDispatchError(8, "bad_result")
+            try:
+                exp_tuple = tuple(int(x) for x in exp_fp)
+            except Exception:
+                raise PiDispatchError(8, "bad_result")
+            if cur_fp != exp_tuple:
+                raise PiDispatchError(6, "result_changed")
+        if cur_exists:
+            try:
+                src_st = os.lstat(source_path)
+            except OSError:
+                raise PiDispatchError(8, "bad_result")
+            if (stat.S_ISLNK(src_st.st_mode)
+                    or not stat.S_ISREG(src_st.st_mode)):
+                raise PiDispatchError(8, "bad_result")
+            if src_st.st_nlink != 1:
+                self._result_conflict = True
+                return
+        refs = []
+        for sid, info in records.items():
+            rec = info[0]
+            if rec.get("result_path") == source_path:
+                refs.append(sid)
+        if len(refs) != 1 or refs[0] != owner_sid:
+            self._result_conflict = True
+            return
+        if cur_exists and exp_tuple is not None:
+            for sid, info in records.items():
+                rec = info[0]
+                other = rec.get("result_path")
+                if not isinstance(other, str) or other == source_path:
+                    continue
+                try:
+                    ost = os.lstat(other)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    raise PiDispatchError(8, "bad_result")
+                if stat.S_ISLNK(ost.st_mode) or not stat.S_ISREG(ost.st_mode):
+                    continue
+                if ((ost.st_dev, ost.st_ino)
+                        == (exp_tuple[0], exp_tuple[1])):
+                    self._result_conflict = True
+                    return
+
+    def _verify_result(self, records):
+        if self.remote:
+            self._verify_remote_result(records)
+            return
+        exp = self.expected_result
+        if not isinstance(exp, dict):
+            raise PiDispatchError(8, "bad_result")
+        result_path = pane_result_path(self.target)
+        if exp.get("path") != result_path:
+            raise PiDispatchError(6, "result_path_changed")
+        if exp.get("invalid"):
+            raise PiDispatchError(8, "bad_result")
+        exp_exists = bool(exp.get("exists"))
+        exp_fp = exp.get("fingerprint")
+        cur_exists, cur_fp = _pi_result_snapshot_current(result_path)
+        if cur_exists != exp_exists:
+            raise PiDispatchError(6, "result_changed")
+        if exp_exists:
+            if (not isinstance(exp_fp, (list, tuple))
+                    or len(exp_fp) != 4):
+                raise PiDispatchError(8, "bad_result")
+            try:
+                exp_tuple = tuple(int(x) for x in exp_fp)
+            except Exception:
+                raise PiDispatchError(8, "bad_result")
+            if cur_fp != exp_tuple:
+                raise PiDispatchError(6, "result_changed")
+        for sid, item in self._expected.items():
+            if (item.get("mode") == "file"
+                    and item.get("result_path") != result_path):
+                raise PiDispatchError(6, "result_path_changed")
+        for sid, info in records.items():
+            rec = info[0]
+            if rec.get("result_path") != result_path:
+                continue
+            if sid in self._expected:
+                continue
+            if rec.get("status") == "cancelled":
+                continue
+            raise PiDispatchError(6, "result_owner_changed")
+        refs = [sid for sid, item in self._expected.items()
+                if item.get("result_path") == result_path]
+        if len(refs) > 1:
+            raise PiDispatchError(6, "result_owner_changed")
+        if cur_exists:
+            if len(refs) != 1:
+                raise PiDispatchError(6, "result_owner_changed")
+            owner = self._expected[refs[0]]
+            if owner.get("mode") != "file":
+                raise PiDispatchError(6, "result_owner_changed")
+
+    def commit(self):
+        if self._closed or self._commit_called or not self._enter_ok:
+            raise PiDispatchError(8, "commit_state")
+        self._commit_called = True
+        try:
+            self._verify_locked()
+        except PiDispatchError:
+            raise
+        except Exception:
+            raise PiDispatchError(8, "io")
+        if self._result_conflict:
+            raise PiDispatchError(6, "result_owner_changed")
+        self._publish()
+        self._committed = True
+        self._cleanup_after_commit_success()
+        self._release_record_locks(keep_created=True)
+
+    def _publish(self):
+        steps = []
+        try:
+            new_path = _path(self.shortid)
+            try:
+                os.link(self._new_stage, new_path)
+            except FileExistsError:
+                raise PiDispatchError(6, "new_sid_conflict")
+            steps.append(("new", new_path, self._new_stage_ino))
+            st = os.lstat(new_path)
+            if (st.st_dev, st.st_ino) != self._new_stage_ino:
+                raise OSError("new record inode mismatch")
+            for sid in sorted(self._cancel_stages):
+                src = self._cancel_stages[sid]
+                dst = _path(sid)
+                os.replace(src, dst)
+                steps.append(("old", sid, dst, self._cancel_inodes[sid]))
+            if (self.expected_result is not None
+                    and bool(self.expected_result.get("exists"))):
+                if self.remote:
+                    result_path = self.expected_result.get("path")
+                else:
+                    result_path = pane_result_path(self.target)
+                if not isinstance(result_path, str) or not result_path:
+                    raise PiDispatchError(8, "bad_result")
+                backup, rino = _pi_reserve_hidden(
+                    os.path.dirname(result_path), ".pi-result-")
+                self._result_reserved = backup
+                self._result_reserved_ino = rino
+                rst = os.lstat(backup)
+                if (stat.S_ISLNK(rst.st_mode)
+                        or not stat.S_ISREG(rst.st_mode)
+                        or (rst.st_dev, rst.st_ino) != rino):
+                    raise OSError("result reservation not regular")
+                os.replace(result_path, backup)
+                exp_fp = tuple(
+                    int(x) for x in self.expected_result["fingerprint"])
+                self._result_backup = backup
+                self._result_backup_ino = (exp_fp[0], exp_fp[1])
+                steps.append(("result", result_path, backup))
+                bst = os.lstat(backup)
+                if (bst.st_dev, bst.st_ino) != (exp_fp[0], exp_fp[1]):
+                    raise OSError("result backup inode mismatch")
+        except PiDispatchError:
+            self._rollback_publish(steps)
+            if self._rollback_failed:
+                raise PiDispatchError(8, "rollback_failed")
+            raise
+        except OSError:
+            self._rollback_publish(steps)
+            if self._rollback_failed:
+                raise PiDispatchError(8, "rollback_failed")
+            raise PiDispatchError(8, "publish_failed")
+
+    def _rollback_publish(self, steps):
+        ok = True
+        exp_fp = None
+        if (isinstance(self.expected_result, dict)
+                and isinstance(self.expected_result.get("fingerprint"),
+                               (list, tuple))
+                and len(self.expected_result.get("fingerprint")) == 4):
+            try:
+                exp_fp = tuple(
+                    int(x) for x in self.expected_result["fingerprint"])
+            except Exception:
+                exp_fp = None
+        for step in reversed(steps):
+            kind = step[0]
+            if kind == "result":
+                src, backup = step[1], step[2]
+                try:
+                    if not os.path.lexists(src):
+                        bst = os.lstat(backup)
+                        if (exp_fp is not None
+                                and (bst.st_dev, bst.st_ino)
+                                == (exp_fp[0], exp_fp[1])):
+                            os.replace(backup, src)
+                        else:
+                            ok = False
+                            self._keep_paths.add(backup)
+                    else:
+                        ok = False
+                        self._keep_paths.add(backup)
+                except OSError:
+                    ok = False
+                    self._keep_paths.add(backup)
+            elif kind == "old":
+                sid, dst, ino = step[1], step[2], step[3]
+                backup = self._backups.get(sid)
+                try:
+                    cur = os.lstat(dst)
+                    if (cur.st_dev, cur.st_ino) != ino:
+                        ok = False
+                        if backup:
+                            self._keep_paths.add(backup)
+                        continue
+                    if not backup or not os.path.lexists(backup):
+                        ok = False
+                        continue
+                    bst = os.lstat(backup)
+                    if ((bst.st_dev, bst.st_ino)
+                            != self._backup_inodes.get(sid)):
+                        ok = False
+                        self._keep_paths.add(backup)
+                        continue
+                    os.replace(backup, dst)
+                except OSError:
+                    ok = False
+                    if backup:
+                        self._keep_paths.add(backup)
+            elif kind == "new":
+                path, ino = step[1], step[2]
+                try:
+                    cur = os.lstat(path)
+                    if (cur.st_dev, cur.st_ino) == ino:
+                        os.unlink(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    ok = False
+        if not ok:
+            self._rollback_failed = True
+
+    def _remove_tracked(self, path):
+        if not path or path in self._keep_paths:
+            return
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+    def _unlink_owned(self, path, ino):
+        if not path or ino is None or path in self._keep_paths:
+            return False
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            self._keep_paths.add(path)
+            return False
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)
+                or (st.st_dev, st.st_ino) != ino):
+            self._keep_paths.add(path)
+            return False
+        try:
+            os.unlink(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            self._keep_paths.add(path)
+            return False
+
+    def _stage_owned_ino(self, path):
+        if path == self._new_stage:
+            return self._new_stage_ino
+        for sid, stage in self._cancel_stages.items():
+            if stage == path:
+                return self._cancel_inodes.get(sid)
+        return None
+
+    def _cleanup_result_artifacts(self):
+        if self._result_backup is not None:
+            self._unlink_owned(self._result_backup,
+                               self._result_backup_ino)
+        if (self._result_reserved is not None
+                and self._result_reserved != self._result_backup):
+            self._unlink_owned(self._result_reserved,
+                               self._result_reserved_ino)
+
+    def _cleanup_after_commit_success(self):
+        for path in list(self._stages):
+            self._guarded_action(
+                lambda p=path: self._unlink_owned(
+                    p, self._stage_owned_ino(p)), False)
+        for sid, path in list(self._backups.items()):
+            self._guarded_action(
+                lambda p=path, s=sid: self._unlink_owned(
+                    p, self._backup_inodes.get(s)), False)
+        self._cleanup_result_artifacts()
+        self._stages = []
+        self._new_stage = None
+        self._cancel_stages = {}
+        self._backups = {}
+        self._result_backup = None
+        self._result_backup_ino = None
+        self._result_reserved = None
+        self._result_reserved_ino = None
+
+    def _release_record_locks(self, keep_created):
+        if self._locks_released:
+            return
+        self._locks_released = True
+        locks = self._locks
+        self._locks = []
+        for item in reversed(locks):
+            try:
+                fcntl.flock(item["fd"], fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                os.close(item["fd"])
+            except Exception:
+                pass
+            if item["created"] and not keep_created:
+                try:
+                    st = os.lstat(item["path"])
+                    if (not stat.S_ISLNK(st.st_mode)
+                            and stat.S_ISREG(st.st_mode)
+                            and (st.st_dev, st.st_ino)
+                            == (item["dev"], item["ino"])):
+                        os.unlink(item["path"])
+                except Exception:
+                    pass
+
+    def _release_placeholder(self):
+        if self._placeholder is None:
+            return
+        fd, path, dev, ino = self._placeholder
+        self._placeholder = None
+        try:
+            try:
+                st = os.lstat(path)
+                if (not stat.S_ISLNK(st.st_mode)
+                        and stat.S_ISREG(st.st_mode)
+                        and (st.st_dev, st.st_ino) == (dev, ino)):
+                    os.unlink(path)
+            except Exception:
+                pass
+        finally:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
+    def _cleanup_uncommitted(self, primary=False):
+        self._guarded_action(
+            lambda: self._release_record_locks(keep_created=False),
+            primary)
+        for path in list(self._stages):
+            self._guarded_action(
+                lambda p=path: self._unlink_owned(
+                    p, self._stage_owned_ino(p)), primary)
+        for sid, path in list(self._backups.items()):
+            self._guarded_action(
+                lambda p=path, s=sid: self._unlink_owned(
+                    p, self._backup_inodes.get(s)), primary)
+        if self._result_backup is not None:
+            self._guarded_action(
+                lambda: self._unlink_owned(
+                    self._result_backup, self._result_backup_ino),
+                primary)
+        if (self._result_reserved is not None
+                and self._result_reserved != self._result_backup):
+            self._guarded_action(
+                lambda: self._unlink_owned(
+                    self._result_reserved, self._result_reserved_ino),
+                primary)
+        self._guarded_action(self._release_placeholder, primary)
+        if self._created_state_dir and self._base:
+            self._guarded_action(lambda: os.rmdir(self._base), primary)

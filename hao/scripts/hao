@@ -298,6 +298,13 @@ class _InputGuardRefusal(tuple):
         return obj
 
 
+class _LocalCommitError(Exception):
+    def __init__(self, rc, msg):
+        super().__init__(msg)
+        self.rc = rc
+        self.msg = msg
+
+
 class _InputPreflightEvidence:
     __slots__ = ("pane", "machine", "agent_status", "agent_kind")
 
@@ -425,13 +432,61 @@ def _input_guard_message(result):
     return None
 
 
+def _pi_snapshot_running(old_running):
+    frozen = []
+    for rec in old_running or ():
+        frozen.append({
+            "sid": rec.get("shortid", rec.get("sid")),
+            "token": rec.get("token"),
+            "created": rec.get("created"),
+            "target": rec.get("target"),
+            "machine": rec.get("machine"),
+            "mode": rec.get("mode"),
+            "result_path": rec.get("result_path"),
+            "status": rec.get("status"),
+        })
+    return frozen
+
+
+def _pi_snapshot_result(result_path):
+    snap = {"path": result_path, "exists": False,
+            "fingerprint": None, "invalid": False}
+    try:
+        st = os.lstat(result_path)
+    except FileNotFoundError:
+        return snap
+    except OSError:
+        snap["invalid"] = True
+        return snap
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        snap["invalid"] = True
+        return snap
+    snap["exists"] = True
+    snap["fingerprint"] = [st.st_dev, st.st_ino, st.st_size,
+                           st.st_mtime_ns]
+    return snap
+
+
 def _send_agent_prompt(pane, prompt, machine=None, agent_status=None,
-                       agent_kind=None):
+                       agent_kind=None, *, _commit=None):
     """Send one agent prompt through the single prompt I/O seam."""
-    ok, rc, msg = _check_dispatch_input(
-        pane, machine, agent_status=agent_status, agent_kind=agent_kind)
+    if _commit is not None:
+        now = time.monotonic()
+        current = _HERDR_CALL_DEADLINE.get()
+        deadline = (now + 3.0 if current is None
+                    else min(current, now + 3.0))
+        with _herdr_call_deadline_scope(deadline):
+            ok, rc, msg = _check_dispatch_input(
+                pane, machine, agent_status=agent_status,
+                agent_kind=agent_kind)
+    else:
+        ok, rc, msg = _check_dispatch_input(
+            pane, machine, agent_status=agent_status,
+            agent_kind=agent_kind)
     if not ok:
         return _InputGuardRefusal(rc, msg)
+    if _commit is not None:
+        _commit()
     return run_herdr(["agent", "prompt", pane, prompt], machine)
 
 
@@ -9882,6 +9937,27 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     _in_status, input_agent_kind = _input_meta_from_objects(
         pane_obj if isinstance(pane_obj, dict) else None,
         snap_box.get("agent"))
+    pi_machine_maybe = None
+    if input_agent_kind == "pi":
+        if machine is not None:
+            entries_snapshot = None
+            if machine_entries is not None:
+                entries_snapshot = tuple(
+                    (pid, label) for pid, label in machine_entries)
+            canonical = None
+            if entries_snapshot is not None:
+                canonical = _canonical_machine_selector(
+                    machine, entries_snapshot)
+            if canonical is None:
+                return fail(8, "herdr machine selector did not match one "
+                               "enabled profile")
+            machine = canonical
+            machine_match = _machine_record_matcher(
+                machine, entries_snapshot)
+            pi_machine_maybe = _machine_record_matcher(
+                machine, entries_snapshot, conservative=True)
+        else:
+            machine_match = _machine_record_matcher(None, ())
     _ok_in, _rc_in, _msg_in = _input_preflight(
         agent_status=st, agent_kind=input_agent_kind)
     if not _ok_in:
@@ -9896,6 +9972,7 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
     except AttributeError as le:
         _ledger_warn(le)
         running_for = None
+    old_running = []
     if running_for is not None:
         failures = []
         try:
@@ -9913,43 +9990,153 @@ def cmd_ask(target, text, wait, mode=None, wake=None, timeout=1800, machine=None
         for old in old_running:
             if _protected_task_record(old):
                 return _policy_fail("E_ROUTE_DENIED")
+    pi_commit_deferred = (input_agent_kind == "pi")
+
+    def _cancel_old_running():
         for old in old_running:
             try:
                 l.cancel(old["shortid"], extra={"superseded_by": shortid})
             except Exception as ce:
                 _ledger_warn(ce)
-    result_path = None
-    if mode == "file":
-        result_path = _led.pane_result_path(pane)
+
+    def _remove_result_file(path):
+        if not path:
+            return
         try:
-            if os.path.exists(result_path):
-                os.remove(result_path)
+            if os.path.exists(path):
+                os.remove(path)
         except OSError:
             pass
+
+    result_path = None
+    if not pi_commit_deferred:
+        _cancel_old_running()
+        if mode == "file":
+            result_path = _led.pane_result_path(pane)
+            _remove_result_file(result_path)
+    elif mode == "file":
+        if machine is None:
+            result_path = _led.pane_result_path(pane)
+        else:
+            result_path = _led._pi_remote_result_path(
+                pane, machine, shortid)
     prompt = build_prompt(text, token, result_path, text_only=text_only,
                           tier=tier, max_lines=max_lines, role=role)
     assert token not in prompt, "full token must not appear in prompt (echo guard)"
     wrote = False
-    try:
-        l.write_running(shortid, token=token, target=pane, machine=machine,
-                        wake=wake, mode=mode, result_path=result_path,
-                        caller=os.environ.get("HERDR_PANE_ID"),
-                        target_label=label,
-                        prompt=prompt, submit_seq=submit_seq, submit_state=st,
-                        **({"card_id": peer_card["card_id"],
-                            "card_type": peer_card["type"],
-                            "card_created_at": peer_card["created_at"]}
-                           if peer_card else {}))
-        wrote = True
-    except Exception as e:
-        if strict_ledger:
-            _set_error(f"ledger write failed: {e}")
-            return 8
-        # B6: non-strict still dispatches, but the token must survive.
-        _ledger_warn(e)
-    _send_res = _send_agent_prompt(
-        pane, prompt, machine, agent_status=st,
-        agent_kind=input_agent_kind)
+
+    def _write_new_running():
+        nonlocal wrote
+        try:
+            l.write_running(
+                shortid, token=token, target=pane, machine=machine,
+                wake=wake, mode=mode, result_path=result_path,
+                caller=os.environ.get("HERDR_PANE_ID"),
+                target_label=label,
+                prompt=prompt, submit_seq=submit_seq, submit_state=st,
+                **({"card_id": peer_card["card_id"],
+                    "card_type": peer_card["type"],
+                    "card_created_at": peer_card["created_at"]}
+                   if peer_card else {}))
+            wrote = True
+        except Exception as e:
+            if strict_ledger:
+                raise _LocalCommitError(8, f"ledger write failed: {e}")
+            # B6: non-strict still dispatches, but the token must survive.
+            _ledger_warn(e)
+
+    if not pi_commit_deferred:
+        try:
+            _write_new_running()
+        except _LocalCommitError as exc:
+            return fail(exc.rc, exc.msg)
+    if not pi_commit_deferred:
+        try:
+            _send_res = _send_agent_prompt(
+                pane, prompt, machine, agent_status=st,
+                agent_kind=input_agent_kind)
+        except _LocalCommitError as exc:
+            return fail(exc.rc, exc.msg)
+    else:
+        pi_expected_running = _pi_snapshot_running(old_running)
+        pi_expected_result = None
+        pi_destination = None
+        if machine is None:
+            if mode == "file":
+                pi_expected_result = _pi_snapshot_result(result_path)
+        else:
+            if mode == "file" and result_path:
+                pi_destination = _pi_snapshot_result(result_path)
+            file_candidates = [
+                old for old in old_running
+                if old.get("mode") == "file"
+                and isinstance(old.get("result_path"), str)
+                and old.get("result_path")]
+            if len(file_candidates) == 1:
+                pi_expected_result = _pi_snapshot_result(
+                    file_candidates[0]["result_path"])
+            elif len(file_candidates) > 1:
+                pi_expected_result = {"conflict": True}
+        pi_fields = {
+            "token": token, "target": pane, "machine": machine,
+            "wake": wake, "mode": mode, "result_path": result_path,
+            "caller": os.environ.get("HERDR_PANE_ID"),
+            "target_label": label, "prompt": prompt,
+            "submit_seq": submit_seq, "submit_state": st,
+        }
+        if peer_card:
+            pi_fields.update({
+                "card_id": peer_card["card_id"],
+                "card_type": peer_card["type"],
+                "card_created_at": peer_card["created_at"],
+            })
+        _send_res = None
+        tx = None
+        try:
+            pi_manager = l.prepare_pi_dispatch(
+                target=pane, shortid=shortid,
+                expected_running=pi_expected_running,
+                expected_result=pi_expected_result,
+                fields=pi_fields,
+                machine=machine,
+                machine_match=machine_match,
+                machine_maybe=pi_machine_maybe,
+                destination=pi_destination)
+            try:
+                with pi_manager as tx:
+                    _send_res = _send_agent_prompt(
+                        pane, prompt, machine, agent_status=st,
+                        agent_kind=input_agent_kind, _commit=tx.commit)
+            finally:
+                try:
+                    pi_manager._cleanup_unclaimed()
+                except Exception:
+                    pass
+        except _led.PiDispatchError as exc:
+            if exc.rc == 11:
+                return _policy_fail("E_ROUTE_DENIED")
+            if (not strict_ledger and exc.reason == "new_record_stage"
+                    and not old_running
+                    and not (pi_expected_result
+                             and (pi_expected_result.get("exists")
+                                  or pi_expected_result.get("conflict")))
+                    and not (pi_destination
+                             and (pi_destination.get("exists")
+                                  or pi_destination.get("invalid")))):
+                _ledger_warn(RuntimeError("ledger write failed"))
+                try:
+                    _send_res = _send_agent_prompt(
+                        pane, prompt, machine, agent_status=st,
+                        agent_kind=input_agent_kind)
+                except _LocalCommitError as exc2:
+                    return fail(exc2.rc, exc2.msg)
+            elif exc.rc == 6:
+                return fail(6, "target busy")
+            else:
+                return fail(8, "ledger write failed")
+        else:
+            if tx is not None and getattr(tx, "committed", False):
+                wrote = True
     rc, _, err = _send_res
     _guard_msg = _input_guard_message(_send_res)
     if _guard_msg is not None:
@@ -14729,29 +14916,103 @@ def _clean_results(dry_run=False):
     if not os.path.isdir(results):
         return 0
     running = set()
+    new_prefix_re = re.compile(
+        r"^remote@[0-9a-f]{64}@([a-z0-9_-]{1,64})\.md$")
+    protect_new_all = False
     try:
-        for fn in os.listdir(state):
-            if not fn.endswith(".json"):
-                continue
-            try:
-                with open(os.path.join(state, fn)) as f:
-                    rec = json.load(f)
-            except Exception:
-                continue
-            if rec.get("status") == "running" and rec.get("target"):
-                running.add(os.path.basename(
-                    _led.pane_result_path(rec["target"])))
+        state_names = os.listdir(state)
     except OSError:
-        pass
+        state_names = []
+        protect_new_all = True
+    for fn in state_names:
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(state, fn)) as f:
+                rec = json.load(f)
+        except Exception:
+            protect_new_all = True
+            continue
+        if not isinstance(rec, dict):
+            protect_new_all = True
+            continue
+        if rec.get("status") == "running" and rec.get("target"):
+            running.add(os.path.basename(
+                _led.pane_result_path(rec["target"])))
+    try:
+        result_names = os.listdir(results)
+    except OSError:
+        return 0
+    candidates = []
+    for fn in result_names:
+        if not fn.endswith(".md"):
+            continue
+        m = new_prefix_re.match(fn)
+        if m is not None:
+            if protect_new_all:
+                continue
+            path = os.path.join(results, fn)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if (stat.S_ISLNK(st.st_mode)
+                    or not stat.S_ISREG(st.st_mode)):
+                continue
+            candidates.append((fn, m.group(1), (st.st_dev, st.st_ino)))
+        elif fn in running:
+            continue
+        else:
+            candidates.append((fn, None, None))
     removed = 0
-    for fn in os.listdir(results):
-        if not fn.endswith(".md") or fn in running:
+    for fn, sid, ino in candidates:
+        path = os.path.join(results, fn)
+        if sid is not None:
+            rec_path = os.path.join(state, sid + ".json")
+            fd = None
+            try:
+                fd = os.open(rec_path, os.O_RDONLY
+                             | getattr(os, "O_NOFOLLOW", 0))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue
+            else:
+                try:
+                    with os.fdopen(fd, "rb") as fh:
+                        fd = None
+                        json.loads(fh.read().decode("utf-8"))
+                except Exception:
+                    pass
+                finally:
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                continue
+            if not dry_run:
+                try:
+                    cur = os.lstat(path)
+                except OSError:
+                    continue
+                if (stat.S_ISLNK(cur.st_mode)
+                        or not stat.S_ISREG(cur.st_mode)
+                        or (cur.st_dev, cur.st_ino) != ino):
+                    continue
+                try:
+                    os.unlink(path)
+                    removed += 1
+                except OSError:
+                    pass
+            else:
+                removed += 1
             continue
         if dry_run:
             removed += 1
         else:
             try:
-                os.remove(os.path.join(results, fn))
+                os.remove(path)
                 removed += 1
             except OSError:
                 pass
