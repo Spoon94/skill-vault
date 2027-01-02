@@ -73,8 +73,30 @@ class CompareError(Exception):
         self.category = category
 
 
+class _PositiveInt(object):
+    __slots__ = ("text",)
+
+    def __init__(self, text):
+        self.text = text
+
+    def __eq__(self, other):
+        return isinstance(other, _PositiveInt) and self.text == other.text
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    def __hash__(self):
+        return hash(self.text)
+
+
+def _parse_positive_int(text):
+    if not isinstance(text, str) or re.fullmatch(r"[1-9][0-9]*", text) is None:
+        raise CompareError("invalid_format")
+    return _PositiveInt(text)
+
+
 def _positive_int(value):
-    return type(value) is int and value > 0
+    return isinstance(value, _PositiveInt)
 
 
 def _valid_head(value):
@@ -132,8 +154,11 @@ def _check_unicode(value):
 
 
 def _read_bytes(path):
-    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-             | getattr(os, "O_NOFOLLOW", 0))
+    no_follow = getattr(os, "O_NOFOLLOW", None)
+    nonblock = getattr(os, "O_NONBLOCK", None)
+    if not no_follow or not nonblock:
+        raise CompareError("unreadable")
+    flags = os.O_RDONLY | nonblock | no_follow
     try:
         fd = os.open(path, flags)
     except (OSError, ValueError, TypeError):
@@ -181,6 +206,7 @@ def _load_json(path):
             object_pairs_hook=_no_duplicate_pairs,
             parse_constant=_bad_constant,
             parse_float=_bounded_float,
+            parse_int=_parse_positive_int,
         )
     except CompareError:
         raise
@@ -203,10 +229,12 @@ def _parse_url(url, source, eid):
         raise CompareError("invalid_format")
     if source not in ANCHOR_PREFIX:
         raise CompareError("invalid_format")
-    expected_fragment = ANCHOR_PREFIX[source] + str(eid)
+    if not isinstance(eid, _PositiveInt):
+        raise CompareError("invalid_format")
+    expected_fragment = ANCHOR_PREFIX[source] + eid.text
     if fragment != expected_fragment:
         raise CompareError("invalid_format")
-    return owner, repo, int(number_text)
+    return owner, repo, _PositiveInt(number_text)
 
 
 def _validate_event(obj):
@@ -331,7 +359,8 @@ def _event_diff(old_event, new_event):
 
 
 def _key_order(pair):
-    return (pair[0], pair[1])
+    eid = pair[1]
+    return (pair[0], len(eid.text), eid.text)
 
 
 def _event_key(event):
@@ -392,6 +421,28 @@ def _compare_event(old_event, new_snapshot):
     return result, bool(changed)
 
 
+def _render_json(value):
+    if isinstance(value, _PositiveInt):
+        return value.text
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=True)
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if value is None:
+        return "null"
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ",".join(_render_json(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(
+            json.dumps(str(key), ensure_ascii=True) + ":"
+            + _render_json(item) for key, item in value.items()) + "}"
+    raise CompareError("invalid_format")
+
+
 def _run(argv):
     if argv in (["--help"], ["-h"]):
         sys.stdout.write(HELP)
@@ -410,8 +461,7 @@ def _run(argv):
         if old["target"] != new["target"]:
             raise CompareError("cross_project")
         result, differs = _compare_full(old, new)
-    sys.stdout.write(json.dumps(result, ensure_ascii=True,
-                                separators=(",", ":")) + "\n")
+    sys.stdout.write(_render_json(result) + "\n")
     return 1 if differs else 0
 
 
