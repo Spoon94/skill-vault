@@ -2,6 +2,12 @@
 
 按合并日期 + PR 编号倒序；不使用语义化版本号。日期与 PR 可直接对照 `git log` 和 GitHub PR。未合并的 PR 标注“待合并”。
 
+## 2027-01-02 · decision-replay skill and offline comparison
+
+- Add the top-level `decision-replay` skill for explicitly named, read-only reassessment of one earlier decision against new facts, feedback, or a changed audience: separate quoted evidence from inference, report continue / local revise / withdraw / verify-first with what can continue, what must pause, a responsible owner and one next step, and never execute material, write state, grant sending permission, or replace existing brainstorming/planning flows.
+- Add the optional POSIX Python 3.9+ standard-library `scripts/compare.py`: strict UTF-8 JSON snapshot or single-event comparison over two explicit regular non-symlink files (≤4 MiB each, non-blocking open and fstat), deterministic one-line JSON output (`scope, pr_fields, added, removed, changed, uncompared`), exit codes 0/1/2, fixed one-line error categories, and no network, writes, subprocesses, config probing, input echo, or path following.
+- Sync the bilingual README combination example and skill index, bilingual INSTALL notes for the optional script, self/skip upstream-manifest record, both skill maps, and this changelog.
+
 ## 2026-12-31 · #56 Pi editor and status-bar decoupling (pending merge)
 
 - Decouple Pi editor emptiness from status-bar display: verify a bounded single-line box and scan the whole visible screen for approval with a top-border history barrier and tight active-overlay handling, classify bright interior text as draft, accept only a bounded passive status tail with compact structural evidence, and keep conservative `unknown` rejection for malformed frames, conflicts, interaction prompts, and unstructured prose. Ordinary Pi `ask` now defers old-running supersede, old file-result removal, and new-running record commit until the final pre-send guard check passes, leaving prior tasks/results untouched on refusal while preserving `superseded_by` on success; untested real footer/plugin configurations remain `stub-verified only`.

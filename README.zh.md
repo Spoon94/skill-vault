@@ -40,8 +40,9 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 - `eli5` 的产物不要再过 `clarify`。eli5 要生动，clarify 要平实，两者方向冲突。`clarify` 与 `deslop-bi` 互斥：前者压平人味，后者恢复人味。
 - `falsify` 的对象是论断/讲解/计划，不是纯渲染产物。`diagram-*` 只是按描述画图，没有可证伪的论断。
 - 单技能组合是在一个 agent 内串行打磨一份产物；多 agent 编队是把复杂任务按角色与门禁拆给多个 pane 协作。小活走轻量、不建队；建队后任一角色仍可用 show-me / diagram-\* / falsify / clarify 打磨自身产物。
+- `decision-replay` 只在用户点名、用新事实或受众变化复判一个旧决定时使用：给出旧决定、变化和准备执行的动作，它把原话证据与推断分开，列出可继续与须暂停的动作，并给出责任人和唯一恢复条件，不授予发送权；只改错字、查参数或首次构思不触发。
 
-## 技能索引（54 个 · 按场景）
+## 技能索引（55 个 · 按场景）
 
 ### 讲解与绘图（核心 14 个）
 
@@ -62,7 +63,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [obsidian/defuddle](./obsidian/defuddle) | 从网页提取干净 Markdown，省 token |
 | [obsidian/knap](./obsidian/knap) | 用模板 + 结构化数据批渲染 Markdown 笔记 |
 
-### 开发流程（17 个）
+### 开发流程（18 个）
 
 | 技能 | 用途 |
 |------|------|
@@ -82,6 +83,7 @@ cp -r skill-vault/git-commit ~/.claude/skills/     # 以 Claude Code + git-commi
 | [git-commit](./git-commit) | 规范提交信息（Conventional Commits） |
 | [worktrunk](./worktrunk) | Worktrunk（`wt`）worktree 管理、hooks、配置 |
 | [hunk-review](./hunk-review) | 与 Hunk 交互式 diff 审阅会话协作 |
+| [decision-replay](./decision-replay) | 用新事实复判旧决定（沿用、局部修订、撤回或先核）；可选离线评审快照差异比较 |
 | [anthropics/skills/skill-creator](./anthropics/skills/skill-creator) | 创建/改进 skill，度量 skill 性能 |
 
 ### 检索与信息（5 个）

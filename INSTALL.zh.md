@@ -64,7 +64,7 @@ cp -r obsidian/obsidian-markdown       ~/.claude/skills/
 cp -r diagram/diagram-mermaid          ~/.claude/skills/
 ```
 
-顶层 skill（`git-commit`、`gh`、`tavily`、`eli5`、`clarify` 等）直接用目录名。
+顶层 skill（`git-commit`、`gh`、`tavily`、`eli5`、`clarify`、`decision-replay` 等）直接用目录名。
 
 ## 验证安装
 
@@ -86,6 +86,11 @@ Claude Code 里新开会话，skill 按 `description` 自动触发，或用 `/<n
 - 先安装 `hao` 技能；hao-team 读取它的实时编队与名字数据。
 - `herdr >= 0.9.5`，在 `HERDR_ENV=1` 的 pane 内运行。
 - 仓库级开发规则见 [AGENTS.md](./AGENTS.md)。
+
+### 特定技能前置条件：decision-replay
+
+- 技能本身无额外前置条件；粘贴文字或指定项目材料即可使用。
+- 可选的离线比较脚本（`scripts/compare.py`）需 POSIX 与 Python 3.9+（仅标准库）；只读命令行指定的两个文件，不写回任何内容。
 
 ## 注意
 

@@ -263,6 +263,21 @@
       "verification_evidence": "2026-12-21: known upstream repository per implementation card: https://github.com/kv0906/cc-skills, path bundles/explanation-skills/skills/asd-ste100; origin derived, merge_strategy diff_only, local rename to clarify. The 2026-12-21 source research did not verify a first-join byte match or recent upstream HEAD; recent upstream diff not verified; no sync performed."
     },
     {
+      "path": "decision-replay",
+      "origin": "self",
+      "source": null,
+      "upstream_repo": null,
+      "upstream_path": null,
+      "release_tag": null,
+      "pinned_commit": null,
+      "upstream_head_at_review": null,
+      "synced_at": null,
+      "license": "MIT",
+      "merge_strategy": "skip",
+      "local_adaptations": [],
+      "verification_evidence": "2027-01-02: origin self, merge_strategy skip; independently authored decision-replay skill and optional offline compare script (no upstream repository or vendored files; inspired by cross-skill decision review ideas at https://x.com/poteto/status/2107510472601985336, https://x.com/poteto/status/2132991639727849748, https://x.com/poteto/status/2137630422595231887 and cursor/plugins pstack skills pinned at https://github.com/cursor/plugins/tree/6806285/pstack/skills); not synced."
+    },
+    {
       "path": "deslop-bi",
       "origin": "self",
       "source": null,

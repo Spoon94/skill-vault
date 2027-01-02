@@ -40,8 +40,9 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 - Do not run the output of `eli5` through `clarify`. eli5 wants to be vivid, clarify wants to be plain; the two pull in opposite directions. `clarify` and `deslop-bi` are mutually exclusive: the former flattens the human touch, the latter restores it.
 - `falsify` targets claims / explanations / plans, not pure rendering output. `diagram-*` only draws from a description and makes no falsifiable claims.
 - Single-skill combination polishes one deliverable inside one agent, serially. A multi-agent formation splits a complex task across panes by role and gate. Small jobs stay lightweight with no formation; once formed, any role can still use show-me / diagram-\* / falsify / clarify to polish its own output.
+- `decision-replay` is only for explicitly re-checking one old decision against new facts or a changed audience: when the user names it, paste the old decision, the change, and the planned action; it separates evidence from inference, lists what can continue and what must pause, and ends with one owner and resume condition without granting sending rights. Simple wording changes, parameter lookups, or first-time exploration skip it.
 
-## Skill index (54 · by scenario)
+## Skill index (55 · by scenario)
 
 ### Explaining and drawing (14 core skills)
 
@@ -62,7 +63,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [obsidian/defuddle](./obsidian/defuddle) | Extracts clean Markdown from web pages, saves tokens |
 | [obsidian/knap](./obsidian/knap) | Batch-renders Markdown notes from templates + structured data |
 
-### Development workflow (17)
+### Development workflow (18)
 
 | Skill | Purpose |
 |------|------|
@@ -82,6 +83,7 @@ Pipeline: **orchestration** (show-me / eli5 choose the explanation format) → *
 | [git-commit](./git-commit) | Standardized commit messages (Conventional Commits) |
 | [worktrunk](./worktrunk) | Worktrunk (`wt`) worktree management, hooks, configuration |
 | [hunk-review](./hunk-review) | Work with Hunk's interactive diff review sessions |
+| [decision-replay](./decision-replay) | Re-assess an earlier decision against new facts (continue, revise, withdraw, or verify first); optional offline review-snapshot diff |
 | [anthropics/skills/skill-creator](./anthropics/skills/skill-creator) | Create / improve skills, measure skill performance |
 
 ### Retrieval and information (5)
