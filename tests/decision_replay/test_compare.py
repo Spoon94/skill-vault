@@ -1,4 +1,5 @@
 """Behavioral tests for decision-replay/scripts/compare.py (stdlib only)."""
+import importlib.util
 import json
 import os
 import shutil
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = ROOT / "decision-replay"
@@ -481,6 +483,164 @@ class TestDecisionReplayCompare(CompareBase):
             capture_output=True, text=True, timeout=10, cwd=str(self.tmp))
         self.assertEqual(help_proc.returncode, 0)
         self.assertEqual(help_proc.stderr, "")
+
+    def _raw_event(self, source, id_digits, body, number_digits,
+                   line_digits=None, repo="acme/demo", at=T1):
+        prefix = {
+            "comment": "issuecomment-",
+            "review": "pullrequestreview-",
+            "inline": "discussion_r",
+        }[source]
+        url = "https://github.com/%s/pull/%s#%s%s" % (
+            repo, number_digits, prefix, id_digits)
+        parts = [
+            '"source":' + json.dumps(source),
+            '"id":' + id_digits,
+            '"url":' + json.dumps(url),
+            '"at":' + json.dumps(at),
+            '"body":' + json.dumps(body),
+        ]
+        if line_digits is not None:
+            parts.append('"line":' + line_digits)
+        return "{" + ",".join(parts) + "}"
+
+    def _raw_snapshot(self, number_digits, events, head=HEAD_A,
+                      extra=""):
+        return ('{"number":' + number_digits
+                + ',"head":' + json.dumps(head)
+                + ',"events":[' + ",".join(events) + "]" + extra + "}")
+
+    def test_large_positive_integers_are_cross_version_stable(self):
+        self.assert_script()
+        head = HEAD_A
+        for digits in (4300, 4301):
+            with self.subTest(digits=digits):
+                number_digits = "7" * digits
+                id_digits = "5" * digits
+                line_digits = "9" * digits
+                raw = self._raw_snapshot(number_digits, [
+                    self._raw_event("comment", id_digits, "same body",
+                                    number_digits,
+                                    line_digits=line_digits),
+                    self._raw_event("inline", "1" * digits, "other body",
+                                    number_digits, line_digits="1"),
+                ], head=head)
+                old = self.write_raw(raw.encode("utf-8"), "big-old.json")
+                new = self.write_raw(raw.encode("utf-8"), "big-new.json")
+                res = self.run_cli(old, new)
+                self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+                self.assertEqual(res.stderr, "")
+                self.assertEqual(
+                    res.stdout,
+                    '{"scope":"full","pr_fields":[],"added":[],'
+                    '"removed":[],"changed":[],"uncompared":0}\n')
+        number_digits = "7" * 4301
+        id_digits = "5" * 4301
+        old_line = self._raw_snapshot(number_digits, [
+            self._raw_event("comment", id_digits, "same body",
+                            number_digits, line_digits="9" * 4301)])
+        new_line = self._raw_snapshot(number_digits, [
+            self._raw_event("comment", id_digits, "same body",
+                            number_digits, line_digits="1" * 4302)])
+        res2 = self.run_cli(
+            self.write_raw(old_line.encode("utf-8"), "line-old.json"),
+            self.write_raw(new_line.encode("utf-8"), "line-new.json"))
+        self.assertEqual(res2.returncode, 1, (res2.stdout, res2.stderr))
+        self.assertEqual(res2.stderr, "")
+        self.assertEqual(
+            res2.stdout,
+            '{"scope":"full","pr_fields":[],"added":[],"removed":[],'
+            '"changed":[["comment",' + id_digits + ',["line"]]],'
+            '"uncompared":0}\n')
+        quoted = self._raw_snapshot(number_digits, [
+            self._raw_event("comment", '"' + id_digits + '"', "same body",
+                            number_digits)])
+        res3 = self.run_cli(
+            self.write_raw(quoted.encode("utf-8"), "quoted-id.json"),
+            self.write_raw(
+                self._raw_snapshot(number_digits, [
+                    self._raw_event("comment", id_digits, "same body",
+                                    number_digits)]).encode("utf-8"),
+                "numeric-id.json"))
+        self.assert_error(res3, "invalid_format")
+
+    def test_large_integer_event_ids_sort_numerically_and_raw(self):
+        self.assert_script()
+        number_digits = "7" * 4301
+        a_short = "1" + "0" * 4300      # 4301 digits
+        a_mid = "9" * 4301              # 4301 digits, larger than a_short
+        a_long = "1" * 4302             # 4302 digits, larger by length
+        r_short = "5" * 4301            # 4301 digits
+        r_long = "2" * 4302             # 4302 digits, larger numerically
+        c_id = "3" * 4302               # changed event id
+        keep_id = "4" * 4301            # unchanged event id
+        old = self._raw_snapshot(number_digits, [
+            self._raw_event("comment", c_id, "old body", number_digits),
+            self._raw_event("inline", r_short, "remove 1", number_digits),
+            self._raw_event("inline", r_long, "remove 2", number_digits),
+            self._raw_event("review", keep_id, "unchanged", number_digits),
+        ])
+        new = self._raw_snapshot(number_digits, [
+            self._raw_event("review", keep_id, "unchanged", number_digits),
+            self._raw_event("inline", a_mid, "add mid", number_digits),
+            self._raw_event("inline", a_short, "add short", number_digits),
+            self._raw_event("inline", a_long, "add long", number_digits),
+            self._raw_event("comment", c_id, "new body", number_digits),
+        ])
+        res = self.run_cli(
+            self.write_raw(old.encode("utf-8"), "sort-old.json"),
+            self.write_raw(new.encode("utf-8"), "sort-new.json"))
+        self.assertEqual(res.returncode, 1, (res.stdout, res.stderr))
+        self.assertEqual(res.stderr, "")
+        expected = (
+            '{"scope":"full","pr_fields":[],"added":['
+            '["inline",' + a_short + '],["inline",' + a_mid + '],'
+            '["inline",' + a_long + ']],"removed":['
+            '["inline",' + r_short + '],["inline",' + r_long + ']],'
+            '"changed":[["comment",' + c_id + ',["body"]]],'
+            '"uncompared":0}\n')
+        self.assertEqual(res.stdout, expected)
+        # A huge quoted id remains a wrong type, not an integer.
+        bad = self._raw_snapshot(number_digits, [
+            self._raw_event("comment", '"' + c_id + '"', "old body",
+                            number_digits)])
+        res2 = self.run_cli(
+            self.write_raw(bad.encode("utf-8"), "sort-bad.json"),
+            self.write_raw(new.encode("utf-8"), "sort-new2.json"))
+        self.assert_error(res2, "invalid_format")
+
+    def test_missing_or_zero_open_flags_refuse_before_open(self):
+        self.assert_script()
+        spec = importlib.util.spec_from_file_location(
+            "decision_replay_compare_probe", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        for label, attrs in (
+                ("missing_no_follow", {"O_NONBLOCK": 1}),
+                ("missing_nonblock", {"O_NOFOLLOW": 1}),
+                ("zero_no_follow", {"O_NONBLOCK": 1, "O_NOFOLLOW": 0}),
+                ("zero_nonblock", {"O_NOFOLLOW": 1, "O_NONBLOCK": 0})):
+            with self.subTest(label=label):
+                calls = []
+
+                class FakeOS(object):
+                    O_RDONLY = os.O_RDONLY
+
+                    def __init__(self, extra):
+                        for key, value in extra.items():
+                            setattr(self, key, value)
+
+                    def open(self, *args, **kwargs):
+                        calls.append(args)
+                        raise OSError(9, "fake open refused")
+
+                fake = FakeOS(attrs)
+                with mock.patch.object(module, "os", fake):
+                    with self.assertRaises(module.CompareError) as raised:
+                        module._read_bytes("never-touched-file")
+                self.assertEqual(raised.exception.category, "unreadable")
+                self.assertEqual(calls, [], "open must not be called")
 
 
 if __name__ == "__main__":
