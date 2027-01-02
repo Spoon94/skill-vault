@@ -63,7 +63,7 @@ cp -r obsidian/obsidian-markdown       ~/.claude/skills/
 cp -r diagram/diagram-mermaid          ~/.claude/skills/
 ```
 
-Top-level skills (`git-commit`, `gh`, `tavily`, `eli5`, `clarify`, etc.) use the directory name directly.
+Top-level skills (`git-commit`, `gh`, `tavily`, `eli5`, `clarify`, `decision-replay`, etc.) use the directory name directly.
 
 ## Verify the installation
 
@@ -85,6 +85,11 @@ In Claude Code, start a new session: skills trigger automatically by their `desc
 - Install the `hao` skill first; hao-team reads its live formation and name data.
 - `herdr >= 0.9.5`, run inside a pane with `HERDR_ENV=1`.
 - Repository-level development rules: see [AGENTS.md](./AGENTS.md).
+
+### Skill-specific prerequisites: decision-replay
+
+- The skill itself has no extra prerequisites; paste text or point to project material.
+- The optional offline comparison script (`scripts/compare.py`) requires POSIX and Python 3.9+ (standard library only). It reads only the two files named on the command line and writes nothing.
 
 ## Notes
 
